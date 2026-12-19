@@ -19,6 +19,7 @@ test/preme/cost_candidates_test.exs
 test/preme/cost_events_test.exs
 test/preme/departure_test.exs
 test/preme/engine_core_test.exs
+test/preme/engineering_tasks_test.exs
 test/preme/layer_dependency_test.exs
 test/preme/library_choice_test.exs
 test/preme/mana_ability_lock_test.exs

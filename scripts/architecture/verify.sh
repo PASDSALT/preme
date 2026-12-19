@@ -14,11 +14,11 @@ reference=docs/architecture/release
 out=$(mktemp -d)
 echo "Saving comparison to $out"
 scripts/check_oracle.sh
-python3 -I scripts/mutate.py --check
-python3 -I scripts/vintage_mutations.py --check-plans
+mix compile --warnings-as-errors
+mix preme.mutate --check
+mix preme.mutations --check-plans
 sha256sum -c "$reference/inputs.sha256"
 test "$(git rev-parse HEAD:oracle)" = "$(cat "$reference/oracle.rev")"
-mix compile --warnings-as-errors
 scripts/architecture/inventory.sh > "$out/inventory.txt"
 
 compare() {

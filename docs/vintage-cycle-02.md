@@ -1,7 +1,7 @@
 # Vintage cycle 02 — Aftermath
 
 This Tier 3 cycle starts at PREME 896a7aa and Oracle 13faee2, on the
-November 27, 2026 card snapshot. The [candidate report](../scripts/vintage_candidates.py)
+November 27, 2026 card snapshot. The [candidate report](../lib/mix/tasks/preme.candidates.ex)
 predicted 12 completions from 27 Aftermath cards. The dry run matched
 all 27 lines and completed those 12 cards without ambiguity. Template
 library 0.36.0 raises the Vintage count from 13,040 to 13,052 of 32,454.
@@ -132,7 +132,7 @@ plans on the default test store with the following commands.
 ```sh
 MIX_ENV=test mix compile
 for plan in cast exit prompt; do
-  python3 scripts/vintage_mutations.py "$(mktemp -d)" \
+  mix preme.mutations "$(mktemp -d)" \
     --plan "scripts/vintage_aftermath_${plan}_review_faults.json" || exit 1
 done
 ```

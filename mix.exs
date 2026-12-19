@@ -12,6 +12,10 @@ defmodule Preme.MixProject do
     ]
   end
 
+  def cli do
+    [preferred_envs: ["preme.mutations": :test]]
+  end
+
   def application do
     [
       extra_applications: [:logger, :inets, :ssl, :public_key]

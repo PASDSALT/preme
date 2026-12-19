@@ -19,7 +19,7 @@ Generate a fresh planning report from the current library.
 ```sh
 out="$(mktemp -d)"
 MIX_ENV=test mix preme.coverage --pool vintage --diff --jsonl "$out/pool.jsonl"
-python3 scripts/vintage_candidates.py "$out/pool.jsonl" --top 30
+mix preme.candidates "$out/pool.jsonl" --top 30
 ```
 
 The first column counts distinct cards whose only unmatched family is
@@ -439,7 +439,7 @@ For Elixir source changes the adversarial author can supply a separate
 [JSON plan](../scripts/vintage_blocker_faults.json). After freezing the cases,
 set the source and focused test paths, then give each exact source fragment
 a set of named replacements. Each fragment must occur once. Review the edits
-as code before running them. The [scorer](../scripts/vintage_mutations.py)
+as code before running them. The [scorer](../lib/mix/tasks/preme.mutations.ex)
 loads each variant in memory in its own VM and saves logs and witness names.
 
 Before release, check all saved plans from the PREME root. If a source
@@ -448,9 +448,9 @@ the affected edits. The static check verifies paths and unique fragments.
 Only an executed edit with an assertion witness earns a detection.
 
 ```sh
-python3 scripts/vintage_mutations.py --check-plans
+mix preme.mutations --check-plans
 MIX_ENV=test mix compile
-python3 scripts/vintage_mutations.py "$(mktemp -d)" --plan scripts/vintage_blocker_faults.json
+mix preme.mutations "$(mktemp -d)" --plan scripts/vintage_blocker_faults.json
 ```
 
 ## Recurring checks

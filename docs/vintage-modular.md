@@ -71,7 +71,7 @@ same seed and tests for every variant. The commands below use the full store.
 ```sh
 MIX_ENV=test mix compile
 bash scripts/vintage_corpus.sh
-python3 scripts/vintage_mutations.py "$(mktemp -d)" --plan scripts/vintage_modular_faults.json
+mix preme.mutations "$(mktemp -d)" --plan scripts/vintage_modular_faults.json
 mix preme.templates
 mix preme.coverage --pool vintage --diff
 mix preme.oracle

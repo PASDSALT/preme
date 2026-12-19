@@ -19,6 +19,6 @@ For comparison commands and frozen inputs see [the experiment](README.md).
 | Drive an oracle scenario | `Oracle.StepExecutor` | `Oracle.ManaPlanning` searches explicit payment choices. `Oracle.TriggerAnswers` consumes queued answers and tests illegal choices. `Oracle.TargetSlots` and `Oracle.TargetDivision` handle target shapes. |
 
 Before moving a function, search for its saved callbacks, clause recording
-and mutation strings. Run `python3 -I scripts/mutate.py --check` to find
+and mutation strings. Run `mix preme.mutate --check` to find
 displaced targets and `scripts/architecture/verify.sh --quick` to replay
 the focused comparisons. A matching digest covers the exercised inputs only.

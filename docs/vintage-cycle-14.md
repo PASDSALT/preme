@@ -114,7 +114,7 @@ these commands from PREME.
 MIX_ENV=test mix compile
 for plan in scripts/vintage_umbra_armor_*_review_faults.json
 do
-  python3 scripts/vintage_mutations.py "$(mktemp -d)" --plan "$plan" || exit 1
+  mix preme.mutations "$(mktemp -d)" --plan "$plan" || exit 1
 done
 ```
 

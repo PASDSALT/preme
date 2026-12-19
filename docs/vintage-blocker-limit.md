@@ -53,10 +53,10 @@ Run the following in PREME with the pinned Oracle checkout.
 ```sh
 scripts/vintage_corpus.sh
 MIX_ENV=test mix compile
-python3 scripts/vintage_mutations.py "$(mktemp -d)"
+mix preme.mutations "$(mktemp -d)"
 ```
 
-The [scorer](../scripts/vintage_mutations.py) expanded a separate
+The [scorer](../lib/mix/tasks/preme.mutations.ex) expanded a separate
 [fault plan](../scripts/vintage_blocker_faults.json) and ran the original 14 checks
 in fresh VMs. Its [formatter](../scripts/vintage_witness.exs) records named
 assertions separately from errors. A first baseline lacked StreamData's
@@ -122,7 +122,7 @@ Run both independent plans after compiling the test build.
 
 ```sh
 for plan in combat layers; do
-  python3 scripts/vintage_mutations.py "$(mktemp -d)" --plan "scripts/vintage_independent_${plan}.json"
+  mix preme.mutations "$(mktemp -d)" --plan "scripts/vintage_independent_${plan}.json"
 done
 ```
 

@@ -2,12 +2,12 @@
 #
 #   mix run --no-compile --no-deps-check scripts/mutate_worker.exs TMPDIR TIMEOUT_MS
 #
-# scripts/mutate.py starts and drives these workers; see it for how a run goes.
+# mix preme.mutate starts and drives these workers.
 #
 # Startup: load the full card store once (for card names and a cross-check), keep the raw
 # Scryfall records of the cards the oracle can reach (every string in oracle/ YAML that names a
 # card, every Foundations card, every token and emblem), and build a small store from them.
-# Then a baseline run of the whole oracle on the small store, which must pass everywhere.
+# Then a baseline run of the whole oracle on the small store, which must have no failures or blocked cases.
 #
 # Then one JSON request per stdin line: {name, file, old, new, all, hints}. The worker applies
 # the planted bug in memory only:
@@ -34,14 +34,23 @@ ms = fn -> System.monotonic_time(:millisecond) - t0 end
 {:ok, token_index} = TokenIndex.load_default(root)
 
 # Every scalar string in the oracle's YAML files: card names among them select the records.
+directory = Preme.Oracle.Source.directory!(root)
+
 yaml_strings =
-  Path.wildcard(Path.join(Preme.Oracle.Source.directory!(root), "{scenarios,decks}/**/*.yaml"))
+  Path.wildcard(Path.join(directory, "{scenarios,decks}/**/*.yaml"))
   |> Enum.flat_map(fn path ->
     walk = fn
-      walk, m when is_map(m) -> Enum.flat_map(m, fn {k, v} -> walk.(walk, k) ++ walk.(walk, v) end)
-      walk, l when is_list(l) -> Enum.flat_map(l, &walk.(walk, &1))
-      _walk, s when is_binary(s) -> [s]
-      _walk, _ -> []
+      walk, m when is_map(m) ->
+        Enum.flat_map(m, fn {k, v} -> walk.(walk, k) ++ walk.(walk, v) end)
+
+      walk, l when is_list(l) ->
+        Enum.flat_map(l, &walk.(walk, &1))
+
+      _walk, s when is_binary(s) ->
+        [s]
+
+      _walk, _ ->
+        []
     end
 
     case YamlElixir.read_all_from_file(path) do
@@ -53,7 +62,10 @@ yaml_strings =
 
 fdn_ids = MapSet.new(token_index.card_oracle_ids)
 
-[scry] = Path.wildcard(Path.join(root, "data/scryfall/oracle-cards-*.jsonl.gz")) |> Enum.sort() |> Enum.take(-1)
+[scry] =
+  Path.wildcard(Path.join(root, "data/scryfall/oracle-cards-*.jsonl.gz"))
+  |> Enum.sort()
+  |> Enum.take(-1)
 
 raws =
   scry
@@ -115,10 +127,19 @@ run_oracle = fn paths, store, lib, timeout ->
     end)
 
   case Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill) do
-    {:ok, {:ok, results}} -> {:ok, results}
-    {:ok, other} -> {:error, inspect(other)}
-    {:exit, reason} -> cleanup_terms.(); {:error, "exit: " <> inspect(reason, limit: 5)}
-    nil -> cleanup_terms.(); :timeout
+    {:ok, {:ok, results}} ->
+      {:ok, results}
+
+    {:ok, other} ->
+      {:error, inspect(other)}
+
+    {:exit, reason} ->
+      cleanup_terms.()
+      {:error, "exit: " <> inspect(reason, limit: 5)}
+
+    nil ->
+      cleanup_terms.()
+      :timeout
   end
 end
 
@@ -126,7 +147,8 @@ tb = ms.()
 {:ok, base} = run_oracle.([], small, lib0, :infinity)
 base_secs = (ms.() - tb) / 1000
 passing = for r <- base, r.status == :pass, into: MapSet.new(), do: key.(r)
-not_passing = Enum.count(base, &(&1.status != :pass))
+# Runner has already checked the pending allowlist and rejected stale entries.
+not_passing = Enum.count(base, &(&1.status not in [:pass, :pending]))
 
 IO.puts(
   "READY " <>
@@ -155,8 +177,13 @@ judge = fn results ->
 end
 
 run_bug = fn req, store, lib ->
-  hints = Enum.filter(req["hints"] || [], &File.exists?(Path.join(root, &1)))
-  timeout = timeout_ms
+  hints =
+    Enum.filter(
+      req["hints"] || [],
+      &File.regular?(Preme.Oracle.Source.resolve(&1, root, directory))
+    )
+
+  timeout = max(timeout_ms, ceil(base_secs * 2_000))
 
   hint_result =
     if hints == [] do
@@ -277,7 +304,13 @@ loop = fn loop ->
             m
 
           {:caught, phase, {f, b, ex}} ->
-            %{status: "caught", phase: phase, fails: f, blocked: b, examples: Enum.map(ex, fn {_, k, r} -> [k, r] end)}
+            %{
+              status: "caught",
+              phase: phase,
+              fails: f,
+              blocked: b,
+              examples: Enum.map(ex, fn {_, k, r} -> [k, r] end)
+            }
 
           {:survived, phase, _} ->
             %{status: "survived", phase: phase}
@@ -289,7 +322,12 @@ loop = fn loop ->
             %{status: "error", phase: phase, detail: String.slice(to_string(msg), 0, 300)}
         end
 
-      reply = Map.merge(reply, %{name: req["name"], secs: (System.monotonic_time(:millisecond) - t) / 1000})
+      reply =
+        Map.merge(reply, %{
+          name: req["name"],
+          secs: (System.monotonic_time(:millisecond) - t) / 1000
+        })
+
       IO.puts("RESULT " <> JSON.encode!(reply))
       loop.(loop)
   end

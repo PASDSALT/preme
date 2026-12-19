@@ -100,7 +100,7 @@ for plan in scripts/vintage_*_review_faults.json
 do
   out="$(mktemp -d)"
   echo "$plan $out"
-  python3 scripts/vintage_mutations.py "$out" --plan "$plan" || echo "Inspect $out"
+  mix preme.mutations "$out" --plan "$plan" || echo "Inspect $out"
 done
 ```
 

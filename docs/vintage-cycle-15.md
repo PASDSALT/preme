@@ -154,7 +154,7 @@ and unsafe assertions on surviving permanents. The recurring corpus grew
 from 778 to 966 checks and the full suite from 2,749 to 2,938. Runs
 shared the machine with other work, so use the fixed games for performance.
 
-The new [plan check](../scripts/vintage_mutations.py) verifies 366 edits
+The new [plan check](../lib/mix/tasks/preme.mutations.ex) verifies 366 edits
 and their test paths across 68 plans. Four Aftermath edits needed the
 shared casting check and two Modular edits needed more context after
 Graft gained identical code. All six were rerun and detected by assertion.

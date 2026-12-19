@@ -7,7 +7,7 @@ fingerprints are unchanged. Foundations still matches all 517 cards.
 
 ## Why the estimate was low
 
-The [candidate ranking](../scripts/vintage_candidates.py) predicted 13
+The [candidate ranking](../lib/mix/tasks/preme.candidates.ex) predicted 13
 Renown and 11 Evolve cards. The dry run found two more. Propagator Drone
 and Tyranid Prime grant Evolve through existing templates. Tyranid Prime
 also has its own printed instance. Of 59,200 ability lines, 44 gained
@@ -136,7 +136,7 @@ test store, run the following commands in PREME using Bash.
 ```sh
 MIX_ENV=test mix compile
 for plan in scripts/vintage_{renown,evolve}*_review_faults.json; do
-  python3 scripts/vintage_mutations.py "$(mktemp -d)" --plan "$plan" || exit 1
+  mix preme.mutations "$(mktemp -d)" --plan "$plan" || exit 1
 done
 ```
 

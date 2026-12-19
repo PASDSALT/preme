@@ -818,7 +818,7 @@ among E's 2,483 exports, including generated functions.
 
 ### Mutation checks
 
-Run `python3 -I scripts/mutate.py --check` without Mix. The [t07
+Run `mix preme.mutate --check` after local data setup. The [t07
 manifest](t07-mutations.txt) lists each original name, source match count
 and insertion status. The check follows the worker's byte matching rules.
 It rejects missing or duplicated names, no-op replacements, changed target

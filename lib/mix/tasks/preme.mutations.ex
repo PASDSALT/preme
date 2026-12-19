@@ -1,0 +1,155 @@
+defmodule Mix.Tasks.Preme.Mutations do
+  @shortdoc "Validate Vintage mutation plans or run one against its ExUnit witnesses"
+  @moduledoc """
+      mix preme.mutations --check-plans
+      mix preme.mutations OUT [--plan scripts/vintage_blocker_faults.json]
+
+  Run trusted plans only. Each edit is compiled in a separate VM after a clean
+  baseline. Only completed suites with assertion failures count as detections.
+  """
+  use Mix.Task
+
+  @impl true
+  def run(args) do
+    case OptionParser.parse!(args, strict: [plan: :string, check_plans: :boolean]) do
+      {[check_plans: true], []} ->
+        check_plans()
+
+      {opts, [out]} ->
+        if opts[:check_plans], do: Mix.raise("--check-plans takes no output directory or --plan")
+        unless Mix.env() == :test, do: Mix.raise("Run with MIX_ENV=test")
+        Mix.Task.run("compile")
+        execute(out, read_plan(opts[:plan] || "scripts/vintage_blocker_faults.json"))
+
+      _ ->
+        Mix.raise("Expected --check-plans or OUT [--plan FILE]")
+    end
+  end
+
+  # Preserve insertion order in each replacement object so reports can be
+  # compared line by line. A normal map would reorder the labels.
+  @doc false
+  def read_plan(path) do
+    {pairs, nil, ""} =
+      :json.decode(File.read!(path), nil, %{
+        object_start: fn _ -> [] end,
+        object_push: fn key, value, acc -> [{key, value} | acc] end,
+        object_finish: fn items, acc -> {Enum.reverse(items), acc} end
+      })
+
+    plan = Map.new(pairs)
+
+    edits =
+      Enum.flat_map(Map.fetch!(plan, "edits"), fn edit ->
+        %{"find" => old, "replace" => replacements} = Map.new(edit)
+
+        unless is_binary(old) and old != "" and is_list(replacements) and replacements != [],
+          do: Mix.raise("Expected a nonempty source fragment and named replacements")
+
+        Enum.map(replacements, fn {label, new} ->
+          unless is_binary(new) and label != "baseline" and
+                   Regex.match?(~r/\A[a-z0-9_]+\z/, label),
+                 do: Mix.raise("Invalid mutation #{inspect(label)}")
+
+          {label, old, new}
+        end)
+      end)
+
+    if edits == [], do: Mix.raise("Empty mutation plan")
+
+    if length(Enum.uniq_by(edits, &elem(&1, 0))) != length(edits),
+      do: Mix.raise("Duplicate mutation label")
+
+    %{
+      source: File.read!(Map.fetch!(plan, "source")),
+      test: Map.fetch!(plan, "test"),
+      edits: edits
+    }
+  end
+
+  defp check_plans do
+    paths = Path.wildcard("scripts/vintage_*.json")
+    if paths == [], do: Mix.raise("No Vintage plans found")
+
+    count =
+      Enum.reduce(paths, 0, fn path, n ->
+        plan = read_plan(path)
+
+        unless Enum.any?(Path.wildcard(plan.test), &File.regular?/1),
+          do: Mix.raise("#{path}: no tests match #{plan.test}")
+
+        for {label, old, new} <- plan.edits do
+          hits = length(:binary.matches(plan.source, old))
+          if hits != 1, do: Mix.raise("#{path}: #{label} matches #{hits} times")
+          if old == new, do: Mix.raise("#{path}: #{label} makes no change")
+        end
+
+        n + length(plan.edits)
+      end)
+
+    IO.puts("Verified #{count} edits and test paths across #{length(paths)} plans.")
+  end
+
+  defp execute(out, plan) do
+    File.mkdir_p!(out)
+    baseline = witness(out, plan.test, "baseline", [])
+
+    if baseline != "passed",
+      do: Mix.raise("Invalid baseline #{baseline}, see #{out}/baseline.log")
+
+    failures =
+      for {label, old, new} <- plan.edits, reduce: [] do
+        failed ->
+          result =
+            if length(:binary.matches(plan.source, old)) == 1 do
+              path = Path.join(out, label <> ".exs")
+
+              File.write!(path, [
+                "Code.put_compiler_option(:ignore_module_conflict, true)\n",
+                String.replace(plan.source, old, new)
+              ])
+
+              witness(out, plan.test, label, ["-r", path])
+            else
+              "stale"
+            end
+
+          IO.puts("#{label} #{result}")
+          if String.starts_with?(result, "detected "), do: failed, else: [label | failed]
+      end
+
+    if failures != [], do: Mix.raise("Review #{inspect(Enum.reverse(failures))}")
+  end
+
+  defp witness(out, test, label, extra) do
+    prefix = Path.join(out, label)
+    report = prefix <> ".txt"
+    File.write!(report, "")
+
+    args =
+      ["180", "elixir", "-pa", Path.join(Mix.Project.build_path(), "lib/*/ebin")] ++
+        extra ++ ["-r", "test/test_helper.exs", "-r", test, "scripts/vintage_witness.exs"]
+
+    {_, code} =
+      System.cmd("timeout", args,
+        env: [{"ERL_FLAGS", "+S 3"}, {"WITNESS_FILE", report}],
+        stderr_to_stdout: true,
+        into: File.stream!(prefix <> ".log")
+      )
+
+    classify(code, File.read!(report) |> String.split("\n"))
+  end
+
+  @doc false
+  def classify(code, lines) do
+    assertion = Enum.find(lines, &String.starts_with?(&1, "ASSERTION "))
+
+    cond do
+      code == 124 -> "timeout"
+      "COMPLETE" not in lines or "ERROR" in lines -> "error"
+      code == 2 and assertion != nil -> "detected " <> assertion
+      code == 0 and assertion == nil -> "passed"
+      true -> "error"
+    end
+  end
+end

@@ -97,7 +97,7 @@ Run the same plans with the standard test store from the PREME checkout.
 ```sh
 MIX_ENV=test mix compile
 for mechanic in afterlife fabricate fabricate_availability; do
-  python3 scripts/vintage_mutations.py "$(mktemp -d)" \
+  mix preme.mutations "$(mktemp -d)" \
     --plan "scripts/vintage_${mechanic}_review_faults.json" || exit 1
 done
 ```
@@ -115,7 +115,7 @@ done
 
 ## Next cycle
 
-The refreshed [candidate ranking](../scripts/vintage_candidates.py) puts
+The refreshed [candidate ranking](../lib/mix/tasks/preme.candidates.ex) puts
 Renown and Myriad at 13 potential completions each. Aftermath is close
 behind at 12 of 27 affected cards. Choose Aftermath alone for a Tier 3
 cycle to exercise casting one half of a split card from the graveyard

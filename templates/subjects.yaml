@@ -1,0 +1,201 @@
+# Flat non-compositional subject phrases (pronouns, anaphors, {SELF}/{GRANTOR},
+# attachment phrases, `any target`, and genuinely idiosyncratic one-offs).
+# All compositional subject phrases are parsed by Preme.Templates.SubjectGrammar
+# from templates/subject_parts.yaml (Batch L).
+subjects:
+  - id: "you"
+    domain: "player"
+    verb_form: "plural"
+    pattern: "you"
+    ir: "controller"
+
+  - id: "that_player"
+    domain: "player"
+    verb_form: "singular"
+    pattern: "that player"
+    ir: ["anaphoric", "that_player"]
+
+  - id: "anaphoric_its_controller"
+    domain: "player"
+    verb_form: "singular"
+    pattern: "its controller"
+    ir: ["anaphoric", "its_controller"]
+
+  - id: "self"
+    domain: "object"
+    pattern: "{SELF}"
+    ir: "self"
+
+  - id: "grantor"
+    domain: "object"
+    pattern: "{GRANTOR}"
+    ir: "grantor"
+
+  - id: "it"
+    domain: "object"
+    pattern: "it"
+    ir: ["anaphoric", "it"]
+
+  - id: "that_creature"
+    domain: "object"
+    pattern: "that creature"
+    ir: ["anaphoric", "that_creature"]
+
+  # CR 400.7e: the card a zone-change trigger's subject became in a public zone,
+  # or an earlier targeted card in the same ability.
+  - id: "that_card"
+    domain: "object"
+    pattern: "that card"
+    ir: ["anaphoric", "that_card"]
+
+  - id: "anaphoric_that_permanent"
+    domain: "object"
+    pattern: "that permanent"
+    ir: ["anaphoric", "that_permanent"]
+
+  - id: "that_creature_or_planeswalker"
+    domain: "object"
+    pattern: "that creature or planeswalker"
+    ir: ["anaphoric", "that_creature_or_planeswalker"]
+
+  - id: "equipped_creature_object"
+    domain: "object"
+    pattern: "equipped creature"
+    ir: "equipped_creature"
+
+  - id: "enchanted_creature_object"
+    domain: "object"
+    pattern: "enchanted creature"
+    ir: "enchanted_object"
+
+  - id: "any_target"
+    domain: "any"
+    pattern: "any target"
+    ir: ["target_spec", "any_target"]
+
+  - id: "mass_each_nonland_mv_x_combat_damaged_controller"
+    domain: "mass_object"
+    pattern: "each nonland permanent with mana value X whose controller was dealt combat damage by {SELF} this turn"
+    ir: ["objects_in", "battlefield", ["and", ["nonland_permanent", ["mana_value_eq", "x"], "controller_dealt_combat_damage_by_self_this_turn"]]]
+
+  - id: "attached_equipped_creature"
+    domain: "attached_creature"
+    pattern: "equipped creature"
+    ir: ["and", ["attached", ["type", "creature"]]]
+
+  - id: "attached_enchanted_creature"
+    domain: "attached_creature"
+    pattern: "enchanted creature"
+    ir: ["and", ["attached", ["type", "creature"]]]
+
+  - id: "static_self"
+    domain: "static_singular"
+    pattern: "{SELF}"
+    ir: "self"
+
+  # CR 303.4b / CR 303.4m: "enchanted [object or player]" refers to whatever object or player
+  # the Aura is attached to (an Aura on an animated land affects it from layer 1 on, and an
+  # Aura on a creature turned into a noncreature still refers to it before SBA 704.5m).
+  - id: "enchanted_creature"
+    domain: "static_singular"
+    pattern: "Enchanted creature"
+    ir: ["and", ["attached", "permanent"]]
+
+  # CR 301.5f: "equipped creature" refers to whatever creature the permanent is attached to.
+  - id: "equipped_creature"
+    domain: "static_singular"
+    pattern: "Equipped creature"
+    ir: ["and", ["attached", "permanent", ["type", "creature"]]]
+
+  - id: "enchanted_permanent"
+    domain: "static_singular"
+    pattern: "Enchanted permanent"
+    ir: ["and", ["attached", "permanent"]]
+
+  - id: "enchanted_land"
+    domain: "static_singular"
+    pattern: "Enchanted land"
+    ir: ["and", ["attached", "permanent"]]
+
+  - id: "subtype_a_and_other_subtype_b_you_control"
+    domain: "static_plural"
+    pattern: "{a:plural_subtype} you control and other {b:plural_subtype} you control"
+    ir:
+      - "or"
+      - - ["and", ["permanent", ["subtype", "$a"], ["controller", "you"]]]
+        - ["and", ["other", "permanent", ["subtype", "$b"], ["controller", "you"]]]
+
+  - id: "gy_return_self"
+    domain: "gy_return"
+    pattern: "{SELF} from your graveyard"
+    ir: "self"
+
+  - id: "gy_exile_each_opponents_graveyard"
+    domain: "gy_exile_mass"
+    pattern: "each opponent's graveyard"
+    ir: ["objects_in", "opponents_graveyards", "card"]
+
+  - id: "gy_exile_target_creature_put_there_this_turn"
+    domain: "gy_exile"
+    pattern: "target creature card from a graveyard that was put there this turn"
+    ir: ["target_spec", ["and", ["card", ["type", "creature"], ["in_zone", "graveyard"], "put_in_graveyard_this_turn"]]]
+
+  # --- Batch O: Template wave 2 subjects ---
+
+  - id: "that_creatures_controller"
+    domain: "player"
+    verb_form: "singular"
+    pattern: "that creature's controller"
+    ir: ["anaphoric", "that_creatures_controller"]
+
+  - id: "defending_player"
+    domain: "player"
+    verb_form: "singular"
+    pattern: "defending player"
+    ir: ["anaphoric", "defending_player"]
+
+  # --- Batch R: Mechanics wave 3 subjects ---
+
+  - id: "anaphoric_they"
+    domain: "player"
+    verb_form: "plural"
+    pattern: "they"
+    ir: ["anaphoric", "that_player"]
+
+  # --- Batch U: Template wave C1 ---
+  - id: "enchanted_permanent_object"
+    domain: "object"
+    pattern: "enchanted permanent"
+    ir: "enchanted_object"
+
+  - id: "gy_exile_all_graveyards"
+    domain: "gy_exile_mass"
+    pattern: "all graveyards"
+    ir: ["objects_in", "all_graveyards", "card"]
+
+  # --- Batch X: Helper wave 2 subjects ---
+
+  - id: "target_permanent_or_suspended_card"
+    domain: "object"
+    pattern: "target permanent or suspended card"
+    ir: ["target_spec", ["or", ["permanent", "suspended_card"]]]
+
+  - id: "target_permanent_with_counter_or_suspended_card"
+    domain: "object"
+    pattern: "target permanent with a {k:counter_kind} counter on it or suspended card"
+    ir: ["target_spec", ["or", [["and", ["permanent", ["has_counter", "$k"]]], "suspended_card"]]]
+
+  - id: "target_nonland_permanent_or_suspended_card"
+    domain: "object"
+    pattern: "target nonland permanent or suspended card"
+    ir: ["target_spec", ["or", [["and", ["permanent", ["not", ["type", "land"]]]], "suspended_card"]]]
+
+  - id: "mass_each_permanent_and_suspended_card"
+    domain: "mass_singular"
+    pattern: "each permanent and each suspended card"
+    ir: ["objects_in", "battlefield_and_exile", ["or", ["permanent", "suspended_card"]]]
+
+  - id: "mass_each_permanent_with_counter_and_suspended_card"
+    domain: "mass_singular"
+    pattern: "each permanent with a {k:counter_kind} counter on it and each suspended card"
+    ir: ["objects_in", "battlefield_and_exile", ["or", [["and", ["permanent", ["has_counter", "$k"]]], "suspended_card"]]]

@@ -1,0 +1,20 @@
+{
+  "source": "lib/preme/characteristics.ex",
+  "test": "test/preme/vintage_renown*_test.exs",
+  "edits": [
+    {
+      "find": "event: :deals_combat_damage_to_player,\n      filter: :self,\n      condition: :not_renowned,",
+      "replace": {
+        "other_source_hit": "event: :deals_combat_damage_to_player,\n      filter: :any,\n      condition: :not_renowned,",
+        "existing_counter_blocks": "event: :deals_combat_damage_to_player,\n      filter: :self,\n      condition: {:and, [:not_renowned, {:not, {:matches, :self, {:has_counter, \"+1/+1\"}}}]},",
+        "skip_resolution_check": "event: :deals_combat_damage_to_player,\n      filter: :self,\n      trigger_condition: :not_renowned,"
+      }
+    },
+    {
+      "find": "{:modify_counters, :add, :self, \"+1/+1\", n}, {:become_renowned, :self}",
+      "replace": {
+        "cap_at_two": "{:modify_counters, :add, :self, \"+1/+1\", min(n, 2)}, {:become_renowned, :self}"
+      }
+    }
+  ]
+}

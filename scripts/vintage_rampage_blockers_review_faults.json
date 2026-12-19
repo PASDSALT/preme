@@ -1,0 +1,15 @@
+{
+  "source": "lib/preme/ir/eval.ex",
+  "test": "test/preme/vintage_rampage*_test.exs",
+  "edits": [
+    {
+      "find": "combat -> {:ok, length(Map.get(combat.blocked_by, Map.get(ctx, :source_object_id), []))}",
+      "replace": {
+        "initial_count": "_combat ->\n        id = Map.get(ctx, :source_object_id)\n        {:ok, Enum.count(ctx.triggering_event.blockers, fn {_, aids} -> id in List.wrap(aids) end)}",
+        "count_all_blockers": "combat -> {:ok, map_size(combat.blockers)}",
+        "exclude_shared_blocker": "combat ->\n        id = Map.get(ctx, :source_object_id)\n        {:ok, Enum.count(combat.blockers, fn {_, aids} -> aids == [id] end)}",
+        "require_current_rampage": "combat ->\n        id = Map.get(ctx, :source_object_id)\n        if Map.has_key?(state.objects, id) and Enum.any?(Characteristics.get!(state, id).keywords, &match?({:rampage, _}, &1)) do\n          {:ok, length(Map.get(combat.blocked_by, id, []))}\n        else\n          {:ok, 0}\n        end"
+      }
+    }
+  ]
+}

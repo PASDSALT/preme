@@ -1,0 +1,14 @@
+{
+  "source": "lib/preme/characteristics.ex",
+  "test": "test/preme/vintage_evolve*_test.exs",
+  "edits": [
+    {
+      "find": "filter: {:predicate, {:and, [{:type, :creature}, {:controller, :you}]}},\n      condition: :evolve_larger,",
+      "replace": {
+        "evolve_both_controllers": "filter: {:predicate, {:type, :creature}},\n      condition: :evolve_larger,",
+        "evolve_entry_only": "filter: {:predicate, {:and, [{:type, :creature}, {:controller, :you}]}},\n      trigger_condition: :evolve_larger,",
+        "evolve_only_first_entrant": "filter: {:predicate, {:and, [{:type, :creature}, {:controller, :you}]}},\n      condition: :evolve_larger,\n      max_triggers_per_turn: 1,"
+      }
+    }
+  ]
+}

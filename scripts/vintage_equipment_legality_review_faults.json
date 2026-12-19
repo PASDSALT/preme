@@ -1,0 +1,12 @@
+{
+  "source": "lib/preme/effects/vm.ex",
+  "test": "test/preme/vintage_equipment*_test.exs",
+  "edits": [
+    {
+      "find": "host_oids = legal_attach_choices(state, src_oids, host_oids)",
+      "replace": {
+        "offer_illegal_hosts": "host_oids = legal_attach_choices(state, [], host_oids)"
+      }
+    }
+  ]
+}

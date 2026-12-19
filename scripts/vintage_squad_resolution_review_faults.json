@@ -1,0 +1,14 @@
+{
+  "source": "lib/preme/ir/eval.ex",
+  "test": "test/preme/vintage_squad*_test.exs",
+  "edits": [
+    {
+      "find": "def eval_int_checked(_state, {:entry_copy_count, id}, ctx, _env) do\n    {:ok, Map.get(Events.MoveZone.meta(ctx.triggering_event, :entry_copy_payments, %{}), id, 0)}",
+      "replace": {
+        "boolean_count": "def eval_int_checked(_state, {:entry_copy_count, id}, ctx, _env) do\n    {:ok, min(Map.get(Events.MoveZone.meta(ctx.triggering_event, :entry_copy_payments, %{}), id, 0), 1)}",
+        "sum_all_payments": "def eval_int_checked(_state, {:entry_copy_count, _id}, ctx, _env) do\n    {:ok, Enum.sum(Map.values(ctx.triggering_event.meta.entry_copy_payments))}",
+        "live_only": "def eval_int_checked(state, {:entry_copy_count, id}, ctx, _env) do\n    {:ok, if(Map.has_key?(state.objects, ctx.source_object_id), do: Map.get(Events.MoveZone.meta(ctx.triggering_event, :entry_copy_payments, %{}), id, 0), else: 0)}"
+      }
+    }
+  ]
+}

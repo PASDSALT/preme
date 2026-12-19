@@ -1,0 +1,5 @@
+{:manifest, :each_player, :hand, %{}} 8 b176bac3b5b9c587562a027ae03469b62564c07017d5e43e158ca8a289471080
+{:cloak, :each_player, :hand} 8 5131a409a435d9f63998d5049a12f1596487b33479b135fa3af19a16c3c0cbca
+{:manifest_dread, :each_player, %{}} 8 417f8b6e659650fb053631eae3be59d618863fbd6a5d94725791bcfb09bb1699
+{:manifest, :each_player, {:library_top, 2}, %{then_put_counters: {"+1/+1", 1}}} 8 9441e543914440daa22260f238ee6cec2f509f0fa0abdc86265964be8a3669e1
+{:cloak, :each_player, {:library_top, 2}} 8 35af2b4486a89f978b1dec3ce2c259c09e42905684964e496dbd5966fc442141

@@ -1,0 +1,44 @@
+{
+  "source": "lib/preme/combat.ex",
+  "test": "test/preme/vintage_enlist*_test.exs",
+  "edits": [
+    {
+      "find": "not Map.has_key?(answer, oid) and\n        chars.controller_id == state.active_player_id and\n        :creature in chars.types and\n        not obj.tapped? and\n        not Characteristics.summoning_sick_for?(obj, chars)",
+      "replace": {
+        "allow_vigilant_attackers": "(not Map.has_key?(answer, oid) or :vigilance in chars.keywords) and\n        chars.controller_id == state.active_player_id and\n        :creature in chars.types and\n        not obj.tapped? and\n        not Characteristics.summoning_sick_for?(obj, chars)",
+        "owner_must_match": "not Map.has_key?(answer, oid) and\n        obj.owner_id == state.active_player_id and\n        :creature in chars.types and\n        not obj.tapped? and\n        not Characteristics.summoning_sick_for?(obj, chars)",
+        "allow_opposing_helpers": "not Map.has_key?(answer, oid) and\n        :creature in chars.types and\n        not obj.tapped? and\n        not Characteristics.summoning_sick_for?(obj, chars)",
+        "allow_noncreatures": "not Map.has_key?(answer, oid) and\n        chars.controller_id == state.active_player_id and\n        not obj.tapped? and\n        not Characteristics.summoning_sick_for?(obj, chars)",
+        "allow_tapped": "not Map.has_key?(answer, oid) and\n        chars.controller_id == state.active_player_id and\n        :creature in chars.types and\n        not Characteristics.summoning_sick_for?(obj, chars)",
+        "ignore_sickness": "not Map.has_key?(answer, oid) and\n        chars.controller_id == state.active_player_id and\n        :creature in chars.types and\n        not obj.tapped?",
+        "no_haste_exception": "not Map.has_key?(answer, oid) and\n        chars.controller_id == state.active_player_id and\n        :creature in chars.types and\n        not obj.tapped? and\n        obj.controlled_since_turn_start == chars.controller_id",
+        "reject_defender": "not Map.has_key?(answer, oid) and\n        chars.controller_id == state.active_player_id and\n        :creature in chars.types and :defender not in chars.keywords and\n        not obj.tapped? and\n        not Characteristics.summoning_sick_for?(obj, chars)"
+      }
+    },
+    {
+      "find": "choose_enlist(state, answer, instances, candidates, [])",
+      "replace": {
+        "reverse_source_order": "choose_enlist(state, answer, Enum.reverse(instances), candidates, [])",
+        "one_instance_per_source": "choose_enlist(state, answer, Enum.uniq_by(instances, &elem(&1, 0)), candidates, [])"
+      }
+    },
+    {
+      "find": "choose_enlist(state, ctx.attackers, ctx.remaining, candidates, ctx.payments)",
+      "replace": {
+        "decline_all_remaining": "choose_enlist(state, ctx.attackers, [], candidates, ctx.payments)"
+      }
+    },
+    {
+      "find": "List.delete(candidates, helper),\n            payments",
+      "replace": {
+        "reuse_paid_helper": "candidates,\n            payments"
+      }
+    },
+    {
+      "find": "tap_events ++ costs ++ declare_events",
+      "replace": {
+        "only_first_payment_taps": "tap_events ++ Enum.take(costs, 1) ++ declare_events"
+      }
+    }
+  ]
+}

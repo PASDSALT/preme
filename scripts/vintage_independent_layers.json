@@ -1,0 +1,12 @@
+{
+  "source": "lib/preme/layers.ex",
+  "test": "test/preme/vintage_blocker_limit_test.exs",
+  "edits": [
+    {
+      "find": "MapSet.union(special.max_one_blocker, oids)",
+      "replace": {
+        "last_source_wins": "oids"
+      }
+    }
+  ]
+}

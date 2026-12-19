@@ -1,0 +1,38 @@
+{
+  "source": "lib/preme/characteristics.ex",
+  "test": "test/preme/vintage_rampage*_test.exs",
+  "edits": [
+    {
+      "find": "event: :becomes_blocked,\n      filter: :self,",
+      "replace": {
+        "one_trigger_per_blocker": "event: :becomes_blocked_by,\n      filter: :self,",
+        "trigger_while_blocking": "event: {:any_of, [:blocks, :becomes_blocked]},\n      filter: :self,",
+        "another_attacker_triggers": "event: :becomes_blocked,\n      filter: :controller,"
+      }
+    },
+    {
+      "find": "bonus = {:mul, n, {:max, 0, {:sub, :source_blocker_count, 1}}}",
+      "replace": {
+        "include_first": "bonus = {:mul, n, {:max, 0, {:sub, :source_blocker_count, 0}}}",
+        "skip_first_two": "bonus = {:mul, n, {:max, 0, {:sub, :source_blocker_count, 2}}}",
+        "ignore_printed_multiplier": "bonus = {:mul, 1, {:max, 0, {:sub, :source_blocker_count, 1}}}",
+        "negative_after_departures": "bonus = {:mul, n, {:sub, :source_blocker_count, 1}}",
+        "cap_one_extra": "bonus = {:mul, n, {:max, 0, {:min, 1, {:sub, :source_blocker_count, 1}}}}"
+      }
+    },
+    {
+      "find": "duration: :until_end_of_turn,\n           target: :self,\n           modifications: [{:layer7c, {:modify_pt, {bonus, bonus}}}]",
+      "replace": {
+        "power_only": "duration: :until_end_of_turn,\n           target: :self,\n           modifications: [{:layer7c, {:modify_pt, {bonus, 0}}}]",
+        "all_attackers": "duration: :until_end_of_turn,\n           target: {:objects_in, :battlefield, {:and, [{:type, :creature}, :attacking]}},\n           modifications: [{:layer7c, {:modify_pt, {bonus, bonus}}}]",
+        "permanent_bonus": "duration: :permanent,\n           target: :self,\n           modifications: [{:layer7c, {:modify_pt, {bonus, bonus}}}]"
+      }
+    },
+    {
+      "find": "    end)\n  end\n\n  def synthesize_keyword_triggers(_), do: []",
+      "replace": {
+        "merge_instances": "    end)\n    |> Enum.uniq_by(fn\n      %{text: \"Rampage \" <> _} -> :rampage\n      other -> other\n    end)\n  end\n\n  def synthesize_keyword_triggers(_), do: []"
+      }
+    }
+  ]
+}

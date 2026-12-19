@@ -1,0 +1,36 @@
+{
+  "source": "lib/preme/stack.ex",
+  "test": "test/preme/vintage_retrace*_test.exs",
+  "edits": [
+    {
+      "find": "Enum.map(plans, &cast_action_for_plan(obj.object_id, &1, face))",
+      "replace": {
+        "omit_legal_route": "Enum.map(Enum.reject(plans, &(&1.using == :retrace)), &cast_action_for_plan(obj.object_id, &1, face))"
+      }
+    },
+    {
+      "find": "if Prompt.valid_selection?(oids, candidates, count, count) do\n      updated_ctx = apply_selected_cost_objects",
+      "replace": {
+        "allow_empty_discard": "if (cost_kind == :discard and oids == []) or Prompt.valid_selection?(oids, candidates, count, count) do\n      updated_ctx = apply_selected_cost_objects"
+      }
+    },
+    {
+      "find": "prompt_cost_kind == :discard and CostEvents.filtered_discard?(pred),",
+      "replace": {
+        "omit_filter_validation": "false,"
+      }
+    },
+    {
+      "find": "new_events = CostEvents.selected(state, player_id, cost_kind, oids, meta)",
+      "replace": {
+        "drop_discard_event": "new_events = if cost_kind == :discard, do: [], else: CostEvents.selected(state, player_id, cost_kind, oids, meta)"
+      }
+    },
+    {
+      "find": "cancel_cast(state, player_id, cast_ctx)\n  end\n\n  def handle_pay_cost_objects(",
+      "replace": {
+        "reject_land_cancel": "if Map.get(cast_ctx, :plan_non_mana, []) == [], do: cancel_cast(state, player_id, cast_ctx), else: {:error, :cannot_cancel_non_reversible}\n  end\n\n  def handle_pay_cost_objects("
+      }
+    }
+  ]
+}

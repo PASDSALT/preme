@@ -1,0 +1,26 @@
+{
+  "source": "lib/preme/effects/vm.ex",
+  "test": "test/preme/vintage_fog*_test.exs",
+  "edits": [
+    {
+      "find": "defp replacement_scope(_state, :global, _ctx, _env), do: nil",
+      "replace": {
+        "no_global_subject": "defp replacement_scope(_state, :global, _ctx, _env), do: :empty"
+      }
+    },
+    {
+      "find": "kind: kind,\n          duration: duration,\n          affected_object_ids: affected,\n          pattern: pattern,\n          modification: mod",
+      "replace": {
+        "wrong_kind": "kind: if(subj == :global, do: :replacement, else: kind),\n          duration: duration,\n          affected_object_ids: affected,\n          pattern: pattern,\n          modification: mod",
+        "permanent": "kind: kind,\n          duration: if(subj == :global, do: :permanent, else: duration),\n          affected_object_ids: affected,\n          pattern: pattern,\n          modification: mod",
+        "finite_cap": "kind: kind,\n          duration: duration,\n          affected_object_ids: affected,\n          pattern: pattern,\n          modification: if(subj == :global, do: {:prevent_amount, 3}, else: mod)"
+      }
+    },
+    {
+      "find": "source_object_id: src_oid,\n          source_entity_id: ExecutionContext.resolve_source_entity_id(state, src_oid, ctx),\n          source_name: source_name,\n          line: Map.get(ctx, :line),\n          # The normalized text",
+      "replace": {
+        "anonymous_prevention": "source_object_id: nil,\n          source_entity_id: ExecutionContext.resolve_source_entity_id(state, src_oid, ctx),\n          source_name: if(subj == :global, do: nil, else: source_name),\n          line: Map.get(ctx, :line),\n          # The normalized text"
+      }
+    }
+  ]
+}

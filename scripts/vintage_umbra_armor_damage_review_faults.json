@@ -1,0 +1,19 @@
+{
+  "source": "lib/preme/event_pipeline.ex",
+  "test": "test/preme/vintage_umbra_armor*_test.exs",
+  "edits": [
+    {
+      "find": "{put_in(state.objects[oid], cleared), [%{ev | cleared_ids: ids}]}",
+      "replace": {
+        "clear_every_permanent": "{out, _} = execute(put_in(state.objects[oid], cleared), %Events.ClearDamage{}, %{})\n        {out, [%{ev | cleared_ids: ids}]}"
+      }
+    },
+    {
+      "find": "cleared = %{obj | damage_marked: 0, damaged_by_deathtouch?: false}",
+      "replace": {
+        "tap_as_regeneration": "cleared = %{obj | tapped?: true, damage_marked: 0, damaged_by_deathtouch?: false}",
+        "clear_only_one_damage": "cleared = %{obj | damage_marked: max(0, obj.damage_marked - 1), damaged_by_deathtouch?: false}"
+      }
+    }
+  ]
+}

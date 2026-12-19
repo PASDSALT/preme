@@ -1,0 +1,18 @@
+{
+  "source": "lib/preme/replacements.ex",
+  "test": "test/preme/vintage_mobilize*_test.exs",
+  "edits": [
+    {
+      "find": "opts = %{reason: :mobilize_attack, options: choices}",
+      "replace": {
+        "offer_self": "opts = %{reason: :mobilize_attack, options: [{:player, ev.controller_id} | choices]}"
+      }
+    },
+    {
+      "find": "{:ok, finish_mobilize(state, sub, answer)}",
+      "replace": {
+        "first_destination": "{:ok, finish_mobilize(state, sub, hd(choices))}"
+      }
+    }
+  ]
+}

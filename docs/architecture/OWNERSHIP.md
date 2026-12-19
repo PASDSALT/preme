@@ -1,0 +1,24 @@
+# PREME module guide
+
+Use this guide to locate code at revision E. Names omit the `Preme.` prefix.
+For rule decisions and history see [Core Design](../CORE.md).
+For comparison commands and frozen inputs see [the experiment](README.md).
+
+| Task | Start here | Follow the decision |
+| --- | --- | --- |
+| Submit a game action | `Engine` | `LegalActions` enumerates options. `Stack` coordinates casts and activations. Keep saved prompt callbacks callable under their original names. |
+| Check how to cast | `Stack.CastPlans` | Look up permissions and routes here. Follow `Stack.CastCost` and `Stack.SpellPayment` for payment. |
+| Select cost objects | `Stack.CostFeasibility` | `CostDemands` and `CostCandidates` under `Stack` describe requirements and options. `Stack.CostAssignment` checks combinations. `Stack.CostEvents` builds events. |
+| Resume or undo a payment | `Prompt.PaymentSpec` and `Prompt.PaymentResume` | Follow `PaymentPlanner` for proposed actions and `Stack.ManaRollback` for restoring state. |
+| Process a simultaneous batch | `EventPipeline` | `Replacements.Plan` tracks reservations and shields. `EventPipeline.GraveyardOrder` plans owner choices. The pipeline controls emission and continuations. |
+| Resolve a trigger | `Triggers.Collection` | Follow collection into `Triggers`. Check `IR.TriggerReferences` for which event values a triggered ability may use. |
+| Execute an effect | `Effects.VM` | Under `Effects`, see `PlayerBinding` for player scope, `OptionalAction` for may decisions, `Movement` for movement options, `LibraryChoice` for partitions and `Departure` for interrupted choices. |
+| Compute characteristics | `Characteristics` and `Layers` | `Layers.Base` builds initial values. `Layers.Dependency` and `Layers.DependencySolver` determine ordering. `Predicate` prepares live and last-known contexts. `Predicate.Match` evaluates prepared values. |
+| Render player information | `Projection` | Check `Projection.View` and `Projection.Details` for visibility. `RulesText` supplies wording shared with synthesized abilities. |
+| Compile a template | `Templates.Loader` | Follow `Templates.Decoder` submodules for fields and expressions, `Templates.SubjectGrammar` for subjects and `Templates.Instantiator` for bindings. `IR.Validator` checks the result. |
+| Drive an oracle scenario | `Oracle.StepExecutor` | `Oracle.ManaPlanning` searches explicit payment choices. `Oracle.TriggerAnswers` consumes queued answers and tests illegal choices. `Oracle.TargetSlots` and `Oracle.TargetDivision` handle target shapes. |
+
+Before moving a function, search for its saved callbacks, clause recording
+and mutation strings. Run `python3 -I scripts/mutate.py --check` to find
+displaced targets and `scripts/architecture/verify.sh --quick` to replay
+the focused comparisons. A matching digest covers the exercised inputs only.

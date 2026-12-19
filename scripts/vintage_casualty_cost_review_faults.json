@@ -1,0 +1,24 @@
+{
+  "source": "lib/preme/stack.ex",
+  "test": "test/preme/vintage_casualty*_test.exs",
+  "edits": [
+    {
+      "find": "{:casualty, {:sacrifice, {:and, [{:type, :creature}, {:stat_cmp, :power, :gte, n}]}, 1}}",
+      "replace": {
+        "above_threshold": "{:casualty, {:sacrifice, {:and, [{:type, :creature}, {:stat_cmp, :power, :gt, n}]}, 1}}",
+        "exact_only": "{:casualty, {:sacrifice, {:and, [{:type, :creature}, {:stat_cmp, :power, :eq, n}]}, 1}}",
+        "ignore_threshold": "{:casualty, {:sacrifice, {:and, [{:type, :creature}, {:stat_cmp, :power, :gte, 0}]}, 1}}",
+        "toughness": "{:casualty, {:sacrifice, {:and, [{:type, :creature}, {:stat_cmp, :toughness, :gte, n}]}, 1}}",
+        "exclude_tapped": "{:casualty, {:sacrifice, {:and, [{:not, :tapped}, {:type, :creature}, {:stat_cmp, :power, :gte, n}]}, 1}}",
+        "two_sacrifices": "{:casualty, {:sacrifice, {:and, [{:type, :creature}, {:stat_cmp, :power, :gte, n}]}, 2}}",
+        "tap_instead": "{:casualty, {:tap_objects, {:and, [{:type, :creature}, {:stat_cmp, :power, :gte, n}]}, 1}}"
+      }
+    },
+    {
+      "find": "Map.update(sd, :paid_copy_triggers, [id], &[id | &1])",
+      "replace": {
+        "last_instance_only": "Map.put(sd, :paid_copy_triggers, [id])"
+      }
+    }
+  ]
+}

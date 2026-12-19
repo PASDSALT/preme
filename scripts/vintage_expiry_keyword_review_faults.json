@@ -1,0 +1,52 @@
+{
+  "source": "lib/preme/characteristics.ex",
+  "test": "test/preme/vintage_expiry*_test.exs",
+  "edits": [
+    {
+      "find": "replace_with: {:enters_with_counters, counter, n},",
+      "replace": {
+        "cap_high_fading": "replace_with: {:enters_with_counters, counter, if(kw == :fading, do: min(n, 5), else: n)},",
+        "cap_high_vanishing": "replace_with: {:enters_with_counters, counter, if(kw == :vanishing, do: min(n, 4), else: n)},",
+        "always_time": "replace_with: {:enters_with_counters, \"time\", n},"
+      }
+    },
+    {
+      "find": "trigger = %{\n      id: trig_id,\n      line: line,\n      kind: :triggered,\n      event: {:step_begins, :upkeep},\n      filter: :controller,\n      source_zones: [:battlefield],\n      targets: [],\n      text: text",
+      "replace": {
+        "each_upkeep": "trigger = %{\n      id: trig_id,\n      line: line,\n      kind: :triggered,\n      event: {:step_begins, :upkeep},\n      filter: :any,\n      source_zones: [:battlefield],\n      targets: [],\n      text: text"
+      }
+    },
+    {
+      "find": "remove = {:modify_counters, :remove, :self, counter, 1}",
+      "replace": {
+        "wrong_removal_kind": "remove = {:modify_counters, :remove, :self, \"fade\", 1}",
+        "remove_all": "remove = {:modify_counters, :remove, :self, counter, 99}"
+      }
+    },
+    {
+      "find": "upkeep = Map.put(trigger, :effect, {:if, has_counter, remove, {:sacrifice, :self}})",
+      "replace": {
+        "fading_requires_counter": "upkeep = Map.merge(trigger, %{condition: has_counter, effect: remove})",
+        "fading_sacrifice_too_early": "upkeep = Map.put(trigger, :effect, {:seq, [remove, {:if, has_counter, {:seq, []}, {:sacrifice, :self}}]})",
+        "fading_never_sacrifice": "upkeep = Map.put(trigger, :effect, remove)",
+        "fading_destroy": "upkeep = Map.put(trigger, :effect, {:if, has_counter, remove, {:destroy, :self}})"
+      }
+    },
+    {
+      "find": "upkeep = Map.merge(trigger, %{condition: has_counter, effect: remove})",
+      "replace": {
+        "vanishing_at_zero": "upkeep = Map.put(trigger, :effect, remove)",
+        "vanishing_immediate": "upkeep = Map.merge(trigger, %{condition: has_counter, effect: {:seq, [remove, {:if, has_counter, {:seq, []}, {:sacrifice, :self}}]}})"
+      }
+    },
+    {
+      "find": "event: :last_time_counter_removed,\n              filter: :self,\n              effect: {:sacrifice, :self}",
+      "replace": {
+        "nonfinal_removal": "event: :time_counter_removed,\n              filter: :self,\n              effect: {:sacrifice, :self}",
+        "any_source": "event: :last_time_counter_removed,\n              filter: :any,\n              effect: {:sacrifice, :self}",
+        "recheck_zero": "event: :last_time_counter_removed,\n              filter: :self,\n              effect: {:if, has_counter, {:seq, []}, {:sacrifice, :self}}",
+        "force_new_controller": "event: :last_time_counter_removed,\n              filter: :self,\n              effect: {:sacrifice_by_controller, :self}"
+      }
+    }
+  ]
+}

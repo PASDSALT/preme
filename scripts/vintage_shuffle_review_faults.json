@@ -1,0 +1,12 @@
+{
+  "source": "lib/preme/event_pipeline.ex",
+  "test": "test/preme/vintage_graveyard_test.exs",
+  "edits": [
+    {
+      "find": "maybe_shuffle_after_move(after_rebound_state, old_obj.owner_id, ev.shuffle_after?, pre_lki)",
+      "replace": {
+        "shuffle_last_controller": "maybe_shuffle_after_move(after_rebound_state, lki_snap.controller_id, ev.shuffle_after?, pre_lki)"
+      }
+    }
+  ]
+}

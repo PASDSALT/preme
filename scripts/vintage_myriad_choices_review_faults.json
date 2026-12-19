@@ -1,0 +1,24 @@
+{
+  "source": "lib/preme/effects/vm.ex",
+  "test": "test/preme/vintage_myriad*_test.exs",
+  "edits": [
+    {
+      "find": "defp offer_myriad(state, [pid | more], chosen, events, cont) do\n    ctrl = cont.ctx.controller_id",
+      "replace": {
+        "opponent_decides": "defp offer_myriad(state, [pid | more], chosen, events, cont) do\n    ctrl = pid"
+      }
+    },
+    {
+      "find": "chosen = if answer, do: [meta.opponent_id | meta.chosen], else: meta.chosen",
+      "replace": {
+        "mandatory_creation": "chosen = [meta.opponent_id | meta.chosen]"
+      }
+    },
+    {
+      "find": "meta.remaining, chosen, [], meta)",
+      "replace": {
+        "decline_skips_remaining": "if(answer, do: meta.remaining, else: []), chosen, [], meta)"
+      }
+    }
+  ]
+}

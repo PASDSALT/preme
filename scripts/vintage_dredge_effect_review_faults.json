@@ -1,0 +1,44 @@
+{
+  "source": "lib/preme/event_pipeline/dredge.ex",
+  "test": "test/preme/vintage_dredge*_test.exs",
+  "edits": [
+    {
+      "find": "n <= count do\n      {:dredge, oid, n}",
+      "replace": {
+        "cap_at_three": "n <= count do\n      {:dredge, oid, min(n, 3)}",
+        "reject_exact": "n < count do\n      {:dredge, oid, n}",
+        "allow_short": "n <= count + 1 do\n      {:dredge, oid, n}"
+      }
+    },
+    {
+      "find": "for oid <- Zones.card_ids(state, {:graveyard, pid}),",
+      "replace": {
+        "all_graveyards": "for owner <- state.turn_order, oid <- Zones.card_ids(state, {:graveyard, owner}),"
+      }
+    },
+    {
+      "find": "to: {:hand, pid},",
+      "replace": {
+        "exile_source": "to: :exile,"
+      }
+    },
+    {
+      "find": "mill = LibraryActions.mill_events_for_player(state, pid, n)",
+      "replace": {
+        "count_as_draw": "state = %{state | turn_history: Preme.TurnHistory.record_draw(state.turn_history, pid)}\n    mill = LibraryActions.mill_events_for_player(state, pid, n)"
+      }
+    },
+    {
+      "find": "do: apply(mod, fun, [state, kctx, events, batch])",
+      "replace": {
+        "drop_later_instructions": "do: apply(mod, fun, [state, Map.update!(kctx, :frames, &Enum.take_while(&1, fn frame -> match?({:draw_cards_queue, _}, frame) end)), events, batch])"
+      }
+    },
+    {
+      "find": "resume(state, ctx, events, batch)\n    end",
+      "replace": {
+        "stop_after_order_departure": "{:ok, state, events}\n    end"
+      }
+    }
+  ]
+}

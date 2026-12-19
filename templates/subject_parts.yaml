@@ -1,0 +1,836 @@
+# Compositional subject-phrase grammar parts (Batch L, D5, D18).
+# Main-line file: contains ONLY parts and combinators exercised by Foundations.
+# Foundations-unused parts and combinators are staged in data/pass/subject_parts_proposed.yaml
+# and join this file once their oracle scenarios land under D5/D15.
+
+headers:
+  - id: "subj_hdr_target"
+    pattern: "target"
+    mode: "target"
+    number: "singular"
+    count: 1
+    other: false
+    each_of: false
+
+  - id: "subj_hdr_another_target"
+    pattern: "another target"
+    mode: "target"
+    number: "singular"
+    count: 1
+    other: true
+    each_of: false
+
+  - id: "subj_hdr_up_to_one_target"
+    pattern: "up to one target"
+    mode: "target"
+    number: "singular"
+    count: ["up_to", 1]
+    other: false
+    each_of: false
+
+  - id: "subj_hdr_up_to_one_other_target"
+    pattern: "up to one other target"
+    mode: "target"
+    number: "singular"
+    count: ["up_to", 1]
+    other: true
+    each_of: false
+
+  - id: "subj_hdr_n_target"
+    pattern: "{n:plural_number} target"
+    mode: "target"
+    number: "plural"
+    count: "$n"
+    other: false
+    each_of: false
+
+  - id: "subj_hdr_up_to_n_target"
+    pattern: "up to {n:plural_number} target"
+    mode: "target"
+    number: "plural"
+    count: ["up_to", "$n"]
+    other: false
+    each_of: false
+
+  - id: "subj_hdr_each_of_up_to_n_target"
+    pattern: "each of up to {n:plural_number} target"
+    mode: "target"
+    number: "plural"
+    count: ["up_to", "$n"]
+    other: false
+    each_of: true
+
+  - id: "subj_hdr_each_of_up_to_n_other_target"
+    pattern: "each of up to {n:plural_number} other target"
+    mode: "target"
+    number: "plural"
+    count: ["up_to", "$n"]
+    other: true
+    each_of: true
+
+  - id: "subj_hdr_each"
+    pattern: "each"
+    mode: "mass_each"
+    number: "singular"
+    count: null
+    other: false
+    each_of: false
+
+  - id: "subj_hdr_all"
+    pattern: "all"
+    mode: "mass_all"
+    number: "plural"
+    count: null
+    other: false
+    each_of: false
+
+  - id: "subj_hdr_other_plural"
+    pattern: "other"
+    mode: "bare_plural"
+    number: "plural"
+    count: null
+    other: true
+    each_of: false
+
+  - id: "subj_hdr_bare_plural"
+    pattern: ""
+    mode: "bare_plural"
+    number: "plural"
+    count: null
+    other: false
+    each_of: false
+
+  - id: "subj_hdr_bare_enchant"
+    pattern: ""
+    mode: "bare_enchant"
+    number: "singular"
+    count: null
+    other: false
+    each_of: false
+
+
+  # --- Batch N: Template wave 1 ---
+  - id: "subj_hdr_each_other"
+    pattern: "each other"
+    mode: "mass_each"
+    number: "singular"
+    count: null
+    other: true
+    each_of: false
+
+
+  # --- Batch O: Template wave 2 ---
+  - id: "subj_hdr_all_other"
+    pattern: "all other"
+    mode: "mass_all"
+    number: "plural"
+    count: null
+    other: true
+    each_of: false
+
+
+  # --- Batch U: Template wave C1 ---
+  - id: "subj_hdr_n_other_target"
+    pattern: "{n:plural_number} other target"
+    mode: "target"
+    number: "plural"
+    count: "$n"
+    other: true
+    each_of: false
+
+  - id: "subj_hdr_one_or_two_target"
+    pattern: "one or two target"
+    mode: "target"
+    number: "plural"
+    count: ["range", 1, 2]
+    other: false
+    each_of: false
+
+pre_modifiers:
+  - id: "subj_pre_nonland"
+    pattern: "nonland"
+    ir: ["not", ["type", "land"]]
+    scope_class: "nonland"
+    allowed_zones: ["battlefield", "graveyard"]
+
+  - id: "subj_pre_noncreature"
+    pattern: "noncreature"
+    ir: ["not", ["type", "creature"]]
+    scope_class: "noncreature"
+    allowed_zones: ["battlefield", "stack", "graveyard"]
+
+  - id: "subj_pre_nonbasic"
+    pattern: "nonbasic"
+    ir: ["not", ["supertype", "basic"]]
+    scope_class: "land_only"
+    allowed_zones: ["battlefield", "graveyard"]
+
+  - id: "subj_pre_non_subtype"
+    pattern: "non-{st:permanent_subtype}"
+    ir: ["not", ["subtype", "$st"]]
+    scope_class: "non_subtype"
+    allowed_zones: ["battlefield", "stack", "graveyard"]
+
+  - id: "subj_pre_color"
+    pattern: "{c:color}"
+    ir: ["color", "$c"]
+    scope_class: "universal"
+    allowed_zones: ["battlefield", "stack", "graveyard"]
+
+  - id: "subj_pre_color_or_color"
+    pattern: "{c1:color} or {c2:color}"
+    ir: ["or", [["color", "$c1"], ["color", "$c2"]]]
+    scope_class: "universal"
+    allowed_zones: ["battlefield", "stack", "graveyard"]
+
+  - id: "subj_pre_tapped"
+    pattern: "tapped"
+    ir: "tapped"
+    scope_class: "universal_permanent"
+    allowed_zones: ["battlefield"]
+
+  - id: "subj_pre_attacking"
+    pattern: "attacking"
+    ir: "attacking"
+    scope_class: "creature_combat"
+    allowed_zones: ["battlefield"]
+
+  - id: "subj_pre_attacking_or_blocking"
+    pattern: "attacking or blocking"
+    ir: "attacking_or_blocking"
+    scope_class: "creature_combat"
+    allowed_zones: ["battlefield"]
+
+
+  # --- Batch N: Template wave 1 ---
+  - id: "subj_pre_noncolor"
+    pattern: "non{c:color}"
+    ir: ["not", ["color", "$c"]]
+    scope_class: "universal"
+    allowed_zones: ["battlefield", "stack", "graveyard"]
+
+  - id: "subj_pre_legendary"
+    pattern: "legendary"
+    ir: ["supertype", "legendary"]
+    scope_class: "universal"
+    allowed_zones: ["battlefield", "stack", "graveyard"]
+
+  - id: "subj_pre_blocking"
+    pattern: "blocking"
+    ir: ["and", ["attacking_or_blocking", ["not", "attacking"]]]
+    scope_class: "creature_combat"
+    allowed_zones: ["battlefield"]
+
+  - id: "subj_pre_multicolored"
+    pattern: "multicolored"
+    ir: ["or", [["and", [["color", "white"], ["color", "blue"]]], ["and", [["color", "white"], ["color", "black"]]], ["and", [["color", "white"], ["color", "red"]]], ["and", [["color", "white"], ["color", "green"]]], ["and", [["color", "blue"], ["color", "black"]]], ["and", [["color", "blue"], ["color", "red"]]], ["and", [["color", "blue"], ["color", "green"]]], ["and", [["color", "black"], ["color", "red"]]], ["and", [["color", "black"], ["color", "green"]]], ["and", [["color", "red"], ["color", "green"]]]]]
+    scope_class: "universal"
+    allowed_zones: ["battlefield", "stack", "graveyard"]
+
+
+  # --- Batch O: Template wave 2 ---
+  - id: "subj_pre_nonartifact"
+    pattern: "nonartifact"
+    ir: ["not", ["type", "artifact"]]
+    scope_class: "nonartifact"
+    allowed_zones: ["battlefield", "stack", "graveyard"]
+
+  - id: "subj_pre_untapped"
+    pattern: "untapped"
+    ir: ["not", "tapped"]
+    scope_class: "universal_permanent"
+    allowed_zones: ["battlefield"]
+
+
+  # --- Batch U: Template wave C1 ---
+  - id: "subj_pre_nonlegendary"
+    pattern: "nonlegendary"
+    ir: ["not", ["supertype", "legendary"]]
+    scope_class: "universal"
+    allowed_zones: ["battlefield", "stack", "graveyard"]
+
+  - id: "subj_pre_basic"
+    pattern: "basic"
+    ir: ["supertype", "basic"]
+    scope_class: "land_only"
+    allowed_zones: ["battlefield", "graveyard"]
+
+  - id: "subj_pre_snow"
+    pattern: "snow"
+    ir: ["supertype", "snow"]
+    scope_class: "universal"
+    allowed_zones: ["battlefield", "stack", "graveyard"]
+
+  - id: "subj_pre_nontoken"
+    pattern: "nontoken"
+    ir: "nontoken"
+    scope_class: "universal_permanent"
+    allowed_zones: ["battlefield"]
+
+  - id: "subj_pre_nonenchantment"
+    pattern: "nonenchantment"
+    ir: ["not", ["type", "enchantment"]]
+    scope_class: "nonenchantment"
+    allowed_zones: ["battlefield", "stack", "graveyard"]
+
+  - id: "subj_pre_colorless"
+    pattern: "colorless"
+    ir: ["not", ["or", [["color", "white"], ["color", "blue"], ["color", "black"], ["color", "red"], ["color", "green"]]]]
+    scope_class: "universal"
+    allowed_zones: ["battlefield", "stack", "graveyard"]
+
+  - id: "subj_pre_monocolored"
+    pattern: "monocolored"
+    ir: ["and", [["or", [["color", "white"], ["color", "blue"], ["color", "black"], ["color", "red"], ["color", "green"]]], ["not", ["or", [["and", [["color", "white"], ["color", "blue"]]], ["and", [["color", "white"], ["color", "black"]]], ["and", [["color", "white"], ["color", "red"]]], ["and", [["color", "white"], ["color", "green"]]], ["and", [["color", "blue"], ["color", "black"]]], ["and", [["color", "blue"], ["color", "red"]]], ["and", [["color", "blue"], ["color", "green"]]], ["and", [["color", "black"], ["color", "red"]]], ["and", [["color", "black"], ["color", "green"]]], ["and", [["color", "red"], ["color", "green"]]]]]]]]
+    scope_class: "universal"
+    allowed_zones: ["battlefield", "stack", "graveyard"]
+
+heads:
+  - id: "subj_head_creature"
+    singular: "creature"
+    plural: "creatures"
+    ir: [["type", "creature"]]
+    kind: "card_type"
+    card_type: "creature"
+    damageable: true
+    allow_before_card: true
+    allow_before_spell: true
+
+  - id: "subj_head_artifact"
+    singular: "artifact"
+    plural: "artifacts"
+    ir: [["type", "artifact"]]
+    kind: "card_type"
+    card_type: "artifact"
+    damageable: false
+    allow_before_card: true
+    allow_before_spell: true
+
+  - id: "subj_head_enchantment"
+    singular: "enchantment"
+    plural: "enchantments"
+    ir: [["type", "enchantment"]]
+    kind: "card_type"
+    card_type: "enchantment"
+    damageable: false
+    allow_before_card: true
+    allow_before_spell: true
+
+  - id: "subj_head_land"
+    singular: "land"
+    plural: "lands"
+    ir: [["type", "land"]]
+    kind: "card_type"
+    card_type: "land"
+    damageable: false
+    allow_before_card: true
+    allow_before_spell: false
+
+  - id: "subj_head_planeswalker"
+    singular: "planeswalker"
+    plural: "planeswalkers"
+    ir: [["type", "planeswalker"]]
+    kind: "card_type"
+    card_type: "planeswalker"
+    damageable: true
+    allow_before_card: true
+    allow_before_spell: true
+
+  - id: "subj_head_permanent"
+    singular: "permanent"
+    plural: "permanents"
+    ir: []
+    kind: "permanent"
+    damageable: false
+    allow_before_card: true
+    allow_before_spell: true
+
+  - id: "subj_head_card"
+    singular: "card"
+    plural: "cards"
+    ir: []
+    kind: "card"
+    damageable: false
+    allow_before_card: false
+    allow_before_spell: false
+
+  - id: "subj_head_spell"
+    singular: "spell"
+    plural: "spells"
+    ir: []
+    kind: "spell"
+    damageable: false
+    allow_before_card: false
+    allow_before_spell: false
+
+  - id: "subj_head_instant"
+    singular: "instant"
+    plural: "instants"
+    ir: [["type", "instant"]]
+    kind: "nonpermanent_type"
+    card_type: "instant"
+    damageable: false
+    allow_before_card: true
+    allow_before_spell: true
+
+  - id: "subj_head_sorcery"
+    singular: "sorcery"
+    plural: "sorceries"
+    ir: [["type", "sorcery"]]
+    kind: "nonpermanent_type"
+    card_type: "sorcery"
+    damageable: false
+    allow_before_card: true
+    allow_before_spell: true
+
+  - id: "subj_head_player"
+    singular: "player"
+    plural: "players"
+    ir: "player"
+    kind: "player"
+    damageable: true
+    allow_before_card: false
+    allow_before_spell: false
+
+  - id: "subj_head_opponent"
+    singular: "opponent"
+    plural: "opponents"
+    ir: "opponent"
+    kind: "player"
+    damageable: true
+    allow_before_card: false
+    allow_before_spell: false
+
+  - id: "subj_head_spell_or_ability"
+    singular: "spell or ability"
+    plural: "spells or abilities"
+    ir: "stack_object"
+    kind: "stack"
+    damageable: false
+    allow_before_card: false
+    allow_before_spell: false
+
+  # --- Batch W: Helper wave 1 ---
+  - id: "subj_head_activated_ability"
+    singular: "activated ability"
+    plural: "activated abilities"
+    ir: ["activated_ability"]
+    kind: "stack"
+    damageable: false
+    allow_before_card: false
+    allow_before_spell: false
+
+  - id: "subj_head_triggered_ability"
+    singular: "triggered ability"
+    plural: "triggered abilities"
+    ir: ["triggered_ability"]
+    kind: "stack"
+    damageable: false
+    allow_before_card: false
+    allow_before_spell: false
+
+  - id: "subj_head_activated_or_triggered_ability"
+    singular: "activated or triggered ability"
+    plural: "activated or triggered abilities"
+    ir: [["or", ["activated_ability", "triggered_ability"]]]
+    kind: "stack"
+    damageable: false
+    allow_before_card: false
+    allow_before_spell: false
+
+  - id: "subj_head_permanent_subtype"
+    singular: "{st:permanent_subtype}"
+    plural: "{st:plural_subtype}"
+    ir: [["subtype", "$st"]]
+    kind: "subtype"
+    damageable: false
+    allow_before_card: true
+    allow_before_spell: true
+
+  - id: "subj_head_subtype_creature"
+    singular: "{st:permanent_subtype} creature"
+    plural: "{st:permanent_subtype} creatures"
+    ir: [["type", "creature"], ["subtype", "$st"]]
+    kind: "compound_subtype_creature"
+    card_type: "creature"
+    damageable: true
+    allow_before_card: true
+    allow_before_spell: true
+
+  - id: "subj_head_typed_card_or_spell"
+    singular: "card|spell"
+    plural: "cards|spells"
+    ir: []
+    kind: "typed_suffix"
+    damageable: false
+    allow_before_card: false
+    allow_before_spell: false
+
+
+  # --- Batch N: Template wave 1 ---
+  - id: "subj_head_artifact_creature"
+    singular: "artifact creature"
+    plural: "artifact creatures"
+    kind: "compound"
+    card_type: "creature"
+    damageable: true
+    allow_before_card: true
+    allow_before_spell: true
+    ir: [["type", "artifact"], ["type", "creature"]]
+
+  - id: "subj_head_creature_token"
+    singular: "creature token"
+    plural: "creature tokens"
+    kind: "compound_token"
+    card_type: "creature"
+    damageable: true
+    allow_before_card: false
+    allow_before_spell: false
+    ir: [["type", "creature"], "token"]
+
+
+  # --- Batch U: Template wave C1 ---
+  - id: "subj_head_token"
+    singular: "token"
+    plural: "tokens"
+    kind: "token"
+    damageable: false
+    allow_before_card: false
+    allow_before_spell: false
+    ir: ["token"]
+
+  - id: "subj_head_spell_subtype"
+    singular: "{st:spell_subtype}"
+    plural: "{st:spell_subtype}"
+    kind: "spell_subtype"
+    damageable: false
+    allow_before_card: true
+    allow_before_spell: true
+    ir: [["subtype", "$st"]]
+
+  - id: "subj_head_enchantment_creature"
+    singular: "enchantment creature"
+    plural: "enchantment creatures"
+    kind: "compound"
+    card_type: "creature"
+    damageable: true
+    allow_before_card: true
+    allow_before_spell: true
+    ir: [["type", "enchantment"], ["type", "creature"]]
+
+controllers:
+  - id: "subj_ctrl_you_control"
+    pattern: "you control"
+    ir: ["controller", "you"]
+    allowed_bases: ["permanent", "spell", "stack"]
+    allow_mass_plural: true
+    anaphoric: false
+
+  - id: "subj_ctrl_opponent_controls"
+    pattern: "an opponent controls"
+    ir: ["controller", "opponent"]
+    allowed_bases: ["permanent", "spell", "stack"]
+    allow_mass_plural: false
+    anaphoric: false
+
+  - id: "subj_ctrl_opponents_control"
+    pattern: "your opponents control"
+    ir: ["controller", "opponent"]
+    allowed_bases: ["permanent", "spell", "stack"]
+    allow_mass_plural: true
+    anaphoric: false
+
+  - id: "subj_ctrl_you_dont_control"
+    pattern: "you don't control"
+    ir: ["not", ["controller", "you"]]
+    allowed_bases: ["permanent", "spell", "stack"]
+    allow_mass_plural: true
+    anaphoric: false
+
+  - id: "subj_ctrl_you_own"
+    pattern: "you own"
+    ir: ["owner", "you"]
+    allowed_bases: ["permanent", "card", "spell"]
+    allow_mass_plural: true
+    anaphoric: false
+
+  - id: "subj_ctrl_that_player_controls"
+    pattern: "that player controls"
+    ir: ["controller_anaphoric", "that_player"]
+    allowed_bases: ["permanent", "spell"]
+    allow_mass_plural: true
+    anaphoric: true
+
+
+  # --- Batch N: Template wave 1 ---
+  - id: "subj_ctrl_defending_player_controls"
+    pattern: "defending player controls"
+    ir: ["controller_anaphoric", "defending_player"]
+    allowed_bases: ["permanent"]
+    allow_mass_plural: true
+    anaphoric: true
+
+qualifiers:
+  - id: "subj_qual_with_keyword"
+    pattern: "with {kw:keyword}"
+    ir: ["keyword", "$kw"]
+    scope_rule: "creature_narrow"
+    allowed_zones: ["battlefield", "graveyard", "stack"]
+    allow_in_static: true
+
+  - id: "subj_qual_without_keyword"
+    pattern: "without {kw:keyword}"
+    ir: ["not", ["keyword", "$kw"]]
+    scope_rule: "creature_narrow"
+    allowed_zones: ["battlefield", "graveyard", "stack"]
+    allow_in_static: true
+
+  - id: "subj_qual_power_lte"
+    pattern: "with power {n:pos_number} or less"
+    ir: ["stat_cmp", "power", "lte", "$n"]
+    scope_rule: "creature_narrow"
+    allowed_zones: ["battlefield"]
+    allow_in_static: true
+
+  - id: "subj_qual_power_gte"
+    pattern: "with power {n:pos_number} or greater"
+    ir: ["stat_cmp", "power", "gte", "$n"]
+    scope_rule: "creature_narrow"
+    allowed_zones: ["battlefield"]
+    allow_in_static: true
+
+  - id: "subj_qual_toughness_gte"
+    pattern: "with toughness {n:pos_number} or greater"
+    ir: ["stat_cmp", "toughness", "gte", "$n"]
+    scope_rule: "creature_narrow"
+    allowed_zones: ["battlefield"]
+    allow_in_static: true
+
+  - id: "subj_qual_mv_lte"
+    pattern: "with mana value {n:pos_number} or less"
+    ir: ["mana_value_cmp", "lte", "$n"]
+    scope_rule: "shared_mv"
+    allowed_zones: ["battlefield", "graveyard", "stack"]
+    allow_in_static: true
+
+  - id: "subj_qual_mv_lte_self_power"
+    pattern: "with mana value less than or equal to {SELF}'s power"
+    ir: ["mana_value_cmp", "lte", ["source_stat", "power"]]
+    scope_rule: "shared_mv"
+    allowed_zones: ["battlefield", "graveyard", "stack"]
+    allow_in_static: false
+
+  - id: "subj_qual_with_counter"
+    pattern: "with a {k:counter_kind} counter on it"
+    alt_patterns:
+      - "with an {k:counter_kind} counter on it"
+      - "with {k:counter_kind} counters on them"
+    ir: ["has_counter", "$k"]
+    scope_rule: "single_only"
+    allowed_zones: ["battlefield"]
+    allow_in_static: true
+
+  - id: "subj_qual_of_chosen_type"
+    pattern: "of the chosen type"
+    ir: ["subtype_chosen", "creature_type"]
+    scope_rule: "shared"
+    allowed_zones: ["battlefield", "graveyard", "stack"]
+    allow_in_static: true
+
+  - id: "subj_qual_of_chosen_color"
+    pattern: "of the chosen color"
+    ir: ["color_chosen", "color"]
+    scope_rule: "shared"
+    allowed_zones: ["battlefield", "graveyard", "stack"]
+    allow_in_static: true
+
+  - id: "subj_qual_attached_to_that_creature"
+    pattern: "attached to that creature"
+    ir: ["attached_to_anaphoric", "that_creature"]
+    scope_rule: "single_only"
+    allowed_zones: ["battlefield"]
+    allow_in_static: false
+
+  - id: "subj_qual_thats_color_or_color"
+    pattern: "that's {c1:color} or {c2:color}"
+    ir: ["or", [["color", "$c1"], ["color", "$c2"]]]
+    scope_rule: "shared"
+    allowed_zones: ["battlefield", "graveyard", "stack"]
+    allow_in_static: true
+
+  - id: "subj_qual_different_controllers"
+    pattern: "controlled by different players"
+    ir: null
+    scope_rule: "constraint_only"
+    allowed_zones: ["battlefield"]
+    allow_in_static: false
+    constraint: "different_controllers"
+
+  - id: "subj_qual_single_target"
+    pattern: "with a single target"
+    ir: "single_target"
+    scope_rule: "stack_only"
+    allowed_zones: ["stack"]
+    allow_in_static: false
+
+
+  # --- Batch O: Template wave 2 ---
+  - id: "subj_qual_mv_gte"
+    pattern: "with mana value {n:pos_number} or greater"
+    ir: ["mana_value_cmp", "gte", "$n"]
+    scope_rule: "shared_mv"
+    allowed_zones: ["battlefield", "graveyard", "stack"]
+    allow_in_static: true
+
+  - id: "subj_qual_mv_eq_x"
+    pattern: "with mana value X"
+    ir: ["mana_value_eq", "x"]
+    scope_rule: "shared_mv"
+    allowed_zones: ["battlefield", "graveyard", "stack"]
+    allow_in_static: false
+
+
+  # --- Batch U: Template wave C1 ---
+  - id: "subj_qual_toughness_lte"
+    pattern: "with toughness {n:pos_number} or less"
+    ir: ["stat_cmp", "toughness", "lte", "$n"]
+    scope_rule: "creature_narrow"
+    allowed_zones: ["battlefield"]
+    allow_in_static: true
+
+  - id: "subj_qual_mv_eq_n"
+    pattern: "with mana value {n:number}"
+    ir: ["mana_value_eq", "$n"]
+    scope_rule: "shared_mv"
+    allowed_zones: ["battlefield", "graveyard", "stack"]
+    allow_in_static: true
+
+
+  # --- Batch V: Template wave C2 ---
+  - id: "subj_qual_thats_subtype_list"
+    pattern: "that's a {s1:permanent_subtype} or a {s2:permanent_subtype}"
+    ir: ["or", [["subtype", "$s1"], ["subtype", "$s2"]]]
+    scope_rule: "subtype_list"
+    allowed_zones: ["battlefield", "graveyard", "stack"]
+    allow_in_static: true
+
+  # --- Batch W: Helper wave 1 ---
+  - id: "subj_qual_has_adventure"
+    pattern: "that has an Adventure"
+    ir: "has_adventure"
+    scope_rule: "shared"
+    allowed_zones: ["battlefield", "graveyard", "stack"]
+    allow_in_static: true
+
+  - id: "subj_qual_from_source"
+    pattern: "from {src:ability_source_filter}"
+    ir: ["source_matches", "$src"]
+    scope_rule: "stack_only"
+    allowed_zones: ["stack"]
+    allow_in_static: false
+
+zones:
+  - id: "subj_zone_from_your_gy"
+    pattern: "from your graveyard"
+    preposition: "from"
+    target_in_zone: "your_graveyard"
+    mass_zone: "your_graveyard"
+    allow_mass: true
+    plural_same_zone: false
+    plural_only: false
+
+  - id: "subj_zone_in_your_gy"
+    pattern: "in your graveyard"
+    preposition: "in"
+    target_in_zone: "your_graveyard"
+    mass_zone: "your_graveyard"
+    allow_mass: true
+    plural_same_zone: false
+    plural_only: false
+
+  - id: "subj_zone_from_a_gy"
+    pattern: "from a graveyard"
+    preposition: "from"
+    target_in_zone: "graveyard"
+    mass_zone: null
+    allow_mass: false
+    plural_same_zone: true
+    plural_only: false
+
+  - id: "subj_zone_from_single_gy"
+    pattern: "from a single graveyard"
+    preposition: "from"
+    target_in_zone: "graveyard"
+    mass_zone: null
+    allow_mass: false
+    plural_same_zone: true
+    plural_only: true
+
+  - id: "subj_zone_from_all_gys"
+    pattern: "from all graveyards"
+    preposition: "from"
+    target_in_zone: null
+    mass_zone: "all_graveyards"
+    allow_mass: true
+    plural_same_zone: false
+    plural_only: false
+
+
+  # --- Batch O: Template wave 2 ---
+  - id: "subj_zone_from_opponents_gy"
+    pattern: "from an opponent's graveyard"
+    preposition: "from"
+    target_in_zone: "graveyard"
+    mass_zone: null
+    allow_mass: false
+    plural_same_zone: true
+    plural_only: false
+    extra_pred: ["owner", "opponent"]
+
+combinators:
+  - id: "subj_comb_other_first_target"
+    pattern: "another/other target <head> (first target on permanent)"
+    description: "CR 201.5: 'another'/'other' on the first target of a permanent excludes {SELF}."
+
+  - id: "subj_comb_list_shared_controller"
+    pattern: "<head_list> <controller>"
+    description: "Scope Rule 2: trailing controller/owner modifier applies to every branch of an object list."
+
+  - id: "subj_comb_list_narrow_creature_qual"
+    pattern: "<noncreature_heads>, or creature <with/without kw or P/T>"
+    description: "Scope Rule 3 (CR 208.3): creature-only qualifier attaches strictly to the final creature branch."
+
+  - id: "subj_comb_list_shared_qual"
+    pattern: "<head_list> <shared_qualifier>"
+    description: "Scope Rule 3: universal non-MV qualifier ('that's <c1> or <c2>', 'of the chosen color/type', 'that aren't on the battlefield') applies to every branch of a noun list."
+
+  - id: "subj_comb_each_of_up_to_n"
+    pattern: "each of up to {n} [other] target <plural>"
+    description: "CR 115.3, 115.6, 608.2b: targeting quantifier that allows 0 targets and resolves partially."
+
+
+  # --- Batch N: Template wave 1 ---
+  - id: "subj_comb_other_post_target"
+    pattern: "another/other target <head> (after overlapping earlier target)"
+    description: "CR 115.3: 'another'/'other' after an overlapping earlier target excludes that target slot, not {SELF}."
+
+  - id: "subj_comb_list_branch_premod"
+    pattern: "<branch1_with_premod_or_compound> or/and <branch2_with_premod>"
+    description: "Scope Rule 4: branch-local pre-modifiers and compound heads stay scoped to their own branch."
+
+
+  # --- Batch O: Template wave 2 ---
+  - id: "subj_comb_list_shared_mv"
+    pattern: "<head_list> with mana value <limit>"
+    description: "Scope Rule 3 (CR 202.3): mana-value qualifier applies to every branch of a bare noun list."
+
+
+  # --- Batch U: Template wave C1 ---
+  - id: "subj_comb_repeated_each_objects"
+    pattern: "each <object_np1> and each <object_np2>"
+    description: "Repeated-quantifier group coordination over object zones."
+
+  # --- Batch V: Template wave C2 ---
+  - id: "subj_comb_list_shared_premod"
+    pattern: "<pre_modifier> <head_list>"
+    description: "Scope Rule 4: universally compatible pre-modifier on branch 1 applies to every branch."

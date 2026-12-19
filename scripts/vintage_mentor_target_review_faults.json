@@ -1,0 +1,24 @@
+{
+  "source": "lib/preme/targeting.ex",
+  "test": "test/preme/vintage_mentor*_test.exs",
+  "edits": [
+    {
+      "find": "MapSet.member?(target_chars.keywords, :shroud) ->",
+      "replace": {
+        "bypass_friendly_shroud": "MapSet.member?(target_chars.keywords, :shroud) and target_chars.controller_id != src_ctrl ->"
+      }
+    },
+    {
+      "find": "      {:ok, %Characteristics{power: power}, _lki} -> normalize_power(power)",
+      "replace": {
+        "require_live_mentor": "      {:ok, %Characteristics{}, _lki} -> nil"
+      }
+    },
+    {
+      "find": "valid_target?(state, spec, ref, slot_ctx, cm) and",
+      "replace": {
+        "keep_legal_at_announcement": "(match?({:object, _}, ref) and Map.has_key?(state.objects, elem(ref, 1)) or valid_target?(state, spec, ref, slot_ctx, cm)) and"
+      }
+    }
+  ]
+}

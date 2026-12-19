@@ -1,0 +1,12 @@
+{
+  "source": "lib/preme/characteristics.ex",
+  "test": "test/preme/vintage_riot*_test.exs",
+  "edits": [
+    {
+      "find": "replace_with: :riot_optional_counter,",
+      "replace": {
+        "mandatory_counter": "replace_with: {:enters_with_counters, \"+1/+1\", 1},"
+      }
+    }
+  ]
+}

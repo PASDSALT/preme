@@ -1,0 +1,117 @@
+defmodule Preme.Stack.CostAssignmentTest do
+  use ExUnit.Case, async: true
+  alias Preme.{CardDefinition, CardStore, Prompt, Stack}
+  alias Preme.Oracle.Setup
+
+  setup do
+    card = %CardDefinition{
+      oracle_id: "c",
+      name: "Creature",
+      layout: "normal",
+      types: [:creature],
+      power: 2,
+      toughness: 2,
+      abilities: [],
+      supported?: true
+    }
+
+    pair = ["Creature", "Creature"]
+
+    alice = %{
+      "filler" => 0,
+      "battlefield" => ["Creature" | pair],
+      "graveyard" => pair,
+      "hand" => pair
+    }
+
+    scenario = %{"setup" => %{"alice" => alice, "bob" => %{"filler" => 0}}}
+    {:ok, state, _} = Setup.build(scenario, CardStore.new([card]))
+    [source, other, _] = state.zones.battlefield
+    %{state: state, source: source, other: other}
+  end
+
+  test "activation reserves the source for a later return even when offered first", %{
+    state: state,
+    source: source,
+    other: other
+  } do
+    ctx = %{
+      cost_kind: :sacrifice,
+      count: 1,
+      candidates: [source, other],
+      pay_ctx: %{source_oid: source},
+      remaining_costs: [{:return_to_hand, :self, 1}]
+    }
+
+    prompt = prompt(:handle_activate_pay_cost_objects, ctx)
+    assert {:ok, [^other]} = Stack.solve_pending_cost_prompt(state, prompt)
+    blocked = prompt(:handle_activate_pay_cost_objects, %{ctx | candidates: [source]})
+    assert :error == Stack.solve_pending_cost_prompt(state, blocked)
+  end
+
+  test "a spell looks ahead to the same cost kind and honors the non-self preference", %{
+    state: state,
+    source: source,
+    other: other
+  } do
+    cast = %{spell_id: source, selected_cost_oids: MapSet.new()}
+
+    ctx = %{
+      cost_kind: :sacrifice,
+      count: 1,
+      candidates: [source, other],
+      cast_ctx: cast,
+      remaining_non_mana: [{:return_to_hand, :self, 1}]
+    }
+
+    prompt = prompt(:handle_pay_cost_objects, ctx)
+    assert {:ok, [^source]} = Stack.solve_pending_cost_prompt(state, prompt)
+
+    assert {:ok, [^other]} =
+             Stack.solve_pending_cost_prompt(state, prompt, prefer_non_self: source)
+
+    same = prompt(:handle_pay_cost_objects, %{ctx | remaining_non_mana: [{:sacrifice, :self, 1}]})
+    assert {:ok, [^other]} = Stack.solve_pending_cost_prompt(state, same)
+  end
+
+  test "random discard reserves a card even after interactive costs run out", %{
+    state: state,
+    source: source
+  } do
+    hand = state.zones[{:hand, :alice}]
+
+    ctx = %{
+      cost_kind: :discard,
+      count: 2,
+      candidates: hand,
+      pay_ctx: %{source_oid: source, ability: %{cost: [{:discard_random, :any, 1}]}},
+      remaining_costs: []
+    }
+
+    assert :error ==
+             Stack.solve_pending_cost_prompt(
+               state,
+               prompt(:handle_mana_ability_pay_cost_objects, ctx)
+             )
+  end
+
+  test "crew and tap share the same pool of untapped creatures", %{state: state, source: source} do
+    check = fn amount ->
+      ability = %{cost: [{:tap_objects, :any, 1}, {:tap_creatures_total_power, amount}]}
+      ctx = %{source_oid: source, ability: ability}
+
+      Stack.check_pre_mana_battlefield_costs(
+        state,
+        :alice,
+        prompt(:handle_activate_pay_mana, ctx, :pay_mana)
+      )
+    end
+
+    assert :ok == check.(4)
+    assert {:error, :unpayable_cost} == check.(5)
+  end
+
+  defp prompt(fun, ctx, kind \\ :pay_cost_objects) do
+    struct(Prompt, player_id: :alice, kind: kind, continuation: {Stack, fun, ctx})
+  end
+end

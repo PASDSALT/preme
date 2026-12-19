@@ -1,0 +1,41 @@
+{
+  "source": "lib/preme/characteristics.ex",
+  "test": "test/preme/vintage_token*_test.exs",
+  "edits": [
+    {
+      "find": "{:create_token, :controller, {:custom, spirit, [:flying]}, n}",
+      "replace": {
+        "one_spirit": "{:create_token, :controller, {:custom, spirit, [:flying]}, 1}",
+        "cap_two": "{:create_token, :controller, {:custom, spirit, [:flying]}, min(n, 2)}",
+        "extra_spirit": "{:create_token, :controller, {:custom, spirit, [:flying]}, n + 1}",
+        "owner_gets_spirits": "{:create_token, :owner, {:custom, spirit, [:flying]}, n}",
+        "active_player_gets_spirits": "{:create_token, :active_player, {:custom, spirit, [:flying]}, n}",
+        "no_flying": "{:create_token, :controller, {:custom, spirit, []}, n}",
+        "tapped": "{:create_token, :controller, {:custom, spirit, [:flying]}, n, %{tapped?: true}}"
+      }
+    },
+    {
+      "find": "spirit = %{\n      types: [:creature],\n      subtypes: [\"Spirit\"],\n      colors: [:white, :black],\n      power: 1,\n      toughness: 1",
+      "replace": {
+        "white_only": "spirit = %{\n      types: [:creature],\n      subtypes: [\"Spirit\"],\n      colors: [:white],\n      power: 1,\n      toughness: 1",
+        "wrong_subtype": "spirit = %{\n      types: [:creature],\n      subtypes: [\"Bird\"],\n      colors: [:white, :black],\n      power: 1,\n      toughness: 1",
+        "wrong_power": "spirit = %{\n      types: [:creature],\n      subtypes: [\"Spirit\"],\n      colors: [:white, :black],\n      power: 2,\n      toughness: 1",
+        "wrong_toughness": "spirit = %{\n      types: [:creature],\n      subtypes: [\"Spirit\"],\n      colors: [:white, :black],\n      power: 1,\n      toughness: 2",
+        "artifact_creature": "spirit = %{\n      types: [:artifact, :creature],\n      subtypes: [\"Spirit\"],\n      colors: [:white, :black],\n      power: 1,\n      toughness: 1"
+      }
+    },
+    {
+      "find": "event: :dies,\n      filter: :self,\n      effect: {:create_token, :controller, {:custom, spirit, [:flying]}, n}",
+      "replace": {
+        "any_death": "event: :dies,\n      filter: :any,\n      effect: {:create_token, :controller, {:custom, spirit, [:flying]}, n}",
+        "any_departure": "event: :leaves_battlefield,\n      filter: :self,\n      effect: {:create_token, :controller, {:custom, spirit, [:flying]}, n}"
+      }
+    },
+    {
+      "find": "def synthesize_single_keyword_trigger({:afterlife, n}, trig_id, line, from_oid, from_opts)\n      when is_integer(n) and n > 0 do",
+      "replace": {
+        "first_instance_only": "def synthesize_single_keyword_trigger({:afterlife, n}, trig_id, line, from_oid, from_opts)\n      when is_integer(n) and n > 0 and line == 1 do"
+      }
+    }
+  ]
+}

@@ -1,0 +1,64 @@
+{
+  "source": "lib/preme/effects/myriad.ex",
+  "test": "test/preme/vintage_myriad*_test.exs",
+  "edits": [
+    {
+      "find": "GameState.apnap_order(state) |> Enum.reject(&(&1 in [ctx.controller_id, defender]))",
+      "replace": {
+        "include_defender": "GameState.apnap_order(state) |> Enum.reject(&(&1 == ctx.controller_id))",
+        "first_opponent_only": "GameState.apnap_order(state) |> Enum.reject(&(&1 in [ctx.controller_id, defender])) |> Enum.take(1)",
+        "defender_is_next_seat": "GameState.apnap_order(state) |> Enum.drop(2)"
+      }
+    },
+    {
+      "find": "definition != nil,",
+      "replace": {
+        "require_live_source": "definition != nil and Map.has_key?(state.objects, ctx.source_object_id),"
+      }
+    },
+    {
+      "find": "controller_id: ctx.controller_id,\n        token_def: definition,",
+      "replace": {
+        "follow_new_controller": "controller_id: if(Map.has_key?(state.objects, ctx.source_object_id), do: Characteristics.get!(state, ctx.source_object_id).controller_id, else: ctx.controller_id),\n        token_def: definition,",
+        "copy_counters": "controller_id: ctx.controller_id,\n        token_def: definition,\n        enters_with_counters: Map.get(source, :counters, %{}),"
+      }
+    },
+    {
+      "find": "enters_tapped?: true,",
+      "replace": {
+        "enter_untapped": "enters_tapped?: false,"
+      }
+    },
+    {
+      "find": "enters_attacking: {:myriad, opponent}",
+      "replace": {
+        "enter_out_of_combat": "enters_attacking: nil"
+      }
+    },
+    {
+      "find": "chars[oid].controller_id == opponent,",
+      "replace": {
+        "all_walkers_eligible": "not is_nil(chars[oid].controller_id),"
+      }
+    },
+    {
+      "find": ":planeswalker in chars[oid].types,",
+      "replace": {
+        "creatures_also_eligible": ":planeswalker in chars[oid].types or :creature in chars[oid].types,"
+      }
+    },
+    {
+      "find": "tracked_object_ids: ids",
+      "replace": {
+        "exile_first_only": "tracked_object_ids: Enum.take(ids, 1)",
+        "exile_original_too": "tracked_object_ids: [source | ids]"
+      }
+    },
+    {
+      "find": "event: {:step_begins, :end_of_combat}",
+      "replace": {
+        "cleanup_at_end_step": "event: {:step_begins, :end_step}"
+      }
+    }
+  ]
+}

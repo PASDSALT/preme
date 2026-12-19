@@ -1,0 +1,12 @@
+{
+  "source": "lib/preme/effects/permissions.ex",
+  "test": "test/preme/vintage_aftermath*_test.exs",
+  "edits": [
+    {
+      "find": "CastPlans.check_restrictions(state, pid, obj.zone, face_chars) == :ok and\n        :land not in face_chars.types and",
+      "replace": {
+        "offer_forbidden_half_during_resolution": "CastPlans.check_restrictions(state, pid, obj.zone, %{face_chars | keywords: MapSet.delete(face_chars.keywords, :aftermath)}) == :ok and\n        :land not in face_chars.types and"
+      }
+    }
+  ]
+}

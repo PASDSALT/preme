@@ -1,0 +1,24 @@
+{
+  "source": "lib/preme/effects/vm.ex",
+  "test": "test/preme/vintage_renown*_test.exs",
+  "edits": [
+    {
+      "find": "defp build_object_counter_event(:add, oid, kind, amount, by_pid) do\n    %Events.AddCounter{object_id: oid, kind: kind, amount: amount, by_player_id: by_pid}",
+      "replace": {
+        "ignore_doubling_season": "defp build_object_counter_event(:add, oid, kind, amount, by_pid) do\n    %Events.AddCounter{object_id: oid, kind: kind, amount: amount, by_player_id: by_pid, from_effect?: false}"
+      }
+    },
+    {
+      "find": "apply_and_step(state, [marker], rest, ctx, env, events, on_complete)",
+      "replace": {
+        "require_placed_counter": "markers = if Map.has_key?(state.objects, ctx.source_object_id) and Map.has_key?(state.objects[ctx.source_object_id].counters, \"+1/+1\"), do: [marker], else: []\n    apply_and_step(state, markers, rest, ctx, env, events, on_complete)"
+      }
+    },
+    {
+      "find": "by_pid = Map.get(ctx, :controller_id)\n\n        counter_events =\n          Enum.map(oids, &build_object_counter_event(dir, &1, kind, amount, by_pid))",
+      "replace": {
+        "current_controller_places": "by_pid = if Map.has_key?(state.objects, ctx.source_object_id) and match?([{:become_renowned, :self} | _], rest), do: Characteristics.all(state)[ctx.source_object_id].controller_id, else: Map.get(ctx, :controller_id)\n\n        counter_events =\n          Enum.map(oids, &build_object_counter_event(dir, &1, kind, amount, by_pid))"
+      }
+    }
+  ]
+}

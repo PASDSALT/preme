@@ -1,0 +1,36 @@
+{
+  "source": "lib/preme/stack/cast_plans.ex",
+  "test": "test/preme/vintage_jump_start*_test.exs",
+  "edits": [
+    {
+      "find": "if obj.zone == {:graveyard, player_id} and :jump_start in chars.keywords and\n         (:instant in chars.types or :sorcery in chars.types) do",
+      "replace": {
+        "foreign_graveyard": "if match?({:graveyard, _}, obj.zone) and :jump_start in chars.keywords and\n         (:instant in chars.types or :sorcery in chars.types) do",
+        "instant_only": "if obj.zone == {:graveyard, player_id} and :jump_start in chars.keywords and\n         (:instant in chars.types) do",
+        "sorcery_only": "if obj.zone == {:graveyard, player_id} and :jump_start in chars.keywords and\n         (:sorcery in chars.types) do"
+      }
+    },
+    {
+      "find": "normal_method: :jump_start,\n        extra_non_mana: [{:discard, :card, 1}],\n        mana_of_any_type?: false,",
+      "replace": {
+        "no_discard": "normal_method: :jump_start,\n        extra_non_mana: [],\n        mana_of_any_type?: false,",
+        "discard_land": "normal_method: :jump_start,\n        extra_non_mana: [{:discard, {:and, [:card, {:type, :land}]}, 1}],\n        mana_of_any_type?: false,",
+        "discard_two": "normal_method: :jump_start,\n        extra_non_mana: [{:discard, :card, 2}],\n        mana_of_any_type?: false,",
+        "any_color": "normal_method: :jump_start,\n        extra_non_mana: [{:discard, :card, 1}],\n        mana_of_any_type?: true,",
+        "conflate_retrace": "normal_method: :retrace,\n        extra_non_mana: [{:discard, :card, 1}],\n        mana_of_any_type?: false,"
+      }
+    },
+    {
+      "find": "flashback_cast_plans(player_id, obj, chars) ++",
+      "replace": {
+        "mask_flashback": "(if :jump_start in chars.keywords, do: [], else: flashback_cast_plans(player_id, obj, chars)) ++"
+      }
+    },
+    {
+      "find": "|> Enum.map(&%{&1 | leave_stack_replacement: :jump_start})",
+      "replace": {
+        "use_flashback_marker": "|> Enum.map(&%{&1 | leave_stack_replacement: :exile_always})"
+      }
+    }
+  ]
+}

@@ -1,0 +1,2794 @@
+clauses:
+  - id: "add_mana_symbols"
+    pattern: "Add {mana:mana_symbols}."
+    ir: ["add_mana", "$mana", 1]
+
+  - id: "add_mana_pair"
+    pattern: "Add {a:mana_symbol} or {b:mana_symbol}."
+    ir: ["add_mana_choice", ["$a", "$b"], 1]
+
+  - id: "add_mana_any_color"
+    pattern: "Add one mana of any color."
+    ir: ["add_mana_choice", ["W", "U", "B", "R", "G"], 1]
+
+  - id: "add_mana_any_one_color_plural"
+    pattern: "Add {amount:plural_number} mana of any one color."
+    ir: ["add_mana_choice", ["W", "U", "B", "R", "G"], "$amount"]
+
+  - id: "gain_life"
+    pattern: "{who:player_plural_subject} gain {amount:pos_number} life."
+    ir: ["change_life", "gain", "$who", "$amount"]
+
+  - id: "lose_life_singular_verb"
+    pattern: "{who:player_singular_subject} loses {amount:pos_number} life."
+    ir: ["change_life", "lose", "$who", "$amount"]
+
+  - id: "lose_life_plural_verb"
+    pattern: "{who:player_plural_subject} lose {amount:pos_number} life."
+    ir: ["change_life", "lose", "$who", "$amount"]
+
+  - id: "and_controller_lose_life"
+    continuation_mode: "and_controller_only"
+    pattern: "Lose {amount:pos_number} life."
+    ir: ["change_life", "lose", "controller", "$amount"]
+
+  - id: "and_controller_gain_life"
+    continuation_mode: "and_controller_only"
+    pattern: "Gain {amount:pos_number} life."
+    ir: ["change_life", "gain", "controller", "$amount"]
+
+  - id: "and_singular_player_lose_life"
+    continuation_mode: "and_singular_player_only"
+    pattern: "Loses {amount:pos_number} life."
+    ir: ["change_life", "lose", "controller", "$amount"]
+
+  - id: "scry"
+    pattern: "Scry {amount:pos_number}."
+    ir: ["scry", "controller", "$amount"]
+
+  - id: "surveil"
+    pattern: "Surveil {amount:pos_number}."
+    ir: ["surveil", "controller", "$amount"]
+
+  - id: "mill_plural"
+    pattern: "Mill {count:plural_number} cards."
+    ir: ["mill", "controller", "$count"]
+
+  - id: "draw_card_singular"
+    pattern: "Draw {count:singular_one} card."
+    ir: ["draw_cards", "controller", "$count"]
+
+  - id: "draw_cards_plural"
+    pattern: "Draw {count:plural_number} cards."
+    ir: ["draw_cards", "controller", "$count"]
+
+  - id: "player_draw_card_singular"
+    pattern: "{who:player_plural_subject} draw {count:singular_one} card."
+    ir: ["draw_cards", "$who", "$count"]
+
+  - id: "player_plural_draw_cards_plural"
+    pattern: "{who:player_plural_subject} draw {count:plural_number} cards."
+    ir: ["draw_cards", "$who", "$count"]
+
+  - id: "draw_cards_lose_life_then_mill"
+    pattern: "You draw {draw:plural_number} cards, lose {loss:pos_number} life, then mill {mill:plural_number} cards."
+    ir:
+      - "seq"
+      - - ["draw_cards", "controller", "$draw"]
+        - ["change_life", "lose", "controller", "$loss"]
+        - ["mill", "controller", "$mill"]
+
+  - id: "discard_card_singular"
+    pattern: "Discard {count:singular_one} card."
+    ir: ["discard_cards", "controller", "$count"]
+
+  - id: "discard_cards_plural"
+    pattern: "Discard {count:plural_number} cards."
+    ir: ["discard_cards", "controller", "$count"]
+
+  - id: "player_discard_card_singular"
+    pattern: "{who:player_singular_subject} discards {count:singular_one} card."
+    ir: ["discard_cards", "$who", "$count"]
+
+  - id: "player_discard_cards_plural"
+    pattern: "{who:player_singular_subject} discards {count:plural_number} cards."
+    ir: ["discard_cards", "$who", "$count"]
+
+  - id: "create_predefined_token_singular"
+    pattern: "Create {count:singular_one} {token:predefined_token} token."
+    ir: ["create_token", "controller", ["predefined", "$token"], "$count"]
+
+  - id: "create_predefined_token_plural"
+    pattern: "Create {count:plural_number} {token:predefined_token} tokens."
+    ir: ["create_token", "controller", ["predefined", "$token"], "$count"]
+
+  - id: "create_creature_token_singular"
+    pattern: "Create {count:singular_one} {spec:creature_token_spec} creature token."
+    ir: ["create_token", "controller", ["custom", "$spec", []], "$count"]
+
+  - id: "create_creature_token_plural"
+    pattern: "Create {count:plural_number} {spec:creature_token_spec} creature tokens."
+    ir: ["create_token", "controller", ["custom", "$spec", []], "$count"]
+
+  - id: "create_creature_token_singular_with_keywords"
+    pattern: "Create {count:singular_one} {spec:creature_token_spec} creature token with {kws:keyword_list}."
+    ir: ["create_token", "controller", ["custom", "$spec", "$kws"], "$count"]
+
+  - id: "create_creature_token_plural_with_keywords"
+    pattern: "Create {count:plural_number} {spec:creature_token_spec} creature tokens with {kws:keyword_list}."
+    ir: ["create_token", "controller", ["custom", "$spec", "$kws"], "$count"]
+
+  - id: "create_x_creature_tokens_where_x"
+    pattern: "Create X {spec:creature_token_spec} creature tokens, where X is {val:dynamic_value}."
+    ir: ["create_token", "controller", ["custom", "$spec", []], "$val"]
+
+  - id: "put_counter_singular"
+    pattern: "Put {count:singular_one} {counter:counter_kind} counter on {target:object_subject}."
+    ir: ["modify_counters", "add", "$target", "$counter", "$count"]
+
+  - id: "put_counter_singular_multi"
+    pattern: "Put {count:singular_one} {counter:counter_kind} counter on {target:multi_target_object_subject}."
+    ir: ["modify_counters", "add", "$target", "$counter", "$count"]
+
+  - id: "put_counters_plural"
+    pattern: "Put {count:plural_number} {counter:counter_kind} counters on {target:object_subject}."
+    ir: ["modify_counters", "add", "$target", "$counter", "$count"]
+
+  - id: "put_x_counters_equal_power"
+    pattern: "Put X {counter:counter_kind} counters on {target:object_subject}, where X is its power."
+    ir: ["modify_counters", "add", "$target", "$counter", ["object_stat", "power", "$target"]]
+
+  - id: "double_counters"
+    pattern: "Double the number of {counter:counter_kind} counters on {target:object_subject}."
+    ir: ["double_counters", "$target", "$counter"]
+
+  - id: "deal_damage"
+    pattern: "{SELF} deals {amount:pos_number} damage to {target:damage_subject}."
+    ir: ["deal_damage", "$target", "$amount"]
+
+  - id: "deal_damage_equal_power"
+    pattern: "{source:object_subject} deals damage equal to its power to {target:damage_subject}."
+    ir: ["deal_damage_from", "$source", "$target", ["object_stat", "power", "$source"]]
+
+  - id: "deal_damage_kicked"
+    pattern: "{SELF} deals {base:pos_number} damage to {target:damage_subject}. If {SELF} was kicked, it deals {kicked:pos_number} damage instead."
+    ir: ["deal_damage", "$target", ["if", ["paid_cost?", "kicker"], "$kicked", "$base"]]
+
+  - id: "destroy_permanent"
+    pattern: "Destroy {target:object_subject}."
+    ir: ["destroy", "$target"]
+
+  - id: "sacrifice_object"
+    pattern: "Sacrifice {target:object_subject}."
+    ir: ["sacrifice", "$target"]
+
+  - id: "return_to_hand"
+    pattern: "Return {target:object_subject} to its owner's hand."
+    ir: ["move_zone", "$target", "hand", {}]
+
+  - id: "choose_and_return_to_owners_hands"
+    pattern: "Choose {target:plural_creature_target_subject}. Return those creatures to their owners' hands."
+    ir: ["move_zone", "$target", "hand", {}]
+
+  - id: "attach_self"
+    pattern: "Attach {src:object_subject} to {target:object_subject}."
+    ir: ["attach", "$src", "$target"]
+
+  - id: "fight"
+    pattern: "{a:object_subject} fights {b:object_subject}."
+    ir: ["fight", "$a", "$b"]
+
+  - id: "create_emblem"
+    pattern: "{who:player_plural_subject} get an emblem with \"{inner:quoted_ability}\""
+    ir: ["create_emblem", "$who", "$inner"]
+
+  - id: "counter_stack_object"
+    pattern: "Counter {target:spell_subject}."
+    ir: ["counter_stack_object", "$target"]
+
+  - id: "modify_pt_duration"
+    pattern: "{target:object_subject} gets {pt:pt_mod} {duration:duration}."
+    ir:
+      - "register_effect"
+      - "continuous"
+      - duration: "$duration"
+        target: "$target"
+        modifications:
+          - ["layer7c", ["modify_pt", "$pt"]]
+
+  - id: "modify_pt_plural_duration"
+    pattern: "{target:plural_object_subject} get {pt:pt_mod} {duration:duration}."
+    ir:
+      - "register_effect"
+      - "continuous"
+      - duration: "$duration"
+        target: "$target"
+        modifications:
+          - ["layer7c", ["modify_pt", "$pt"]]
+
+  - id: "grant_keywords_singular_duration"
+    pattern: "{target:object_subject} gains {kws:keyword_list} {duration:duration}."
+    ir:
+      - "register_effect"
+      - "continuous"
+      - duration: "$duration"
+        target: "$target"
+        modifications:
+          - ["layer6_keywords", "$kws"]
+
+  - id: "grant_keywords_plural_duration"
+    pattern: "{target:plural_object_subject} gain {kws:keyword_list} {duration:duration}."
+    ir:
+      - "register_effect"
+      - "continuous"
+      - duration: "$duration"
+        target: "$target"
+        modifications:
+          - ["layer6_keywords", "$kws"]
+
+  - id: "modify_pt_and_keywords_duration"
+    pattern: "{target:object_subject} gets {pt:pt_mod} and gains {kws:keyword_list} {duration:duration}."
+    ir:
+      - "register_effect"
+      - "continuous"
+      - duration: "$duration"
+        target: "$target"
+        modifications:
+          - ["layer7c", ["modify_pt", "$pt"]]
+          - ["layer6_keywords", "$kws"]
+
+  - id: "search_library_hand_reveal"
+    pattern: "Search your library for {count:singular_one} {filter:card_filter} card, reveal it, put it into your hand, then shuffle."
+    ir:
+      - "search_library"
+      - "controller"
+      - "$filter"
+      - max: "$count"
+        up_to: false
+        destination: "hand"
+        tapped: false
+        reveal: true
+        shuffle: true
+
+  - id: "look_top_and_pick"
+    pattern: "Look at the top {count:plural_number} cards of your library. You may reveal a {filter:card_filter} card from among them and put it into your hand. Put the rest on the bottom of your library in a random order."
+    ir:
+      - "look_top_and_pick"
+      - "controller"
+      - "$count"
+      - "$filter"
+      - max: 1
+        destination: "hand"
+        reveal: true
+        rest_destination: "bottom_random"
+
+  - id: "search_library_battlefield_tapped_it"
+    pattern: "Search your library for {count:singular_one} {filter:card_filter} card, put it onto the battlefield tapped, then shuffle."
+    ir:
+      - "search_library"
+      - "controller"
+      - "$filter"
+      - max: "$count"
+        up_to: false
+        destination: "battlefield"
+        tapped: true
+        reveal: false
+        shuffle: true
+
+  - id: "search_library_battlefield_tapped_that_card"
+    pattern: "Search your library for {count:singular_one} {filter:card_filter} card, put that card onto the battlefield tapped, then shuffle."
+    ir:
+      - "search_library"
+      - "controller"
+      - "$filter"
+      - max: "$count"
+        up_to: false
+        destination: "battlefield"
+        tapped: true
+        reveal: false
+        shuffle: true
+
+  - id: "search_library_battlefield_tapped_up_to_plural"
+    pattern: "Search your library for up to {count:plural_number} {filter:card_filter} cards, put them onto the battlefield tapped, then shuffle."
+    ir:
+      - "search_library"
+      - "controller"
+      - "$filter"
+      - max: "$count"
+        up_to: true
+        destination: "battlefield"
+        tapped: true
+        reveal: false
+        shuffle: true
+
+  # CR 205.1a / CR 611.2a: "becomes a Werewolf" sets the named parts; no duration means
+  # the effect lasts while the object stays (CR 611.2c, 400.7).
+  - id: "becomes_type"
+    pattern: "{target:object_subject} becomes {tp:type_phrase}."
+    ir:
+      - "register_effect"
+      - "continuous"
+      - duration: "permanent"
+        target: "$target"
+        modifications:
+          - ["type_phrase", "set", "$tp"]
+
+  # CR 205.1b: "It's still a land" keeps every prior type.
+  - id: "becomes_type_with_keywords_all_creature_types_still_land"
+    pattern: "{target:object_subject} becomes {tp:type_phrase} with {kws:keyword_list} and all creature types. It's still a land."
+    ir:
+      - "register_effect"
+      - "continuous"
+      - duration: "permanent"
+        target: "$target"
+        modifications:
+          - ["type_phrase", "add", "$tp"]
+          - ["layer4", "all_creature_types"]
+          - ["layer6_keywords", "$kws"]
+
+  - id: "may_have_become_duration_still_land"
+    pattern: "Then you may have {target:object_subject} become {tp:type_phrase} {duration:duration}. It's still a land."
+    ir:
+      - "may"
+      - "controller"
+      - - "register_effect"
+        - "continuous"
+        - duration: "$duration"
+          target: "$target"
+          modifications:
+            - ["type_phrase", "add", "$tp"]
+
+  # CR 613.1b / CR 611.2c: the gaining player is fixed when the effect is created.
+  - id: "gain_control_duration"
+    pattern: "Gain control of {target:object_subject} {duration:duration}."
+    ir:
+      - "register_effect"
+      - "continuous"
+      - duration: "$duration"
+        target: "$target"
+        modifications:
+          - ["layer2", ["set_controller", "controller"]]
+
+  - id: "player_gains_control"
+    pattern: "{who:single_player_singular_subject} gains control of {target:object_subject}."
+    ir:
+      - "register_effect"
+      - "continuous"
+      - duration: "permanent"
+        target: "$target"
+        modifications:
+          - ["layer2", ["set_controller", "$who"]]
+
+  - id: "untap_object"
+    pattern: "Untap {target:object_subject}."
+    ir: ["untap", "$target"]
+
+  # CR 707.10 / CR 707.10c: copy the spell that triggered the ability; "You may choose new
+  # targets for the copy" belongs to the same clause (D18 #1).
+  - id: "copy_that_spell_new_targets"
+    local_pattern_sha256: e1d1ed99671400a50be95c94efe1e712a72ed9f8f700d4d8cfcfc575fcda053d 5 57 keep
+    ir: ["copy_spell", "triggering_object", {new_targets: true}]
+
+  - id: "copy_that_spell_and_may_new_targets"
+    local_pattern_sha256: 51f3991d3e75e79e8fb1cbe18f810e37ddd6ad1f6c7c2258c520ffc33c6eb998 98 60 upper
+    ir: ["copy_spell", "triggering_object", {new_targets: true}]
+
+  # CR 603.7a–b: a delayed trigger created on resolution, triggering once, ending this turn.
+  - id: "delayed_next_cast"
+    pattern: "When you next cast {f:spell_filter} this turn, {body:delayed_body}"
+    ir: ["create_delayed_trigger", {event: "cast_spell", filter: "$f", expires: "end_of_turn", body: "$body"}]
+
+  # CR 106.6a / CR 605.1a: mana with a delayed trigger on being spent (one per unit).
+  - id: "add_mana_spent_delayed"
+    pattern: "Add {mana:mana_symbols}. When that mana is spent to cast {f:spell_filter}, {body:delayed_body}"
+    ir: ["add_mana_tracked", "$mana", 1, {filter: "$f", body: "$body"}]
+
+  # CR 707.1–707.2: a token that's a copy of an object (copiable values only).
+  - id: "create_token_copy"
+    pattern: "Create a token that's a copy of {target:object_subject}."
+    ir: ["create_token", "controller", ["copy_of", "$target"], 1]
+
+  # CR 614.15: "create five of those tokens instead" is a self-replacement, compiled into
+  # the count so it applies before any other replacement (CR 616.1a).
+  - id: "create_token_copy_kicked"
+    pattern: "Create a token that's a copy of {target:object_subject}. If {SELF} was kicked, create {n:plural_number} of those tokens instead."
+    ir: ["create_token", "controller", ["copy_of", "$target"], ["if", ["paid_cost?", "kicker"], "$n", 1]]
+
+  # CR 110.2a / CR 611.2e: return under the owner's control with counters, and (in the same
+  # template, D18 #1) "It has ... and is a ... in addition to its other types."
+  - id: "return_to_battlefield_owner_counter_has_and_is"
+    pattern: "Return {target:object_subject} to the battlefield under its owner's control with {count:singular_one} {counter:counter_kind} counter on it. It has {kws:keyword_list} and is {tp:type_phrase} in addition to its other types."
+    ir:
+      - "move_zone"
+      - "$target"
+      - "battlefield"
+      - controller: "owner"
+        counters: [["$counter", "$count"]]
+        effects:
+          - ["type_phrase", "add", "$tp"]
+          - ["layer6_keywords", "$kws"]
+
+  - id: "return_to_battlefield_owner_counters_its"
+    pattern: "Return {target:object_subject} to the battlefield under its owner's control with {count:plural_number} {counter:counter_kind} counters on it. It's {tp:type_phrase} in addition to its other types."
+    ir:
+      - "move_zone"
+      - "$target"
+      - "battlefield"
+      - controller: "owner"
+        counters: [["$counter", "$count"]]
+        effects:
+          - ["type_phrase", "add", "$tp"]
+
+  # CR 614.1a / CR 700.4 / CR 611.2c: a floating "dies" replacement locked to the object.
+  - id: "dies_exile_instead"
+    pattern: "If {target:object_subject} would die this turn, exile it instead."
+    ir:
+      - "register_effect"
+      - "replacement"
+      - duration: "until_end_of_turn"
+        affected: "$target"
+        pattern: ["zone_move", {object: "affected", from: "battlefield", to: "graveyard"}]
+        modification: ["redirect", "exile"]
+
+  # CR 615.1a: a floating prevention effect locked to the object.
+  - id: "prevent_damage_to_this_turn"
+    pattern: "Prevent all {k:damage_kind}damage that would be dealt to {target:object_subject} this turn."
+    ir:
+      - "register_effect"
+      - "replacement"
+      - duration: "until_end_of_turn"
+        affected: "$target"
+        kind: "prevention"
+        pattern: ["damage", {recipient: "affected", combat: "$k"}]
+        modification: "prevent"
+
+  # --- Batch 8: Mass Effects, Retargeting, Reflexive Triggers, X, Extra Combat ---
+
+  - id: "exile_permanent"
+    pattern: "Exile {target:object_subject}."
+    ir: ["move_zone", "$target", "exile", {}]
+
+  - id: "destroy_mass"
+    pattern: "Destroy {target:mass_object_subject}."
+    ir: ["destroy", "$target"]
+
+  - id: "untap_mass"
+    pattern: "Untap {target:mass_object_subject}."
+    ir: ["untap", "$target"]
+
+  - id: "change_target_single"
+    pattern: "Change the target of {target:stack_object_subject}."
+    ir: ["retarget", "$target", "change_all"]
+
+  - id: "double_power_duration"
+    pattern: "Double {target:object_subject}'s power {dur:duration}."
+    ir: ["double_power", "$target", "$dur"]
+
+  - id: "player_sacrifices_creature_singular"
+    pattern: "{who:player_singular_subject} sacrifices {n:singular_one} creature of their choice."
+    ir: ["choose_and_sacrifice", "$who", ["and", ["permanent", ["type", "creature"]]], "$n"]
+
+  - id: "player_sacrifices_creatures_plural"
+    pattern: "{who:player_singular_subject} sacrifices {n:plural_number} creatures of their choice."
+    ir: ["choose_and_sacrifice", "$who", ["and", ["permanent", ["type", "creature"]]], "$n"]
+
+  - id: "destroy_mass_and_gain_life_per"
+    pattern: "Destroy {target:mass_creature_subject}. You gain {n:pos_number} life for each creature destroyed this way."
+    ir:
+      - "let"
+      - "destroyed"
+      - ["destroy", "$target"]
+      - ["change_life", "gain", "controller", ["mul", "$n", ["count_destroyed", ["var", "destroyed"], ["type", "creature"]]]]
+
+  - id: "mill_x_and_create_tapped_tokens_per"
+    pattern: "{who:player_singular_subject} mills X cards. For each creature card put into a graveyard this way, you create a tapped {spec:creature_token_spec} creature token."
+    ir:
+      - "let"
+      - "milled"
+      - ["mill", "$who", "x"]
+      - - "create_token"
+        - "controller"
+        - ["custom", "$spec", []]
+        - ["count_moved", ["var", "milled"], ["and", ["card", ["type", "creature"]]], "graveyard"]
+        - tapped: true
+
+  - id: "create_tapped_creature_token_for_each"
+    pattern: "Create a tapped {spec:creature_token_spec} creature token for {val:for_each_value}."
+    ir: ["create_token", "controller", ["custom", "$spec", []], "$val", {tapped: true}]
+
+  - id: "draw_per_and_those_gain_keywords"
+    pattern: "Draw a card for {subj:mass_creature_subject}. Those creatures gain {kws:keyword_list} {dur:duration}."
+    ir:
+      - "let_objects"
+      - "those"
+      - "$subj"
+      - - "seq"
+        - - ["draw_cards", "controller", ["count", ["var", "those"]]]
+          - - "register_effect"
+            - "continuous"
+            - duration: "$dur"
+              target: ["var", "those"]
+              modifications:
+                - ["layer6_keywords", "$kws"]
+
+  - id: "exile_top_and_cast_free"
+    local_pattern_sha256: eaa64f2761c5dbbb85e8f1d3e3a204ab695f7ecbb7d54d6c36db3cf290af568a 24 139 upper
+    ir:
+      - "let"
+      - "exiled"
+      - ["exile_top", "each_player", 1]
+      - ["cast_from_objects", "controller", ["var", "exiled"], {without_paying: true, any_number: true}]
+
+  - id: "may_pay_x_when_you_do"
+    pattern: "You may pay {X}. When you do, {body:reflexive_body}"
+    ir: ["may_pay_cost", "controller", [["mana", {X: 1}]], ["reflexive_trigger", "$body"]]
+
+  - id: "put_x_counters"
+    pattern: "Put X {counter:counter_kind} counters on {target:object_subject}."
+    ir: ["modify_counters", "add", "$target", "$counter", "x"]
+
+  - id: "additional_combat_phase"
+    local_pattern_sha256: e8d441fca6cf3716f2592c037a708cf00d0e3b947602dd34d489a521934d5d0b 86 54 keep
+    ir: ["add_extra_phase", "combat", "after_current"]
+
+  - id: "if_nth_resolution_gain_keywords"
+    pattern: "If this is the {n:ordinal} time this ability has resolved this turn, {target:plural_object_subject} gain {kws:keyword_list} {dur:duration}."
+    ir:
+      - "if"
+      - ["cmp", "eq", "ability_resolution_count_this_turn", "$n"]
+      - - "register_effect"
+        - "continuous"
+        - duration: "$dur"
+          target: "$target"
+          modifications:
+            - ["layer6_keywords", "$kws"]
+      - null
+
+  - id: "search_library_battlefield_kicked_plural"
+    pattern: "Search your library for {base:singular_one} {filter:card_filter} card, put it onto the battlefield, then shuffle. If {SELF} was kicked, instead search your library for {kicked:plural_number} {filter2:card_filter} cards, put them onto the battlefield, then shuffle."
+    ir:
+      - "if"
+      - ["paid_cost?", "kicker"]
+      - - "search_library"
+        - "controller"
+        - "$filter2"
+        - max: "$kicked"
+          up_to: false
+          destination: "battlefield"
+          tapped: false
+          reveal: false
+          shuffle: true
+      - - "search_library"
+        - "controller"
+        - "$filter"
+        - max: "$base"
+          up_to: false
+          destination: "battlefield"
+          tapped: false
+          reveal: false
+          shuffle: true
+
+  - id: "grant_keywords_kicked_any_number"
+    pattern: "Target creature you control gains {kws:keyword_list} {dur:duration}. If {SELF} was kicked, instead any number of target creatures you control gain {kws2:keyword_list} {dur2:duration}."
+    targets:
+      - id: "t1"
+        filter: ["and", ["permanent", ["type", "creature"], ["controller", "you"]]]
+        count: ["if_kicked", ["range", 0, "infinity"], 1]
+    ir:
+      - "if"
+      - ["paid_cost?", "kicker"]
+      - - "register_effect"
+        - "continuous"
+        - duration: "$dur2"
+          target: ["slot", "t1"]
+          modifications:
+            - ["layer6_keywords", "$kws2"]
+      - - "register_effect"
+        - "continuous"
+        - duration: "$dur"
+          target: ["slot", "t1"]
+          modifications:
+            - ["layer6_keywords", "$kws"]
+
+  - id: "search_library_type_or_keyword_hand_reveal"
+    pattern: "Search your library for an {filter:card_filter} card or a card with {kw:keyword}, reveal it, put it into your hand, then shuffle."
+    ir:
+      - "search_library"
+      - "controller"
+      - ["or", ["$filter", ["keyword", "$kw"]]]
+      - max: 1
+        up_to: false
+        destination: "hand"
+        tapped: false
+        reveal: true
+        shuffle: true
+
+  # --- Batch 9: Graveyard moves, tap, cast-trigger effects, optional costs ---
+
+  - id: "return_from_gy"
+    pattern: "Return {cards:gy_return_subject} to {dest:return_dest}."
+    ir: ["move_zone", "$cards", "$dest", {from: "graveyard"}]
+
+  - id: "return_from_gy_tapped"
+    pattern: "Return {cards:gy_return_subject} to the battlefield tapped."
+    ir: ["move_zone", "$cards", "battlefield", {from: "graveyard", tapped: true}]
+
+  - id: "exile_gy_cards"
+    pattern: "Exile {target:gy_exile_subject}."
+    ir: ["move_zone", "$target", "exile", {from: "graveyard"}]
+
+  - id: "put_self_from_gy_top_library"
+    pattern: "Put {SELF} from your graveyard on top of your library."
+    ir: ["move_zone", "self", "library", {from: "graveyard", position: "top"}]
+
+  - id: "tap_object"
+    pattern: "Tap {target:object_subject}."
+    ir: ["tap", "$target"]
+
+  - id: "modify_pt_and_keywords_plural_duration"
+    pattern: "{target:plural_object_subject} get {pt:pt_mod} and gain {kws:keyword_list} {duration:duration}."
+    ir:
+      - "register_effect"
+      - "continuous"
+      - duration: "$duration"
+        target: "$target"
+        modifications:
+          - ["layer7c", ["modify_pt", "$pt"]]
+          - ["layer6_keywords", "$kws"]
+
+  - id: "player_loses_life_unless_discards"
+    pattern: "{who:single_player_singular_subject} loses {n:pos_number} life unless they discard a card."
+    ir:
+      - "may_pay_cost"
+      - "$who"
+      - [["discard", "any", 1]]
+      - if_paid: null
+        if_not_paid: ["change_life", "lose", "$who", "$n"]
+
+  - id: "each_player_sac_and_may_return_another"
+    local_pattern_sha256: dae16db8bc3f400ee598f236d20ad97aab6a7869156abb3a803a94757034e15f
+    ir:
+      - "let"
+      - "sac"
+      - ["choose_and_sacrifice", "each_player", ["and", ["permanent", ["or", [["type", "creature"], ["type", "planeswalker"]]]]], 1]
+      - - "if"
+        - ["player_sacrificed?", ["var", "sac"], "controller"]
+        - - "choose_and_move"
+          - "controller"
+          - "your_graveyard"
+          - "permanent_card"
+          - "hand"
+          - min: 0
+            max: 1
+            prompt_reason: "return"
+            exclude_from_var: ["var", "sac", "controller"]
+        - null
+
+  - id: "exile_and_return_next_end_step"
+    pattern: "Exile {target:object_subject}. Return that card to the battlefield under its owner's control at the beginning of the next end step."
+    ir:
+      - "let"
+      - "exiled"
+      - ["move_zone", "$target", "exile", {}]
+      - - "create_delayed_trigger"
+        - event: ["step_begins", "end_step"]
+          tracked_var: "exiled"
+          tracked_zone: "exile"
+          expires: "never"
+          body: ["move_zone", ["tracked", 0], "battlefield", {from: "exile", controller: "owner"}]
+
+  - id: "create_x_tokens_spell_mv_keywords_duration"
+    pattern: "Create X {spec:creature_token_spec} creature tokens, where X is the mana value of that spell. They gain {kws:keyword_list} {dur:duration}."
+    ir:
+      - "let"
+      - "tokens"
+      - ["create_token", "controller", ["custom", "$spec", []], ["object_stat", "mana_value", "triggering_object"]]
+      - - "register_effect"
+        - "continuous"
+        - duration: "$dur"
+          target: ["created_tokens", ["var", "tokens"]]
+          modifications:
+            - ["layer6_keywords", "$kws"]
+
+  - id: "put_counter_per_spell_color"
+    pattern: "Put a {k:counter_kind} counter on {target:object_subject} for each of that spell's colors."
+    ir: ["modify_counters", "add", "$target", "$k", ["object_stat", "color_count", "triggering_object"]]
+
+  - id: "copy_spell_per_prior_cast_new_targets"
+    local_pattern_sha256: c35562ace7b48d27171a93e5bf9c9698692a5798050d6e571d19d35f02f8ea83 47 124 upper
+    ir:
+      - "copy_spell"
+      - "triggering_object"
+      - new_targets: true
+        count: ["spells_cast_before_this_turn", "controller", ["or", [["type", "instant"], ["type", "sorcery"]]]]
+
+  - id: "reveal_until_land_to_graveyard"
+    local_pattern_sha256: fb7ef4e4cfada00a92e721dbc1f65f7f6852c4178078a911a5d5a5de5fc61aad 27 132 upper
+    ir: ["reveal_until_and_move", "each_opponent", ["type", "land"], "graveyard"]
+
+  - id: "put_that_many_counters"
+    pattern: "Put that many {k:counter_kind} counters on {target:object_subject}."
+    ir: ["modify_counters", "add", "$target", "$k", "triggering_damage_amount"]
+
+  - id: "exile_from_their_gy_with_counter"
+    pattern: "Exile it from their graveyard with a {k:counter_kind} counter on it."
+    ir: ["move_zone", "triggering_object", "exile", {from: "graveyard", counters: [["$k", 1]]}]
+
+  # --- Batch 10: Long tail clauses ---
+
+  - id: "exile_until_self_leaves"
+    pattern: "Exile {target:object_subject} until {SELF} leaves the battlefield."
+    ir: ["exile_until", "$target", ["leaves_battlefield", "self"]]
+
+  - id: "exile_and_return_next_end_step_your_control"
+    pattern: "Exile {target:object_subject}. Return it to the battlefield under your control at the beginning of the next end step."
+    ir:
+      - "let"
+      - "exiled"
+      - ["move_zone", "$target", "exile", {}]
+      - - "create_delayed_trigger"
+        - event: ["step_begins", "end_step"]
+          tracked_var: "exiled"
+          tracked_zone: "exile"
+          expires: "never"
+          body: ["move_zone", ["tracked", 0], "battlefield", {from: "exile", controller: "controller"}]
+
+  - id: "create_token_copy_except"
+    pattern: "Create a token that's a copy of {target:object_subject}, except {exc:copy_exceptions}"
+    ir: ["create_token", "controller", ["copy_of", "$target", "$exc"], 1]
+
+  - id: "exile_gy_copy_except_exile_other_tokens"
+    pattern: "Exile {target:gy_exile_single_subject}. Create a token that's a copy of it, except {exc:copy_exceptions} Then exile all other {st:creature_type} tokens you control."
+    ir:
+      - "seq"
+      - - ["move_zone", "$target", "exile", {from: "graveyard"}]
+        - - "let"
+          - "copy"
+          - ["create_token", "controller", ["copy_of", "$target", "$exc"], 1]
+          - ["move_zone", ["exclude_var", ["objects_in", "battlefield", ["and", ["permanent", "token", ["subtype", "$st"], ["controller", "you"]]]], ["var", "copy"]], "exile", {}]
+
+  - id: "it_deals_damage"
+    pattern: "{source:anaphoric_subject} deals {amount:pos_number} damage to {target:damage_subject}."
+    ir: ["deal_damage_from", "$source", "$target", "$amount"]
+
+  - id: "deal_damage_divided"
+    pattern: "{SELF} deals {n:pos_number} damage divided as you choose among {target:divide_targets}."
+    ir: ["deal_damage", "$target", ["divided", "$target", "$n"]]
+
+  - id: "distribute_and_double_counters"
+    pattern: "Distribute {n:plural_number} {kind:counter_kind} counters among {target:divide_creature_targets}, then double the number of {kind2:counter_kind} counters on each of those creatures."
+    ir:
+      - "seq"
+      - - ["modify_counters", "add", "$target", "$kind", ["divided", "$target", "$n"]]
+        - ["double_counters", "$target", "$kind2"]
+
+  - id: "double_each_kind_of_counter"
+    pattern: "Double the number of each kind of counter on {target:object_subject}."
+    ir: ["double_counters", "$target", "each"]
+
+  - id: "double_each_kind_of_counter_multi"
+    pattern: "Double the number of each kind of counter on {target:multi_target_object_subject}."
+    ir: ["double_counters", "$target", "each"]
+
+  - id: "each_opponent_loses_x_gain_lost"
+    local_pattern_sha256: c5df71917238dce021e4a331fc0e5eb29bfb7ec1ffc9cd7d2d02fbe7ff89fe6d
+    ir:
+      - "let"
+      - "lost"
+      - ["change_life", "lose", "each_opponent", "x"]
+      - ["change_life", "gain", "controller", ["sum_life_lost", ["var", "lost"]]]
+
+  - id: "opponent_sacs_gain_toughness"
+    pattern: "{who:player_singular_subject} sacrifices a creature of their choice. You gain life equal to that creature's toughness."
+    ir:
+      - "let"
+      - "sac"
+      - ["choose_and_sacrifice", "$who", ["and", ["permanent", ["type", "creature"]]], 1]
+      - ["change_life", "gain", "controller", ["sum_moved_stat", ["var", "sac"], "toughness"]]
+
+  - id: "player_gets_counters_plural"
+    pattern: "{who:player_singular_subject} gets {n:plural_number} {kind:counter_kind} counters."
+    ir: ["modify_player_counters", "add", "$who", "$kind", "$n"]
+
+  - id: "player_loses_game"
+    pattern: "{who:player_plural_subject} lose the game."
+    ir: ["lose_game", "$who"]
+
+  - id: "add_restricted_mana"
+    pattern: "Add {mana:mana_symbols}. Spend this mana only to cast {pred:mana_restriction}."
+    ir: ["add_mana", "$mana", 1, {only_for: "$pred"}]
+
+  - id: "exile_top_choose_one_play_this_turn"
+    pattern: "Exile the top {n:plural_number} cards of your library. Choose one. You may play that card this turn."
+    ir:
+      - "let"
+      - "exiled"
+      - ["exile_top", "controller", "$n"]
+      - ["grant_play_permission", "controller", ["var", "exiled"], {from: "exile", allow_lands: true, duration: "until_end_of_turn", choose: 1}]
+
+  - id: "cast_target_from_gy_this_turn"
+    pattern: "You may cast {target:gy_cast_subject} this turn."
+    ir: ["grant_play_permission", "controller", "$target", {from: "your_graveyard", allow_lands: false, duration: "until_end_of_turn"}]
+
+  - id: "search_library_top_reveal"
+    pattern: "Search your library for {count:singular_one} {filter:card_filter} card, reveal it, then shuffle and put that card on top."
+    ir:
+      - "search_library"
+      - "controller"
+      - "$filter"
+      - max: "$count"
+        up_to: false
+        destination: "library_top"
+        tapped: false
+        reveal: true
+        shuffle: true
+
+  - id: "reveal_top_x_permanents_to_bf_rest_gy"
+    local_pattern_sha256: 50ecc72259d2cc8142f30b0f388a00d4da98f494fba2a32e8ebdfc431054c080
+    ir:
+      - "look_top_and_pick"
+      - "controller"
+      - "x"
+      - ["and", ["permanent_card", ["mana_value_cmp", "lte", "x"]]]
+      - max: "any_number"
+        destination: "battlefield"
+        reveal: true
+        reveal_all: true
+        rest_destination: "graveyard"
+
+  - id: "look_top_n_reveal_creature_mv_lte_lands_to_bf"
+    pattern: "Look at the top {count:plural_number} cards of your library. You may reveal a creature card with mana value less than or equal to the number of lands you control from among them and put it onto the battlefield. Put the rest on the bottom in a random order."
+    ir:
+      - "look_top_and_pick"
+      - "controller"
+      - "$count"
+      - ["and", ["card", ["type", "creature"]]]
+      - max: 1
+        destination: "battlefield"
+        reveal: true
+        rest_destination: "bottom_random"
+        max_mv: ["count", ["objects_in", "battlefield", ["and", ["permanent", ["type", "land"], ["controller", "you"]]]]]
+
+  - id: "return_from_gy_non_targeting"
+    pattern: "Return an {filter:card_filter} card from your graveyard to your hand."
+    ir:
+      - "choose_and_move"
+      - "controller"
+      - "your_graveyard"
+      - ["and", ["card", "$filter"]]
+      - "hand"
+      - min: 1
+        max: 1
+        prompt_reason: "return"
+
+  - id: "draw_per_distinct_mv_nonland"
+    local_pattern_sha256: 28be215168b44bb62847d99e011a6a45ae042394297eb39affb1065546676fdc
+    ir: ["draw_cards", "controller", ["count_distinct", "mana_value", ["objects_in", "battlefield", ["and", ["nonland_permanent", ["controller", "you"]]]]]]
+
+  - id: "search_subtype_to_bf_win_if_distinct"
+    pattern: "Search your library for a {st:permanent_subtype} card, put it onto the battlefield, then shuffle. If you control {n:pos_number} or more {st2:plural_subtype} with different names, you win the game."
+    ir:
+      - "seq"
+      - - - "search_library"
+          - "controller"
+          - ["subtype", "$st"]
+          - max: 1
+            up_to: false
+            destination: "battlefield"
+            tapped: false
+            reveal: false
+            shuffle: true
+        - - "if"
+          - ["cmp", "gte", ["count_distinct", "name", ["objects_in", "battlefield", ["and", ["permanent", ["subtype", "$st2"], ["controller", "you"]]]]], "$n"]
+          - ["win_game", "controller"]
+          - null
+
+  - id: "remove_counter_if_you_do_create_creature_token"
+    pattern: "Remove {n:singular_one} {k:counter_kind} counter from {SELF}. If you do, create {c:singular_one} {spec:creature_token_spec} creature token."
+    ir: ["remove_counter_if_you_do", "self", "$k", "$n", ["create_token", "controller", ["custom", "$spec", []], "$c"]]
+
+  - id: "cant_be_blocked_duration"
+    pattern: "{target:object_subject} can't be blocked {dur:duration}."
+    ir:
+      - "register_effect"
+      - "continuous"
+      - duration: "$dur"
+        target: "$target"
+        modifications:
+          - ["rule", ["cant_be_blocked_by", ["type", "creature"]]]
+
+  - id: "player_create_creature_token_singular"
+    pattern: "{who:player_plural_subject} create {count:singular_one} {spec:creature_token_spec} creature token."
+    ir: ["create_token", "$who", ["custom", "$spec", []], "$count"]
+
+  - id: "morbid_modify_pt_eot"
+    pattern: "{target:object_subject} gets {base:pt_mod} {dur:duration}. If a creature died this turn, that creature gets {morbid:pt_mod} {dur2:duration} instead."
+    ir:
+      - "if"
+      - "creature_died_this_turn"
+      - - "register_effect"
+        - "continuous"
+        - duration: "$dur2"
+          target: "$target"
+          modifications:
+            - ["layer7c", ["modify_pt", "$morbid"]]
+      - - "register_effect"
+        - "continuous"
+        - duration: "$dur"
+          target: "$target"
+          modifications:
+            - ["layer7c", ["modify_pt", "$base"]]
+
+  - id: "each_opponent_keep_per_type_sac_rest"
+    local_pattern_sha256: 40ac3a90f4344bd25509e0c5881b59bc972459ee29609ff1888ed7086f67498d 4 94 keep
+    ir: ["choose_keep_per_type_and_sacrifice", "each_opponent"]
+
+  # --- Batch 11: Long tail, part 2 clauses ---
+
+  - id: "player_singular_draw_card_singular"
+    pattern: "{who:player_singular_subject} draws {n:singular_one} card."
+    ir: ["draw_cards", "$who", "$n"]
+
+  - id: "end_the_turn"
+    pattern: "End the turn."
+    ir: "end_turn"
+
+  - id: "shuffle_your_graveyard_into_library"
+    local_pattern_sha256: eafe81c9f5fa16a862b23285ca325f5933bd1409f6254b9efe470e823a50101f 40 41 upper
+    ir: ["shuffle_zone_into_library", "controller", "your_graveyard"]
+
+  - id: "search_card_exile_linked_shuffle"
+    pattern: "Search your library for {count:singular_one} {filter:card_filter} card, exile it, then shuffle."
+    ir:
+      - "search_library"
+      - "controller"
+      - "$filter"
+      - max: "$count"
+        up_to: false
+        destination: "exile"
+        tapped: false
+        reveal: false
+        shuffle: true
+        link_to_source: true
+
+  - id: "put_linked_exiled_in_owners_hand"
+    local_pattern_sha256: 08bf8bc765322f7b8b56fbe7de511a4c60a817f7ebb27d09600b6c8cc19d57a3 33 42 upper
+    ir: ["move_zone", ["linked_exiled", "self"], "hand", {}]
+
+  - id: "exile_top_one_play_this_turn"
+    local_pattern_sha256: 37c991b95327bfbb2b3f57174122772beac39363510110630e3758333f797849 33 69 upper
+    ir:
+      - "let"
+      - "exiled"
+      - ["exile_top", "controller", 1]
+      - ["grant_play_permission", "controller", ["var", "exiled"], {from: "exile", allow_lands: true, duration: "until_end_of_turn"}]
+
+  - id: "if_subtype_become_subtypes_and_gain_ability"
+    pattern: "If {SELF} is a {check:creature_type}, it becomes a {subtypes:subtype_list} and gains \"{inner:granted_ability}\""
+    ir:
+      - "if"
+      - ["exists", ["objects_in", "battlefield", ["and", ["self", ["subtype", "$check"]]]]]
+      - - "register_effect"
+        - "continuous"
+        - duration: "permanent"
+          target: "self"
+          modifications:
+            - ["layer4", ["set_subtypes", "$subtypes"]]
+            - ["layer6", ["grant_ability", "$inner"]]
+      - null
+
+  - id: "if_subtype_become_pt_subtypes_and_gain_keywords"
+    pattern: "If {SELF} is a {check:creature_type}, it becomes a {pt:pt_set} {subtypes:subtype_list} and gains {kws:keyword_list}."
+    ir:
+      - "if"
+      - ["exists", ["objects_in", "battlefield", ["and", ["self", ["subtype", "$check"]]]]]
+      - - "register_effect"
+        - "continuous"
+        - duration: "permanent"
+          target: "self"
+          modifications:
+            - ["layer4", ["set_subtypes", "$subtypes"]]
+            - ["layer7b", ["set_base_pt", "$pt"]]
+            - ["layer6_keywords", "$kws"]
+      - null
+
+  - id: "boost_pt_and_must_be_blocked_eot"
+    pattern: "{target:mass_singular_subject} gets {pt:pt_mod} {dur:duration} and must be blocked this turn if able."
+    ir:
+      - "register_effect"
+      - "continuous"
+      - duration: "$dur"
+        target: "$target"
+        modifications:
+          - ["layer7c", ["modify_pt", "$pt"]]
+          - ["rule", "must_be_blocked"]
+
+  - id: "destroy_target_and_same_name"
+    pattern: "Destroy {target:object_subject} and all other permanents with the same name as that permanent."
+    ir: ["destroy", ["objects_in", "battlefield", ["or", [["same_object", "$target"], ["and", ["permanent", ["same_name_as", "$target"]]]]]]]
+
+  - id: "return_mass_plural_to_owners_hand"
+    pattern: "Return {target:mass_plural_subject} to their owner's hand."
+    ir: ["move_zone", "$target", "hand", {}]
+
+  - id: "draw_that_many_cards"
+    pattern: "{who:player_plural_subject} draw that many cards."
+    ir: ["draw_cards", "$who", "triggering_damage_amount"]
+
+  - id: "gain_that_much_life"
+    pattern: "{who:player_plural_subject} gain that much life."
+    ir: ["change_life", "gain", "$who", "triggering_life_amount"]
+
+  - id: "gain_n_life_per_subtype"
+    pattern: "{who:player_plural_subject} gain {n:pos_number} life for each {st:permanent_subtype} you control."
+    ir: ["change_life", "gain", "$who", ["mul", "$n", ["count", ["objects_in", "battlefield", ["and", ["permanent", ["subtype", "$st"], ["controller", "you"]]]]]]]
+
+  - id: "create_plural_tokens_with_ability"
+    pattern: "Create {count:plural_number} {spec:creature_token_spec} creature tokens with \"{ab:token_ability}\""
+    ir: ["create_token", "controller", ["custom_with_abilities", "$spec", [], "$ab"], "$count"]
+
+  - id: "may_sacrifice_other_creature_counter_exile_play"
+    pattern: "You may sacrifice another creature. If you do, put {n:singular_one} {k:counter_kind} counter on {SELF} and exile the top card of your library. You may play that card this turn."
+    ir:
+      - "may_pay_cost"
+      - "controller"
+      - [["sacrifice", ["and", ["other", "permanent", ["type", "creature"], ["controller", "you"]]], 1]]
+      - if_paid:
+          - "seq"
+          - - ["modify_counters", "add", "self", "$k", "$n"]
+            - - "let"
+              - "exiled"
+              - ["exile_top", "controller", 1]
+              - ["grant_play_permission", "controller", ["var", "exiled"], {from: "exile", allow_lands: true, duration: "until_end_of_turn"}]
+        if_not_paid: null
+
+  - id: "may_pay_life_draw_card"
+    pattern: "You may pay {n:pos_number} life. If you do, draw {c:singular_one} card."
+    ir:
+      - "may_pay_cost"
+      - "controller"
+      - [["pay_life", "$n"]]
+      - if_paid: ["draw_cards", "controller", "$c"]
+        if_not_paid: null
+
+  - id: "return_self_next_end_step_one_fewer_counter"
+    pattern: "Return it to the battlefield with one fewer {k:counter_kind} counter on it at the beginning of the next end step."
+    ir:
+      - "let_int"
+      - "rev_n"
+      - ["max", 0, ["sub", ["lki_counter_count", "self", "$k"], 1]]
+      - - "create_delayed_trigger"
+        - event: ["step_begins", "end_step"]
+          tracked_source: "triggering_move"
+          tracked_zone: "graveyard"
+          expires: "never"
+          body: ["move_zone", ["tracked", 0], "battlefield", {controller: "controller", counters: [["$k", ["var_int", "rev_n"]]]}]
+
+  - id: "look_top_reveal_creature_power_lte_rest_bottom"
+    pattern: "Look at the top {count:plural_number} cards of your library. You may reveal a creature card with power {n:pos_number} or less from among them and put it into your hand. Put the rest on the bottom of your library in a random order."
+    ir:
+      - "look_top_and_pick"
+      - "controller"
+      - "$count"
+      - ["and", ["card", ["type", "creature"], ["stat_cmp", "power", "lte", "$n"]]]
+      - max: 1
+        destination: "hand"
+        reveal: true
+        rest_destination: "bottom_random"
+
+  - id: "deal_x_damage_create_tokens_excess"
+    pattern: "{SELF} deals X damage to {target:damageable_creature_subject}. Create a number of {spec:creature_token_spec} creature tokens equal to the amount of excess damage dealt to that creature this way."
+    ir:
+      - "let"
+      - "dmg"
+      - ["deal_damage", "$target", "x"]
+      - ["create_token", "controller", ["custom", "$spec", []], ["sum_excess_damage", ["var", "dmg"]]]
+
+  - id: "add_persistent_mana"
+    pattern: "Add {mana:mana_symbols}. Until end of turn, you don't lose this mana as steps and phases end."
+    ir: ["add_mana", "$mana", 1, {persist_until_eot: true}]
+
+  - id: "add_mana_per_subtype"
+    pattern: "Add {mana:mana_symbols} for each {st:permanent_subtype} you control."
+    ir: ["add_mana", "$mana", ["count", ["objects_in", "battlefield", ["and", ["permanent", ["subtype", "$st"], ["controller", "you"]]]]]]
+
+  - id: "grant_flashback_until_eot"
+    pattern: "{target:gy_flashback_subject} gains flashback {dur:duration}. The flashback cost is equal to that card's mana cost."
+    ir:
+      - "register_effect"
+      - "continuous"
+      - duration: "$dur"
+        target: "$target"
+        modifications:
+          - ["layer6", ["grant_ability", {kind: "flashback", cost: "card_mana_cost"}]]
+
+  - id: "destroy_land_both_may_search_basic"
+    pattern: "Destroy {target:object_subject}. That land's controller may search their library for a basic land card, put it onto the battlefield, then shuffle. You may search your library for a basic land card, put it onto the battlefield, then shuffle."
+    ir:
+      - "seq"
+      - - ["destroy", "$target"]
+        - - "may"
+          - ["controller_of", "$target"]
+          - - "search_library"
+            - ["controller_of", "$target"]
+            - ["and", ["card", ["supertype", "basic"], ["type", "land"]]]
+            - max: 1
+              up_to: false
+              destination: "battlefield"
+              tapped: false
+              reveal: false
+              shuffle: true
+        - - "may"
+          - "controller"
+          - - "search_library"
+            - "controller"
+            - ["and", ["card", ["supertype", "basic"], ["type", "land"]]]
+            - max: 1
+              up_to: false
+              destination: "battlefield"
+              tapped: false
+              reveal: false
+              shuffle: true
+
+  - id: "reveal_hand_choose_discard"
+    pattern: "{target:single_player_singular_subject} reveals their hand. You choose {filter:hand_card_filter} from it. That player discards that card."
+    ir: ["reveal_hand_and_choose_discard", "controller", "$target", "$filter"]
+
+  - id: "put_counter_each_creature_those_gain_keywords_eot"
+    pattern: "Put {n:singular_one} {k:counter_kind} counter on {target:mass_singular_subject}. Those creatures gain {kws:keyword_list} {dur:duration}."
+    ir:
+      - "let_objects"
+      - "those"
+      - "$target"
+      - - "seq"
+        - - ["modify_counters", "add", ["var", "those"], "$k", "$n"]
+          - - "register_effect"
+            - "continuous"
+            - duration: "$dur"
+              target: ["var", "those"]
+              modifications:
+                - ["layer6_keywords", "$kws"]
+
+  - id: "draw_x_or_if_x_gte_instead"
+    pattern: "Draw X cards. If X is {thresh:pos_number} or more, instead shuffle your graveyard into your library, draw X cards, untap up to {n:plural_number} lands, and you have no maximum hand size for the rest of the game."
+    ir:
+      - "if"
+      - ["cmp", "gte", "x", "$thresh"]
+      - - "seq"
+        - - ["shuffle_zone_into_library", "controller", "your_graveyard"]
+          - ["draw_cards", "controller", "x"]
+          - ["choose_and_untap", "controller", ["and", ["permanent", ["type", "land"]]], ["up_to", "$n"]]
+          - - "register_effect"
+            - "continuous"
+            - duration: "permanent"
+              filter: ["player", "you"]
+              modifications:
+                - ["rule", ["set_max_hand_size", "infinity"]]
+      - ["draw_cards", "controller", "x"]
+
+  # --- Batch 12: Long tail, part 3 clauses ---
+
+  - id: "deal_damage_primary_and_up_to_other_targets"
+    pattern: "{SELF} deals {n1:pos_number} damage to any target and {n2:pos_number} damage to each of up to {m:plural_number} other targets."
+    targets:
+      - id: "t1"
+        filter: "any_target"
+        count: 1
+      - id: "t2"
+        filter: ["and", ["any_target", ["not_in_slot", "t1"]]]
+        count: ["up_to", "$m"]
+    ir:
+      - "deal_damage_batch"
+      - - [["slot", "t1"], "$n1"]
+        - [["slot", "t2"], "$n2"]
+
+  - id: "have_fight"
+    pattern: "Have {a:object_subject} fight {b:object_subject}."
+    ir: ["fight", "$a", "$b"]
+
+  - id: "modify_pt_x_duration"
+    pattern: "{target:object_subject} gets {pt:dynamic_pt_mod} {duration:duration}."
+    ir:
+      - "register_effect"
+      - "continuous"
+      - duration: "$duration"
+        target: "$target"
+        modifications:
+          - ["layer7c", ["modify_pt", "$pt"]]
+
+  - id: "player_loses_life_equal_to_object_mv"
+    pattern: "{who:player_plural_subject} lose life equal to {target:object_subject}'s mana value."
+    ir: ["change_life", "lose", "$who", ["object_stat", "mana_value", "$target"]]
+
+  - id: "player_loses_x_life_where_x"
+    pattern: "{who:player_singular_subject} loses X life, where X is {val:dynamic_value}."
+    ir: ["change_life", "lose", "$who", "$val"]
+
+  - id: "player_loses_life_equal_to_counters"
+    pattern: "{who:player_singular_subject} loses life equal to the number of {k:counter_kind} counters on {SELF}."
+    ir: ["change_life", "lose", "$who", ["object_stat", ["counters", "$k"], "self"]]
+
+  - id: "if_player_exact_life_deal_damage"
+    pattern: "If {target:single_player_singular_subject} has exactly {n:pos_number} life, {SELF} deals {d:pos_number} damage to that player."
+    ir:
+      - "if"
+      - ["cmp", "eq", ["life_total", "$target"], "$n"]
+      - ["deal_damage", "$target", "$d"]
+      - null
+
+  - id: "gain_n_life_for_each_value"
+    pattern: "{who:player_plural_subject} gain {n:pos_number} life for {val:for_each_value}."
+    ir: ["change_life", "gain", "$who", ["mul", "$n", "$val"]]
+
+  - id: "draw_if_attacking_otherwise_deal_damage"
+    pattern: "Draw {c:singular_one} card if it was attacking. Otherwise, {SELF} deals {d:pos_number} damage to {who:damage_subject}."
+    ir:
+      - "if"
+      - ["lki_matches", "triggering_object", "attacking"]
+      - ["draw_cards", "controller", "$c"]
+      - ["deal_damage", "$who", "$d"]
+
+  - id: "create_named_legendary_creature_token"
+    pattern: "Create {name:proper_name}, a legendary {spec:creature_token_spec} creature token."
+    ir: ["create_token", "controller", ["custom_named", "$name", ["legendary"], "$spec", []], 1]
+
+  - id: "create_tokens_equal_to_dynamic"
+    pattern: "Create a number of {spec:creature_token_spec} creature tokens equal to {val:dynamic_value}."
+    ir: ["create_token", "controller", ["custom", "$spec", []], "$val"]
+
+  - id: "player_creates_custom_token_singular"
+    pattern: "{who:player_singular_subject} creates {count:singular_one} {spec:creature_token_spec} creature token."
+    ir: ["create_token", "$who", ["custom", "$spec", []], "$count"]
+
+  - id: "exile_it_if_you_do_gain_life"
+    pattern: "Exile {target:object_subject}. If you do, {who:player_plural_subject} gain {n:pos_number} life."
+    ir:
+      - "let"
+      - "exiled"
+      - ["move_zone", "$target", "exile", {}]
+      - - "if"
+        - ["cmp", "gt", ["count_moved", ["var", "exiled"], "any", "exile"], 0]
+        - ["change_life", "gain", "$who", "$n"]
+        - null
+
+  - id: "player_discards_hand"
+    pattern: "{who:player_singular_subject} discards their hand."
+    ir: ["discard_hand", "$who"]
+
+  - id: "then_draws_cards_plural"
+    pattern: "Draws {n:plural_number} cards."
+    continuation_mode: "then_singular_player_only"
+    ir: ["draw_cards", "controller", "$n"]
+
+  - id: "reveal_until_creature_to_hand_rest_bottom_random"
+    local_pattern_sha256: 58ad42669a9b69f9801362f3bd97b9237d3435db66e393f2150778b2f84d228b 4 166 keep
+    ir: ["reveal_until_and_move", "controller", ["and", ["card", ["type", "creature"]]], {match_dest: "hand", rest_dest: "bottom_random"}]
+
+  - id: "look_top_separate_piles_opponent_chooses"
+    pattern: "Look at the top {n:plural_number} cards of your library and separate them into a face-down pile and a face-up pile. An opponent chooses one of those piles. Put that pile into your hand and the other into your graveyard."
+    ir: ["look_top_and_pile_split", "controller", "each_opponent", "$n", {piles: ["face_down", "face_up"], chosen_dest: "hand", other_dest: "graveyard"}]
+
+  - id: "owner_puts_top_or_bottom_library"
+    local_pattern_sha256: 7b3217434092e485c9cb316cf6286c88f0c384a8e3f414ef302fead04b97235e
+    targets:
+      - id: "t1"
+        filter: ["and", ["permanent", ["type", "creature"]]]
+        count: 1
+    ir: ["move_zone", ["slot", "t1"], "library", {position: "owner_choice"}]
+
+  - id: "add_mana_spell_gains_keyword_duration"
+    pattern: "Add {mana:mana_symbols}. If that mana is spent on {filter:mana_restriction}, it gains {kw:keyword} {duration:duration}."
+    ir:
+      - "add_mana"
+      - "$mana"
+      - 1
+      - on_spend_effect:
+          filter: "$filter"
+          duration: "$duration"
+          modifications:
+            - ["layer6", ["grant_keyword", "$kw"]]
+
+  - id: "search_library_any_card_to_hand"
+    pattern: "Search your library for {count:singular_one} card, put it into your hand, then shuffle."
+    ir:
+      - "search_library"
+      - "controller"
+      - "any"
+      - max: "$count"
+        up_to: false
+        destination: "hand"
+        tapped: false
+        reveal: false
+        shuffle: true
+
+  - id: "search_library_singular_filter_reveal_hand"
+    pattern: "Search your library for {filter:search_card_filter}, reveal it, put it into your hand, then shuffle."
+    ir:
+      - "search_library"
+      - "controller"
+      - "$filter"
+      - max: 1
+        up_to: false
+        destination: "hand"
+        tapped: false
+        reveal: true
+        shuffle: true
+
+  - id: "search_library_basic_or_subtype_bf_tapped"
+    pattern: "Search your library for up to {n:plural_number} basic land cards and/or {st:permanent_subtype} cards, put them onto the battlefield tapped, then shuffle."
+    ir:
+      - "search_library"
+      - "controller"
+      - ["and", ["card", ["or", [["and", [["supertype", "basic"], ["type", "land"]]], ["subtype", "$st"]]]]]
+      - max: "$n"
+        up_to: true
+        destination: "battlefield"
+        tapped: true
+        reveal: false
+        shuffle: true
+
+  - id: "put_x_counters_where_x_self_power"
+    pattern: "Put X {k:counter_kind} counters on {target:object_subject}, where X is {SELF}'s power."
+    ir: ["modify_counters", "add", "$target", "$k", ["object_stat", "power", "self"]]
+
+  - id: "then_if_counters_gte_sacrifice_self"
+    pattern: "Then if {who:anaphoric_subject} has {n:pos_number} or more {k:counter_kind} counters on it, sacrifice {SELF}."
+    ir:
+      - "if"
+      - ["cmp", "gte", ["object_stat", ["counters", "$k"], "$who"], "$n"]
+      - ["sacrifice", "self"]
+      - null
+
+  - id: "draw_cards_equal_to_object_power"
+    pattern: "Draw cards equal to {who:possessive_anaphoric_subject} power."
+    ir: ["draw_cards", "controller", ["object_stat", "power", "$who"]]
+
+  - id: "put_gy_mass_onto_bf_under_your_control"
+    pattern: "Put {target:gy_mass_subject} onto the battlefield under your control."
+    ir: ["move_zone", "$target", "battlefield", {controller: "controller"}]
+
+  # --- Batch 13: Long tail, part 4 clauses ---
+
+  - id: "add_mana_chosen_color"
+    pattern: "Add one mana of the chosen color."
+    ir: ["add_mana", ["chosen", "color"], 1]
+
+  - id: "add_mana_any_color_restricted_chosen_type"
+    local_pattern_sha256: 6143e30c135c4699c5128fad7bd52602ad2047e80cbac24f0f7408238c3607b6 5 155 keep
+    ir:
+      - "add_mana_choice"
+      - ["W", "U", "B", "R", "G"]
+      - 1
+      - only_for:
+          spell: ["and", ["spell", ["type", "creature"], ["subtype_chosen", "creature_type"]]]
+          ability_source: ["and", [["type", "creature"], ["subtype_chosen", "creature_type"]]]
+
+  - id: "gain_life_sacrificed_toughness"
+    local_pattern_sha256: f42be1bd15ad9bc37e8c5535474a835b4f9ad5513191eed1414e0f90dcf2fca1
+    ir: ["change_life", "gain", "controller", ["object_stat", "toughness", "sacrificed_cost_object"]]
+
+  - id: "lose_life_unless_action_or_action"
+    pattern: "{who:player_singular_subject} loses {n:pos_number} life unless that player {a:unless_action} or {b:unless_action}."
+    ir: ["unless_player_acts", "$who", {option: "lose_life", kind: "lose_life", amount: "$n"}, ["$a", "$b"]]
+
+  - id: "discard_unless_condition"
+    pattern: "Discard {n:singular_one} card unless {cond:unless_condition}."
+    ir: ["if", ["not", "$cond"], ["discard_cards", "controller", "$n"], null]
+
+  - id: "opponent_gains_control_self"
+    pattern: "An opponent gains control of {SELF}."
+    ir:
+      - "register_effect"
+      - "continuous"
+      - duration: "permanent"
+        target: "self"
+        modifications:
+          - ["layer2", ["set_controller", "chosen_opponent"]]
+
+  - id: "player_singular_create_predefined_token_plural"
+    pattern: "{who:player_singular_subject} creates {count:plural_number} {token:predefined_token} tokens."
+    ir: ["create_token", "$who", ["predefined", "$token"], "$count"]
+
+  - id: "player_create_predefined_token_singular"
+    pattern: "{who:player_plural_subject} create {count:singular_one} {token:predefined_token} token."
+    ir: ["create_token", "$who", ["predefined", "$token"], "$count"]
+
+  - id: "create_creature_tokens_and_reflexive"
+    pattern: "Create {count:plural_number} {spec:creature_token_spec} creature tokens with {kws:keyword_list}. When you do, {body:reflexive_body}"
+    ir:
+      - "let"
+      - "tokens"
+      - ["create_token", "controller", ["custom", "$spec", "$kws"], "$count"]
+      - ["if", ["cmp", "gt", ["count", ["created_tokens", ["var", "tokens"]]], 0], ["queue_reflexive_trigger", "$body"], null]
+
+  - id: "create_named_creature_tokens_plural"
+    pattern: "Create {count:plural_number} {spec:creature_token_spec} creature tokens named {name:proper_name}."
+    ir: ["create_token", "controller", ["custom_named", "$name", [], "$spec", []], "$count"]
+
+  - id: "until_eot_grant_ability"
+    pattern: "{dur:sentence_duration}, {target:object_subject} gains \"{ab:granted_ability}\""
+    ir:
+      - "register_effect"
+      - "continuous"
+      - duration: "$dur"
+        target: "$target"
+        modifications:
+          - ["layer6", ["grant_ability", "$ab"]]
+
+  - id: "until_eot_pt_and_grant_ability"
+    pattern: "{dur:sentence_duration}, {target:object_subject} gets {pt:pt_mod} and gains \"{ab:granted_ability}\""
+    ir:
+      - "register_effect"
+      - "continuous"
+      - duration: "$dur"
+        target: "$target"
+        modifications:
+          - ["layer7c", ["modify_pt", "$pt"]]
+          - ["layer6", ["grant_ability", "$ab"]]
+
+  - id: "until_eot_keywords_and_grant_ability"
+    pattern: "{dur:sentence_duration}, {target:object_subject} gains {kws:keyword_list} and \"{ab:granted_ability}\""
+    ir:
+      - "register_effect"
+      - "continuous"
+      - duration: "$dur"
+        target: "$target"
+        modifications:
+          - ["layer6_keywords", "$kws"]
+          - ["layer6", ["grant_ability", "$ab"]]
+
+  - id: "return_bf_tapped_owner"
+    pattern: "Return {target:object_subject} to the battlefield tapped under its owner's control."
+    ir: ["move_zone", "$target", "battlefield", {tapped: true, controller: "owner"}]
+
+  - id: "return_bf_tapped_owner_with_counter"
+    pattern: "Return {target:object_subject} to the battlefield tapped under its owner's control with {n:singular_one} {k:counter_kind} counter on it."
+    ir: ["move_zone", "$target", "battlefield", {tapped: true, controller: "owner", counters: [["$k", "$n"]]}]
+
+  - id: "exile_gy_if_creature_drain"
+    pattern: "Exile {target:gy_exile_multi_subject}. If at least one creature card was exiled this way, each opponent loses {loss:pos_number} life and you gain {gain:pos_number} life."
+    ir:
+      - "let"
+      - "exiled"
+      - ["move_zone", "$target", "exile", {from: "graveyard"}]
+      - - "if"
+        - ["cmp", "gte", ["count_moved", ["var", "exiled"], ["and", ["card", ["type", "creature"]]], "exile"], 1]
+        - - "seq"
+          - - ["change_life", "lose", "each_opponent", "$loss"]
+            - ["change_life", "gain", "controller", "$gain"]
+        - null
+
+  - id: "exile_top_choose_play_duration"
+    pattern: "Exile the top {n:plural_number} cards of your library. Choose one of them. {dur:sentence_duration}, you may play that card."
+    ir:
+      - "let"
+      - "exiled"
+      - ["exile_top", "controller", "$n"]
+      - ["grant_play_permission", "controller", ["var", "exiled"], {from: "exile", allow_lands: true, duration: "$dur", choose: 1}]
+
+  - id: "return_all_nonland_target_player_controls"
+    local_pattern_sha256: bbf882057d7a8d38219ec17c07edacdc6d9df3ecb1e5906942c53bcc92a06e20
+    targets:
+      - id: "t1"
+        filter: "player"
+        count: 1
+    ir: ["move_zone", ["objects_in", "battlefield", ["and", ["nonland_permanent", ["controller", ["slot", "t1"]]]]], "hand", {}]
+
+  - id: "exile_target_players_graveyard"
+    local_pattern_sha256: 02d26a9af338febe0cf6abce3f38079f4357568418be7de5d445fe0f34e17bdc
+    targets:
+      - id: "t1"
+        filter: "player"
+        count: 1
+    ir: ["move_zone", ["objects_in", ["graveyard_of", ["slot", "t1"]], "any"], "exile", {from: "graveyard"}]
+
+  # --- Batch 14: Long tail, part 5 clauses ---
+
+  - id: "cant_block_duration"
+    pattern: "{target:object_subject} can't block {dur:duration}."
+    ir:
+      - "register_effect"
+      - "continuous"
+      - duration: "$dur"
+        target: "$target"
+        modifications:
+          - ["rule", "cant_block"]
+
+  - id: "may_have_modify_pt_duration"
+    pattern: "You may have {target:object_subject} get {pt:pt_mod} {dur:duration}."
+    ir:
+      - "may"
+      - "controller"
+      - - "register_effect"
+        - "continuous"
+        - duration: "$dur"
+          target: "$target"
+          modifications:
+            - ["layer7c", ["modify_pt", "$pt"]]
+
+  - id: "sentence_duration_plural_pt_and_keywords"
+    pattern: "{dur:sentence_duration}, {target:plural_object_subject} get {pt:pt_mod} and gain {kws:keyword_list}."
+    ir:
+      - "register_effect"
+      - "continuous"
+      - duration: "$dur"
+        target: "$target"
+        modifications:
+          - ["layer7c", ["modify_pt", "$pt"]]
+          - ["layer6_keywords", "$kws"]
+
+  - id: "plural_modify_pt_dynamic_x"
+    pattern: "{target:plural_object_subject} get +X/+X {dur:duration}, where X is {val:dynamic_value}."
+    ir:
+      - "register_effect"
+      - "continuous"
+      - duration: "$dur"
+        target: "$target"
+        modifications:
+          - ["layer7c", ["modify_pt", [["max", "$val", 0], ["max", "$val", 0]]]]
+
+  - id: "singular_gain_keywords_and_pt_dynamic_x"
+    pattern: "{target:object_subject} gains {kws:keyword_list} and gets +X/+X {dur:duration}, where X is {val:dynamic_value}."
+    ir:
+      - "register_effect"
+      - "continuous"
+      - duration: "$dur"
+        target: "$target"
+        modifications:
+          - ["layer6_keywords", "$kws"]
+          - ["layer7c", ["modify_pt", [["max", "$val", 0], ["max", "$val", 0]]]]
+
+  - id: "if_object_is_subtype_gains_keywords"
+    pattern: "If {subj:anaphoric_subject} is a {st:creature_type}, it gains {kws:keyword_list} {dur:duration}."
+    ir:
+      - "if"
+      - ["matches", "$subj", ["subtype", "$st"]]
+      - - "register_effect"
+        - "continuous"
+        - duration: "$dur"
+          target: "$subj"
+          modifications:
+            - ["layer6_keywords", "$kws"]
+      - null
+
+  - id: "any_opponent_may_sacrifice_if_does"
+    pattern: "Any opponent may sacrifice a creature of their choice. If a player does, tap {SELF} and put {n:singular_one} {k:counter_kind} counter on it."
+    ir:
+      - "may_pay_cost"
+      - "each_opponent"
+      - [["sacrifice", ["and", ["permanent", ["type", "creature"]]], 1]]
+      - if_paid:
+          - "seq"
+          - - ["tap", "self"]
+            - ["modify_counters", "add", "self", "$k", "$n"]
+        if_not_paid: null
+        bind_players: false
+
+  - id: "player_draws_additional_card"
+    pattern: "{who:player_singular_subject} draws an additional card."
+    ir: ["draw_cards", "$who", 1]
+
+  - id: "create_that_many_creature_tokens"
+    pattern: "Create that many {spec:creature_token_spec} creature tokens."
+    ir: ["create_token", "controller", ["custom", "$spec", []], "triggering_damage_amount"]
+
+  - id: "for_each_create_predefined_token"
+    pattern: "For {val:for_each_value}, create {count:singular_one} {token:predefined_token} token."
+    ir: ["create_token", "controller", ["predefined", "$token"], ["mul", "$count", "$val"]]
+
+  - id: "anaphoric_deals_damage_equal_to_dynamic"
+    pattern: "{source:anaphoric_subject} deals damage to {target:damage_subject} equal to {val:dynamic_value}."
+    ir: ["deal_damage_from", "$source", "$target", "$val"]
+
+  - id: "search_library_any_card_to_graveyard"
+    pattern: "Search your library for {count:singular_one} card, put that card into your graveyard, then shuffle."
+    ir:
+      - "search_library"
+      - "controller"
+      - "any"
+      - max: "$count"
+        up_to: false
+        destination: "graveyard"
+        tapped: false
+        reveal: false
+        shuffle: true
+
+  - id: "look_top_may_put_one_top_rest_gy"
+    pattern: "Look at the top {count:plural_number} cards of your library. You may put {pick:singular_one} of those cards back on top of your library. Put the rest into your graveyard."
+    ir:
+      - "look_top_and_pick"
+      - "controller"
+      - "$count"
+      - "card"
+      - max: "$pick"
+        destination: "library_top"
+        reveal: false
+        rest_destination: "graveyard"
+
+  # --- Batch N: Template wave 1 clauses ---
+
+  - id: "player_mill_plural"
+    pattern: "{who:player_singular_subject} mills {count:plural_number} cards."
+    ir: ["mill", "$who", "$count"]
+
+  - id: "put_counter_singular_mass"
+    pattern: "Put {count:singular_one} {counter:counter_kind} counter on {target:mass_singular_subject}."
+    ir: ["modify_counters", "add", "$target", "$counter", "$count"]
+
+  - id: "counter_unless_pays_x_tap_mana_lands_and_lose_mana"
+    pattern: "Counter {target:spell_subject} unless its controller pays {X}. If that player doesn't, they tap all lands with mana abilities they control and lose all unspent mana."
+    ir:
+      - "may_pay_cost"
+      - ["controller_of", "$target"]
+      - [["mana", "chosen_x"]]
+      - if_paid: null
+        if_not_paid:
+          - "seq"
+          - - ["counter_stack_object", "$target"]
+            - ["tap_mana_lands", ["controller_of", "$target"]]
+            - ["lose_unspent_mana", ["controller_of", "$target"]]
+
+  - id: "counter_spell_unless_controller_pays"
+    pattern: "Counter {target:spell_subject} unless its controller pays {cost:mana_cost}."
+    ir: ["counter_unless_pays", ["controller_of", "$target"], [["mana", "$cost"]], "$target"]
+
+  - id: "put_object_on_top_of_owners_library"
+    pattern: "Put {target:object_subject} on top of its owner's library."
+    ir: ["move_zone", "$target", "library", {"position": "top"}]
+
+  - id: "add_mana_triple"
+    pattern: "Add {a:mana_symbol}, {b:mana_symbol}, or {c:mana_symbol}."
+    ir: ["add_mana_choice", ["$a", "$b", "$c"], 1]
+
+  - id: "create_singular_token_with_ability"
+    pattern: "Create {count:singular_one} {spec:creature_token_spec} creature token with \"{ab:token_ability}\""
+    ir: ["create_token", "controller", ["custom_with_abilities", "$spec", [], "$ab"], "$count"]
+
+  - id: "sacrifice_self_unless_pay_mana"
+    pattern: "Sacrifice {SELF} unless you pay {cost:mana_cost}."
+    ir: ["may_pay_cost", "controller", [["mana", "$cost"]], {"if_not_paid": ["sacrifice", "self"], "if_paid": null}]
+
+  - id: "deal_damage_two_targets"
+    pattern: "{SELF} deals {n1:pos_number} damage to {t1:damage_subject} and {n2:pos_number} damage to {t2:damage_subject}."
+    ir: ["deal_damage_batch", [["$t1", "$n1"], ["$t2", "$n2"]]]
+
+  - id: "player_singular_draws_cards_plural"
+    pattern: "{who:player_singular_subject} draws {n:plural_number} cards."
+    ir: ["draw_cards", "$who", "$n"]
+
+  - id: "becomes_type_duration"
+    pattern: "{target:object_subject} becomes {tp:type_phrase} {dur:duration}."
+    ir: ["register_effect", "continuous", {"duration": "$dur", "modifications": [["type_phrase", "set", "$tp"]], "target": "$target"}]
+
+  - id: "tap_multi"
+    pattern: "Tap {target:multi_target_object_subject}."
+    ir: ["tap", "$target"]
+
+  - id: "tap_mass"
+    pattern: "Tap {target:mass_object_subject}."
+    ir: ["tap", "$target"]
+
+  - id: "may_gain_life"
+    pattern: "You may gain {amount:pos_number} life."
+    ir: ["may", "controller", ["change_life", "gain", "controller", "$amount"]]
+
+  - id: "search_library_subtype_permanent_mv_lte_bf"
+    pattern: "Search your library for a {st:creature_type} permanent card with mana value {n:pos_number} or less, put it onto the battlefield, then shuffle."
+    ir: ["search_library", "controller", ["and", ["permanent_card", ["subtype", "$st"], ["mana_value_cmp", "lte", "$n"]]], {"destination": "battlefield", "max": 1, "reveal": false, "shuffle": true, "tapped": false, "up_to": false}]
+
+  - id: "put_gy_card_bottom_library"
+    pattern: "Put {target:gy_exile_subject} on the bottom of its owner's library."
+    ir: ["move_zone", "$target", "library", {"from": "graveyard", "position": "bottom"}]
+
+  - id: "gain_life_singular_verb"
+    pattern: "{who:player_singular_subject} gains {amount:pos_number} life."
+    ir: ["change_life", "gain", "$who", "$amount"]
+
+  - id: "self_deals_damage_equal_to_dynamic"
+    pattern: "{SELF} deals damage to {target:damage_subject} equal to {val:dynamic_value}."
+    ir: ["deal_damage", "$target", "$val"]
+
+  - id: "return_multi_target_to_owners_hands"
+    pattern: "Return {target:multi_target_object_subject} to their owners' hands."
+    ir: ["move_zone", "$target", "hand", {}]
+
+  - id: "player_mill_singular"
+    pattern: "{who:player_singular_subject} mills {count:singular_one} card."
+    ir: ["mill", "$who", "$count"]
+
+  - id: "deal_damage_each_creature_and_each_player"
+    pattern: "{SELF} deals {amount:pos_number} damage to each creature and each player."
+    ir: ["deal_damage_batch", [[["objects_in", "battlefield", ["and", ["permanent", ["type", "creature"]]]], "$amount"], ["each_player", "$amount"]]]
+
+  - id: "exile_top_one_sentence_duration_play"
+    pattern: "Exile the top card of your library. {dur:sentence_duration}, you may play that card."
+    ir: ["let", "exiled", ["exile_top", "controller", 1], ["grant_play_permission", "controller", ["var", "exiled"], {"allow_lands": true, "duration": "$dur", "from": "exile"}]]
+
+  - id: "support_n"
+    pattern: "Support {n:pos_number}."
+    targets: [{"count": ["up_to", "$n"], "filter": ["and", ["other", "permanent", ["type", "creature"]]], "id": "t1"}]
+    spell_targets: [{"count": ["up_to", "$n"], "filter": ["and", ["permanent", ["type", "creature"]]], "id": "t1"}]
+    ir: ["modify_counters", "add", ["slot", "t1"], "+1/+1", 1]
+
+  - id: "set_base_pt_duration"
+    pattern: "{target:object_subject} has base power and toughness {pt:pt_set} {dur:duration}."
+    ir: ["register_effect", "continuous", {"duration": "$dur", "modifications": [["layer7b", ["set_base_pt", "$pt"]]], "target": "$target"}]
+
+  - id: "deal_x_damage"
+    pattern: "{SELF} deals X damage to {target:damage_subject}."
+    ir: ["deal_damage", "$target", "x"]
+
+  # --- Batch O: Template wave 2 clauses ---
+
+  - id: "create_token_then_attach_self"
+    pattern: "Create {count:singular_one} {spec:creature_token_spec} creature token, then attach {SELF} to it."
+    ir: ["let", "tokens", ["create_token", "controller", ["custom", "$spec", []], "$count"], ["attach", "self", ["created_tokens", ["var", "tokens"]]]]
+
+  - id: "exile_mass"
+    pattern: "Exile {target:mass_object_subject}."
+    ir: ["move_zone", "$target", "exile", {}]
+
+  - id: "destroy_multi_target"
+    pattern: "Destroy {target:multi_target_object_subject}."
+    ir: ["destroy", "$target"]
+
+  - id: "pt_and_cant_be_blocked_duration"
+    pattern: "{target:object_subject} gets {pt:pt_mod} {dur:duration} and can't be blocked this turn."
+    ir: ["seq", [["register_effect", "continuous", {"duration": "$dur", "modifications": [["layer7c", ["modify_pt", "$pt"]]], "target": "$target"}], ["register_effect", "continuous", {"duration": "until_end_of_turn", "modifications": [["rule", ["cant_be_blocked_by", "any"]]], "target": "$target"}]]]
+
+  - id: "sentence_duration_becomes_type_with_keywords_still_land"
+    pattern: "{dur:sentence_duration}, {target:object_subject} becomes {tp:type_phrase} with {kws:keyword_list}. It's still a land."
+    ir: ["register_effect", "continuous", {"duration": "$dur", "modifications": [["type_phrase", "add", "$tp"], ["layer6_keywords", "$kws"]], "target": "$target"}]
+
+  - id: "multi_target_each_pt_keywords_duration"
+    pattern: "{target:multi_target_object_subject} each get {pt:pt_mod} and gain {kws:keyword_list} {dur:duration}."
+    ir: ["register_effect", "continuous", {"duration": "$dur", "modifications": [["layer7c", ["modify_pt", "$pt"]], ["layer6_keywords", "$kws"]], "target": "$target"}]
+
+  - id: "put_gy_card_onto_bf_your_control"
+    pattern: "Put {cards:gy_exile_single_subject} onto the battlefield under your control."
+    ir: ["move_zone", "$cards", "battlefield", {"controller": "controller", "from": "graveyard"}]
+
+  - id: "search_library_subtype_top_reveal"
+    pattern: "Search your library for a {st:creature_type} card, reveal it, then shuffle and put that card on top."
+    ir: ["search_library", "controller", ["and", ["card", ["subtype", "$st"]]], {"destination": "library_top", "max": 1, "reveal": true, "shuffle": true, "tapped": false, "up_to": false}]
+
+  - id: "search_library_named_hand_reveal"
+    pattern: "Search your library for a card named {name:proper_name}, reveal it, put it into your hand, then shuffle."
+    ir: ["search_library", "controller", ["and", ["card", ["name", "$name"]]], {"destination": "hand", "max": 1, "reveal": true, "shuffle": true, "tapped": false, "up_to": false}]
+
+  - id: "gain_control_permanent"
+    pattern: "Gain control of {target:object_subject}."
+    ir: ["register_effect", "continuous", {"duration": "permanent", "modifications": [["layer2", ["set_controller", "controller"]]], "target": "$target"}]
+
+  - id: "create_named_creature_token_singular"
+    pattern: "Create {count:singular_one} {spec:creature_token_spec} creature token named {name:proper_name}."
+    ir: ["create_token", "controller", ["custom_named", "$name", [], "$spec", []], "$count"]
+
+  - id: "exile_and_return_next_end_step_it_owner"
+    pattern: "Exile {target:object_subject}. Return it to the battlefield under its owner's control at the beginning of the next end step."
+    ir: ["let", "exiled", ["move_zone", "$target", "exile", {}], ["create_delayed_trigger", {"body": ["move_zone", ["tracked", 0], "battlefield", {"controller": "owner", "from": "exile"}], "event": ["step_begins", "end_step"], "expires": "never", "tracked_var": "exiled", "tracked_zone": "exile"}]]
+
+  - id: "return_object_to_bf_your_control"
+    pattern: "Return {target:object_subject} to the battlefield under your control."
+    ir: ["move_zone", "$target", "battlefield", {"controller": "controller"}]
+
+  - id: "may_have_self_deal_damage"
+    pattern: "You may have {SELF} deal {amount:pos_number} damage to {target:damage_subject}."
+    ir: ["may", "controller", ["deal_damage", "$target", "$amount"]]
+
+  - id: "may_pay_mana_when_you_do"
+    pattern: "You may pay {cost:mana_cost}. When you do, {body:reflexive_body}"
+    ir: ["may_pay_cost", "controller", [["mana", "$cost"]], ["reflexive_trigger", "$body"]]
+
+  - id: "player_shuffles_graveyard_into_library"
+    pattern: "{who:player_singular_subject} shuffles their graveyard into their library."
+    ir: ["shuffle_zone_into_library", "$who", "your_graveyard"]
+
+  - id: "create_singular_token_it_has_ability"
+    pattern: "Create {count:singular_one} {spec:creature_token_spec} creature token. It has \"{ab:token_ability}\""
+    ir: ["create_token", "controller", ["custom_with_abilities", "$spec", [], "$ab"], "$count"]
+
+  - id: "create_x_creature_tokens"
+    pattern: "Create X {spec:creature_token_spec} creature tokens."
+    ir: ["create_token", "controller", ["custom", "$spec", []], "x"]
+
+  - id: "each_opponent_loses_n_gain_lost"
+    pattern: "Each opponent loses {n:pos_number} life. You gain life equal to the life lost this way."
+    ir: ["let", "lost", ["change_life", "lose", "each_opponent", "$n"], ["change_life", "gain", "controller", ["sum_life_lost", ["var", "lost"]]]]
+
+  - id: "grant_flashback_until_eot_its_cost"
+    pattern: "{target:gy_flashback_subject} gains flashback {dur:duration}. The flashback cost is equal to its mana cost."
+    ir: ["register_effect", "continuous", {"duration": "$dur", "modifications": [["layer6", ["grant_ability", {"cost": "card_mana_cost", "kind": "flashback"}]]], "target": "$target"}]
+
+  - id: "player_creates_custom_token_singular_with_keywords"
+    pattern: "{who:player_singular_subject} creates {count:singular_one} {spec:creature_token_spec} creature token with {kws:keyword_list}."
+    ir: ["create_token", "$who", ["custom", "$spec", "$kws"], "$count"]
+
+  - id: "becomes_type_in_addition_duration"
+    pattern: "{target:object_subject} becomes {tp:type_phrase} in addition to its other types {dur:duration}."
+    ir: ["register_effect", "continuous", {"duration": "$dur", "modifications": [["type_phrase", "add", "$tp"]], "target": "$target"}]
+
+  - id: "deal_damage_sacrificed_power"
+    pattern: "{SELF} deals damage equal to the sacrificed creature's power to {target:damage_subject}."
+    ir: ["deal_damage", "$target", ["object_stat", "power", "sacrificed_cost_object"]]
+
+  - id: "adapt_n"
+    pattern: "Adapt {n:pos_number}."
+    ir: ["if", ["not", ["matches", "self", ["has_counter", "+1/+1"]]], ["modify_counters", "add", "self", "+1/+1", "$n"], null]
+
+  - id: "add_mana_any_color_restricted"
+    pattern: "Add one mana of any color. Spend this mana only to cast {pred:mana_restriction}."
+    ir: ["add_mana_choice", ["W", "U", "B", "R", "G"], 1, {"only_for": "$pred"}]
+
+  - id: "investigate"
+    local_pattern_sha256: 0debd86ece53a0f22439af19c5f92390087a6728291b0d14765368511910051d
+    ir: ["investigate", "controller", 1]
+
+  - id: "investigate_twice"
+    pattern: "Investigate twice."
+    ir: ["investigate", "controller", 2]
+
+  - id: "player_investigates"
+    pattern: "{who:player_singular_subject} investigates."
+    ir: ["investigate", "$who", 1]
+
+  - id: "create_tapped_predefined_token_singular"
+    pattern: "Create {count:singular_one} tapped {token:predefined_token} token."
+    ir: ["create_token", "controller", ["predefined", "$token"], "$count", {"tapped": true}]
+
+  - id: "create_tapped_predefined_token_plural"
+    pattern: "Create {count:plural_number} tapped {token:predefined_token} tokens."
+    ir: ["create_token", "controller", ["predefined", "$token"], "$count", {"tapped": true}]
+
+  - id: "player_singular_create_predefined_token_singular"
+    pattern: "{who:player_singular_subject} creates {count:singular_one} {token:predefined_token} token."
+    ir: ["create_token", "$who", ["predefined", "$token"], "$count"]
+
+  - id: "add_mana_forbid_nonartifact_spell"
+    pattern: "Add {mana:mana_symbols}. This mana can't be spent to cast a nonartifact spell."
+    ir: ["add_mana", "$mana", 1, {"only_for": ["forbid_spell", ["not", ["type", "artifact"]]]}]
+
+  - id: "regenerate_object"
+    pattern: "Regenerate {target:object_subject}."
+    ir: ["regenerate", "$target"]
+
+  - id: "regenerate_mass"
+    pattern: "Regenerate {target:mass_object_subject}."
+    ir: ["regenerate", "$target"]
+
+  - id: "destroy_permanent_cant_regenerate"
+    pattern: "Destroy {target:object_subject}. It can't be regenerated."
+    ir: ["destroy", "$target", {"cant_be_regenerated": true}]
+
+  - id: "destroy_mass_cant_regenerate"
+    pattern: "Destroy {target:mass_object_subject}. They can't be regenerated."
+    ir: ["destroy", "$target", {"cant_be_regenerated": true}]
+
+  - id: "cant_be_regenerated_duration"
+    pattern: "{target:object_subject} can't be regenerated this turn."
+    ir: ["register_effect", "continuous", {"duration": "until_end_of_turn", "modifications": [["rule", "cant_be_regenerated"]], "target": "$target"}]
+
+  - id: "grant_protection_color_choice_duration"
+    pattern: "{target:object_subject} gains protection from the color of your choice {dur:duration}."
+    ir: ["choose_color_and_grant_protection", "$target", "$dur"]
+
+  - id: "choose_color_plural_protection_duration"
+    pattern: "Choose a color. {target:plural_object_subject} gain protection from the chosen color {dur:duration}."
+    ir: ["choose_color_and_grant_protection", "$target", "$dur"]
+
+  - id: "cant_block_object_duration"
+    pattern: "{blocker:object_subject} can't block {attacker:object_subject} {dur:duration}."
+    ir: ["register_effect", "continuous", {"duration": "$dur", "modifications": [["rule", ["cant_block_object", "$attacker"]]], "target": "$blocker"}]
+
+  - id: "next_spell_has_cascade"
+    pattern: "The next {filter:next_spell_cascade_filter} spell you cast this turn has cascade."
+    ir: ["register_effect", "continuous", {"duration": "until_end_of_turn", "modifications": [["layer6", ["grant_keyword", "cascade"]]], "unclaimed_next_spell_filter": "$filter"}]
+
+  - id: "next_spell_has_storm"
+    local_pattern_sha256: ee7494aecf3cc68d58d2780a793397980466cf1a95850416240bd16e4d359b1c 68 63 upper
+    ir: ["register_effect", "continuous", {"duration": "until_end_of_turn", "modifications": [["layer6", ["grant_keyword", "storm"]]], "unclaimed_next_spell_filter": ["and", ["spell", ["or", [["type", "instant"], ["type", "sorcery"]]]]]}]
+
+  - id: "return_own_permanent_to_hand"
+    pattern: "Return {filter:choose_own_permanent} you control to its owner's hand."
+    ir: ["choose_and_move", "controller", "battlefield", "$filter", "hand", {"max": 1, "min": 1, "prompt_reason": "return"}]
+
+  - id: "player_returns_own_permanent_to_hand"
+    pattern: "{who:player_singular_subject} returns {filter:choose_own_permanent} they control to its owner's hand."
+    ir: ["choose_and_move", "$who", "battlefield", "$filter", "hand", {"max": 1, "min": 1, "prompt_reason": "return"}]
+
+  - id: "put_hand_card_onto_bf"
+    pattern: "Put {filter:choose_hand_card} from your hand onto the battlefield."
+    ir: ["choose_and_move", "controller", "your_hand", "$filter", "battlefield", {"max": 1, "min": 1, "prompt_reason": "choose"}]
+
+  - id: "put_hand_card_onto_bf_tapped"
+    pattern: "Put {filter:choose_hand_card} from your hand onto the battlefield tapped."
+    ir: ["choose_and_move", "controller", "your_hand", "$filter", "battlefield", {"max": 1, "min": 1, "prompt_reason": "choose", "tapped": true}]
+
+  - id: "put_any_number_hand_cards_onto_bf"
+    pattern: "Put any number of {filter:choose_hand_cards_plural} from your hand onto the battlefield."
+    ir: ["choose_and_move", "controller", "your_hand", "$filter", "battlefield", {"max": "any_number", "min": 0, "prompt_reason": "choose"}]
+
+  - id: "player_exiles_hand_card_singular"
+    pattern: "{who:player_singular_subject} exiles {count:singular_one} card from their hand."
+    ir: ["choose_and_move", "$who", "your_hand", "card", "exile", {"max": "$count", "min": "$count", "prompt_reason": "choose"}]
+
+  - id: "player_exiles_hand_cards_plural"
+    pattern: "{who:player_singular_subject} exiles {count:plural_number} cards from their hand."
+    ir: ["choose_and_move", "$who", "your_hand", "card", "exile", {"max": "$count", "min": "$count", "prompt_reason": "choose"}]
+
+  - id: "draw_card_next_turn_upkeep"
+    pattern: "Draw {count:singular_one} card at the beginning of the next turn's upkeep."
+    ir: ["create_delayed_trigger", {"body": ["draw_cards", "controller", "$count"], "event": ["step_begins", "upkeep"], "expires": "end_of_turn", "filter": "any", "min_turn_offset": 1, "once": true}]
+
+  - id: "pay_mana_next_upkeep_or_lose"
+    pattern: "At the beginning of your next upkeep, pay {cost:mana_cost}. If you don't, you lose the game."
+    ir: ["create_delayed_trigger", {"body": ["may_pay_cost", "controller", [["mana", "$cost"]], {"if_not_paid": ["lose_game", "controller"], "if_paid": null}], "event": ["step_begins", "upkeep"], "expires": "never", "filter": "controller", "once": true}]
+
+  - id: "delayed_when_object_dies_this_turn"
+    pattern: "When {target:object_subject} dies this turn, {body:delayed_body}"
+    ir: ["create_delayed_trigger", {"body": "$body", "event": "dies", "expires": "end_of_turn", "once": true, "tracked_subject": "$target"}]
+
+  - id: "delayed_whenever_creature_dies_this_turn"
+    pattern: "Whenever {filter:delayed_dies_filter} dies this turn, {body:delayed_body}"
+    ir: ["create_delayed_trigger", {"body": "$body", "event": "dies", "expires": "end_of_turn", "filter": "$filter", "once": false}]
+
+  - id: "sacrifice_at_end_of_combat"
+    pattern: "Sacrifice {target:object_subject} at end of combat."
+    ir: ["create_delayed_trigger", {"body": ["sacrifice", ["tracked", 0]], "event": ["step_begins", "end_of_combat"], "expires": "never", "filter": "any", "once": true, "tracked_subject": "$target"}]
+
+  - id: "destroy_at_end_of_combat"
+    pattern: "Destroy {target:object_subject} at end of combat."
+    ir: ["create_delayed_trigger", {"body": ["destroy", ["tracked", 0]], "event": ["step_begins", "end_of_combat"], "expires": "never", "filter": "any", "once": true, "tracked_subject": "$target"}]
+
+  - id: "return_to_hand_at_end_of_combat"
+    pattern: "Return {target:object_subject} to its owner's hand at end of combat."
+    ir: ["create_delayed_trigger", {"body": ["move_zone", ["tracked", 0], "hand", {"from": "battlefield"}], "event": ["step_begins", "end_of_combat"], "expires": "never", "filter": "any", "once": true, "tracked_subject": "$target"}]
+
+  - id: "remove_counter_at_end_of_combat"
+    pattern: "Remove {count:singular_one} {k:counter_kind} counter from {target:object_subject} at end of combat."
+    ir: ["create_delayed_trigger", {"body": ["modify_counters", "remove", ["tracked", 0], "$k", "$count"], "event": ["step_begins", "end_of_combat"], "expires": "never", "filter": "any", "once": true, "tracked_subject": "$target"}]
+
+  - id: "put_counter_at_end_of_combat"
+    pattern: "Put {count:singular_one} {k:counter_kind} counter on {target:object_subject} at end of combat."
+    ir: ["create_delayed_trigger", {"body": ["modify_counters", "add", ["tracked", 0], "$k", "$count"], "event": ["step_begins", "end_of_combat"], "expires": "never", "filter": "any", "once": true, "tracked_subject": "$target"}]
+
+  - id: "deal_damage_at_end_of_combat"
+    pattern: "{SELF} deals {amount:pos_number} damage to {target:object_subject} at end of combat."
+    ir: ["create_delayed_trigger", {"body": ["deal_damage", ["tracked", 0], "$amount"], "event": ["step_begins", "end_of_combat"], "expires": "never", "filter": "any", "once": true, "tracked_subject": "$target"}]
+
+  - id: "prevent_next_n_damage"
+    pattern: "Prevent the next {amount:pos_number} {kind:damage_kind}damage that would be dealt to {target:prevention_target} {dur:duration}."
+    ir: ["register_effect", "prevention", {"amount": "$amount", "combat": "$kind", "duration": "$dur", "to": "$target"}]
+
+  - id: "prevent_next_x_damage"
+    pattern: "Prevent the next X {kind:damage_kind}damage that would be dealt to {target:prevention_target} {dur:duration}."
+    ir: ["register_effect", "prevention", {"amount": "x", "combat": "$kind", "duration": "$dur", "to": "$target"}]
+
+  - id: "prevent_next_n_damage_divided"
+    pattern: "Prevent the next {amount:pos_number} damage that would be dealt {dur:duration} to any number of targets, divided as you choose."
+    targets:
+      - id: "t1"
+        filter: "any_target"
+        count: ["range", 0, "infinity"]
+    ir: ["register_effect", "prevention", {"amount": ["divided", ["slot", "t1"], "$amount"], "combat": "any", "duration": "$dur", "to": ["slot", "t1"]}]
+
+  - id: "prevent_next_n_damage_kicked"
+    pattern: "Prevent the next {base:pos_number} damage that would be dealt to {target:prevention_target} {dur:duration}. If {SELF} was kicked, prevent the next {kicked:pos_number} damage that would be dealt to that permanent or player {dur2:duration} instead."
+    ir: ["if", ["paid_cost?", "kicker"], ["register_effect", "prevention", {"amount": "$kicked", "combat": "any", "duration": "$dur2", "to": "$target"}], ["register_effect", "prevention", {"amount": "$base", "combat": "any", "duration": "$dur", "to": "$target"}]]
+
+  - id: "prevent_next_n_damage_by"
+    pattern: "Prevent the next {amount:pos_number} damage that would be dealt by {target:object_subject} {dur:duration}."
+    ir: ["register_effect", "prevention", {"amount": "$amount", "combat": "any", "duration": "$dur", "from": "$target"}]
+
+  - id: "prevent_next_n_damage_mass"
+    pattern: "Prevent the next {amount:pos_number} damage that would be dealt to {target:mass_object_subject} {dur:duration}."
+    ir: ["register_effect", "prevention", {"amount": "$amount", "combat": "any", "duration": "$dur", "to": "$target"}]
+
+  # --- Batch R: Mechanics wave 3 clauses ---
+
+  - id: "get_energy"
+    pattern: "{who:player_plural_subject} get {amount:energy_amount}."
+    ir: ["modify_player_counters", "add", "$who", "energy", "$amount"]
+
+  - id: "and_controller_get_energy"
+    continuation_mode: "and_controller_only"
+    pattern: "Get {amount:energy_amount}."
+    ir: ["modify_player_counters", "add", "controller", "energy", "$amount"]
+
+  - id: "get_that_many_energy"
+    pattern: "{who:player_plural_subject} get that many {E}."
+    ir: ["modify_player_counters", "add", "$who", "energy", "triggering_event_amount"]
+
+  - id: "may_pay_energy_when_you_do"
+    pattern: "You may pay {amount:energy_amount}. When you do, {body:reflexive_body}"
+    ir: ["may_pay_cost", "controller", [["pay_energy", "$amount"]], ["reflexive_trigger", "$body"]]
+
+  - id: "sacrifice_self_unless_pay_energy"
+    pattern: "Sacrifice {SELF} unless you pay {amount:energy_amount}."
+    ir: ["may_pay_cost", "controller", [["pay_energy", "$amount"]], {"bind_players": false, "if_not_paid": ["sacrifice", "self"], "if_paid": null}]
+
+  - id: "explore_object"
+    pattern: "{target:object_subject} explores."
+    ir: ["explore", "$target", 1]
+
+  - id: "explore_twice"
+    pattern: "{target:object_subject} explores, then it explores again."
+    ir: ["explore", "$target", 2]
+
+  - id: "explore_x_times"
+    pattern: "{target:object_subject} explores X times."
+    ir: ["explore", "$target", "x"]
+
+  - id: "discard_card_random_singular"
+    pattern: "Discard {count:singular_one} card at random."
+    ir: ["discard_cards_random", "controller", "$count"]
+
+  - id: "discard_cards_random_plural"
+    pattern: "Discard {count:plural_number} cards at random."
+    ir: ["discard_cards_random", "controller", "$count"]
+
+  - id: "player_discard_card_random_singular"
+    pattern: "{who:player_singular_subject} discards {count:singular_one} card at random."
+    ir: ["discard_cards_random", "$who", "$count"]
+
+  - id: "player_discard_cards_random_plural"
+    pattern: "{who:player_singular_subject} discards {count:plural_number} cards at random."
+    ir: ["discard_cards_random", "$who", "$count"]
+
+  - id: "player_discard_x_cards_random"
+    pattern: "{who:player_singular_subject} discards X cards at random."
+    ir: ["discard_cards_random", "$who", "x"]
+
+  - id: "sacrifice_self_unless_discard_random"
+    pattern: "Sacrifice {target:anaphoric_subject} unless you discard {count:singular_one} card at random."
+    ir: ["may_pay_cost", "controller", [["discard_random", "card", "$count"]], {"bind_players": false, "if_not_paid": ["sacrifice", "$target"], "if_paid": null}]
+
+  - id: "return_gy_card_random_to_hand"
+    pattern: "Return {count:singular_one} {filter:card_filter} card at random from your graveyard to your hand."
+    ir: ["move_random_card", "your_graveyard", ["and", ["card", "$filter"]], "hand", "$count"]
+
+  - id: "modify_pt_dynamic_where_x"
+    pattern: "{target:object_subject} gets {pt:signed_x_pt_mod} {dur:duration}, where X is {val:dynamic_value}."
+    ir: ["register_effect", "continuous", {"duration": "$dur", "modifications": [["layer7c", ["modify_pt_where_x", "$pt", "$val"]]], "target": "$target"}]
+
+  - id: "gain_life_equal_dynamic"
+    pattern: "{who:player_plural_subject} gain life equal to {val:dynamic_value}."
+    ir: ["change_life", "gain", "$who", "$val"]
+
+  # --- Batch S: Mechanics Wave 4 clauses ---
+
+  - id: "remove_counter_singular"
+    pattern: "Remove {count:singular_one} {counter:counter_kind} counter from {target:object_subject}."
+    ir: ["modify_counters", "remove", "$target", "$counter", "$count"]
+
+  - id: "becomes_type_with_keywords_duration_still_land"
+    pattern: "{target:object_subject} becomes {tp:type_phrase} with {kws:keyword_list} {dur:duration}. It's still a land."
+    ir: ["register_effect", "continuous", {"duration": "$dur", "modifications": [["type_phrase", "add", "$tp"], ["layer6_keywords", "$kws"]], "target": "$target"}]
+
+  - id: "choose_any_number_gain_keywords_duration"
+    pattern: "Choose any number of target creatures. Each of those creatures gains {kws:keyword_list} {dur:duration}."
+    targets: [{"count": ["range", 0, "infinity"], "filter": ["and", ["permanent", ["type", "creature"]]], "id": "t1"}]
+    ir: ["register_effect", "continuous", {"duration": "$dur", "modifications": [["layer6_keywords", "$kws"]], "target": ["slot", "t1"]}]
+
+  - id: "create_creature_token_singular_with_keywords_and_ability"
+    pattern: 'Create {count:singular_one} {spec:creature_token_spec} creature token with {kws:keyword_list} and "{ab:token_ability}"'
+    ir: ["create_token", "controller", ["custom_with_abilities", "$spec", "$kws", "$ab"], "$count"]
+
+  - id: "create_creature_token_plural_with_keywords_and_ability"
+    pattern: 'Create {count:plural_number} {spec:creature_token_spec} creature tokens with {kws:keyword_list} and "{ab:token_ability}"'
+    ir: ["create_token", "controller", ["custom_with_abilities", "$spec", "$kws", "$ab"], "$count"]
+
+  - id: "sentence_duration_singular_pt_and_keywords"
+    pattern: "{dur:sentence_duration}, {target:object_subject} gets {pt:pt_mod} and gains {kws:keyword_list}."
+    ir: ["register_effect", "continuous", {"duration": "$dur", "modifications": [["layer7c", ["modify_pt", "$pt"]], ["layer6_keywords", "$kws"]], "target": "$target"}]
+
+  # --- Batch S: Skip-next-untap one-shot clauses (CR 502.3, 611.2a, 611.2c) ---
+
+  - id: "skip_next_untap_controller"
+    pattern: "{target:object_subject} doesn't untap during its controller's next untap step."
+    ir: ["skip_next_untap", "$target", "controllers_next"]
+
+  - id: "skip_next_untap_your"
+    pattern: "{target:object_subject} doesn't untap during your next untap step."
+    ir: ["skip_next_untap", "$target", "your_next"]
+
+  - id: "and_self_skip_next_untap_your"
+    local_pattern_sha256: ce27714e103b24a3282af259a5e28ff2708a814b6d9363ac6de319f5125f1414 94 42 upper
+    continuation_mode: "and_self_only"
+    ir: ["skip_next_untap", "self", "your_next"]
+
+  - id: "skip_next_untap_plural_controller"
+    pattern: "{target:plural_anaphoric_subject} don't untap during their controller's next untap step."
+    ir: ["skip_next_untap", "$target", "controllers_next"]
+
+  - id: "skip_next_untap_mass_your"
+    pattern: "{target:plural_object_subject} don't untap during your next untap step."
+    ir: ["skip_next_untap_mass", "$target", "your_next"]
+
+  - id: "skip_next_untap_mass_player"
+    pattern: "{target:player_controlled_mass_subject} don't untap during their next untap step."
+    ir: ["skip_next_untap_mass_player", "$target"]
+
+  # --- Batch T: Format Wave 1 clauses ---
+
+  - id: "cast_self_from_gy_as_adventure_next_turn"
+    local_pattern_sha256: b9ee0e751e49ea8667c4b093c6742497920fd07cf340e5b6f0d552ead10b8939 34 84 upper
+    ir: ["grant_play_permission", "controller", "triggering_object", {"allow_lands": false, "as_adventure": true, "duration": "until_end_of_your_next_turn", "from": "your_graveyard"}]
+
+  - id: "copy_it_new_targets"
+    local_pattern_sha256: 439ec9b6bc143338b9ef3be830293db5dff80f259ef49b1b93d827057b03afd4 65 49 upper
+    ir: ["copy_spell", "triggering_object", {"new_targets": true}]
+
+  - id: "may_copy_it_new_targets"
+    local_pattern_sha256: 812ef930bd425869ea2fd6bf68a5da717e6be248fa629a4a8ee75432636e8a48 39 57 upper
+    ir: ["may", "controller", ["copy_spell", "triggering_object", {"new_targets": true}]]
+
+  - id: "next_spell_has_convoke"
+    local_pattern_sha256: f1dc1474622571422a1987a3503d1b54024bdd73b8e567c526b3c3a8b70a396e 32 46 upper
+    ir: ["register_effect", "continuous", {"duration": "until_end_of_turn", "modifications": [["layer6", ["grant_keyword", "convoke"]]], "unclaimed_next_spell_filter": "spell"}]
+
+  - id: "put_counter_on_each_convoked"
+    pattern: "Put {count:singular_one} {counter:counter_kind} counter on each creature that convoked it."
+    ir: ["modify_counters", "add", "convoking_creatures", "$counter", "$count"]
+
+  - id: "exile_self_with_counters_plural"
+    pattern: "Exile {SELF} with {count:plural_number} {counter:counter_kind} counters on it."
+    ir: ["move_zone", "self", "exile", {"counters": [["$counter", "$count"]]}]
+
+  - id: "if_self_was_foretold_clause"
+    pattern: "Destroy target creature. If {SELF} was foretold, scry {amount:pos_number}."
+    targets: [{"count": 1, "filter": ["and", ["permanent", ["type", "creature"]]], "id": "t1"}]
+    ir: ["seq", [["destroy", ["slot", "t1"]], ["if", "was_foretold?", ["scry", "controller", "$amount"], null]]]
+
+  - id: "deal_damage_each_opponent_and_creatures_exile"
+    pattern: "{SELF} deals {base:pos_number} damage to each opponent and each creature they control. If {SELF} was cast from exile, it deals {alt:pos_number} damage to each opponent and each creature they control instead."
+    ir: ["if", ["cast_from_zone", "exile"], ["deal_damage_batch", [["each_opponent", "$alt"], [["objects_in", "battlefield", ["and", ["permanent", ["type", "creature"], ["controller", "opponent"]]]], "$alt"]]], ["deal_damage_batch", [["each_opponent", "$base"], [["objects_in", "battlefield", ["and", ["permanent", ["type", "creature"], ["controller", "opponent"]]]], "$base"]]]]
+
+  - id: "block_additional_one_duration"
+    pattern: "{target:object_subject} can block an additional creature {dur:duration}."
+    ir: ["register_effect", "continuous", {"duration": "$dur", "modifications": [["rule", ["block_additional", 1]]], "target": "$target"}]
+
+  - id: "block_any_number_duration"
+    pattern: "{target:object_subject} can block any number of creatures {dur:duration}."
+    ir: ["register_effect", "continuous", {"duration": "$dur", "modifications": [["rule", "block_any_number"]], "target": "$target"}]
+
+  - id: "look_top_reorder_top"
+    pattern: "Look at the top {count:plural_number} cards of your library, then put them back in any order."
+    ir: ["look_top_and_pick", "controller", "$count", "card", {"destination": "library_top", "max": 0, "rest_destination": "top_any_order", "reveal": false}]
+
+  - id: "look_top_player_reorder_top"
+    pattern: "Look at the top {count:plural_number} cards of {who:single_player_singular_subject}'s library, then put them back in any order."
+    ir: ["look_top_and_pick", "controller", "$count", "card", {"destination": "library_top", "library_owner": "$who", "max": 0, "rest_destination": "top_any_order", "reveal": false}]
+
+  - id: "look_top_pick_rest_bottom_any"
+    pattern: "Look at the top {count:plural_number} cards of your library. Put {pick:pos_number} of them into your hand and the rest on the bottom of your library in any order."
+    alt_patterns:
+      - "Look at the top {count:plural_number} cards of your library. Put {pick:pos_number} of those cards into your hand and the rest on the bottom of your library in any order."
+    ir: ["look_top_and_pick", "controller", "$count", "card", {"destination": "hand", "max": "$pick", "rest_destination": "bottom_any_order", "reveal": false, "up_to": false}]
+
+  - id: "look_top_reveal_pick_rest_bottom_any"
+    pattern: "Look at the top {count:plural_number} cards of your library. You may reveal {filter:look_reveal_card_filter} card from among them and put it into your hand. Put the rest on the bottom of your library in any order."
+    alt_patterns:
+      - "Look at the top {count:plural_number} cards of your library. You may reveal {filter:look_reveal_card_filter} card from among them and put it into your hand. Then put the rest on the bottom of your library in any order."
+    ir: ["look_top_and_pick", "controller", "$count", "$filter", {"destination": "hand", "max": 1, "rest_destination": "bottom_any_order", "reveal": true}]
+
+  - id: "reveal_top_all_subtype_rest_bottom_any"
+    pattern: "Reveal the top {count:plural_number} cards of your library. Put all {st:permanent_subtype} cards revealed this way into your hand and the rest on the bottom of your library in any order."
+    ir: ["look_top_and_pick", "controller", "$count", ["and", ["card", ["subtype", "$st"]]], {"destination": "hand", "max": "any_number", "rest_destination": "bottom_any_order", "reveal": true, "reveal_all": true, "up_to": false}]
+
+  # --- Batch U: Template wave C1 ---
+  - id: "gain_x_life_singular_verb"
+    pattern: "{who:player_singular_subject} gains X life."
+    ir: ["change_life", "gain", "$who", "x"]
+
+  - id: "lose_that_much_life_singular"
+    pattern: "{who:player_singular_subject} loses that much life."
+    ir: ["change_life", "lose", "$who", "triggering_life_amount"]
+
+  - id: "mill_singular"
+    pattern: "Mill {count:singular_one} card."
+    ir: ["mill", "controller", "$count"]
+
+  - id: "draw_x_cards"
+    local_pattern_sha256: 8b473e0c57b847ecc575c46c2d8b9ab4b8d204f5e18ddbafa67800ad855d6b6b
+    ir: ["draw_cards", "controller", "x"]
+
+  - id: "player_draws_x_cards"
+    pattern: "{who:player_singular_subject} draws X cards."
+    ir: ["draw_cards", "$who", "x"]
+
+  - id: "may_have_player_discard_singular"
+    pattern: "You may have {who:player_singular_subject} discard {n:singular_one} card."
+    ir: ["may", "controller", ["discard_cards", "$who", "$n"]]
+
+  - id: "create_x_creature_tokens_with_keywords"
+    pattern: "Create X {spec:creature_token_spec} creature tokens with {kws:keyword_list}."
+    ir: ["create_token", "controller", ["custom", "$spec", "$kws"], "x"]
+
+  - id: "deal_damage_to_triggering_creatures_controller"
+    pattern: "{SELF} deals {amount:pos_number} damage to that creature's controller."
+    ir: ["deal_damage", ["anaphoric", "triggering_creatures_controller"], "$amount"]
+
+  - id: "destroy_controller_may_search_basic"
+    pattern: "Destroy {target:object_subject}. Its controller may search their library for a basic land card, put it onto the battlefield, then shuffle."
+    ir: ["seq", [["destroy", "$target"], ["may", ["controller_of", "$target"], ["search_library", ["controller_of", "$target"], ["and", ["card", ["supertype", "basic"], ["type", "land"]]], {"destination": "battlefield", "max": 1, "reveal": false, "shuffle": true, "tapped": false, "up_to": false}]]]]
+
+  - id: "sacrifice_creature_controller"
+    pattern: "Sacrifice {n:singular_one} creature."
+    ir: ["choose_and_sacrifice", "controller", ["and", ["permanent", ["type", "creature"]]], "$n"]
+
+  - id: "owner_puts_nonland_top_or_bottom_library"
+    local_pattern_sha256: 0198c10f8589c2f808705589a7d064a4c41f1b1c53e30cd6ea3f31682c2f110d
+    targets: [{"count": 1, "filter": "nonland_permanent", "id": "t1"}]
+    ir: ["move_zone", ["slot", "t1"], "library", {"position": "owner_choice"}]
+
+  - id: "put_target_creature_card_gy_top_library"
+    local_pattern_sha256: 65b500051a9c1057a3179d5657f440e9835a2816823be00354ad8dc56a1caea3 25 68 upper
+    targets: [{"count": 1, "filter": ["and", ["card", ["type", "creature"], ["in_zone", "your_graveyard"]]], "id": "t1"}]
+    ir: ["move_zone", ["slot", "t1"], "library", {"from": "graveyard", "position": "top"}]
+
+  - id: "return_non_targeting_creature_gy_to_bf"
+    local_pattern_sha256: 6868c8ac7de745749aac95c886d46a52fdde9c7700e9b778448c1bf0589addf3 147 62 upper
+    ir: ["choose_and_move", "controller", "your_graveyard", ["and", ["card", ["type", "creature"]]], "battlefield", {"max": 1, "min": 1, "prompt_reason": "return"}]
+
+  - id: "search_library_subtype_hand_reveal"
+    pattern: "Search your library for a {st:permanent_subtype} card, reveal it, put it into your hand, then shuffle."
+    ir: ["search_library", "controller", ["and", ["card", ["subtype", "$st"]]], {"destination": "hand", "max": 1, "reveal": true, "shuffle": true, "tapped": false, "up_to": false}]
+
+  - id: "search_library_three_basic_land_types_bf_tapped"
+    pattern: "Search your library for a basic {a:basic_land_type}, {b:basic_land_type}, or {c:basic_land_type} card, put it onto the battlefield tapped, then shuffle."
+    ir: ["search_library", "controller", ["and", ["card", ["supertype", "basic"], ["or", [["subtype", "$a"], ["subtype", "$b"], ["subtype", "$c"]]]]], {"destination": "battlefield", "max": 1, "reveal": false, "shuffle": true, "tapped": true, "up_to": false}]
+
+  - id: "look_top_reveal_color_hand_rest_bottom"
+    pattern: "Look at the top {count:plural_number} cards of your library. You may reveal a {c:color} card from among them and put it into your hand. Put the rest on the bottom of your library in a random order."
+    ir: ["look_top_and_pick", "controller", "$count", ["and", ["card", ["color", "$c"]]], {"destination": "hand", "max": 1, "rest_destination": "bottom_random", "reveal": true}]
+
+  - id: "cant_be_blocked_except_by_keyword"
+    pattern: "{target:object_subject} can't be blocked {dur:duration} except by creatures with {kw:keyword}."
+    ir: ["register_effect", "continuous", {"duration": "$dur", "modifications": [["rule", ["cant_be_blocked_by", ["and", [["type", "creature"], ["not", ["keyword", "$kw"]]]]]]], "target": "$target"}]
+
+  - id: "may_have_plural_gain_keywords_duration"
+    pattern: "You may have {target:plural_object_subject} gain {kws:keyword_list} {dur:duration}."
+    ir: ["may", "controller", ["register_effect", "continuous", {"duration": "$dur", "modifications": [["layer6_keywords", "$kws"]], "target": "$target"}]]
+
+  - id: "floating_extra_land_play_this_turn"
+    local_pattern_sha256: 2222d5c40c17cdf8f8870f1e861aae1eb9710e7a0d2ac63b605d9bfff25b8efb
+    ir: ["register_effect", "continuous", {"duration": "until_end_of_turn", "filter": ["player", "you"], "modifications": [["rule", ["extra_land_plays", 1]]]}]
+
+  - id: "reveal_until_land_to_graveyard_singular"
+    pattern: "{who:single_player_singular_subject} reveals cards from the top of their library until they reveal a land card, then puts those cards into their graveyard."
+    ir: ["reveal_until_and_move", "$who", ["type", "land"], "graveyard"]
+
+  - id: "search_library_subtype_hand_reveal_an"
+    pattern: "Search your library for an {st:permanent_subtype} card, reveal it, put it into your hand, then shuffle."
+    ir: ["search_library", "controller", ["and", ["card", ["subtype", "$st"]]], {"destination": "hand", "max": 1, "reveal": true, "shuffle": true, "tapped": false, "up_to": false}]
+
+  - id: "create_x_creature_tokens_with_keywords_where_x"
+    pattern: "Create X {spec:creature_token_spec} creature tokens with {kws:keyword_list}, where X is {val:dynamic_value}."
+    ir: ["create_token", "controller", ["custom", "$spec", "$kws"], "$val"]
+
+  - id: "player_draws_then_discards_plural"
+    pattern: "{who:player_singular_subject} draws {n:plural_number} cards, then discards {m:plural_number} cards."
+    ir: ["seq", [["draw_cards", "$who", "$n"], ["discard_cards", "$who", "$m"]]]
+
+  - id: "becomes_type_still_land"
+    pattern: "{target:object_subject} becomes {tp:type_phrase} that's still a land."
+    ir: ["register_effect", "continuous", {"duration": "permanent", "modifications": [["type_phrase", "add", "$tp"]], "target": "$target"}]
+
+  - id: "modify_pt_target_and_same_name"
+    pattern: "{target:object_subject} and all other creatures with the same name as that creature get {pt:pt_mod} {dur:duration}."
+    ir: ["register_effect", "continuous", {"duration": "$dur", "modifications": [["layer7c", ["modify_pt", "$pt"]]], "target": ["objects_in", "battlefield", ["or", [["same_object", "$target"], ["and", ["permanent", ["type", "creature"], ["same_name_as", "$target"]]]]]]}]
+
+  - id: "may_sacrifice_when_you_do"
+    pattern: "You may sacrifice {what:sac_permanent_filter}. When you do, {body:reflexive_body}"
+    ir: ["may_pay_cost", "controller", [["sacrifice", "$what", 1]], {"if_not_paid": null, "if_paid": ["queue_reflexive_trigger", "$body"]}]
+
+  - id: "discard_hand"
+    local_pattern_sha256: 5ef9aeec0fd9262f9e6570d3d8b2f9f7939796c428f58e44f7712276efbfa981
+    ir: ["discard_hand", "controller"]
+
+  - id: "becomes_type_with_keywords_still_land"
+    pattern: "{target:object_subject} becomes {tp:type_phrase} with {kws:keyword_list}. It's still a land."
+    ir: ["register_effect", "continuous", {"duration": "permanent", "modifications": [["type_phrase", "add", "$tp"], ["layer6_keywords", "$kws"]], "target": "$target"}]
+
+  - id: "put_object_on_bottom_of_owners_library"
+    pattern: "Put {target:object_subject} on the bottom of its owner's library."
+    ir: ["move_zone", "$target", "library", {"position": "bottom"}]
+
+  - id: "deal_damage_divided_one_two_or_three_targets"
+    pattern: "{SELF} deals {n:pos_number} damage divided as you choose among one, two, or three targets."
+    targets: [{"count": ["range", 1, 3], "filter": "any_target", "id": "t1"}]
+    ir: ["deal_damage", ["slot", "t1"], ["divided", ["slot", "t1"], "$n"]]
+
+  - id: "self_gets_pt_duration_and_deals_damage"
+    pattern: "{SELF} gets {pt:pt_mod} {dur:duration} and deals {amount:pos_number} damage to {target:damage_subject}."
+    ir: ["seq", [["register_effect", "continuous", {"duration": "$dur", "modifications": [["layer7c", ["modify_pt", "$pt"]]], "target": "self"}], ["deal_damage", "$target", "$amount"]]]
+
+  - id: "double_counters_mass_singular"
+    pattern: "Double the number of {counter:counter_kind} counters on {target:mass_singular_subject}."
+    ir: ["double_counters", "$target", "$counter"]
+
+  - id: "sentence_duration_base_pt_and_gains_keywords"
+    pattern: "{dur:sentence_duration}, {target:object_subject} has base power and toughness {pt:pt_set} and gains {kws:keyword_list}."
+    ir: ["register_effect", "continuous", {"duration": "$dur", "modifications": [["layer7b", ["set_base_pt", "$pt"]], ["layer6_keywords", "$kws"]], "target": "$target"}]
+
+  - id: "it_deals_x_damage"
+    pattern: "{source:anaphoric_subject} deals X damage to {target:damage_subject}."
+    ir: ["deal_damage_from", "$source", "$target", "x"]
+
+  - id: "search_library_up_to_named_hand_reveal"
+    pattern: "Search your library for up to {count:plural_number} cards named {name:proper_name}, reveal them, put them into your hand, then shuffle."
+    ir: ["search_library", "controller", ["and", ["card", ["name", "$name"]]], {"destination": "hand", "max": "$count", "reveal": true, "shuffle": true, "tapped": false, "up_to": true}]
+
+  - id: "untap_multi"
+    pattern: "Untap {target:multi_target_object_subject}."
+    ir: ["untap", "$target"]
+
+  - id: "return_from_gy_non_targeting_a"
+    pattern: "Return a {filter:card_filter} card from your graveyard to your hand."
+    ir: ["choose_and_move", "controller", "your_graveyard", ["and", ["card", "$filter"]], "hand", {"max": 1, "min": 1, "prompt_reason": "return"}]
+
+  - id: "search_library_legendary_creature_to_hand"
+    local_pattern_sha256: a108f80ae9b4a1a2f464817ee4c4322dc097829abd00426e575b3e2a372d54b6
+    ir: ["search_library", "controller", ["and", ["card", ["supertype", "legendary"], ["type", "creature"]]], {"destination": "hand", "max": 1, "reveal": true, "shuffle": true, "tapped": false, "up_to": false}]
+
+  - id: "player_draw_then_discard_singular"
+    pattern: "{who:player_singular_subject} draws {n:singular_one} card, then discards {m:singular_one} card."
+    ir: ["seq", [["draw_cards", "$who", "$n"], ["discard_cards", "$who", "$m"]]]
+
+  - id: "search_library_battlefield_untapped_that_card"
+    pattern: "Search your library for {count:singular_one} {filter:card_filter} card, put that card onto the battlefield, then shuffle."
+    ir: ["search_library", "controller", "$filter", {"destination": "battlefield", "max": "$count", "reveal": false, "shuffle": true, "tapped": false, "up_to": false}]
+
+  - id: "gain_life_equal_to_object_toughness"
+    pattern: "You gain life equal to {who:possessive_anaphoric_subject} toughness."
+    ir: ["change_life", "gain", "controller", ["object_stat", "toughness", "$who"]]
+
+  - id: "put_target_card_gy_bottom_library"
+    local_pattern_sha256: c4a6d4311adc8dc51fc6f929ed4a7f7e121cb24ef7ed95274c582dadffb8453b 10 66 keep
+    targets: [{"count": 1, "filter": ["and", ["card", ["in_zone", "your_graveyard"]]], "id": "t1"}]
+    ir: ["move_zone", ["slot", "t1"], "library", {"from": "graveyard", "position": "bottom"}]
+
+  - id: "search_library_two_subtypes_hand_reveal"
+    pattern: "Search your library for {count:singular_one} {s1:permanent_subtype} or {s2:permanent_subtype} card, reveal it, put it into your hand, then shuffle."
+    ir: ["search_library", "controller", ["and", ["card", ["or", [["subtype", "$s1"], ["subtype", "$s2"]]]]], {"destination": "hand", "max": "$count", "reveal": true, "shuffle": true, "tapped": false, "up_to": false}]
+
+  - id: "deal_damage_target_and_itself"
+    pattern: "{SELF} deals {n1:pos_number} damage to {t1:damage_subject} and {n2:pos_number} damage to itself."
+    ir: ["deal_damage_batch", [["$t1", "$n1"], ["self", "$n2"]]]
+
+  - id: "grant_keywords_multi_duration"
+    pattern: "{target:multi_target_object_subject} gain {kws:keyword_list} {duration:duration}."
+    ir: ["register_effect", "continuous", {"duration": "$duration", "modifications": [["layer6_keywords", "$kws"]], "target": "$target"}]
+
+  - id: "sentence_duration_becomes_type_base_pt_and_gains_keywords"
+    pattern: "{dur:sentence_duration}, {target:object_subject} becomes {tp:type_phrase} with base power and toughness {pt:pt_set} and gains {kws:keyword_list}."
+    ir: ["register_effect", "continuous", {"duration": "$dur", "modifications": [["type_phrase", "set", "$tp"], ["layer7b", ["set_base_pt", "$pt"]], ["layer6_keywords", "$kws"]], "target": "$target"}]
+
+  - id: "gain_n_life_per_other_creature_you_control"
+    pattern: "{who:player_plural_subject} gain {n:pos_number} life for each other creature you control."
+    ir: ["change_life", "gain", "$who", ["mul", "$n", ["count", ["objects_in", "battlefield", ["and", ["other", "permanent", ["type", "creature"], ["controller", "you"]]]]]]]
+
+  - id: "modify_pt_plus_x_0_duration"
+    pattern: "{target:object_subject} gets +X/+0 {duration:duration}."
+    ir: ["register_effect", "continuous", {"duration": "$duration", "modifications": [["layer7c", ["modify_pt", ["x", 0]]]], "target": "$target"}]
+
+  - id: "cant_be_blocked_by_power_lte_duration"
+    pattern: "{target:object_subject} can't be blocked by creatures with power {n:pos_number} or less {dur:duration}."
+    ir: ["register_effect", "continuous", {"duration": "$dur", "modifications": [["rule", ["cant_be_blocked_by", ["and", [["type", "creature"], ["stat_cmp", "power", "lte", "$n"]]]]]], "target": "$target"}]
+
+  - id: "self_deals_power_target_deals_power_back"
+    pattern: "{SELF} deals damage equal to its power to {target:damageable_creature_subject}. That creature deals damage equal to its power to {SELF}."
+    ir: ["seq", [["deal_damage_from", "self", "$target", ["object_stat", "power", "self"]], ["deal_damage_from", "$target", "self", ["object_stat", "power", "$target"]]]]
+
+  - id: "put_counters_plural_mass"
+    pattern: "Put {count:plural_number} {counter:counter_kind} counters on {target:mass_singular_subject}."
+    ir: ["modify_counters", "add", "$target", "$counter", "$count"]
+
+  - id: "sacrifice_anaphoric_unless_pay_mana"
+    pattern: "Sacrifice {target:anaphoric_subject} unless you pay {cost:mana_cost}."
+    ir: ["may_pay_cost", "controller", [["mana", "$cost"]], {"if_not_paid": ["sacrifice", "$target"], "if_paid": null}]
+
+  - id: "becomes_type_with_base_pt_duration"
+    pattern: "{target:object_subject} becomes {tp:type_phrase} with base power and toughness {pt:pt_set} {dur:duration}."
+    ir: ["register_effect", "continuous", {"duration": "$dur", "modifications": [["type_phrase", "set", "$tp"], ["layer7b", ["set_base_pt", "$pt"]]], "target": "$target"}]
+
+  - id: "deal_damage_divided_any_number_of_targets"
+    pattern: "{SELF} deals {n:pos_number} damage divided as you choose among any number of targets."
+    targets: [{"count": ["range", 0, "infinity"], "filter": "any_target", "id": "t1"}]
+    ir: ["deal_damage", ["slot", "t1"], ["divided", ["slot", "t1"], "$n"]]
+
+  - id: "may_have_anaphoric_deal_damage"
+    pattern: "You may have {source:anaphoric_subject} deal {amount:pos_number} damage to {target:damage_subject}."
+    ir: ["may", "controller", ["deal_damage_from", "$source", "$target", "$amount"]]
+
+  - id: "put_that_many_counters_life"
+    pattern: "Put that many {k:counter_kind} counters on {target:object_subject}."
+    ir: ["modify_counters", "add", "$target", "$k", "triggering_life_amount"]
+
+  - id: "gain_life_equal_to_that_creatures_toughness"
+    pattern: "You gain life equal to {src:anaphoric_subject}'s toughness."
+    ir: ["change_life", "gain", "controller", ["object_stat", "toughness", "$src"]]
+
+  - id: "deal_damage_to_target_equal_to_lands"
+    pattern: "{SELF} deals damage to {target:damage_subject} equal to the number of lands you control."
+    ir: ["deal_damage", "$target", ["count", ["objects_in", "battlefield", ["and", ["permanent", ["type", "land"], ["controller", "you"]]]]]]
+
+  - id: "player_create_singular_token_with_ability"
+    pattern: "{who:player_plural_subject} create {count:singular_one} {spec:creature_token_spec} creature token with \"{ab:token_ability}\""
+    ir: ["create_token", "$who", ["custom_with_abilities", "$spec", [], "$ab"], "$count"]
+
+  - id: "search_library_basic_land_subtype_bf_tapped"
+    pattern: "Search your library for {count:singular_one} {st:basic_land_type} card, put it onto the battlefield tapped, then shuffle."
+    ir: ["search_library", "controller", ["and", ["card", ["subtype", "$st"]]], {"destination": "battlefield", "max": "$count", "reveal": false, "shuffle": true, "tapped": true, "up_to": false}]
+
+
+  # --- Batch V: Template wave C2 ---
+  - id: "look_top_reveal_historic_hand_rest_bottom"
+    pattern: "Look at the top {count:plural_number} cards of your library. You may reveal a historic card from among them and put it into your hand. Put the rest on the bottom of your library in a random order."
+    ir: ["look_top_and_pick", "controller", "$count", ["and", ["card", ["or", [["type", "artifact"], ["supertype", "legendary"], ["subtype", "Saga"]]]]], {"destination": "hand", "max": 1, "rest_destination": "bottom_random", "reveal": true}]
+
+  - id: "player_creates_custom_token_plural"
+    pattern: "{who:player_singular_subject} creates {count:plural_number} {spec:creature_token_spec} creature tokens."
+    ir: ["create_token", "$who", ["custom", "$spec", []], "$count"]
+
+  - id: "plural_pt_and_untap_them"
+    pattern: "{target:plural_object_subject} get {pt:pt_mod} {dur:duration}. Untap them."
+    ir: ["let_objects", "those", "$target", ["seq", [["register_effect", "continuous", {"duration": "$dur", "modifications": [["layer7c", ["modify_pt", "$pt"]]], "target": ["var", "those"]}], ["untap", ["var", "those"]]]]]
+
+  - id: "distribute_counters_one_or_two_creatures"
+    pattern: "Distribute {n:plural_number} {kind:counter_kind} counters among one or two target creatures."
+    targets: [{"count": ["range", 1, 2], "filter": ["and", ["permanent", ["type", "creature"]]], "id": "t1"}]
+    ir: ["modify_counters", "add", ["slot", "t1"], "$kind", ["divided", ["slot", "t1"], "$n"]]
+
+  - id: "create_predefined_token_for_each_mass_singular"
+    pattern: "Create a {token:predefined_token} token for {subj:mass_singular_subject}."
+    ir: ["create_token", "controller", ["predefined", "$token"], ["count", "$subj"]]
+
+  - id: "draw_per_creature_you_control_power_gte"
+    pattern: "Draw a card for each creature you control with power {n:pos_number} or greater."
+    ir: ["draw_cards", "controller", ["count", ["objects_in", "battlefield", ["and", ["permanent", ["type", "creature"], ["controller", "you"], ["stat_cmp", "power", "gte", "$n"]]]]]]
+
+  - id: "modify_pt_plus_x_0_target_power_duration"
+    pattern: "{target:object_subject} gets +X/+0 {dur:duration}, where X is its power."
+    ir: ["register_effect", "continuous", {"duration": "$dur", "modifications": [["layer7c", ["modify_pt", [["max", 0, ["object_stat", "power", "$target"]], 0]]]], "target": "$target"}]
+
+  - id: "player_sacrifices_creature_short"
+    pattern: "{who:player_singular_subject} sacrifices {n:singular_one} creature."
+    ir: ["choose_and_sacrifice", "$who", ["and", ["permanent", ["type", "creature"]]], "$n"]
+
+  - id: "player_sacrifices_non_subtype_creature"
+    pattern: "{who:player_singular_subject} sacrifices a non-{st:creature_type} creature of their choice."
+    ir: ["choose_and_sacrifice", "$who", ["and", ["permanent", ["type", "creature"], ["not", ["subtype", "$st"]]]], 1]
+
+  - id: "put_up_to_one_instant_or_sorcery_gy_top_library"
+    local_pattern_sha256: 857349c27903e00c606d60065a8c64f6a4b4291b9f6ea30359254f46370af948
+    targets: [{"count": ["up_to", 1], "filter": ["and", ["card", ["or", [["type", "instant"], ["type", "sorcery"]]], ["in_zone", "your_graveyard"]]], "id": "t1"}]
+    ir: ["move_zone", ["slot", "t1"], "library", {"from": "graveyard", "position": "top"}]
+
+  - id: "add_mana_spend_subtype_creature_delayed"
+    pattern: "Add {mana:mana_symbols}. When you spend this mana to cast a {st:creature_type} creature spell, {body:delayed_body}"
+    ir: ["add_mana_tracked", "$mana", 1, {"body": "$body", "filter": ["and", ["spell", ["type", "creature"], ["subtype", "$st"]]]}]
+
+  - id: "add_that_much_persistent_mana"
+    pattern: "Add that much {sym:mana_symbol}. Until end of turn, you don't lose this mana as steps and phases end."
+    ir: ["add_mana", "$sym", "triggering_damage_amount", {"persist_until_eot": true}]
+
+  - id: "boost_pt_object_and_must_be_blocked_eot"
+    pattern: "{target:object_subject} gets {pt:pt_mod} until end of turn and must be blocked this turn if able."
+    ir: ["register_effect", "continuous", {"duration": "until_end_of_turn", "modifications": [["layer7c", ["modify_pt", "$pt"]], ["rule", "must_be_blocked"]], "target": "$target"}]
+
+  - id: "create_creature_token_for_each_subtype_you_control"
+    pattern: "Create a {spec:creature_token_spec} creature token for each {st:creature_type} you control."
+    ir: ["create_token", "controller", ["custom", "$spec", []], ["count", ["objects_in", "battlefield", ["and", ["permanent", ["subtype", "$st"], ["controller", "you"]]]]]]
+
+  - id: "creatures_target_opponent_controls_pt_duration"
+    pattern: "Creatures target opponent controls get {pt:pt_mod} {duration:duration}."
+    targets: [{"count": 1, "filter": "opponent", "id": "t1"}]
+    ir: ["register_effect", "continuous", {"duration": "$duration", "modifications": [["layer7c", ["modify_pt", "$pt"]]], "target": ["objects_in", "battlefield", ["and", ["permanent", ["type", "creature"], ["controller", ["slot", "t1"]]]]]}]
+
+  - id: "deal_damage_each_of_one_or_two_targets"
+    pattern: "{SELF} deals {amount:pos_number} damage to each of one or two targets."
+    targets: [{"count": ["range", 1, 2], "filter": "any_target", "id": "t1"}]
+    ir: ["deal_damage", ["slot", "t1"], "$amount"]
+
+  - id: "destroy_land_deal_damage_to_controller"
+    pattern: "Destroy target land. {SELF} deals {n:pos_number} damage to that land's controller."
+    targets: [{"count": 1, "filter": ["and", ["permanent", ["type", "land"]]], "id": "t1"}]
+    ir: ["seq", [["destroy", ["slot", "t1"]], ["deal_damage", ["controller_of", ["slot", "t1"]], "$n"]]]
+
+  - id: "destroy_mass_if_kicked_instead"
+    pattern: "Destroy {base:mass_object_subject}. If it was kicked, destroy {kicked:mass_object_subject} instead."
+    ir: ["if", ["paid_cost?", "kicker"], ["destroy", "$kicked"], ["destroy", "$base"]]
+
+  - id: "destroy_target_land_if_nonbasic_damage_controller"
+    pattern: "Destroy {target:object_subject}. If that land was nonbasic, {SELF} deals {n:pos_number} damage to the land's controller."
+    ir: ["seq", [["destroy", "$target"], ["if", ["lki_matches", "$target", ["not", ["supertype", "basic"]]], ["deal_damage", ["controller_of", "$target"], "$n"], null]]]
+
+  - id: "draw_card_then_draw_per_named_in_gy"
+    pattern: "Draw {n:singular_one} card, then draw cards equal to the number of cards named {name:proper_name} in your graveyard."
+    ir: ["seq", [["draw_cards", "controller", "$n"], ["draw_cards", "controller", ["count", ["objects_in", "your_graveyard", ["and", ["card", ["name", "$name"]]]]]]]]
+
+  - id: "if_control_no_artifacts_discard"
+    pattern: "If you control no artifacts, discard {n:singular_one} card."
+    ir: ["if", ["not", ["exists", ["objects_in", "battlefield", ["and", ["permanent", ["type", "artifact"], ["controller", "you"]]]]]], ["discard_cards", "controller", "$n"], null]
+
+  - id: "player_sacrifices_permanent_unless_pays"
+    pattern: "{who:single_player_singular_subject} sacrifices a permanent of their choice unless they pay {cost:mana_cost}."
+    ir: ["may_pay_cost", "$who", [["mana", "$cost"]], {"if_not_paid": ["choose_and_sacrifice", "$who", "permanent", 1], "if_paid": null}]
+
+  - id: "plural_modify_pt_plus_x_0_self_power_duration"
+    pattern: "{target:plural_object_subject} get +X/+0 {dur:duration}, where X is {SELF}'s power."
+    ir: ["register_effect", "continuous", {"duration": "$dur", "modifications": [["layer7c", ["modify_pt", [["max", 0, ["object_stat", "power", "self"]], 0]]]], "target": "$target"}]
+
+  - id: "put_counter_per_artifact_or_creature_in_your_gy"
+    pattern: "Put {n:singular_one} {k:counter_kind} counter on {target:object_subject} for each artifact and/or creature card in your graveyard."
+    ir: ["modify_counters", "add", "$target", "$k", ["mul", "$n", ["count", ["objects_in", "your_graveyard", ["and", ["card", ["or", [["type", "artifact"], ["type", "creature"]]]]]]]]]
+
+  - id: "put_x_counters_equal_anaphoric_power"
+    pattern: "Put X {counter:counter_kind} counters on {target:object_subject}, where X is {src:anaphoric_subject}'s power."
+    ir: ["modify_counters", "add", "$target", "$counter", ["object_stat", "power", "$src"]]
+
+  - id: "return_self_and_target_to_owners_hand"
+    pattern: "Return {SELF} and {target:object_subject} to their owner's hand."
+    ir: ["move_zone", ["objects_in", "battlefield", ["or", ["self", ["same_object", "$target"]]]], "hand", {}]
+
+  - id: "sentence_duration_becomes_type_and_gains_keywords"
+    pattern: "{dur:sentence_duration}, {target:object_subject} becomes {tp:type_phrase} and gains {kws:keyword_list}."
+    ir: ["register_effect", "continuous", {"duration": "$dur", "modifications": [["type_phrase", "set", "$tp"], ["layer6_keywords", "$kws"]], "target": "$target"}]
+
+  - id: "sentence_duration_pt_and_becomes_type_in_addition"
+    pattern: "{dur:sentence_duration}, {target:object_subject} gets {pt:pt_mod} and becomes {tp:type_phrase} in addition to its other types."
+    ir: ["register_effect", "continuous", {"duration": "$dur", "modifications": [["layer7c", ["modify_pt", "$pt"]], ["type_phrase", "add", "$tp"]], "target": "$target"}]
+
+  - id: "tap_self_unless_pay_life"
+    pattern: "Tap {SELF} unless you pay {n:pos_number} life."
+    ir: ["may_pay_cost", "controller", [["pay_life", "$n"]], {"if_not_paid": ["tap", "self"], "if_paid": null}]
+
+  - id: "you_may_draw_unless_player_pays"
+    pattern: "You may draw {c:singular_one} card unless {who:single_player_singular_subject} pays {cost:mana_cost}."
+    ir: ["may_pay_cost", "$who", [["mana", "$cost"]], {"bind_players": false, "if_not_paid": ["may", "controller", ["draw_cards", "controller", "$c"]], "if_paid": null}]
+
+  # --- Batch W: Helper wave 1 ---
+  - id: "counter_stack_ability"
+    pattern: "Counter {target:stack_object_subject}."
+    ir: ["counter_stack_object", "$target"]
+
+  - id: "cast_spell_mv_x_from_hand_free"
+    pattern: "You may cast {what:hand_cast_spell_filter} with mana value X or less from your hand without paying its mana cost."
+    ir: ["cast_from_objects", "controller", ["objects_in", "your_hand", "card"], {"from_zone": "hand", "max_casts": 1, "max_mana_value": "x", "spell_filter": "$what", "without_paying": true}]
+
+  - id: "cast_spell_mv_lte_from_hand_free"
+    pattern: "You may cast {what:hand_cast_spell_filter} with mana value {n:pos_number} or less from your hand without paying its mana cost."
+    ir: ["cast_from_objects", "controller", ["objects_in", "your_hand", "card"], {"from_zone": "hand", "max_casts": 1, "max_mana_value": "$n", "spell_filter": "$what", "without_paying": true}]
+
+  - id: "cast_spell_from_hand_free"
+    pattern: "You may cast {what:hand_cast_spell_filter} from your hand without paying its mana cost."
+    ir: ["cast_from_objects", "controller", ["objects_in", "your_hand", "card"], {"from_zone": "hand", "max_casts": 1, "spell_filter": "$what", "without_paying": true}]
+
+  - id: "lose_all_abilities_duration"
+    pattern: "{target:object_subject} loses all abilities {dur:duration}."
+    ir: ["register_effect", "continuous", {"duration": "$dur", "modifications": [["layer6", "lose_all_abilities"]], "target": "$target"}]
+
+  - id: "investigate_additional_time"
+    pattern: "Investigate an additional time."
+    ir: ["investigate", "controller", 1]
+
+  - id: "may_exile_nonland_mv_lte_from_hand_plot"
+    pattern: "You may exile a nonland card with mana value {n:pos_number} or less from your hand. If you do, it becomes plotted."
+    ir: ["choose_exile_from_hand_and_plot", "controller", ["and", ["card", ["not", ["type", "land"]], ["mana_value_cmp", "lte", "$n"]]], {"up_to": 1}]
+
+  - id: "reveal_hand_put_all_lands_discard_hand"
+    local_pattern_sha256: dce28f60f845d63d13c13d2c4d81ccc62dca310ff595c101dbc1d0d4de919d2a 35 107 upper
+    ir: ["may", "controller", ["seq", [["reveal_hand", "controller"], ["move_zone", ["objects_in", "your_hand", ["and", ["card", ["type", "land"]]]], "battlefield", {"controller": "controller"}], ["discard_hand", "controller"]]]]
+
+  - id: "sentence_duration_becomes_type_base_pt_in_addition"
+    pattern: "{dur:sentence_duration}, {target:object_subject} becomes {tp:type_phrase} with base power and toughness {pt:pt_set} in addition to its other types."
+    ir: ["register_effect", "continuous", {"duration": "$dur", "modifications": [["type_phrase", "add", "$tp"], ["layer7b", ["set_base_pt", "$pt"]]], "target": "$target"}]
+
+  - id: "sentence_duration_becomes_type_base_pt"
+    pattern: "{dur:sentence_duration}, {target:object_subject} becomes {tp:type_phrase} with base power and toughness {pt:pt_set}."
+    ir: ["register_effect", "continuous", {"duration": "$dur", "modifications": [["type_phrase", "set", "$tp"], ["layer7b", ["set_base_pt", "$pt"]]], "target": "$target"}]
+
+  - id: "sentence_duration_loses_all_becomes_type_base_pt"
+    pattern: "{dur:sentence_duration}, {target:object_subject} loses all abilities and becomes {tp:type_phrase} with base power and toughness {pt:pt_set}."
+    ir: ["register_effect", "continuous", {"duration": "$dur", "modifications": [["layer6", "lose_all_abilities"], ["type_phrase", "set", "$tp"], ["layer7b", ["set_base_pt", "$pt"]]], "target": "$target"}]
+
+  - id: "sentence_duration_becomes_type_base_pt_loses_all_gains_keywords"
+    pattern: "{dur:sentence_duration}, {target:object_subject} becomes {tp:type_phrase} with base power and toughness {pt:pt_set}, loses all abilities, and gains {kws:keyword_list}."
+    ir: ["register_effect", "continuous", {"duration": "$dur", "modifications": [["type_phrase", "set", "$tp"], ["layer7b", ["set_base_pt", "$pt"]], ["layer6", "lose_all_abilities"], ["layer6_keywords", "$kws"]], "target": "$target"}]
+
+  - id: "if_cond_draw_card_singular"
+    pattern: "{cond:sentence_if_condition}, draw {count:singular_one} card."
+    ir: ["if", "$cond", ["draw_cards", "controller", "$count"], null]
+
+  - id: "if_cond_gain_life"
+    pattern: "{cond:sentence_if_condition}, {who:player_plural_subject} gain {amount:pos_number} life."
+    ir: ["if", "$cond", ["change_life", "gain", "$who", "$amount"], null]
+
+  - id: "if_cond_scry"
+    pattern: "{cond:sentence_if_condition}, scry {amount:pos_number}."
+    ir: ["if", "$cond", ["scry", "controller", "$amount"], null]
+
+  - id: "if_cond_surveil"
+    pattern: "{cond:sentence_if_condition}, surveil {amount:pos_number}."
+    ir: ["if", "$cond", ["surveil", "controller", "$amount"], null]
+
+  - id: "add_two_mana_any_combo"
+    local_pattern_sha256: e0be5ebf906d4df9d1f04c2398acd86c2b1198a49e1d20bfefbc844f0d1e139d
+    ir: ["add_mana_choice", ["W", "U", "B", "R", "G"], 2, {"any_combination": true}]
+
+  # --- Batch X: Helper wave 2 clauses ---
+
+  - id: "remove_counters_plural"
+    pattern: "Remove {count:plural_number} {counter:counter_kind} counters from {target:object_subject}."
+    ir: ["modify_counters", "remove", "$target", "$counter", "$count"]
+
+  - id: "remove_x_counters"
+    pattern: "Remove X {counter:counter_kind} counters from {target:object_subject}."
+    ir: ["modify_counters", "remove", "$target", "$counter", "x"]
+
+  - id: "remove_counters_plural_mass"
+    pattern: "Remove {count:plural_number} {counter:counter_kind} counters from {target:mass_singular_subject}."
+    ir: ["modify_counters", "remove", "$target", "$counter", "$count"]
+
+  - id: "exile_target_with_time_counters_gains_suspend"
+    pattern: "Exile {target:object_subject} and put {count:plural_number} time counters on it. If it doesn't have suspend, it gains suspend."
+    ir: ["exile_and_suspend", "$target", "$count"]
+
+  - id: "counter_spell_exile_with_time_counters_gains_suspend"
+    pattern: "Counter {target:spell_subject}. If the spell is countered this way, exile it with {count:plural_number} time counters on it instead of putting it into its owner's graveyard. If it doesn't have suspend, it gains suspend."
+    ir: ["counter_and_suspend", "$target", "$count"]
+
+  - id: "exile_gy_target_with_time_counters_gains_suspend"
+    pattern: "Exile {target:gy_exile_single_subject} with {count:plural_number} time counters on it. If it doesn't have suspend, it gains suspend."
+    ir: ["exile_and_suspend", "$target", "$count"]
+
+  - id: "add_persistent_mana_per_snow_spent"
+    pattern: "Add {mana:mana_symbols} for each {S} spent to cast {SELF}. Until end of turn, you don't lose this mana as steps and phases end."
+    ir: ["add_mana", "$mana", "snow_mana_spent", {"persist_until_eot": true}]
+
+  - id: "scry_x_where_x"
+    pattern: "Scry X, where X is {val:dynamic_value}."
+    ir: ["scry", "controller", "$val"]
+
+  - id: "if_snow_spent_skip_next_untap"
+    pattern: "If {S} was spent to cast {SELF}, {target:object_subject} doesn't untap during its controller's next untap step."
+    ir: ["if", ["cmp", "gte", "snow_mana_spent", 1], ["skip_next_untap", "$target", "controllers_next"], null]
+
+  - id: "each_player_exile_gy_sac_bf_return_exiled"
+    pattern: "Each player exiles all {what:living_swap_type} cards from their graveyard, then sacrifices all {=what}s they control, then puts all cards they exiled this way onto the battlefield."
+    ir: ["living_swap", "$what"]
+
+  - id: "manifest_top_of_library"
+    pattern: "Manifest the top card of your library."
+    ir: ["manifest", "controller", ["library_top", 1], {}]
+
+  - id: "manifest_top_plural_of_library"
+    pattern: "Manifest the top {count:plural_number} cards of your library."
+    ir: ["manifest", "controller", ["library_top", "$count"], {}]
+
+  - id: "player_manifests_top_of_library"
+    pattern: "{who:player_singular_subject} manifests the top card of their library."
+    ir: ["manifest", "$who", ["library_top", 1], {}]
+
+  - id: "manifest_from_hand"
+    pattern: "Manifest a card from your hand."
+    ir: ["manifest", "controller", "hand", {}]
+
+  - id: "manifest_top_put_counter_singular"
+    pattern: "Manifest the top card of your library, then put {count:singular_one} {counter:counter_kind} counter on it."
+    ir: ["manifest", "controller", ["library_top", 1], {"then_put_counters": ["$counter", "$count"]}]
+
+  - id: "manifest_top_put_counters_plural"
+    pattern: "Manifest the top card of your library, then put {count:plural_number} {counter:counter_kind} counters on it."
+    ir: ["manifest", "controller", ["library_top", 1], {"then_put_counters": ["$counter", "$count"]}]
+
+  - id: "manifest_top_put_x_counters"
+    pattern: "Manifest the top card of your library, then put X {counter:counter_kind} counters on it."
+    ir: ["manifest", "controller", ["library_top", 1], {"then_put_counters": ["$counter", "x"]}]
+
+  - id: "manifest_dread"
+    local_pattern_sha256: 8de0ac704023b16d651ab9110799847d7d18754b1b89de11ae074ba4e445911b
+    ir: ["manifest_dread", "controller", {}]
+
+  - id: "player_manifests_dread"
+    pattern: "{who:player_singular_subject} manifests dread."
+    ir: ["manifest_dread", "$who", {}]
+
+  - id: "manifest_dread_attach_self"
+    pattern: "Manifest dread, then attach {SELF} to that creature."
+    ir: ["manifest_dread", "controller", {"attach_self": true}]
+
+  - id: "cloak_from_hand"
+    pattern: "Cloak a card from your hand."
+    ir: ["cloak", "controller", "hand"]
+
+  - id: "damage_player_or_planeswalker_then_discard_two"
+    pattern: "{SELF} deals 3 damage to target player or planeswalker. That player or that planeswalker's controller discards two cards."
+    targets:
+      - id: "t1"
+        filter: ["or", ["player", ["and", ["permanent", ["type", "planeswalker"]]]]]
+        count: 1
+    ir: ["seq", [["deal_damage", ["slot", "t1"], 3], ["discard_cards", ["controller_of", ["slot", "t1"]], 2]]]
+
+  - id: "reveal_hand_choose_exile_nonland"
+    local_pattern_sha256: b35b5bfde3e4835b32d3401fbdfe1e6b0139bf46cab09bdbc4a3484efe488aad
+    targets:
+      - id: "t1"
+        filter: "opponent"
+        count: 1
+    ir: ["reveal_hand_and_choose_exile", "controller", ["slot", "t1"], ["and", ["card", ["not", ["type", "land"]]]]]
+
+  - id: "reveal_top_to_hand_lose_mana_value"
+    local_pattern_sha256: 20982e5e2be24c7d531aded6a97a1a70e475a31c0e069d7765b92c9281338c0c 33 108 upper
+    ir:
+      - "let_int"
+      - "revealed_value"
+      - ["object_stat", "mana_value", "your_top_card"]
+      - - "seq"
+        - - ["reveal_until_and_move", "controller", "card", {match_dest: "hand", rest_dest: "bottom_random"}]
+          - ["change_life", "lose", "controller", ["var_int", "revealed_value"]]
+
+  - id: "each_player_keep_listed_types_sacrifice_rest"
+    local_pattern_sha256: 98beb432f128c34b798502dd666a28acb3833a11308d6f245fea8f75940d042f
+    ir: ["choose_keep_per_type_and_sacrifice", "each_player", ["artifact", "creature", "enchantment", "land"]]
+
+  - id: "search_plains_additional_if_opponent_more_lands"
+    local_pattern_sha256: 332a46f109fd81c46e8202fd1f7c3df2c1d93a0f1ac98ce7c0a210761ddfe9f9
+    targets: [{"id": "t1", "filter": "opponent", "count": 1}]
+    ir:
+      - "search_library"
+      - "controller"
+      - ["and", ["card", ["subtype", "Plains"]]]
+      - destination: "hand"
+        reveal: true
+        shuffle: true
+        max:
+          - "if"
+          - - "cmp"
+            - "gt"
+            - ["count", ["objects_in", "battlefield", ["and", [["type", "land"], ["controller", ["slot", "t1"]]]]]]
+            - ["count", ["objects_in", "battlefield", ["and", [["type", "land"], ["controller", "you"]]]]]
+          - 2
+          - 1
+
+  - id: "may_pay_x_create_creature_tokens"
+    pattern: "You may pay {X}. If you do, create X {spec:creature_token_spec} creature tokens."
+    ir:
+      - "may_pay_cost"
+      - "controller"
+      - [["mana", {X: 1}]]
+      - bind_x: true
+        if_paid: ["create_token", "controller", ["custom", "$spec", []], "x"]
+        if_not_paid: null
+
+  - id: "look_top_target_player_may_bottom"
+    local_pattern_sha256: 2d8460161bd0df59d854d920dc40e5a9e8d1fefe5ad72c3b47631ebff8ba8b7d 4 110 keep
+    targets: [{"id": "t1", "filter": "player", "count": 1}]
+    ir: ["look_top_and_pick", "controller", 1, "card", {"library_owner": ["slot", "t1"], "max": 1, "up_to": true, "destination": "library_top", "rest_destination": "bottom_any_order", "reveal": false}]
+
+  - id: "draw_then_put_hand_cards_on_top"
+    local_pattern_sha256: 565cea493e38fbb7cdec078181bf5d74ffb23b0cabbb0896b9a67b223051ab9d
+    ir:
+      - "seq"
+      - - ["draw_cards", "controller", 3]
+        - ["choose_and_move", "controller", "your_hand", "card", "library", {"min": 2, "max": 2, "prompt_reason": "choose"}]
+
+  - id: "exile_target_library_shuffle_hand"
+    local_pattern_sha256: 282f492b13e5aee4a89c3ac643e231335bbde44a3b3a3aa51c7208c0ee6588d3 5 102 keep
+    targets: [{"id": "t1", "filter": "player", "count": 1}]
+    ir:
+      - "seq"
+      - - ["exile_top", ["slot", "t1"], "all"]
+        - ["shuffle_zone_into_library", ["slot", "t1"], "your_hand"]
+  - id: "prevent_all_combat_damage_this_turn"
+    local_pattern_sha256: 0dcdee85ce7dc3d36f90c6a73819712bb38c10bcbe03dd5e56d0fcb459ef0ad5
+    ir:
+      - "register_effect"
+      - "replacement"
+      - duration: "until_end_of_turn"
+        affected: "global"
+        kind: "prevention"
+        pattern: ["damage", {combat: true}]
+        modification: "prevent"

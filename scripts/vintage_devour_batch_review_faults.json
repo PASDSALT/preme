@@ -1,0 +1,20 @@
+{
+  "source": "lib/preme/replacements/devour.ex",
+  "test": "test/preme/vintage_devour*_test.exs",
+  "edits": [
+    {
+      "find": "n * length(ids)",
+      "replace": {
+        "ignore_multiplier": "length(ids)",
+        "count_available": "n * length(candidates)"
+      }
+    },
+    {
+      "find": "|> Enum.map(&elem(&1, 1))",
+      "replace": {
+        "destroy_instead": "|> Enum.map(fn {_, move} -> %{move | reason: :destroy} end)",
+        "ignore_borrowed_sacrifice": "|> Enum.map(&elem(&1, 1))\n        |> Enum.filter(&(&1.controller_id == pid))"
+      }
+    }
+  ]
+}

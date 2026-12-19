@@ -1,0 +1,13 @@
+{
+  "source": "lib/preme/triggers/collection.ex",
+  "test": "test/preme/vintage_offspring*_test.exs",
+  "edits": [
+    {
+      "find": "if Map.get(payments, id, 0) > 0, do: [{{:object, oid}, event}], else: []",
+      "replace": {
+        "any_payment": "if Map.get(payments, id, 0) > 0 or map_size(payments) > 0, do: [{{:object, oid}, event}], else: []",
+        "unpaid_entry": "if Map.get(payments, id, 0) >= 0, do: [{{:object, oid}, event}], else: []"
+      }
+    }
+  ]
+}

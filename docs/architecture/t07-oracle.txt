@@ -1,0 +1,2 @@
+oracle 8c8f6982eb70ee78efc5d11b9f7bd8d16497d5ac63ce5d4484e29d2a92a83d95 27735
+%{pending: 161, pass: 27574}

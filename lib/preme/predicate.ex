@@ -1,0 +1,223 @@
+defmodule Preme.Predicate do
+  @moduledoc """
+  Unified pure predicate matcher shared across targeting, continuous effects,
+  static abilities, Aura attachment checks, trigger filters, intervening-`if`
+  battlefield queries, and library searches (ported subset of `Pie.Predicate`,
+  D16 / D18 — zero `{:mfa, _}` callbacks).
+
+  Operates over `%Preme.Characteristics{}` (or layer working-state maps, reading
+  candidate controller exclusively from `chars.controller_id`) plus minimal object
+  metadata (`controller_id`, `source_object_id`, `object_id`, `zone`, `kind`,
+  `token?`, `attached_to_source?`, `tapped?`). Subtypes stay `String.t()` and
+  colors use `[:white, :blue, :black, :red, :green]` (zero runtime atom minting).
+
+  Enforces CR 109.2 (`:permanent` for battlefield permanents), CR 111.6
+  (`:token` / `:nontoken`), and CR 112.1 / 112.1a (`:spell` matches only `:stack`
+  objects with `kind in [:card, :copy]`, never `kind: :ability`).
+  """
+
+  alias Preme.CardDefinition
+  alias Preme.GameObject
+  alias Preme.LKI
+  alias Preme.ManaCost
+  alias Preme.Player
+  alias Preme.Predicate.Match
+
+  @type context :: %{
+          optional(:controller_id) => Player.id() | nil,
+          optional(:owner_id) => Player.id() | nil,
+          optional(:source_object_id) => GameObject.object_id() | nil,
+          optional(:source_entity_id) => non_neg_integer() | nil,
+          optional(:source_power) => integer() | nil,
+          optional(:object_id) => GameObject.object_id() | nil,
+          optional(:entity_id) => non_neg_integer() | nil,
+          optional(:zone) => atom() | tuple() | nil,
+          optional(:kind) => atom() | nil,
+          optional(:token?) => boolean(),
+          optional(:attached_to_source?) => boolean(),
+          optional(:attached_to) => GameObject.object_id() | nil,
+          optional(:tapped?) => boolean(),
+          optional(:in_combat?) => boolean(),
+          optional(:attacking?) => boolean(),
+          optional(:triggering_player_id) => Player.id() | nil,
+          optional(:counters) => %{optional(String.t()) => pos_integer()},
+          optional(:dealt_damage_by_self_this_turn?) => boolean(),
+          optional(:put_in_graveyard_this_turn?) => boolean(),
+          optional(:single_target?) => boolean(),
+          optional(:x_value) => non_neg_integer() | nil,
+          optional(:combat_damaged_players) => MapSet.t(Player.id()),
+          optional(:chosen_targets) => map(),
+          optional(:valid_targets) => map(),
+          optional(:targets) => map(),
+          optional(:resolved_objects) => map(),
+          optional(:choices) => map(),
+          optional(:cast_from_own_hand?) => boolean(),
+          optional(:origin_zone) => atom() | nil,
+          optional(:spells_cast) => list(),
+          optional(:face_down?) => boolean(),
+          optional(:base) => CardDefinition.t() | nil,
+          optional(:stack_data) => map() | nil,
+          optional(:ability_source_chars) => map() | nil,
+          optional(:ability_source_ctx) => context() | nil
+        }
+
+  @type cmp_op :: :eq | :neq | :lt | :lte | :gt | :gte
+
+  @type t ::
+          :any
+          | :any_target
+          | :self
+          | :other
+          | :attached
+          | :permanent
+          | :permanent_card
+          | :nonland_permanent
+          | :suspended_card
+          | :spell
+          | :activated_ability
+          | :triggered_ability
+          | {:source_matches, t()}
+          | :cast_spell
+          | :cast_from_own_hand
+          | {:first_spell_cast_this_turn, :any | :exile}
+          | :stack_object
+          | :face_down
+          | :has_adventure
+          | :single_target
+          | :tapped
+          | :creature_spell
+          | :noncreature_spell
+          | :player
+          | :opponent
+          | :controller
+          | :token
+          | :nontoken
+          | :card
+          | :attacking
+          | :attacking_or_blocking
+          | :dealt_damage_by_self_this_turn
+          | :put_in_graveyard_this_turn
+          | :controller_dealt_combat_damage_by_self_this_turn
+          | {:in_zone, :battlefield | :graveyard | :your_graveyard | :your_hand | :exile}
+          | {:owner, :you | :opponent}
+          | {:targets_object, :self}
+          | {:name, String.t()}
+          | {:not_in_slot, Preme.TargetSpec.slot_id()}
+          | {:attached_to_slot, Preme.TargetSpec.slot_id()}
+          | {:type, CardDefinition.card_type()}
+          | {:subtype, String.t() | {:chosen, :creature_type}}
+          | {:supertype, CardDefinition.supertype()}
+          | {:color, ManaCost.card_color() | {:chosen, :color}}
+          | {:keyword, atom()}
+          | {:has_counter, String.t()}
+          | {:mana_value_eq, non_neg_integer() | :x}
+          | {:mana_value_cmp, cmp_op(), non_neg_integer() | :x | {:source_stat, :power}}
+          | {:controller,
+             :you
+             | :opponent
+             | :triggering_player
+             | {:player, term()}
+             | {:slot, Preme.TargetSpec.slot_id()}}
+          | {:stat_cmp, :power, :lt, {:source_stat, :power}}
+          | {:stat_cmp, :power | :toughness, cmp_op(), integer()}
+          | {:and, [t()]}
+          | {:or, [t()]}
+          | {:not, t()}
+
+  @doc """
+  Builds a predicate context from `%Preme.GameObject{}` (or `%Preme.LKI{}`)
+  merged with caller-supplied `base_ctx` (e.g., `controller_id`,
+  `source_object_id`, `attached_to_source?`).
+  """
+  @spec context_for_object(map(), context()) :: context()
+  def context_for_object(obj, base_ctx \\ %{}) when is_map(obj) and is_map(base_ctx) do
+    kind = Map.get(obj, :kind)
+
+    derived = %{
+      object_id: Map.get(obj, :object_id),
+      entity_id: Map.get(obj, :entity_id),
+      owner_id: Map.get(obj, :owner_id),
+      zone: Map.get(obj, :zone),
+      kind: kind,
+      token?: kind == :token,
+      tapped?: Map.get(obj, :tapped?, false),
+      face_down?: Map.get(obj, :face_down?, false),
+      base: effective_copy_base_for_ctx(obj),
+      stack_data: Map.get(obj, :stack_data),
+      attached_to: Map.get(obj, :attached_to),
+      counters: Map.get(obj, :counters, %{})
+    }
+
+    derived =
+      if Map.has_key?(obj, :attacking?) do
+        att? = Map.get(obj, :attacking?) == true
+        blk? = Map.get(obj, :blocking?) == true
+        Map.merge(derived, %{attacking?: att?, in_combat?: att? or blk?})
+      else
+        derived
+      end
+
+    Map.merge(derived, base_ctx)
+  end
+
+  @doc """
+  Idempotently normalizes predicate shorthands into canonical `Preme.Predicate.t()`
+  AST nodes (`normalize(normalize(p)) == normalize(p)`).
+  """
+  @spec normalize(term()) :: term()
+  defdelegate normalize(term), to: Match
+
+  @doc """
+  `true` when the predicate names at most one live object, so an optional action gated by it
+  offers the player no pick among objects (CR 603.5 / CR 608.2d; `SCENARIOS.md` 2026-12-10: an
+  optional action on an object the text itself names picks nothing, and `may` answers it).
+
+  Matches `:self` (this permanent / card / Aura / Equipment, or `"it"` referring to it),
+  `:attached` (the enchanted / equipped object, or `"it"` referring to it),
+  `{:same_object, _}` (exact object identity), any proper conjunction `{:and, preds}` containing
+  one (e.g. `{:and, [:permanent, {:type, :creature}, :attached]}` for "enchanted creature"), and
+  a singleton disjunction `{:or, [single]}`. Every category / filter predicate — including
+  `:permanent`, `:other`, `:card`, `{:type, _}`, `{:not, _}`, `{:attached_to_slot, _}`,
+  `{:source_matches, _}`, and multi-branch `{:or, [_, _]}` — returns `false`: those pick from a
+  pool, so their optional actions keep their action key (`sacrifice`, `discard`, ...).
+
+  The classification is strictly text-driven (the predicate's shape), never board-driven
+  (`length(candidates) == 1` would misclassify "sacrifice another creature" when the player
+  happens to control only one).
+  """
+  @spec names_single_object?(term()) :: boolean()
+  def names_single_object?(:self), do: true
+  def names_single_object?(:attached), do: true
+  def names_single_object?({:same_object, _}), do: true
+
+  def names_single_object?({:and, preds}) when is_list(preds) do
+    not List.improper?(preds) and Enum.any?(preds, &names_single_object?/1)
+  end
+
+  def names_single_object?({:or, [single]}), do: names_single_object?(single)
+  def names_single_object?(_), do: false
+
+  defp effective_copy_base_for_ctx(%GameObject{} = obj), do: GameObject.effective_copy_base(obj)
+  defp effective_copy_base_for_ctx(%LKI{} = lki), do: LKI.effective_copy_base(lki)
+  defp effective_copy_base_for_ctx(obj) when is_map(obj), do: Map.get(obj, :base)
+
+  @doc """
+  Evaluates whether an object with effective characteristics `chars` matches
+  `predicate` under `ctx` (with observer/source controller in `ctx.controller_id`).
+  """
+  @spec matches_object?(map(), term(), context()) :: boolean()
+  defdelegate matches_object?(chars, pred, ctx), to: Match
+
+  @doc """
+  Evaluates whether player `pid` matches `predicate` under `ctx`.
+  """
+  @spec matches_player?(Player.id(), term(), context()) :: boolean()
+  defdelegate matches_player?(pid, pred, ctx), to: Match
+
+  @doc """
+  Returns `true` if `predicate` can match an object on `:stack` (used by
+  CR 603.3d pre-removal before `:order_triggers`).
+  """
+  @spec can_match_stack?(term()) :: boolean()
+  defdelegate can_match_stack?(pred), to: Match
+end

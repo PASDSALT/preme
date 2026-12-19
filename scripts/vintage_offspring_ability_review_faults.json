@@ -1,0 +1,26 @@
+{
+  "source": "lib/preme/characteristics.ex",
+  "test": "test/preme/vintage_offspring*_test.exs",
+  "edits": [
+    {
+      "find": "exceptions = if kind == :offspring, do: %{set_pt: {1, 1}}, else: %{}",
+      "replace": {
+        "wrong_power": "exceptions = if kind == :offspring, do: %{set_pt: {2, 1}}, else: %{}",
+        "wrong_toughness": "exceptions = if kind == :offspring, do: %{set_pt: {1, 2}}, else: %{}"
+      }
+    },
+    {
+      "find": "count = if kind == :squad, do: {:entry_copy_count, trig_id}, else: 1",
+      "replace": {
+        "duplicate_child": "count = if kind == :squad, do: {:entry_copy_count, trig_id}, else: 2"
+      }
+    },
+    {
+      "find": "effect: {:create_token, :controller, {:copy_of, :self, exceptions}, count, %{}},\n      source_zones: [:battlefield],",
+      "replace": {
+        "stack_zone": "effect: {:create_token, :controller, {:copy_of, :self, exceptions}, count, %{}},\n      source_zones: [:stack],",
+        "tapped_child": "effect: {:create_token, :controller, {:copy_of, :self, exceptions}, count, %{tapped?: true}},\n      source_zones: [:battlefield],"
+      }
+    }
+  ]
+}

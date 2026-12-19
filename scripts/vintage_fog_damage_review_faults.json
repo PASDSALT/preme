@@ -1,0 +1,48 @@
+{
+  "source": "lib/preme/replacements.ex",
+  "test": "test/preme/vintage_fog*_test.exs",
+  "edits": [
+    {
+      "find": "flag -> ev.combat? == flag",
+      "replace": {
+        "ignore_combat_flag": "flag -> flag == true or ev.combat? == flag",
+        "invert_combat_flag": "flag -> ev.combat? != flag"
+      }
+    },
+    {
+      "find": "finite_shield_active?(cand) and combat_ok? and",
+      "replace": {
+        "players_only": "finite_shield_active?(cand) and combat_ok? and (match?({:player, _}, ev.target)) and",
+        "objects_only": "finite_shield_active?(cand) and combat_ok? and (match?({:object, _}, ev.target)) and",
+        "caster_only": "finite_shield_active?(cand) and combat_ok? and (ev.target == {:player, cand.controller_id}) and",
+        "no_planeswalkers": "finite_shield_active?(cand) and combat_ok? and (not (match?({:object, _}, ev.target) and :planeswalker in state.objects[elem(ev.target, 1)].base.types)) and",
+        "caster_must_remain": "finite_shield_active?(cand) and combat_ok? and (not player_lost?(state, cand.controller_id)) and",
+        "attacker_damage_only": "finite_shield_active?(cand) and combat_ok? and ((not ev.combat? or Preme.CombatState.attacking?(state.combat, ev.source_id))) and"
+      }
+    },
+    {
+      "find": "Enum.map(state.replacement_effects, fn %ReplacementEffect{} = eff ->",
+      "replace": {
+        "first_shield_only": "Enum.map(Enum.take(state.replacement_effects, 1), fn %ReplacementEffect{} = eff ->"
+      }
+    },
+    {
+      "find": "defp modify(_state, :damage, %Events.DealDamage{unpreventable?: true} = ev, %{kind: :prevention}),\n       do: {:event, ev}",
+      "replace": {
+        "prevent_unpreventable_combat": "defp modify(_state, :damage, %Events.DealDamage{unpreventable?: true} = ev, %{kind: :prevention}),\n       do: if(ev.combat?, do: :prevented, else: {:event, ev})"
+      }
+    },
+    {
+      "find": "pid = affected_player(state, sctx, kind, sub.event)",
+      "replace": {
+        "active_player_orders": "pid = if kind == :damage, do: state.active_player_id, else: affected_player(state, sctx, kind, sub.event)"
+      }
+    },
+    {
+      "find": "if interchangeable?(sctx, kind, many) do",
+      "replace": {
+        "skip_damage_order": "if kind == :damage or interchangeable?(sctx, kind, many) do"
+      }
+    }
+  ]
+}

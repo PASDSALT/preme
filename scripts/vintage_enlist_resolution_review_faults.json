@@ -1,0 +1,12 @@
+{
+  "source": "lib/preme/ir/eval.ex",
+  "test": "test/preme/vintage_enlist*_test.exs",
+  "edits": [
+    {
+      "find": "[oid | _] -> {:ok, read_object_stat(state, oid, stat_key, ctx)}",
+      "replace": {
+        "forget_departed_helper": "[oid | _] -> {:ok, if(Map.has_key?(state.objects, oid), do: read_object_stat(state, oid, stat_key, ctx), else: 0)}"
+      }
+    }
+  ]
+}

@@ -1,0 +1,64 @@
+{
+  "source": "lib/preme/replacements.ex",
+  "test": "test/preme/vintage_riot*_test.exs",
+  "edits": [
+    {
+      "find": "defp modify(_state, :enter, _ev, %{modification: mod, controller_id: pid})\n       when mod in [:unleash_optional_counter, :riot_optional_counter] do\n    {:choose_may, pid, mod}",
+      "replace": {
+        "owner_decides": "defp modify(state, :enter, ev, %{modification: mod, controller_id: pid})\n       when mod in [:unleash_optional_counter, :riot_optional_counter] do\n    chooser = case ev do\n      %Events.MoveZone{object_id: oid} -> state.objects[oid].owner_id\n      _ -> pid\n    end\n    {:choose_may, chooser, mod}"
+      }
+    },
+    {
+      "find": "when choice in [:unleash_may, :riot_may] and is_boolean(answer) do",
+      "replace": {
+        "allow_number": "when choice in [:unleash_may, :riot_may] and (is_boolean(answer) or is_integer(answer)) do"
+      }
+    },
+    {
+      "find": "an additional +1/+1 counter instead of gaining haste",
+      "replace": {
+        "hide_haste": "an additional +1/+1 counter"
+      }
+    },
+    {
+      "find": "action: action,\n      source_object_id: cand.source_object_id,",
+      "replace": {
+        "hide_entrant": "action: action,\n      source_object_id: nil,"
+      }
+    },
+    {
+      "find": "answer ->\n          updated = Map.update(sub.event.enters_with_counters || %{}, \"+1/+1\", 1, &(&1 + 1))",
+      "replace": {
+        "swap_branches": "not answer ->\n          updated = Map.update(sub.event.enters_with_counters || %{}, \"+1/+1\", 1, &(&1 + 1))",
+        "wrong_amount": "answer ->\n          updated = Map.update(sub.event.enters_with_counters || %{}, \"+1/+1\", 2, &(&1 + 2))",
+        "overwrite_existing": "answer ->\n          updated = Map.put(sub.event.enters_with_counters || %{}, \"+1/+1\", 1)"
+      }
+    },
+    {
+      "find": "choice == :riot_may ->",
+      "replace": {
+        "unleash_also_grants_haste": "choice in [:riot_may, :unleash_may] ->",
+        "no_haste_if_already_counted": "choice == :riot_may and Map.get(sub.event.enters_with_counters, \"+1/+1\", 0) == 0 ->"
+      }
+    },
+    {
+      "find": "duration: :permanent,\n      modifications: [{:layer6, {:grant_keyword, :haste}}]",
+      "replace": {
+        "temporary_haste": "duration: :until_end_of_turn,\n      modifications: [{:layer6, {:grant_keyword, :haste}}]"
+      }
+    },
+    {
+      "find": "|> Enum.filter(&matching_entering_ability?(state, ev, info, &1))",
+      "replace": {
+        "collapse_riot_instances": "|> Enum.filter(&matching_entering_ability?(state, ev, info, &1))\n    |> Enum.uniq_by(fn ab -> if ab.replace_with == :riot_optional_counter, do: :riot, else: ab.id end)",
+        "omit_granted_riot": "|> Enum.filter(&matching_entering_ability?(state, ev, info, &1))\n    |> Enum.reject(&(&1.replace_with == :riot_optional_counter and Map.get(&1, :granted?, false)))"
+      }
+    },
+    {
+      "find": "not has_global_etb_or_counter_replacement?(sctx) and",
+      "replace": {
+        "skip_counter_order": "(not has_global_etb_or_counter_replacement?(sctx) or Enum.any?(cands, &(&1.modification == :riot_optional_counter))) and"
+      }
+    }
+  ]
+}

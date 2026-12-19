@@ -1,0 +1,18 @@
+{
+  "source": "lib/preme/layers.ex",
+  "test": "test/preme/vintage_offspring*_test.exs",
+  "edits": [
+    {
+      "find": "existing_abilities = maybe_strip_pt_cdas(base.abilities, strip_pt_cdas?)",
+      "replace": {
+        "discard_abilities": "existing_abilities = maybe_strip_pt_cdas(if(strip_pt_cdas?, do: [], else: base.abilities), strip_pt_cdas?)"
+      }
+    },
+    {
+      "find": "{p, t, true}",
+      "replace": {
+        "keep_definition": "{p, t, false}"
+      }
+    }
+  ]
+}

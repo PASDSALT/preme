@@ -1,0 +1,884 @@
+prefixes:
+  - id: "activated_cost_colon"
+    kind: "activated"
+    pattern: "{costs:cost_list}: "
+    envelope:
+      kind: "activated"
+      cost: "$costs"
+      source_zones: ["battlefield"]
+
+  - id: "loyalty_activated"
+    kind: "activated"
+    pattern: "{loyalty:loyalty_cost}: "
+    envelope:
+      kind: "activated"
+      cost: [["loyalty", "$loyalty"]]
+      timing: "sorcery"
+      source_zones: ["battlefield"]
+
+  - id: "trigger_self_enters"
+    kind: "triggered"
+    pattern: "When {SELF} enters, "
+    envelope:
+      kind: "triggered"
+      event: "enters_battlefield"
+      filter: "self"
+      source_zones: ["battlefield"]
+
+  - id: "trigger_self_dies"
+    kind: "triggered"
+    pattern: "When {SELF} dies, "
+    envelope:
+      kind: "triggered"
+      event: "dies"
+      filter: "self"
+      source_zones: ["battlefield"]
+
+  - id: "trigger_player_gains_life"
+    kind: "triggered"
+    pattern: "Whenever {who:player_plural_subject} gain life, "
+    envelope:
+      kind: "triggered"
+      event: "life_gained"
+      filter: "$who"
+      source_zones: ["battlefield"]
+
+  - id: "trigger_self_enters_or_dies"
+    kind: "triggered"
+    pattern: "When {SELF} enters or dies, "
+    envelope:
+      kind: "triggered"
+      event: ["any_of", ["enters_battlefield", "dies"]]
+      filter: "self"
+      source_zones: ["battlefield"]
+
+  - id: "trigger_self_enters_if"
+    kind: "triggered"
+    pattern: "When {SELF} enters, {cond:if_condition}, "
+    envelope:
+      kind: "triggered"
+      event: "enters_battlefield"
+      filter: "self"
+      condition: "$cond"
+      source_zones: ["battlefield"]
+
+  # CR 603.4 / CR 603.10a: an intervening "if" read from the dying object's last-known
+  # information.
+  - id: "trigger_self_dies_if"
+    kind: "triggered"
+    pattern: "When {SELF} dies, {cond:self_dies_condition}, "
+    envelope:
+      kind: "triggered"
+      event: "dies"
+      filter: "self"
+      condition: "$cond"
+      source_zones: ["battlefield"]
+
+  # CR 603.10a / CR 400.7f / CR 303.4m / CR 700.4: "enchanted creature" refers to whatever
+  # object the Aura is attached to, and "dies" applies to any permanent (no creature gate).
+  - id: "trigger_attached_dies"
+    kind: "triggered"
+    pattern: "When enchanted creature dies, "
+    envelope:
+      kind: "triggered"
+      event: "dies"
+      filter: ["predicate", "attached"]
+      source_zones: ["battlefield"]
+
+  - id: "trigger_self_attacks"
+    kind: "triggered"
+    pattern: "Whenever {SELF} attacks, "
+    envelope:
+      kind: "triggered"
+      event: "attacks"
+      filter: "self"
+      source_zones: ["battlefield"]
+
+  - id: "trigger_self_attacks_first_time"
+    kind: "triggered"
+    pattern: "Whenever {SELF} attacks for the first time each turn, "
+    envelope:
+      kind: "triggered"
+      event: "attacks"
+      filter: "self"
+      first_time_each_turn: true
+      source_zones: ["battlefield"]
+
+  - id: "trigger_self_combat_damage_player"
+    kind: "triggered"
+    pattern: "Whenever {SELF} deals combat damage to a player, "
+    envelope:
+      kind: "triggered"
+      event: "deals_combat_damage_to_player"
+      filter: "self"
+      source_zones: ["battlefield"]
+
+  - id: "trigger_attached_combat_damage_player"
+    kind: "triggered"
+    pattern: "Whenever {who:attached_creature_subject} deals combat damage to a player, "
+    envelope:
+      kind: "triggered"
+      event: "deals_combat_damage_to_player"
+      filter: ["predicate", "$who"]
+      source_zones: ["battlefield"]
+
+  - id: "trigger_dealt_damage_by_self_dies"
+    kind: "triggered"
+    pattern: "Whenever a creature dealt damage by {SELF} this turn dies, "
+    envelope:
+      kind: "triggered"
+      event: "dies"
+      filter: ["predicate", ["and", [["type", "creature"], "dealt_damage_by_self_this_turn"]]]
+      source_zones: ["battlefield"]
+
+  # CR 121.1 / CR 603.2: counts every card the player drew this turn.
+  - id: "trigger_nth_card_drawn"
+    kind: "triggered"
+    pattern: "Whenever you draw your {n:ordinal} card each turn, "
+    envelope:
+      kind: "triggered"
+      event: ["nth_card_drawn", "$n"]
+      filter: "controller"
+      source_zones: ["battlefield"]
+
+  - id: "trigger_your_step_begins"
+    kind: "triggered"
+    pattern: "At the beginning of your {step:step_name}, "
+    envelope:
+      kind: "triggered"
+      event: ["step_begins", "$step"]
+      filter: "controller"
+      source_zones: ["battlefield"]
+
+  - id: "trigger_your_step_begins_if"
+    kind: "triggered"
+    pattern: "At the beginning of your {step:step_name}, {cond:if_condition}, "
+    envelope:
+      kind: "triggered"
+      event: ["step_begins", "$step"]
+      filter: "controller"
+      condition: "$cond"
+      source_zones: ["battlefield"]
+
+  - id: "trigger_any_step_begins"
+    kind: "triggered"
+    pattern: "At the beginning of the {step:step_name}, "
+    envelope:
+      kind: "triggered"
+      event: ["step_begins", "$step"]
+      filter: "any"
+      source_zones: ["battlefield"]
+
+  - id: "trigger_permanent_enters"
+    kind: "triggered"
+    pattern: "Whenever {filter:permanent_trigger_filter} enters, "
+    envelope:
+      kind: "triggered"
+      event: "enters_battlefield"
+      filter: "$filter"
+      source_zones: ["battlefield"]
+
+  - id: "trigger_permanent_dies"
+    kind: "triggered"
+    pattern: "Whenever {filter:permanent_trigger_filter} dies, "
+    envelope:
+      kind: "triggered"
+      event: "dies"
+      filter: "$filter"
+      source_zones: ["battlefield"]
+
+  # --- Batch 9: Cast-spell, becomes-tapped, combat-damage, discard, beginning-of-combat triggers ---
+
+  - id: "trigger_cast_spell"
+    kind: "triggered"
+    pattern: "Whenever {caster:cast_player} {filter:cast_spell_filter}, "
+    envelope:
+      kind: "triggered"
+      event: "cast_spell"
+      caster: "$caster"
+      filter: ["predicate", "$filter"]
+      source_zones: ["battlefield"]
+
+  - id: "trigger_cast_spell_during"
+    kind: "triggered"
+    pattern: "Whenever {caster:cast_player} {filter:cast_spell_filter} {turn:turn_timing}, "
+    envelope:
+      kind: "triggered"
+      event: "cast_spell"
+      caster: "$caster"
+      during: "$turn"
+      filter: ["predicate", "$filter"]
+      source_zones: ["battlefield"]
+
+  - id: "trigger_self_becomes_tapped"
+    kind: "triggered"
+    pattern: "Whenever {SELF} becomes tapped, "
+    envelope:
+      kind: "triggered"
+      event: "becomes_tapped"
+      filter: "self"
+      source_zones: ["battlefield"]
+
+  - id: "trigger_permanent_deals_combat_damage_during"
+    kind: "triggered"
+    pattern: "Whenever {who:permanent_trigger_filter} deals combat damage {turn:turn_timing}, "
+    envelope:
+      kind: "triggered"
+      event: "deals_combat_damage"
+      filter: "$who"
+      during: "$turn"
+      source_zones: ["battlefield"]
+
+  - id: "trigger_opponent_discards_card"
+    kind: "triggered"
+    pattern: "Whenever an opponent discards a card, "
+    envelope:
+      kind: "triggered"
+      event: "discards_card"
+      filter: "opponent"
+      source_zones: ["battlefield"]
+
+  - id: "trigger_your_beginning_of_combat_if"
+    kind: "triggered"
+    pattern: "At the beginning of combat on your turn, {cond:if_condition}, "
+    envelope:
+      kind: "triggered"
+      event: ["step_begins", "beginning_of_combat"]
+      filter: "controller"
+      condition: "$cond"
+      source_zones: ["battlefield"]
+
+  # --- Batch 10: Combat damage to player, counters put, becomes untapped, beginning of combat ---
+
+  - id: "trigger_permanent_combat_damage_player"
+    kind: "triggered"
+    pattern: "Whenever {who:permanent_trigger_filter} deals combat damage to a player, "
+    envelope:
+      kind: "triggered"
+      event: "deals_combat_damage_to_player"
+      filter: "$who"
+      source_zones: ["battlefield"]
+
+  - id: "trigger_counters_put_on_self_by_you"
+    kind: "triggered"
+    pattern: "Whenever you put one or more {k:counter_kind} counters on {SELF}, "
+    envelope:
+      kind: "triggered"
+      event: "counters_put"
+      filter: "self"
+      by_you: true
+      counter_kind: "$k"
+      source_zones: ["battlefield"]
+
+  - id: "trigger_counters_put_on_other"
+    kind: "triggered"
+    pattern: "Whenever one or more {k:counter_kind} counters are put on {who:permanent_trigger_filter}, "
+    envelope:
+      kind: "triggered"
+      event: "counters_put"
+      filter: "$who"
+      counter_kind: "$k"
+      source_zones: ["battlefield"]
+
+  # CR 301.5f: "equipped creature" requires the attached permanent to be a creature.
+  - id: "trigger_attached_becomes_untapped"
+    kind: "triggered"
+    pattern: "Whenever equipped creature becomes untapped, "
+    envelope:
+      kind: "triggered"
+      event: "becomes_untapped"
+      filter: ["predicate", ["and", ["attached", ["type", "creature"]]]]
+      source_zones: ["battlefield"]
+
+  # CR 303.4m: "enchanted creature" refers to whatever object the permanent is attached to,
+  # and becoming untapped does not require the permanent to be a creature.
+  - id: "trigger_enchanted_becomes_untapped"
+    kind: "triggered"
+    pattern: "Whenever enchanted creature becomes untapped, "
+    envelope:
+      kind: "triggered"
+      event: "becomes_untapped"
+      filter: ["predicate", "attached"]
+      source_zones: ["battlefield"]
+
+  - id: "trigger_your_beginning_of_combat"
+    kind: "triggered"
+    pattern: "At the beginning of combat on your turn, "
+    envelope:
+      kind: "triggered"
+      event: ["step_begins", "beginning_of_combat"]
+      filter: "controller"
+      source_zones: ["battlefield"]
+
+  # --- Batch 11: Long tail, part 2 triggers ---
+
+  - id: "trigger_self_enters_or_attacks"
+    kind: "triggered"
+    pattern: "Whenever {SELF} enters or attacks, "
+    envelope:
+      kind: "triggered"
+      event: ["any_of", ["enters_battlefield", "attacks"]]
+      filter: "self"
+      source_zones: ["battlefield"]
+
+  - id: "trigger_attack_with_n_or_more"
+    kind: "triggered"
+    pattern: "Whenever you attack with {n:plural_number} or more creatures, "
+    envelope:
+      kind: "triggered"
+      event: ["attacks_with_count", "$n"]
+      filter: "controller"
+      source_zones: ["battlefield"]
+
+  - id: "trigger_source_noncombat_damage_opponent"
+    kind: "triggered"
+    pattern: "Whenever a source you control deals noncombat damage to an opponent, "
+    envelope:
+      kind: "triggered"
+      event: "deals_noncombat_damage_to_opponent"
+      filter: "controller"
+      source_zones: ["battlefield"]
+
+  - id: "trigger_opponent_loses_life"
+    kind: "triggered"
+    pattern: "Whenever an opponent loses life, "
+    envelope:
+      kind: "triggered"
+      event: "life_lost"
+      filter: "opponent"
+      source_zones: ["battlefield"]
+
+  - id: "trigger_opponent_draws_card"
+    kind: "triggered"
+    pattern: "Whenever an opponent draws a card, "
+    envelope:
+      kind: "triggered"
+      event: "draws_card"
+      filter: "opponent"
+      source_zones: ["battlefield"]
+
+  - id: "trigger_self_dies_if_counter"
+    kind: "triggered"
+    pattern: "When {SELF} dies, if it had a {k:counter_kind} counter on it, "
+    envelope:
+      kind: "triggered"
+      event: "dies"
+      filter: "self"
+      condition: ["lki_matches", "self", ["has_counter", "$k"]]
+      source_zones: ["battlefield"]
+
+  # --- Batch 12: Long tail, part 3 triggers ---
+
+  - id: "trigger_self_attacks_while"
+    kind: "triggered"
+    pattern: "Whenever {SELF} attacks while {cond:while_condition}, "
+    envelope:
+      kind: "triggered"
+      event: "attacks"
+      filter: "self"
+      trigger_condition: "$cond"
+      source_zones: ["battlefield"]
+
+  - id: "trigger_self_attacks_if"
+    kind: "triggered"
+    pattern: "Whenever {SELF} attacks, {cond:if_condition}, "
+    envelope:
+      kind: "triggered"
+      event: "attacks"
+      filter: "self"
+      condition: "$cond"
+      source_zones: ["battlefield"]
+
+  - id: "trigger_attached_attacks"
+    kind: "triggered"
+    pattern: "Whenever {who:attached_creature_subject} attacks, "
+    envelope:
+      kind: "triggered"
+      event: "attacks"
+      filter: ["predicate", "$who"]
+      source_zones: ["battlefield"]
+
+  - id: "trigger_you_draw_card"
+    kind: "triggered"
+    pattern: "Whenever you draw a card, "
+    envelope:
+      kind: "triggered"
+      event: "draws_card"
+      filter: "controller"
+      source_zones: ["battlefield"]
+
+  - id: "trigger_you_sacrifice_self"
+    kind: "triggered"
+    pattern: "When you sacrifice {SELF}, "
+    envelope:
+      kind: "triggered"
+      event: "sacrificed"
+      filter: "self"
+      source_zones: ["battlefield"]
+
+  - id: "trigger_each_step_begins_if"
+    kind: "triggered"
+    pattern: "At the beginning of each {step:step_name}, {cond:if_condition}, "
+    envelope:
+      kind: "triggered"
+      event: ["step_begins", "$step"]
+      filter: "any"
+      condition: "$cond"
+      source_zones: ["battlefield"]
+
+  - id: "trigger_state_counters_gte"
+    kind: "triggered"
+    pattern: "When there are {n:pos_number} or more {k:counter_kind} counters on {SELF}, "
+    envelope:
+      kind: "triggered"
+      event: "state_trigger"
+      filter: "self"
+      trigger_condition: ["cmp", "gte", ["object_stat", ["counters", "$k"], "self"], "$n"]
+      source_zones: ["battlefield"]
+
+  # --- Batch 13: Long tail, part 4 prefixes ---
+
+  - id: "trigger_player_gains_life_first_time"
+    kind: "triggered"
+    pattern: "Whenever you gain life for the first time each turn, "
+    envelope:
+      kind: "triggered"
+      event: "life_gained"
+      filter: "controller"
+      first_time_each_turn: true
+      source_zones: ["battlefield"]
+
+  - id: "trigger_player_gains_life_first_time_your_turn"
+    kind: "triggered"
+    pattern: "Whenever you gain life for the first time during each of your turns, "
+    envelope:
+      kind: "triggered"
+      event: "life_gained"
+      filter: "controller"
+      first_time_each_turn: true
+      during: "your_turn"
+      source_zones: ["battlefield"]
+
+  - id: "trigger_one_or_more_creatures_attack"
+    kind: "triggered"
+    pattern: "Whenever one or more creatures you control attack, "
+    envelope:
+      kind: "triggered"
+      event: ["attacks_with_count", 1]
+      filter: "controller"
+      source_zones: ["battlefield"]
+
+  - id: "trigger_self_deals_combat_damage"
+    kind: "triggered"
+    pattern: "When {SELF} deals combat damage, "
+    envelope:
+      kind: "triggered"
+      event: "deals_combat_damage"
+      filter: "self"
+      source_zones: ["battlefield"]
+
+  # --- Batch 14: Long tail, part 5 prefixes ---
+
+  - id: "trigger_each_combat_begins"
+    kind: "triggered"
+    pattern: "At the beginning of each combat, "
+    envelope:
+      kind: "triggered"
+      event: ["step_begins", "beginning_of_combat"]
+      filter: "any"
+      source_zones: ["battlefield"]
+
+  - id: "trigger_each_players_step_begins"
+    kind: "triggered"
+    pattern: "At the beginning of each player's {step:step_name}, "
+    envelope:
+      kind: "triggered"
+      event: ["step_begins", "$step"]
+      filter: "any"
+      source_zones: ["battlefield"]
+
+  - id: "trigger_you_attack"
+    kind: "triggered"
+    pattern: "Whenever you attack, "
+    envelope:
+      kind: "triggered"
+      event: ["attacks_with_count", 1]
+      filter: "controller"
+      source_zones: ["battlefield"]
+
+  - id: "trigger_permanent_attacks"
+    kind: "triggered"
+    pattern: "Whenever {who:permanent_trigger_filter} attacks, "
+    envelope:
+      kind: "triggered"
+      event: "attacks"
+      filter: "$who"
+      source_zones: ["battlefield"]
+
+  # --- Batch N: Template wave 1 prefixes ---
+
+  - id: "trigger_cast_color_spell"
+    kind: "triggered"
+    pattern: "Whenever {caster:cast_player} a {c:color} spell, "
+    envelope: {"caster": "$caster", "event": "cast_spell", "filter": ["predicate", ["and", ["spell", ["color", "$c"]]]], "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_self_put_in_gy_from_bf"
+    kind: "triggered"
+    pattern: "When {SELF} is put into a graveyard from the battlefield, "
+    envelope: {"event": "dies", "filter": "self", "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_cast_subtype_or_arcane_spell"
+    kind: "triggered"
+    pattern: "Whenever {caster:cast_player} a {st:creature_type} or Arcane spell, "
+    envelope: {"caster": "$caster", "event": "cast_spell", "filter": ["predicate", ["and", ["spell", ["or", [["subtype", "$st"], ["subtype", "Arcane"]]]]]], "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_cast_second_spell_each_turn"
+    kind: "triggered"
+    pattern: "Whenever you cast your second spell each turn, "
+    envelope: {"caster": "you", "event": "cast_spell", "filter": "any", "kind": "triggered", "source_zones": ["battlefield"], "trigger_condition": ["cmp", "eq", ["spells_cast_before_this_turn", "controller", "any"], 1]}
+
+  - id: "trigger_another_creature_dies"
+    kind: "triggered"
+    pattern: "Whenever another creature dies, "
+    envelope: {"event": "dies", "filter": ["predicate", ["and", ["other", "permanent", ["type", "creature"]]]], "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_self_becomes_targeted"
+    kind: "triggered"
+    pattern: "When {SELF} becomes the target of a spell or ability, "
+    envelope: {"event": "becomes_targeted", "filter": "self", "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_self_and_at_least_n_other_creatures_attack"
+    kind: "triggered"
+    pattern: "Whenever {SELF} and at least {n:plural_number} other creatures attack, "
+    envelope: {"event": "attacks", "filter": "self", "kind": "triggered", "source_zones": ["battlefield"], "trigger_condition": ["cmp", "gte", ["count", ["objects_in", "battlefield", ["and", ["other", "permanent", ["type", "creature"], "attacking"]]]], "$n"]}
+
+  - id: "trigger_cast_multicolored_spell"
+    kind: "triggered"
+    pattern: "Whenever {caster:cast_player} a multicolored spell, "
+    envelope: {"caster": "$caster", "event": "cast_spell", "filter": ["predicate", ["and", ["spell", ["or", [["and", [["color", "white"], ["color", "blue"]]], ["and", [["color", "white"], ["color", "black"]]], ["and", [["color", "white"], ["color", "red"]]], ["and", [["color", "white"], ["color", "green"]]], ["and", [["color", "blue"], ["color", "black"]]], ["and", [["color", "blue"], ["color", "red"]]], ["and", [["color", "blue"], ["color", "green"]]], ["and", [["color", "black"], ["color", "red"]]], ["and", [["color", "black"], ["color", "green"]]], ["and", [["color", "red"], ["color", "green"]]]]]]]], "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_self_or_another_enchantment_you_control_enters"
+    kind: "triggered"
+    pattern: "Whenever {SELF} or another enchantment you control enters, "
+    envelope: {"event": "enters_battlefield", "filter": ["predicate", ["or", ["self", ["and", ["other", "permanent", ["type", "enchantment"], ["controller", "you"]]]]]], "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_self_becomes_untapped"
+    kind: "triggered"
+    pattern: "Whenever {SELF} becomes untapped, "
+    envelope: {"event": "becomes_untapped", "filter": "self", "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_cast_enchantment_spell"
+    kind: "triggered"
+    pattern: "Whenever {caster:cast_player} an enchantment spell, "
+    envelope: {"caster": "$caster", "event": "cast_spell", "filter": ["predicate", ["and", ["spell", ["type", "enchantment"]]]], "kind": "triggered", "source_zones": ["battlefield"]}
+
+  # --- Batch O: Template wave 2 prefixes ---
+
+  - id: "trigger_cast_spell_mv_gte"
+    kind: "triggered"
+    pattern: "Whenever {caster:cast_player} a spell with mana value {n:pos_number} or greater, "
+    envelope: {"caster": "$caster", "event": "cast_spell", "filter": ["predicate", ["and", ["spell", ["mana_value_cmp", "gte", "$n"]]]], "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_cast_subtype_spell"
+    kind: "triggered"
+    pattern: "Whenever {caster:cast_player} a {st:creature_type} spell, "
+    envelope: {"caster": "$caster", "event": "cast_spell", "filter": ["predicate", ["and", ["spell", ["subtype", "$st"]]]], "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_each_step_begins"
+    kind: "triggered"
+    pattern: "At the beginning of each {step:step_name}, "
+    envelope: {"event": ["step_begins", "$step"], "filter": "any", "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_you_cycle_or_discard_card"
+    kind: "triggered"
+    pattern: "Whenever you cycle or discard a card, "
+    envelope: {"event": "discards_card", "filter": "controller", "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_when_permanent_enters"
+    kind: "triggered"
+    pattern: "When {filter:permanent_trigger_filter} enters, "
+    envelope: {"event": "enters_battlefield", "filter": "$filter", "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_any_creature_dies"
+    kind: "triggered"
+    pattern: "Whenever a creature dies, "
+    envelope: {"event": "dies", "filter": ["predicate", ["and", ["permanent", ["type", "creature"]]]], "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_another_creature_enters"
+    kind: "triggered"
+    pattern: "Whenever another creature enters, "
+    envelope: {"event": "enters_battlefield", "filter": ["predicate", ["and", ["other", "permanent", ["type", "creature"]]]], "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_counters_put_on_self"
+    kind: "triggered"
+    pattern: "Whenever one or more {k:counter_kind} counters are put on {SELF}, "
+    envelope: {"counter_kind": "$k", "event": "counters_put", "filter": "self", "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_self_cycled"
+    kind: "triggered"
+    pattern: "When you cycle {SELF}, "
+    envelope: {"event": "cycled", "filter": "self", "kind": "triggered", "source_zones": ["battlefield", "hand", "graveyard", "exile", "stack", "library", "command"]}
+
+  - id: "trigger_you_cycle_card"
+    kind: "triggered"
+    pattern: "Whenever you cycle a card, "
+    envelope: {"event": "cycled", "filter": "controller", "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_you_cycle_another_card"
+    kind: "triggered"
+    pattern: "Whenever you cycle another card, "
+    envelope: {"event": "cycled", "filter": "controller", "kind": "triggered", "other_card": true, "source_zones": ["battlefield"]}
+
+  - id: "trigger_you_cycle_another_card_first_time"
+    kind: "triggered"
+    pattern: "Whenever you cycle another card for the first time each turn, "
+    envelope: {"event": "cycled", "filter": "controller", "first_time_each_turn": true, "kind": "triggered", "other_card": true, "source_zones": ["battlefield"]}
+
+  - id: "trigger_player_cycles_card"
+    kind: "triggered"
+    pattern: "Whenever a player cycles a card, "
+    envelope: {"event": "cycled", "filter": "any", "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_you_cycle_or_discard_another_card"
+    kind: "triggered"
+    pattern: "Whenever you cycle or discard another card, "
+    envelope: {"event": "discards_card", "filter": "controller", "kind": "triggered", "other_card": true, "source_zones": ["battlefield"]}
+
+  - id: "trigger_self_attacks_or_blocks_when"
+    kind: "triggered"
+    pattern: "When {SELF} attacks or blocks, "
+    envelope: {"event": ["any_of", ["attacks", "blocks"]], "filter": "self", "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_self_attacks_or_blocks"
+    kind: "triggered"
+    pattern: "Whenever {SELF} attacks or blocks, "
+    envelope: {"event": ["any_of", ["attacks", "blocks"]], "filter": "self", "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_self_attacks_when"
+    kind: "triggered"
+    pattern: "When {SELF} attacks, "
+    envelope: {"event": "attacks", "filter": "self", "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_self_blocks_when"
+    kind: "triggered"
+    pattern: "When {SELF} blocks, "
+    envelope: {"event": "blocks", "filter": "self", "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_self_blocks_creature"
+    kind: "triggered"
+    pattern: "Whenever {SELF} blocks {filter:combat_creature_filter}, "
+    envelope: {"event": "blocks_creature", "filter": "self", "kind": "triggered", "other_filter": "$filter", "source_zones": ["battlefield"]}
+
+  - id: "trigger_self_blocks_or_becomes_blocked_by"
+    kind: "triggered"
+    pattern: "Whenever {SELF} blocks or becomes blocked by {filter:combat_creature_filter}, "
+    envelope: {"event": ["any_of", ["blocks_creature", "becomes_blocked_by"]], "filter": "self", "kind": "triggered", "other_filter": "$filter", "source_zones": ["battlefield"]}
+
+  - id: "trigger_self_combat_damage_creature"
+    kind: "triggered"
+    pattern: "Whenever {SELF} deals combat damage to a creature, "
+    envelope: {"event": "deals_combat_damage_to_creature", "filter": "self", "kind": "triggered", "source_zones": ["battlefield"]}
+
+  # --- Batch R: Mechanics wave 3 prefixes ---
+
+  - id: "trigger_you_get_energy"
+    kind: "triggered"
+    pattern: "Whenever you get one or more {E}, "
+    envelope: {"counter_kind": "energy", "event": "player_counters_added", "filter": "controller", "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_you_get_energy_during"
+    kind: "triggered"
+    pattern: "Whenever you get one or more {E} {turn:turn_timing}, "
+    envelope: {"counter_kind": "energy", "during": "$turn", "event": "player_counters_added", "filter": "controller", "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_creature_you_control_explores"
+    kind: "triggered"
+    pattern: "Whenever a creature you control explores, "
+    envelope: {"event": "explores", "filter": ["predicate", ["and", ["permanent", ["type", "creature"], ["controller", "you"]]]], "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_each_opponents_step_begins_if"
+    kind: "triggered"
+    pattern: "At the beginning of each opponent's {step:step_name}, {cond:opponent_hand_condition}, "
+    envelope: {"condition": "$cond", "event": ["step_begins", "$step"], "filter": "opponent", "kind": "triggered", "source_zones": ["battlefield"]}
+
+  # --- Batch T: Format Wave 1 prefixes ---
+
+  - id: "trigger_self_turned_face_up"
+    kind: "triggered"
+    pattern: "When {SELF} is turned face up, "
+    envelope: {"event": "turned_face_up", "filter": "self", "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_self_enters_or_turned_face_up"
+    kind: "triggered"
+    pattern: "When {SELF} enters or is turned face up, "
+    envelope: {"event": ["any_of", ["enters_battlefield", "turned_face_up"]], "filter": "self", "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_self_or_other_creature_turned_face_up"
+    kind: "triggered"
+    pattern: "Whenever {SELF} or another creature you control is turned face up, "
+    envelope: {"event": "turned_face_up", "filter": ["predicate", ["or", ["self", ["and", ["permanent", ["type", "creature"], ["controller", "you"]]]]]], "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_self_or_other_permanent_turned_face_up"
+    kind: "triggered"
+    pattern: "Whenever {SELF} or another permanent is turned face up, "
+    envelope: {"event": "turned_face_up", "filter": ["predicate", ["or", ["self", "permanent"]]], "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_you_discard_if_madness"
+    kind: "triggered"
+    pattern: "Whenever you discard a card, if it has madness, "
+    envelope: {"condition": ["lki_matches", "triggering_object", ["keyword", "madness"]], "event": "discards_card", "filter": "controller", "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_self_time_counter_removed_exiled"
+    kind: "triggered"
+    pattern: "Whenever a time counter is removed from {SELF} while it's exiled, "
+    envelope: {"event": "time_counter_removed", "filter": "self", "kind": "triggered", "source_zones": ["exile"]}
+
+  - id: "trigger_self_last_time_counter_removed_exiled"
+    kind: "triggered"
+    pattern: "When the last time counter is removed from {SELF} while it's exiled, "
+    envelope: {"event": "last_time_counter_removed", "filter": "self", "kind": "triggered", "source_zones": ["exile"]}
+
+  - id: "trigger_self_becomes_plotted"
+    kind: "triggered"
+    pattern: "When {SELF} becomes plotted, "
+    envelope: {"event": "became_plotted", "filter": "self", "kind": "triggered", "source_zones": ["exile"]}
+
+  # --- Batch U: Template wave C1 ---
+  - id: "trigger_self_enters_if_control_artifact"
+    kind: "triggered"
+    pattern: "When {SELF} enters, if you control an artifact, "
+    envelope: {"condition": ["exists", ["objects_in", "battlefield", ["and", ["permanent", ["type", "artifact"], ["controller", "you"]]]]], "event": "enters_battlefield", "filter": "self", "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_enchanted_becomes_tapped"
+    kind: "triggered"
+    pattern: "Whenever enchanted creature becomes tapped, "
+    envelope: {"event": "becomes_tapped", "filter": ["predicate", "attached"], "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_cast_creature_spell_mv_gte"
+    kind: "triggered"
+    pattern: "Whenever {caster:cast_player} a creature spell with mana value {n:pos_number} or greater, "
+    envelope: {"caster": "$caster", "event": "cast_spell", "filter": ["predicate", ["and", ["creature_spell", ["mana_value_cmp", "gte", "$n"]]]], "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_another_color_creature_you_control_enters"
+    kind: "triggered"
+    pattern: "Whenever another {c:color} creature you control enters, "
+    envelope: {"event": "enters_battlefield", "filter": ["predicate", ["and", ["other", "permanent", ["type", "creature"], ["color", "$c"], ["controller", "you"]]]], "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_creature_you_control_with_counter_dies"
+    kind: "triggered"
+    pattern: "Whenever a creature you control with a {k:counter_kind} counter on it dies, "
+    envelope: {"event": "dies", "filter": ["predicate", ["and", ["permanent", ["type", "creature"], ["controller", "you"], ["has_counter", "$k"]]]], "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_when_you_cast_self"
+    kind: "triggered"
+    pattern: "When you cast {SELF}, "
+    envelope: {"caster": "you", "event": "cast_spell", "filter": ["predicate", "self"], "kind": "triggered", "source_zones": ["stack"]}
+
+  - id: "trigger_creature_you_control_toughness_gte_dies"
+    kind: "triggered"
+    pattern: "Whenever a creature you control with toughness {n:pos_number} or greater dies, "
+    envelope: {"event": "dies", "filter": ["predicate", ["and", ["permanent", ["type", "creature"], ["controller", "you"], ["stat_cmp", "toughness", "gte", "$n"]]]], "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_subtype_creature_enters"
+    kind: "triggered"
+    pattern: "Whenever a {st:creature_type} creature enters, "
+    envelope: {"event": "enters_battlefield", "filter": ["predicate", ["and", ["permanent", ["type", "creature"], ["subtype", "$st"]]]], "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_self_enters_if_control_color_permanent"
+    kind: "triggered"
+    pattern: "When {SELF} enters, if you control a {c:color} permanent, "
+    envelope: {"condition": ["exists", ["objects_in", "battlefield", ["and", ["permanent", ["color", "$c"], ["controller", "you"]]]]], "event": "enters_battlefield", "filter": "self", "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_any_artifact_dies"
+    kind: "triggered"
+    pattern: "Whenever an artifact is put into a graveyard from the battlefield, "
+    envelope: {"event": "dies", "filter": ["predicate", ["and", ["permanent", ["type", "artifact"]]]], "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_self_or_another_creature_dies"
+    kind: "triggered"
+    pattern: "Whenever {SELF} or another creature dies, "
+    envelope: {"event": "dies", "filter": ["predicate", ["or", ["self", ["and", ["other", "permanent", ["type", "creature"]]]]]], "kind": "triggered", "source_zones": ["battlefield"]}
+
+
+  # --- Batch V: Template wave C2 ---
+  - id: "trigger_your_end_step_if_tapped_creatures_gte"
+    kind: "triggered"
+    pattern: "At the beginning of your {step:step_name}, if you control {n:plural_number} or more tapped creatures, "
+    envelope: {"condition": ["cmp", "gte", ["count", ["objects_in", "battlefield", ["and", ["permanent", ["type", "creature"], "tapped", ["controller", "you"]]]]], "$n"], "event": ["step_begins", "$step"], "filter": "controller", "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_your_step_begins_if_control_color_permanent"
+    kind: "triggered"
+    pattern: "At the beginning of your {step:step_name}, if you control a {c:color} permanent, "
+    envelope: {"condition": ["exists", ["objects_in", "battlefield", ["and", ["permanent", ["color", "$c"], ["controller", "you"]]]]], "event": ["step_begins", "$step"], "filter": "controller", "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_another_subtype_enters"
+    kind: "triggered"
+    pattern: "Whenever another {st:creature_type} enters, "
+    envelope: {"event": "enters_battlefield", "filter": ["predicate", ["and", ["other", "permanent", ["subtype", "$st"]]]], "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_equipped_dies_if_subtype"
+    kind: "triggered"
+    pattern: "Whenever equipped creature dies, if it was a {st:creature_type}, "
+    envelope: {"condition": ["lki_matches", "triggering_object", ["subtype", "$st"]], "event": "dies", "filter": ["predicate", ["and", ["attached", ["type", "creature"]]]], "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_self_attacks_if_gy_permanent_cards_gte"
+    kind: "triggered"
+    pattern: "Whenever {SELF} attacks, if there are {n:plural_number} or more permanent cards in your graveyard, "
+    envelope: {"condition": ["cmp", "gte", ["count", ["objects_in", "your_graveyard", "permanent_card"]], "$n"], "event": "attacks", "filter": "self", "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_self_enters_untapped"
+    kind: "triggered"
+    pattern: "When {SELF} enters untapped, "
+    envelope: {"event": "enters_battlefield", "filter": "self", "kind": "triggered", "source_zones": ["battlefield"], "trigger_condition": ["matches", "self", ["not", "tapped"]]}
+
+  # --- Batch W: Helper wave 1 ---
+  - id: "trigger_player_sacrifices"
+    kind: "triggered"
+    pattern: "Whenever {who:sacrifice_player} {filter:sacrifice_trigger_filter}, "
+    envelope: {"event": "sacrificed", "filter": "$filter", "kind": "triggered", "sacrificer": "$who", "source_zones": ["battlefield"]}
+
+  - id: "trigger_player_sacrifices_during"
+    kind: "triggered"
+    pattern: "Whenever {who:sacrifice_player} {filter:sacrifice_trigger_filter} {turn:turn_timing}, "
+    envelope: {"during": "$turn", "event": "sacrificed", "filter": "$filter", "kind": "triggered", "sacrificer": "$who", "source_zones": ["battlefield"]}
+
+  - id: "trigger_player_sacrifices_one_or_more"
+    kind: "triggered"
+    pattern: "Whenever {who:sacrifice_player} one or more {filter:sacrifice_plural_filter}, "
+    envelope: {"event": "sacrificed_batch", "filter": "$filter", "kind": "triggered", "sacrificer": "$who", "source_zones": ["battlefield"]}
+
+  - id: "trigger_you_foretell_card"
+    kind: "triggered"
+    pattern: "Whenever you foretell a card, "
+    envelope: {"event": "foretold", "filter": "controller", "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_you_investigate_first_time"
+    kind: "triggered"
+    pattern: "Whenever you investigate for the first time each turn, "
+    envelope: {"event": "investigate", "filter": "controller", "first_time_each_turn": true, "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_legendary_permanent_you_control_enters"
+    kind: "triggered"
+    pattern: "Whenever {filter:legendary_trigger_filter} enters, "
+    envelope: {"event": "enters_battlefield", "filter": "$filter", "kind": "triggered", "source_zones": ["battlefield"]}
+
+  # Vintage blocking restrictions and triggers
+
+  - id: "trigger_self_blocks_whenever"
+    kind: "triggered"
+    pattern: "Whenever {SELF} blocks, "
+    envelope: {"event": "blocks", "filter": "self", "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_self_becomes_blocked"
+    kind: "triggered"
+    pattern: "Whenever {SELF} becomes blocked, "
+    envelope: {"event": "becomes_blocked", "filter": "self", "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "activated_remove_charge_counter_choose_one"
+    kind: "activated"
+    pattern: "Remove a charge counter from {SELF}: Choose one —"
+    envelope:
+      kind: "activated"
+      cost: [["remove_counters", "self", "charge", 1]]
+      mode_count: 1
+      source_zones: ["battlefield"]

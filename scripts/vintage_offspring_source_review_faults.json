@@ -1,0 +1,12 @@
+{
+  "source": "lib/preme/effects/copy.ex",
+  "test": "test/preme/vintage_offspring*_test.exs",
+  "edits": [
+    {
+      "find": "Enum.flat_map(oids, &copy_token_definition_for_oid(state, &1, exc, ctx))",
+      "replace": {
+        "live_parent_only": "Enum.flat_map(Enum.filter(oids, &Map.has_key?(state.objects, &1)), &copy_token_definition_for_oid(state, &1, exc, ctx))"
+      }
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "source": "lib/preme/stack/cast_cost.ex",
+  "test": "test/preme/vintage_retrace*_test.exs",
+  "edits": [
+    {
+      "find": "cast_ctx.plan_non_mana ++\n      non_mana(cast_ctx.mandatory_additional_costs) ++",
+      "replace": {
+        "omit_printed_extra": "cast_ctx.plan_non_mana ++\n      (if cast_ctx.plan_non_mana == [], do: non_mana(cast_ctx.mandatory_additional_costs), else: []) ++"
+      }
+    }
+  ]
+}

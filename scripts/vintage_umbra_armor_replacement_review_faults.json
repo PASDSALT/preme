@@ -1,0 +1,65 @@
+{
+  "source": "lib/preme/replacements.ex",
+  "test": "test/preme/vintage_umbra_armor*_test.exs",
+  "edits": [
+    {
+      "find": ":umbra_armor in chars.keywords do",
+      "replace": {
+        "every_attachment_protects": ":enchantment in chars.types do",
+        "requires_same_controller": ":umbra_armor in chars.keywords and chars.controller_id == state.objects[host].controller_id do",
+        "indestructible_armor_cannot_protect": ":umbra_armor in chars.keywords and :indestructible not in chars.keywords do",
+        "creature_hosts_only": ":umbra_armor in chars.keywords and :creature in Characteristics.get!(state, host).types do"
+      }
+    },
+    {
+      "find": "%GameObject{attached_to: ^host} = aura <- [Map.get(state.objects, oid)]",
+      "replace": {
+        "protects_neighbors": "%GameObject{attached_to: attached} = aura <- [Map.get(state.objects, oid)],\n        not is_nil(attached) and oid != host"
+      }
+    },
+    {
+      "find": "%{pattern: :destroy, modification: {:umbra_armor, _}},\n         :destroy,\n         _ev\n       ),\n       do: true",
+      "replace": {
+        "skip_lethal": "%{pattern: :destroy, modification: {:umbra_armor, _}},\n         :destroy,\n         ev\n       ),\n       do: ev.reason != :lethal_damage",
+        "skip_deathtouch": "%{pattern: :destroy, modification: {:umbra_armor, _}},\n         :destroy,\n         ev\n       ),\n       do: ev.reason != :deathtouch",
+        "treat_armor_as_regeneration": "%{pattern: :destroy, modification: {:umbra_armor, _}},\n         :destroy,\n         ev\n       ),\n       do: not ev.cant_be_regenerated?"
+      }
+    },
+    {
+      "find": "false <- MapSet.member?(kws, :indestructible) do\n      {[new_sub(ev, :destroy)]",
+      "replace": {
+        "replace_before_indestructible": "false <- MapSet.member?(kws, :indestructible) and own_candidates(state, :destroy, ev) == [] do\n      {[new_sub(ev, :destroy)]"
+      }
+    },
+    {
+      "find": "pid = affected_player(state, sctx, kind, sub.event)\n\n    if interchangeable?",
+      "replace": {
+        "host_owner_orders": "pid = if kind == :destroy, do: state.objects[sub.event.object_id].owner_id, else: affected_player(state, sctx, kind, sub.event)\n\n    if interchangeable?"
+      }
+    },
+    {
+      "find": "&(&1.text == first.text and &1.modification == first.modification)",
+      "replace": {
+        "same_text_automatic": "&(&1.text == first.text)"
+      }
+    },
+    {
+      "find": "{Map.get(rank, pid, map_size(rank)), item.idx}",
+      "replace": {
+        "reverse_controller_order": "{-Map.get(rank, pid, map_size(rank)), item.idx}"
+      }
+    },
+    {
+      "find": "do: {:destroy_instead, clear, destroy, sub}",
+      "replace": {
+        "skip_armor_replacements": "do: {:final, sub.notes ++ [clear, destroy]}"
+      }
+    },
+    {
+      "find": "%Events.DestroyPermanent{object_id: aura}}",
+      "replace": {
+        "disallow_regenerating_armor": "%Events.DestroyPermanent{object_id: aura, cant_be_regenerated?: true}}"
+      }
+    }
+  ]
+}

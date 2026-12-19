@@ -1,0 +1,19 @@
+{
+  "source": "lib/preme/replacements.ex",
+  "test": "test/preme/vintage_devour*_test.exs",
+  "edits": [
+    {
+      "find": "Plan.reserve_moves(sctx.reserved_return_oids, sub.side_events)",
+      "replace": {
+        "reuse_between_entrants": "Plan.reserve_moves(MapSet.new(), sub.side_events)",
+        "reuse_between_instances": "sctx.reserved_return_oids"
+      }
+    },
+    {
+      "find": "Enum.reduce(ev.enters_with_counters || %{}, %{}, fn {k, v}, acc ->\n        new_v = if counter_kind_matches?(kind_filter, k), do: div(v, 2), else: v",
+      "replace": {
+        "skip_halving": "Enum.reduce(ev.enters_with_counters || %{}, %{}, fn {k, v}, acc ->\n        new_v = if counter_kind_matches?(kind_filter, k) and k != \"+1/+1\", do: div(v, 2), else: v"
+      }
+    }
+  ]
+}

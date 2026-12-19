@@ -1,0 +1,41 @@
+{
+  "source": "lib/preme/stack/cast_plans.ex",
+  "test": "test/preme/vintage_aftermath*_test.exs",
+  "edits": [
+    {
+      "find": "aftermath_cast_plans(state, player_id, obj, chars) ++",
+      "replace": {
+        "no_inherent_permission": "[] ++"
+      }
+    },
+    {
+      "find": "check_restrictions(state, player_id, obj.zone, chars),",
+      "replace": {
+        "restrict_combined_halves": "check_restrictions(state, player_id, obj.zone, Characteristics.get!(state, obj.object_id)),",
+        "require_own_graveyard_even_with_grant": "check_restrictions(state, player_id, if(obj.owner_id == player_id, do: obj.zone, else: :other), chars),",
+        "second_position_restricted": "check_restrictions(state, player_id, obj.zone, if(obj.base.layout == \"split\" and opts[:face] == 2, do: %{chars | keywords: MapSet.put(chars.keywords, :aftermath)}, else: chars)),"
+      }
+    },
+    {
+      "find": "def check_aftermath_zone({:graveyard, _}, _chars), do: :ok",
+      "replace": {
+        "allow_hand": "def check_aftermath_zone({:graveyard, _}, _chars), do: :ok\n  def check_aftermath_zone({:hand, _}, _chars), do: :ok",
+        "allow_exile_grant": "def check_aftermath_zone({:graveyard, _}, _chars), do: :ok\n  def check_aftermath_zone(:exile, _chars), do: :ok"
+      }
+    },
+    {
+      "find": "if obj.zone == {:graveyard, player_id} and :aftermath in chars.keywords do",
+      "replace": {
+        "any_graveyard_inherent": "if match?({:graveyard, _}, obj.zone) and :aftermath in chars.keywords do",
+        "grant_both_halves": "if obj.zone == {:graveyard, player_id} and :aftermath in Characteristics.get!(state, obj.object_id).keywords do",
+        "pay_first_mana_cost": "if obj.zone == {:graveyard, player_id} and :aftermath in chars.keywords do\n      chars = %{chars | mana_cost: obj.base.mana_cost}"
+      }
+    },
+    {
+      "find": "filter_plans_by_timing(state, player_id, obj, chars, plans, opts)\n    end",
+      "replace": {
+        "ignore_aftermath_timing": "filter_plans_by_timing(state, player_id, obj, chars, plans, if(:aftermath in chars.keywords, do: Map.put(opts, :ignore_timing?, true), else: opts))\n    end"
+      }
+    }
+  ]
+}

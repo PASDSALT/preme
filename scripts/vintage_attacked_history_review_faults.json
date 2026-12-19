@@ -1,0 +1,14 @@
+{
+  "source": "lib/preme/combat.ex",
+  "test": "test/preme/vintage_attacked*_test.exs",
+  "edits": [
+    {
+      "find": "attacked_players: for({_, {:player, pid}} <- answer, into: MapSet.new(), do: pid)",
+      "replace": {
+        "count_planeswalker_controllers": "attacked_players: MapSet.new(Map.values(attacker_defenders))",
+        "only_first_attacker": "attacked_players: for({_, {:player, pid}} <- Enum.take(answer, 1), into: MapSet.new(), do: pid)",
+        "must_attack_one_defender": "attacked_players: for({_, {:player, pid}} <- answer, Enum.all?(answer, fn {_, target} -> target == {:player, pid} end), into: MapSet.new(), do: pid)"
+      }
+    }
+  ]
+}

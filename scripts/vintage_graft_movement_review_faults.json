@@ -1,0 +1,18 @@
+{
+  "source": "lib/preme/effects/counter_move.ex",
+  "test": "test/preme/vintage_graft*_test.exs",
+  "edits": [
+    {
+      "find": "Map.get(counters, kind, 0) > 0",
+      "replace": {
+        "require_targetability": "Map.get(counters, kind, 0) > 0 and :shroud not in Preme.Characteristics.get!(state, to).keywords"
+      }
+    },
+    {
+      "find": "true <- possible?(state, move) do\n      move",
+      "replace": {
+        "current_source_controller_places": "true <- possible?(state, move) do\n      %{move | by_player_id: Preme.Characteristics.get!(state, source).controller_id}"
+      }
+    }
+  ]
+}

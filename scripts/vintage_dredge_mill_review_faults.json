@@ -1,0 +1,13 @@
+{
+  "source": "lib/preme/effects/library_actions.ex",
+  "test": "test/preme/vintage_dredge*_test.exs",
+  "edits": [
+    {
+      "find": "|> Enum.take(n)",
+      "replace": {
+        "mill_bottom": "|> Enum.take(-n)",
+        "mill_short": "|> Enum.take(n - 1)"
+      }
+    }
+  ]
+}

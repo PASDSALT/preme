@@ -1,0 +1,20 @@
+{
+  "source": "lib/preme/templates/slots.ex",
+  "test": "test/preme/vintage_graveyard_test.exs",
+  "edits": [
+    {
+      "find": "def parse_value(:self_graveyard_redirect, \"exile it\", _), do: {:ok, {:redirect, :exile}}",
+      "replace": {
+        "shuffle_self_instead": "def parse_value(:self_graveyard_redirect, \"exile it\", _), do: {:ok, {:redirect, :owner_library, %{reveal?: true, shuffle?: true}}}"
+      }
+    },
+    {
+      "find": "do: {:ok, {:redirect, :owner_library, %{reveal?: true, shuffle?: true}}}",
+      "replace": {
+        "exile_colossus": "do: {:ok, {:redirect, :exile}}",
+        "omit_reveal": "do: {:ok, {:redirect, :owner_library, %{reveal?: false, shuffle?: true}}}",
+        "omit_shuffle": "do: {:ok, {:redirect, :owner_library, %{reveal?: true, shuffle?: false}}}"
+      }
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "source": "lib/preme/replacements.ex",
+  "test": "test/preme/vintage_jump_start*_test.exs",
+  "edits": [
+    {
+      "find": "jump_start? = match?(%{leave_stack_replacement: :jump_start}, obj.stack_data)",
+      "replace": {
+        "omit_exile": "jump_start? = false",
+        "exile_printed_keyword": "jump_start? = :jump_start in chars.keywords",
+        "exile_all_graveyard_casts": "jump_start? = match?(%{cast_from_zone: :graveyard}, obj.stack_data)",
+        "graveyard_only": "jump_start? = match?(%{leave_stack_replacement: :jump_start}, obj.stack_data) and match?({:graveyard, _}, to_zone)"
+      }
+    },
+    {
+      "find": "stack_exile_candidates(obj, chars, oid, to_zone) ++",
+      "replace": {
+        "exile_only_on_resolution": "(if ev.reason == :resolve_spell, do: stack_exile_candidates(obj, chars, oid, to_zone), else: []) ++"
+      }
+    }
+  ]
+}

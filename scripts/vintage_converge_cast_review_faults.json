@@ -1,0 +1,20 @@
+{
+  "source": "lib/preme/stack.ex",
+  "test": "test/preme/vintage_converge*_test.exs",
+  "edits": [
+    {
+      "find": "cast? = obj.kind == :card",
+      "replace": {
+        "copy_inherits_mana": "cast? = obj.kind in [:card, :copy]"
+      }
+    },
+    {
+      "find": "mana_types_spent: if(cast?, do: Map.get(sd_map, :mana_types_spent, []), else: [])",
+      "replace": {
+        "skip_alternative": "mana_types_spent: if(cast? and not dashed?, do: Map.get(sd_map, :mana_types_spent, []), else: [])",
+        "skip_additional": "mana_types_spent: if(cast? and Map.get(sd_map, :entry_copy_payments, %{}) == %{}, do: Map.get(sd_map, :mana_types_spent, []), else: [])",
+        "use_printed_cost": "mana_types_spent: if(cast?, do: Map.keys(obj.base.mana_cost || %{}), else: [])"
+      }
+    }
+  ]
+}

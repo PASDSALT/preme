@@ -1,0 +1,12 @@
+{
+  "source": "lib/preme/effects/optional_action.ex",
+  "test": "test/preme/vintage_graft*_test.exs",
+  "edits": [
+    {
+      "find": "not is_nil(CounterMove.resolve(state, op, ctx, env))",
+      "replace": {
+        "offer_impossible_transfer": "not is_nil(CounterMove.resolve(state, op, ctx, env)) or true"
+      }
+    }
+  ]
+}

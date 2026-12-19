@@ -1,0 +1,19 @@
+{
+  "source": "lib/preme/effects/vm.ex",
+  "test": "test/preme/vintage_battle_cry*_test.exs",
+  "edits": [
+    {
+      "find": "reg_events = build_continuous_reg_events(subj, base_eff, oids, resolved_mods)",
+      "replace": {
+        "require_live_source": "reg_events = if base_eff.source_object_id in state.zones.battlefield, do: build_continuous_reg_events(subj, base_eff, oids, resolved_mods), else: []",
+        "first_recipient_only": "reg_events = build_continuous_reg_events(subj, base_eff, Enum.take(oids, 1), resolved_mods)"
+      }
+    },
+    {
+      "find": "affected_object_ids: MapSet.new(oids),\n                modifications: char_mods",
+      "replace": {
+        "dynamic_recipients": "affected_object_ids: nil,\n                modifications: char_mods"
+      }
+    }
+  ]
+}

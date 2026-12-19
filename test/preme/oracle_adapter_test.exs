@@ -1,0 +1,309 @@
+defmodule Preme.OracleAdapterTest do
+  use ExUnit.Case, async: true
+
+  alias Preme.Oracle.Runner
+  alias Preme.TestCardStore
+
+  setup_all do
+    store = TestCardStore.default!()
+    {:ok, store: store}
+  end
+
+  test "adapter fails on unused choice and unanswered prompt", %{store: store} do
+    unused_scenario = %{
+      "id" => "unused-choice",
+      "setup" => %{
+        "alice" => %{"hand" => [%{"p" => "Plains"}]}
+      },
+      "steps" => [
+        %{"play_land" => "p", "choices" => %{"alice" => %{"discard" => ["p"]}}}
+      ]
+    }
+
+    res = Runner.run_scenario(unused_scenario, "test.yaml", store)
+    assert res.status == :fail
+    assert res.reason =~ "unused choices"
+
+    unanswered_scenario = %{
+      "id" => "unanswered-discard",
+      "setup" => %{
+        "turn" => %{"active" => "alice", "step" => "end"},
+        "alice" => %{
+          "hand" => [
+            %{"a" => "Bear Cub"},
+            %{"b" => "Savannah Lions"},
+            %{"card" => "Plains", "count" => 7}
+          ]
+        }
+      },
+      "steps" => [
+        %{"pass_until" => "upkeep"}
+      ]
+    }
+
+    res2 = Runner.run_scenario(unanswered_scenario, "test.yaml", store)
+    assert res2.status == :fail
+    assert res2.reason =~ "unanswered question"
+  end
+
+  test "adapter fails when an illegal step or illegal choice is accepted, or when pay has a bad label",
+       %{store: store} do
+    accepted_illegal_step = %{
+      "id" => "illegal-accepted",
+      "setup" => %{
+        "alice" => %{"hand" => [%{"p" => "Plains"}]}
+      },
+      "steps" => [
+        %{"illegal" => %{"play_land" => "p"}}
+      ]
+    }
+
+    res = Runner.run_scenario(accepted_illegal_step, "test.yaml", store)
+    assert res.status == :fail
+    assert res.reason =~ "illegal step was accepted"
+
+    bad_pay_label = %{
+      "id" => "bad-pay-label",
+      "setup" => %{
+        "alice" => %{
+          "battlefield" => [%{"card" => "Forest", "count" => 2}],
+          "hand" => [%{"cub" => "Bear Cub"}]
+        }
+      },
+      "steps" => [
+        %{"illegal" => %{"cast" => %{"card" => "cub", "pay" => ["nonexistent_typo_label"]}}}
+      ]
+    }
+
+    res_typo = Runner.run_scenario(bad_pay_label, "test.yaml", store)
+    assert res_typo.status == :fail
+    assert res_typo.reason =~ "not found"
+
+    accepted_illegal_choice = %{
+      "id" => "illegal-choice-accepted",
+      "setup" => %{
+        "turn" => %{"active" => "alice", "step" => "end"},
+        "alice" => %{
+          "hand" => [
+            %{"a" => "Bear Cub"},
+            %{"b" => "Savannah Lions"},
+            %{"card" => "Plains", "count" => 7}
+          ]
+        }
+      },
+      "steps" => [
+        %{
+          "pass_until" => "upkeep",
+          "choices" => %{
+            "alice" => %{
+              "illegal" => %{"discard" => ["a", "b"]},
+              "discard" => ["a", "b"]
+            }
+          }
+        }
+      ]
+    }
+
+    res2 = Runner.run_scenario(accepted_illegal_choice, "test.yaml", store)
+    assert res2.status == :fail
+    assert res2.reason =~ "illegal choice"
+  end
+
+  test "pass_until after illegal attack advances to next turn's declare_attackers, never the current one",
+       %{store: store} do
+    scenario = %{
+      "id" => "pass-until-after-illegal-attack",
+      "setup" => %{
+        "alice" => %{
+          "battlefield" => [%{"tapped_cub" => %{"card" => "Bear Cub", "tapped" => true}}]
+        },
+        "bob" => %{}
+      },
+      "steps" => [
+        %{"illegal" => %{"attack" => ["tapped_cub"]}},
+        %{"pass_until" => "declare_attackers"},
+        %{"expect" => %{"priority" => "bob"}}
+      ]
+    }
+
+    res = Runner.run_scenario(scenario, "test.yaml", store)
+    assert res.status == :pass
+  end
+
+  test "includes matches without replacement and top requires labels", %{store: store} do
+    dup_includes = %{
+      "id" => "dup-includes",
+      "setup" => %{
+        "alice" => %{"hand" => ["Plains"]}
+      },
+      "steps" => [
+        %{"expect" => %{"alice" => %{"hand" => %{"includes" => ["Plains", "Plains"]}}}}
+      ]
+    }
+
+    res = Runner.run_scenario(dup_includes, "test.yaml", store)
+    assert res.status == :fail
+
+    top_by_name = %{
+      "id" => "top-by-name",
+      "setup" => %{
+        "alice" => %{"library" => [%{"p" => "Plains"}], "filler" => 0}
+      },
+      "steps" => [
+        %{"expect" => %{"alice" => %{"library" => %{"top" => ["Plains"]}}}}
+      ]
+    }
+
+    res2 = Runner.run_scenario(top_by_name, "test.yaml", store)
+    assert res2.status == :fail
+  end
+
+  test "adapter blocks unsupported cards, unsupported counters, unknown setup options, and unsupported illegal keys",
+       %{store: store} do
+    unsupported_in_illegal = %{
+      "id" => "blocked-illegal",
+      "setup" => %{"alice" => %{"hand" => [%{"c" => "Bear Cub"}]}},
+      "steps" => [%{"illegal" => %{"cast" => %{"card" => "c", "using" => "escape"}}}]
+    }
+
+    assert %{status: :blocked} = Runner.run_scenario(unsupported_in_illegal, "test.yaml", store)
+
+    unsupported_counter = %{
+      "id" => "blocked-unsupported-counter",
+      "setup" => %{
+        "alice" => %{
+          "battlefield" => [%{"c" => %{"card" => "Bear Cub", "counters" => %{"shield" => 1}}}]
+        }
+      },
+      "steps" => []
+    }
+
+    assert %{status: :blocked} = Runner.run_scenario(unsupported_counter, "test.yaml", store)
+
+    unknown_opt = %{
+      "id" => "blocked-unknown-opt",
+      "setup" => %{
+        "alice" => %{"battlefield" => [%{"c" => %{"card" => "Bear Cub", "mystery_flag" => true}}]}
+      },
+      "steps" => []
+    }
+
+    assert %{status: :blocked} = Runner.run_scenario(unknown_opt, "test.yaml", store)
+  end
+
+  test "Batch T adapter strictness: name null/list, face_down, unused special.x, empty helper list, out-of-range activate.ability, and library_order map",
+       %{store: store} do
+    # 1. `name: null` fails on face-up permanent; `face_down: true` fails on face-up permanent
+    name_null_fail = %{
+      "id" => "name-null-on-face-up",
+      "setup" => %{"alice" => %{"battlefield" => [%{"c" => "Bear Cub"}]}},
+      "steps" => [%{"expect" => %{"c" => %{"name" => nil}}}]
+    }
+
+    assert %{status: :fail} = Runner.run_scenario(name_null_fail, "test.yaml", store)
+
+    fd_true_fail = %{
+      "id" => "face-down-on-face-up",
+      "setup" => %{"alice" => %{"battlefield" => [%{"c" => "Bear Cub"}]}},
+      "steps" => [%{"expect" => %{"c" => %{"face_down" => true}}}]
+    }
+
+    assert %{status: :fail} = Runner.run_scenario(fd_true_fail, "test.yaml", store)
+
+    # 2. `name: [A, B]` passes on off-stack split card and fails on mismatch
+    split_names_ok = %{
+      "id" => "split-names-list-ok",
+      "setup" => %{"alice" => %{"hand" => [%{"ff" => "Fast // Furious"}]}},
+      "steps" => [%{"expect" => %{"ff" => %{"name" => ["Fast", "Furious"]}}}]
+    }
+
+    assert %{status: :pass} = Runner.run_scenario(split_names_ok, "test.yaml", store)
+
+    split_names_fail = %{
+      "id" => "split-names-list-fail",
+      "setup" => %{"alice" => %{"hand" => [%{"ff" => "Fast // Furious"}]}},
+      "steps" => [%{"expect" => %{"ff" => %{"name" => ["Fast", "Wrong"]}}}]
+    }
+
+    assert %{status: :fail} = Runner.run_scenario(split_names_fail, "test.yaml", store)
+
+    # 3. Empty `convoke: []` on a normal cast must fail as unused answer (Finding #8)
+    empty_convoke = %{
+      "id" => "empty-convoke-unused",
+      "setup" => %{
+        "alice" => %{
+          "hand" => [%{"c" => "Bear Cub"}],
+          "battlefield" => [%{"f1" => "Forest"}, %{"f2" => "Forest"}]
+        }
+      },
+      "steps" => [
+        %{"cast" => %{"card" => "c", "pay" => ["f1", "f2"], "convoke" => []}}
+      ]
+    }
+
+    assert %{status: :fail, reason: reason} =
+             Runner.run_scenario(empty_convoke, "test.yaml", store)
+
+    assert String.contains?(reason, "convoke")
+
+    # 4. Unused `x` on a non-X special action must fail as unused answer (Finding #6)
+    unused_special_x = %{
+      "id" => "unused-special-x",
+      "setup" => %{
+        "alice" => %{
+          "hand" => [%{"s" => "Saw It Coming"}],
+          "battlefield" => [%{"i1" => "Island"}, %{"i2" => "Island"}]
+        }
+      },
+      "steps" => [
+        %{"special" => %{"card" => "s", "action" => "foretell", "pay" => ["i1", "i2"], "x" => 1}}
+      ]
+    }
+
+    assert %{status: :fail, reason: x_reason} =
+             Runner.run_scenario(unused_special_x, "test.yaml", store)
+
+    assert String.contains?(x_reason, "x")
+
+    # 5. Out-of-range `activate.ability` must not fall back to ability 1 (Finding #5)
+    bad_ability_idx = %{
+      "id" => "out-of-range-activate-ability",
+      "setup" => %{"alice" => %{"battlefield" => [%{"i1" => "Island"}]}},
+      "steps" => [%{"illegal" => %{"activate" => %{"card" => "i1", "line" => 1, "ability" => 2}}}]
+    }
+
+    assert %{status: :pass} = Runner.run_scenario(bad_ability_idx, "test.yaml", store)
+
+    # 6. `library_order: { top: [...], bottom: [...] }` map form accepted by Preflight & ChoicePool
+    lib_order_map_scen = %{
+      "id" => "library-order-map-form",
+      "setup" => %{
+        "alice" => %{
+          "hand" => [%{"imp" => "Impulse"}],
+          "battlefield" => [%{"i1" => "Island"}, %{"i2" => "Island"}],
+          "library" => [
+            %{"a" => "Plains"},
+            %{"b" => "Mountain"},
+            %{"c" => "Forest"},
+            %{"d" => "Swamp"}
+          ]
+        }
+      },
+      "steps" => [
+        %{"cast" => %{"card" => "imp", "pay" => ["i1", "i2"]}},
+        %{
+          "pass_until" => "stack_empty",
+          "choices" => %{
+            "alice" => %{
+              "choose" => ["a"],
+              "library_order" => %{"bottom" => ["d", "c", "b"]}
+            }
+          }
+        },
+        %{"expect" => %{"alice" => %{"library" => %{"bottom" => ["d", "c", "b"]}}}}
+      ]
+    }
+
+    assert %{status: :pass} = Runner.run_scenario(lib_order_map_scen, "test.yaml", store)
+  end
+end

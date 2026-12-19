@@ -1,0 +1,29 @@
+{
+  "source": "lib/preme/layers.ex",
+  "test": "test/preme/vintage_island_test.exs",
+  "edits": [
+    {
+      "find": "for {_, %{zone: :battlefield} = land} <- working,\n          :land in land.types,\n          \"Island\" in land.subtypes,",
+      "replace": {
+        "printed_subtype": "for {id, %{zone: :battlefield} = land} <- working,\n          :land in land.types,\n          \"Island\" in state.objects[id].base.subtypes,",
+        "only_subtype": "for {_, %{zone: :battlefield} = land} <- working,\n          :land in land.types,\n          land.subtypes == [\"Island\"],",
+        "off_battlefield": "for {_, land} <- working,\n          :land in land.types,\n          \"Island\" in land.subtypes,"
+      }
+    },
+    {
+      "find": "do: land.controller_id\n\n    Enum.reject(GameState.active_players(state), &MapSet.member?(controllers, &1))",
+      "replace": {
+        "unlayered_control": "do: state.objects[land.object_id].controller_id\n\n    Enum.reject(GameState.active_players(state), &MapSet.member?(controllers, &1))",
+        "first_opponent": "do: land.controller_id\n\n    opponents = List.delete(GameState.active_players(state), state.active_player_id)\n    if MapSet.member?(controllers, List.first(opponents)), do: [], else: opponents",
+        "attacker_land": "do: land.controller_id\n\n    if MapSet.member?(controllers, state.active_player_id), do: [], else: GameState.active_players(state)"
+      }
+    },
+    {
+      "find": "restrict_defenders(acc, oids, without_islands(state, working), true)",
+      "replace": {
+        "compel_attack": "restrict_defenders(%{acc | must_attack: MapSet.union(acc.must_attack, oids)}, oids, without_islands(state, working), true)",
+        "also_cant_block": "restrict_defenders(%{acc | cant_block: MapSet.union(acc.cant_block, oids)}, oids, without_islands(state, working), true)"
+      }
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "source": "lib/preme/replacements.ex",
+  "test": "test/preme/vintage_sunburst*_test.exs",
+  "edits": [
+    {
+      "find": "info.abilities\n    |> Enum.filter(&matching_entering_ability?(state, ev, info, &1))",
+      "replace": {
+        "omit_sunburst": "info.abilities\n    |> Enum.filter(&matching_entering_ability?(state, ev, info, &1))\n    |> Enum.reject(&(&1.replace_with == :sunburst))",
+        "copied_keyword_lost": "info.abilities\n    |> Enum.filter(&matching_entering_ability?(state, ev, info, &1))\n    |> Enum.reject(&(copy_gen > 0 and &1.replace_with == :sunburst))",
+        "collapse_instances": "info.abilities\n    |> Enum.filter(&matching_entering_ability?(state, ev, info, &1))\n    |> Enum.uniq_by(& &1.replace_with)"
+      }
+    },
+    {
+      "find": "if :creature in info.copiable_types, do: \"+1/+1\", else: \"charge\"",
+      "replace": {
+        "always_stats": "if :creature in info.copiable_types, do: \"+1/+1\", else: \"+1/+1\"",
+        "always_charge": "if :creature in info.copiable_types, do: \"charge\", else: \"charge\"",
+        "prefer_artifact": "if :artifact in info.copiable_types, do: \"charge\", else: \"+1/+1\"",
+        "use_changed_type": "if :creature in info.types, do: \"+1/+1\", else: \"charge\""
+      }
+    },
+    {
+      "find": "copiable_types: if(copiable, do: copiable.types, else: []),",
+      "replace": {
+        "original_type": "copiable_types: obj.base.types,"
+      }
+    },
+    {
+      "find": "count -> {:enters_with_counters, entry_counter_kind(mod, info), count}",
+      "replace": {
+        "four_color_ceiling": "count -> {:enters_with_counters, entry_counter_kind(mod, info), min(count, 4)}",
+        "count_cost": "count -> {:enters_with_counters, entry_counter_kind(mod, info), if(mod == :sunburst, do: info.chars.mana_value, else: count)}"
+      }
+    },
+    {
+      "find": "case colors_spent_to_cast(ev) do\n      0 -> nil",
+      "replace": {
+        "zero_still_orders": "case colors_spent_to_cast(ev) do\n      0 -> {:enters_with_counters, \"charge\", 0}",
+        "colorless_color": "case colors_spent_to_cast(ev) do\n      0 -> if(is_struct(ev, Events.MoveZone) and :C in Events.MoveZone.meta(ev, :mana_types_spent, []), do: {:enters_with_counters, entry_counter_kind(mod, info), 1})",
+        "uncast_copy": "case colors_spent_to_cast(ev) do\n      0 -> if(match?(%Events.MoveZone{reason: :resolve_spell, cast?: false}, ev), do: {:enters_with_counters, entry_counter_kind(mod, info), 1})"
+      }
+    },
+    {
+      "find": "Map.new(ev.enters_with_counters || %{}, fn {k, v} ->\n        if counter_kind_matches?(kind_filter, k), do: {k, v * n}, else: {k, v}",
+      "replace": {
+        "never_double_charge": "Map.new(ev.enters_with_counters || %{}, fn {k, v} ->\n        if k != \"charge\" and counter_kind_matches?(kind_filter, k), do: {k, v * n}, else: {k, v}"
+      }
+    },
+    {
+      "find": "Enum.reduce(ev.enters_with_counters || %{}, %{}, fn {k, v}, acc ->\n        new_v = if counter_kind_matches?(kind_filter, k), do: div(v, 2), else: v",
+      "replace": {
+        "round_up": "Enum.reduce(ev.enters_with_counters || %{}, %{}, fn {k, v}, acc ->\n        new_v = if counter_kind_matches?(kind_filter, k), do: div(v + 1, 2), else: v"
+      }
+    }
+  ]
+}

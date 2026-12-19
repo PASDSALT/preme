@@ -1,0 +1,48 @@
+{
+  "source": "lib/preme/stack.ex",
+  "test": "test/preme/vintage_squad*_test.exs",
+  "edits": [
+    {
+      "find": "when is_integer(count) and count >= 0 do\n    state = %{state | pending_prompt: nil}\n\n    if count == 0 do\n      continue_cast_additional_costs(state, pid, cast, [])",
+      "replace": {
+        "negative_as_zero": "when is_integer(count) do\n    state = %{state | pending_prompt: nil}\n\n    if count <= 0 do\n      continue_cast_additional_costs(state, pid, cast, [])",
+        "single_only": "when is_integer(count) and count in 0..1 do\n    state = %{state | pending_prompt: nil}\n\n    if count == 0 do\n      continue_cast_additional_costs(state, pid, cast, [])",
+        "decline_skips_rest": "when is_integer(count) and count >= 0 do\n    state = %{state | pending_prompt: nil}\n\n    if count == 0 do\n      continue_cast_additional_costs(state, pid, %{cast | remaining_choice_additional_costs: []}, [])"
+      }
+    },
+    {
+      "find": "ctx.remaining_choice_additional_costs ++ choices ++ entry_choices",
+      "replace": {
+        "only_first_instance": "ctx.remaining_choice_additional_costs ++ choices ++ Enum.take(entry_choices, 1)",
+        "reverse_announcements": "ctx.remaining_choice_additional_costs ++ choices ++ Enum.reverse(entry_choices)"
+      }
+    },
+    {
+      "find": "ManaCost.scale(choice.squad_cost, count)",
+      "replace": {
+        "charge_once": "choice.squad_cost",
+        "generic_once": "Map.merge(ManaCost.scale(choice.squad_cost, count), Map.take(choice.squad_cost, [:generic]))",
+        "colored_once": "Map.merge(ManaCost.scale(choice.squad_cost, count), Map.delete(choice.squad_cost, :generic))"
+      }
+    },
+    {
+      "find": "chosen_additional_costs: cast_ctx.chosen_additional_costs ++ cost_elems",
+      "replace": {
+        "replace_prior_cost": "chosen_additional_costs: cost_elems"
+      }
+    },
+    {
+      "find": "Map.put(sd, :entry_copy_payments, Map.put(paid, id, count))",
+      "replace": {
+        "keep_last_instance": "Map.put(sd, :entry_copy_payments, Map.put(Map.take(paid, [id]), id, count))",
+        "keep_first_instance": "Map.put(sd, :entry_copy_payments, if(map_size(paid) == 0, do: %{id => count}, else: paid))"
+      }
+    },
+    {
+      "find": "entry_copy_payments: Map.get(sd_map, :entry_copy_payments, %{})",
+      "replace": {
+        "forget_on_entry": "entry_copy_payments: %{}"
+      }
+    }
+  ]
+}

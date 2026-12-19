@@ -1,0 +1,87 @@
+defmodule Preme.Stack.CostDemands do
+  @moduledoc """
+  Builds ordered demands for feasibility checks and automatic assignments.
+  Each object demand pairs a required count with eligible object IDs.
+  """
+
+  alias Preme.Stack.CostCandidates
+
+  def leaves(state, player_id, obj, cost, excluded_leave, chars_map) do
+    Enum.flat_map(cost, fn
+      {k, pred, count}
+      when k in [:sacrifice, :return_to_hand, :exile_permanent] and is_integer(count) and
+             count > 0 ->
+        [
+          {count,
+           CostCandidates.controlled_permanents(
+             state,
+             player_id,
+             obj,
+             pred,
+             excluded_leave,
+             chars_map
+           )}
+        ]
+
+      {:return_unblocked_attacker, count} when is_integer(count) and count > 0 ->
+        [
+          {count, CostCandidates.unblocked_attackers(state, player_id, excluded_leave, chars_map)}
+        ]
+
+      _ ->
+        []
+    end)
+  end
+
+  def discards(state, player_id, obj, cost, excluded_leave, chars_map) do
+    Enum.flat_map(cost, fn
+      {k, p, n}
+      when k in [:discard, :discard_random] and is_integer(n) and n > 0 ->
+        [
+          {n, CostCandidates.discard(state, player_id, obj, p, excluded_leave, chars_map)}
+        ]
+
+      _ ->
+        []
+    end)
+  end
+
+  def graveyard(state, player_id, obj, cost, excluded_leave, chars_map) do
+    for {:exile_from_graveyard, pred, count} <- cost, is_integer(count) and count > 0 do
+      {count, CostCandidates.graveyard(state, player_id, obj, pred, excluded_leave, chars_map)}
+    end
+  end
+
+  def taps(state, player_id, obj, cost, excluded_tap, chars_map) do
+    for {:tap_objects, pred, count} <- cost, is_integer(count) and count > 0 do
+      {count, CostCandidates.tap(state, player_id, obj, pred, excluded_tap, chars_map)}
+    end
+  end
+
+  def spell(state, player_id, cast_ctx, costs, kind, chars_map) do
+    kind = if kind == :tap, do: :tap_objects, else: kind
+
+    for {^kind, pred, count} <- costs, is_integer(count) and count > 0 do
+      {count, CostCandidates.spell(state, player_id, kind, pred, cast_ctx, chars_map)}
+    end
+  end
+
+  def counters(costs) do
+    Enum.filter(costs, fn
+      {:remove_counters_among, _pred, ck, count}
+      when (ck == :any or is_binary(ck)) and is_integer(count) and count > 0 ->
+        true
+
+      _ ->
+        false
+    end)
+  end
+
+  def crew_power(cost) do
+    case for({:tap_creatures_total_power, n} <- cost, is_integer(n) and n > 0, do: n) do
+      [] -> {:ok, nil}
+      [crew_power] -> {:ok, crew_power}
+      _multiple -> :multiple
+    end
+  end
+end

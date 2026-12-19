@@ -1,0 +1,18 @@
+{
+  "source": "lib/preme/effects/copy.ex",
+  "test": "test/preme/vintage_casualty*_test.exs",
+  "edits": [
+    {
+      "find": "      _ ->\n        lookup_lki_stack_spell(state, oid)",
+      "replace": {
+        "live_spell_only": "      _ ->\n        nil"
+      }
+    },
+    {
+      "find": "validate_new_target_slots(state, copy, slots, answer, pid)\n    end",
+      "replace": {
+        "ignore_retarget": "new_targets_from_answer(state, copy, slots, :keep, pid)\n    end"
+      }
+    }
+  ]
+}

@@ -1,0 +1,46 @@
+{
+  "source": "lib/preme/stack.ex",
+  "test": "test/preme/vintage_conspire*_test.exs",
+  "edits": [
+    {
+      "find": "shares_color = {:or, Enum.map(colors, &{:color, &1})}",
+      "replace": {
+        "colorless_matches_any": "shares_color = if colors == [], do: {:type, :creature}, else: {:or, Enum.map(colors, &{:color, &1})}",
+        "must_match_every_color": "shares_color = {:and, Enum.map(colors, &{:color, &1})}",
+        "first_spell_color_only": "shares_color = {:or, Enum.map(Enum.take(colors, 1), &{:color, &1})}"
+      }
+    },
+    {
+      "find": "{:conspire, {:tap_objects, {:and, [{:type, :creature}, shares_color]}, 2}}",
+      "replace": {
+        "one_helper": "{:conspire, {:tap_objects, {:and, [{:type, :creature}, shares_color]}, 1}}",
+        "three_helpers": "{:conspire, {:tap_objects, {:and, [{:type, :creature}, shares_color]}, 3}}",
+        "allow_noncreatures": "{:conspire, {:tap_objects, shares_color, 2}}"
+      }
+    },
+    {
+      "find": "for %{copy_cost: keyword, id: id} <- spell.abilities do",
+      "replace": {
+        "one_cost_per_keyword": "for %{copy_cost: keyword, id: id} <- Enum.uniq_by(spell.abilities, &Map.get(&1, :copy_cost)) do"
+      }
+    },
+    {
+      "find": "%{choice: [%{id: name, cost: [cost], trigger_id: id}, %{id: :decline, cost: []}]}",
+      "replace": {
+        "decline_first": "%{choice: [%{id: :decline, cost: []}, %{id: name, cost: [cost], trigger_id: id}]}"
+      }
+    },
+    {
+      "find": "costs = CastCost.non_mana(cast_ctx.chosen_additional_costs ++ opt.cost)",
+      "replace": {
+        "ignore_prior_announcements": "costs = CastCost.non_mana(opt.cost)"
+      }
+    },
+    {
+      "find": "if Prompt.valid_selection?(oids, candidates, count, count) do",
+      "replace": {
+        "accept_duplicate_taps": "if Prompt.valid_selection?(oids, candidates, count, count) or\n         (cost_kind == :tap and length(oids) == count and Enum.all?(oids, &(&1 in candidates))) do"
+      }
+    }
+  ]
+}

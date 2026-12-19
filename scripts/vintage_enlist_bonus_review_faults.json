@@ -1,0 +1,20 @@
+{
+  "source": "lib/preme/characteristics.ex",
+  "test": "test/preme/vintage_enlist*_test.exs",
+  "edits": [
+    {
+      "find": "bonus = {:max, 0, {:object_stat, :power, :triggering_object}}",
+      "replace": {
+        "borrow_toughness": "bonus = {:max, 0, {:object_stat, :toughness, :triggering_object}}",
+        "negative_power_penalty": "bonus = {:object_stat, :power, :triggering_object}"
+      }
+    },
+    {
+      "find": "duration: :until_end_of_turn,\n           target: :self,\n           modifications: [{:layer7c, {:modify_pt, {bonus, 0}}}]",
+      "replace": {
+        "boost_both_stats": "duration: :until_end_of_turn,\n           target: :self,\n           modifications: [{:layer7c, {:modify_pt, {bonus, bonus}}}]",
+        "permanent_bonus": "duration: :permanent,\n           target: :self,\n           modifications: [{:layer7c, {:modify_pt, {bonus, 0}}}]"
+      }
+    }
+  ]
+}

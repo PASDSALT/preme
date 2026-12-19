@@ -1,0 +1,18 @@
+{
+  "source": "lib/preme/event_pipeline.ex",
+  "test": "test/preme/vintage_mobilize*_test.exs",
+  "edits": [
+    {
+      "find": "when reason in [:myriad_attack, :mobilize_attack, :devour] do",
+      "replace": {
+        "stale_prompt": "when reason in [:myriad_attack, :devour] do"
+      }
+    },
+    {
+      "find": "defp valid_token_attack?(state, {{:player, pid}, pid}), do: live_player?(state, pid)",
+      "replace": {
+        "stale_defender": "defp valid_token_attack?(state, {{:player, pid}, pid}), do: Map.has_key?(state.players, pid)"
+      }
+    }
+  ]
+}

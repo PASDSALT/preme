@@ -1,0 +1,2 @@
+activate_ability 8 900b4a3af9825af9946d7c8db69d4708d046f90d19943a4550ce3220f3499e91
+activate_mana_ability 8 2ffcec00b865e1983f183d4ecf4212d5df29ef1b3c7f1902a2434dcc2ad5fa0a

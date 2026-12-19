@@ -1,0 +1,13 @@
+{
+  "source": "lib/preme/effects/optional_payment.ex",
+  "test": "test/preme/vintage_token*_test.exs",
+  "edits": [
+    {
+      "find": "if match?(%GameObject{zone: :battlefield}, Map.get(state.objects, src_oid)) do",
+      "replace": {
+        "accept_absent": "if not is_nil(Map.get(state.objects, src_oid) || Map.get(state.lki, src_oid)) do",
+        "accept_returned": "original = Map.get(state.objects, src_oid) || Map.get(state.lki, src_oid)\n    if original && Enum.any?(state.zones.battlefield, &(state.objects[&1].entity_id == original.entity_id)) do"
+      }
+    }
+  ]
+}

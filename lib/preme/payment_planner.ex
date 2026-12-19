@@ -1,0 +1,1158 @@
+defmodule Preme.PaymentPlanner do
+  @moduledoc """
+  Pure, deterministic mana-payment planner formulated as a flow problem
+  (CR 106.6, CR 107.4e, CR 118.14, CR 601.2g–h, CR 602.2b, CR 605.3a/c).
+
+  Try the current pool first, then use integral flow for independent
+  supplies. Search unresolved interactions through the engine, including
+  helper payments under `:all_sources`. Verify every plan by submitting
+  explicit answers. A cutoff fails open for legal actions and closed for
+  automatic execution.
+  """
+
+  alias Preme.CostSolver
+  alias Preme.Engine
+  alias Preme.Events
+  alias Preme.GameObject
+  alias Preme.GameState
+  alias Preme.Layers
+  alias Preme.ManaCost
+  alias Preme.ManaPool
+  alias Preme.PaymentPlanner.Choices
+  alias Preme.PaymentPlanner.D1Solver
+  alias Preme.PaymentPlanner.Helpers
+  alias Preme.PaymentPlanner.Independence
+  alias Preme.PaymentPlanner.Prober
+  alias Preme.PaymentPlanner.Search
+  alias Preme.Player
+  alias Preme.Prompt
+  alias Preme.Prompt.PaymentSpec
+  alias Preme.Stack
+  alias Preme.Stack.CostFeasibility
+  alias Preme.Triggers.Collection
+  alias Preme.Zones
+
+  @max_x_cap 64
+
+  @type source_policy :: :auto | :lands_only | :all_sources
+  @type solve_mode :: :optimal | :witness
+  @type activation ::
+          {GameObject.object_id(), term(), ManaCost.mana_type() | [ManaCost.mana_type()] | nil}
+
+  @type step_detail :: %{
+          optional(:answers) => [term()],
+          optional(:inner_pay) => ManaPool.payment_allocation() | nil,
+          optional(:inner_tags) => [term()] | nil,
+          optional(:hybrid_choice) => ManaCost.normalized() | nil
+        }
+
+  @type plan :: %{
+          optional(:convoke) => [integer()],
+          optional(:improvise) => [integer()],
+          optional(:delve) => [integer()],
+          optional(:tags) => [term()],
+          optional(:unit_allocation) => ManaPool.unit_allocation(),
+          activations: [activation()],
+          allocation: ManaPool.allocation(),
+          step_details: [step_detail()]
+        }
+
+  @type unsure_reason :: :set_aside_sources | :verification_failed
+
+  @type plan_error ::
+          :no_pending_payment
+          | :wrong_prompt_player
+          | :cannot_pay
+          | {:unsure, unsure_reason()}
+          | term()
+
+  @type probe_catalog :: Prober.probe_catalog()
+
+  # --- Public API ---
+
+  @doc """
+  Probes every activatable mana ability controlled by `player_id` inside the
+  current engine-produced payment window (`pending_prompt.allow_mana_abilities?`).
+  """
+  @spec probe_sources(GameState.t(), Player.id(), keyword()) :: probe_catalog()
+  def probe_sources(%GameState{} = state, player_id, opts \\ []) do
+    Prober.probe_sources(state, player_id, opts)
+  end
+
+  @doc """
+  Reconciles a shared catalog with current effective mana abilities, replacing
+  stale observations and removing identities that disappeared.
+  """
+  @spec probe_missing(probe_catalog(), GameState.t(), Player.id(), keyword()) :: probe_catalog()
+  def probe_missing(catalog, %GameState{} = state, player_id, opts \\ []) do
+    Prober.probe_missing(catalog, state, player_id, opts)
+  end
+
+  @doc """
+  Returns `true` iff `catalog` is complete and non-stale for `state`.
+  """
+  @spec probes_complete_for_state?(probe_catalog(), GameState.t(), Player.id(), keyword()) ::
+          boolean()
+  def probes_complete_for_state?(catalog, %GameState{} = state, player_id, opts \\ []) do
+    Prober.complete_for_state?(catalog, state, player_id, opts)
+  end
+
+  @doc """
+  Plans and engine-verifies a deterministic mana payment for the pending
+  `:pay_mana` or `:pay_optional_cost` prompt in `state` owned by `player_id`.
+  """
+  @spec plan(GameState.t(), Player.id(), keyword()) :: {:ok, plan()} | {:error, plan_error()}
+  def plan(%GameState{} = state, player_id, opts \\ []) when is_list(opts) do
+    case plan_and_verify(state, player_id, opts) do
+      {:ok, plan, _after_pay_result} -> {:ok, plan}
+      {:error, _} = err -> err
+    end
+  end
+
+  @doc """
+  Same as `plan/3`, also returning the verified post-payment `Engine.handle_action/3`
+  result (with planned mana-ability activation events prepended in order) so callers
+  such as `Preme.LegalActions`, `Preme.Stack`, and `Preme.Effects.VM` can reuse the
+  verified transition directly without carrying out the plan a second time.
+
+  An optional `:source_filter` receives the object, live
+  characteristics and ability for every candidate, including nested activations.
+  `:fixed_helpers` pins the list of {keyword, object ID} payments (empty for none).
+  Only `:all_sources` chooses helpers on its own. `:prefer_pool` gives the
+  initially usable mana to prefer when allocating a helper payment.
+  """
+  @spec plan_and_verify(GameState.t(), Player.id(), keyword()) ::
+          {:ok, plan(), term()} | {:error, plan_error()}
+  def plan_and_verify(%GameState{} = state, player_id, opts \\ []) when is_list(opts) do
+    elem(plan_with_catalog(state, player_id, opts), 0)
+  end
+
+  @doc "Execute a verified automatic payment. Only a proven shortage is insufficient mana."
+  def auto_pay(state, pid, opts) do
+    case plan_and_verify(state, pid, opts) do
+      {:ok, _, verified} -> verified
+      {:error, :cannot_pay} -> {:error, :insufficient_mana}
+      {:error, _} = error -> error
+    end
+  end
+
+  @doc false
+  def plan_with_catalog(state, pid, opts) do
+    {result, probes, _} = plan_with_budget(state, pid, opts)
+    {result, probes}
+  end
+
+  @doc false
+  def plan_with_budget(state, pid, opts) do
+    run_query(state, pid, opts, Search.work(opts, :plan))
+  end
+
+  # An existence query never returns an executable plan. Verification and
+  # the remaining continuation still run before reporting success.
+  @doc false
+  def feasibility_with_budget(state, pid, opts) do
+    work = Search.work(opts, :feasibility)
+
+    case run_query(state, pid, opts, work) do
+      {{:ok, _, _}, probes, remaining} -> {:ok, probes, remaining}
+      other -> other
+    end
+  end
+
+  defp run_query(state, pid, opts, work) do
+    cached = Keyword.get(opts, :probes)
+    mode = Keyword.get(opts, :mode, :optimal)
+    fixed = opts[:fixed_helpers]
+
+    case PaymentSpec.from_state(state, pid, opts) do
+      {:ok, spec} when is_list(fixed) and fixed != [] ->
+        plan_with_sources(state, pid, spec, mode, opts, work)
+
+      {:ok, spec} ->
+        pool = try_d1_and_verify(state, pid, state.players[pid].mana_pool, [[]], spec, mode)
+
+        case Search.assess(pool, opts, work) do
+          {{:ok, _, _} = paid, next} -> {paid, cached, next.remaining}
+          {_, next} -> plan_with_sources(state, pid, spec, mode, opts, next)
+        end
+
+      error ->
+        {error, cached, work.remaining}
+    end
+  end
+
+  defp plan_with_sources(state, pid, spec, mode, opts, work) do
+    policy = Keyword.get(opts, :sources, :auto)
+    probes = resolve_probes(state, pid, spec, opts)
+
+    {initial, work} =
+      solve_d1_payment(state, pid, spec, policy, probes, mode, opts) |> Search.assess(opts, work)
+
+    Search.resolve(state, spec, probes, initial, opts, work)
+  end
+
+  @doc false
+  def solve_d1_payment(state, player_id, spec, policy, probes, mode, opts) do
+    case check_pre_mana_costs_with_probes(state, player_id, spec, policy, probes) do
+      :ok ->
+        solve_with_helpers(spec, opts[:fixed_helpers], fn demand ->
+          run_d1_payment_solver(state, player_id, demand, policy, probes, mode)
+        end)
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
+  defp solve_with_helpers(spec, [_ | _] = picks, solve) do
+    reserved = MapSet.new(picks, &elem(&1, 1))
+    fixed = Map.put(spec, :helper_payment, Helpers.grouped(picks))
+    fixed = %{fixed | self_tap_excluded: MapSet.union(spec.self_tap_excluded, reserved)}
+
+    spec
+    |> Helpers.residuals(picks)
+    |> Enum.reduce_while({:error, :cannot_pay}, fn cost, previous ->
+      case solve.(%{fixed | cost: cost}) do
+        {:ok, _, _} = paid -> {:halt, paid}
+        {:error, {:unsure, :bundle_limit}} = cutoff -> {:halt, cutoff}
+        {:error, :cannot_pay} -> {:cont, previous}
+        error -> {:cont, error}
+      end
+    end)
+  end
+
+  defp solve_with_helpers(spec, _, solve), do: solve.(spec)
+
+  defp check_pre_mana_costs_with_probes(state, player_id, spec, policy, probes) do
+    case Stack.check_pre_mana_battlefield_costs(
+           state,
+           player_id,
+           state.pending_prompt,
+           spec.snapshot
+         ) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        if has_battlefield_altering_source?(state, probes, spec, policy) do
+          {:error, {:unsure, :set_aside_sources}}
+        else
+          {:error, reason}
+        end
+    end
+  end
+
+  defp run_d1_payment_solver(state, player_id, spec, policy, probes, mode) do
+    # Only a proposal. Life changes stay outside exact X bounds and auto payment.
+    spec = Map.put(spec, :allow_life_taps?, state.players[player_id].life > spec.life_cost)
+    {d1_sources, aside?} = partition_sources(state, probes, spec, policy)
+
+    base_set_aside? =
+      aside? or not MapSet.equal?(Independence.unstable(probes, policy), MapSet.new())
+
+    spec = Map.put(spec, :policy, policy)
+    player = Map.fetch!(state.players, player_id)
+
+    {status, combos} =
+      D1Solver.expand_bundle_choices(
+        d1_sources,
+        spec.cost,
+        spec.spend_context,
+        spec.any_type?,
+        player.mana_pool
+      )
+
+    spec = Map.put(spec, :partial?, status == :partial)
+    result = try_d1_and_verify(state, player_id, player.mana_pool, combos, spec, mode)
+
+    case result do
+      {:ok, plan, after_pay_result} ->
+        {:ok, plan, after_pay_result}
+
+      _ when status == :partial ->
+        {:error, {:unsure, :bundle_limit}}
+
+      {:engine_error, reason} ->
+        {:error, reason}
+
+      :verify_failed ->
+        {:error, {:unsure, :verification_failed}}
+
+      :infeasible ->
+        if base_set_aside?,
+          do: {:error, {:unsure, :set_aside_sources}},
+          else: {:error, :cannot_pay}
+    end
+  end
+
+  @doc """
+  Returns `true` if `player_id` can pay (or the planner is unsure, failing open)
+  the pending payment prompt in `state`. Defaults to `:all_sources` for feasibility.
+  """
+  @spec can_pay?(GameState.t(), Player.id(), keyword()) :: boolean()
+  def can_pay?(%GameState{} = state, player_id, opts \\ []) do
+    opts = Keyword.put_new(opts, :sources, :all_sources)
+
+    case feasibility_with_budget(state, player_id, opts) do
+      {:ok, _, _} -> true
+      {{:error, {:unsure, _}}, _, _} -> true
+      {{:error, _}, _, _} -> false
+    end
+  end
+
+  @doc """
+  Executes a planned payment (`plan.activations` paired with `plan.step_details`)
+  through `Stack.activate_mana_ability/4`, replaying every recorded inner choice.
+  """
+  @spec execute_plan(GameState.t(), Player.id(), plan(), [term()]) ::
+          {:ok, GameState.t(), [term()]} | {:error, term()}
+  def execute_plan(state, player_id, plan, acc_events \\ [])
+
+  def execute_plan(%GameState{} = state, _player_id, %{activations: []}, acc_events)
+      when is_list(acc_events) do
+    {:ok, state, acc_events}
+  end
+
+  def execute_plan(
+        %GameState{pending_prompt: %Prompt{}} = state,
+        player_id,
+        %{activations: acts} = plan,
+        acc_events
+      )
+      when is_list(acts) and is_list(acc_events) do
+    details =
+      case Map.get(plan, :step_details) do
+        list when is_list(list) and length(list) == length(acts) ->
+          list
+
+        _ ->
+          List.duplicate(%{}, length(acts))
+      end
+
+    do_execute_steps(state, player_id, Enum.zip(acts, details), acc_events, :all_sources)
+  end
+
+  def execute_plan(_state, _player_id, _plan, _acc_events) do
+    {:error, :no_pending_payment}
+  end
+
+  @doc """
+  Computes a mana bound for a normalized cost. Static X uses binary search
+  when spending permissions are independent of X. A callback is enumerated downwards, and requires a finite
+  prompt maximum to prove exactness. Constant maps retain X=0 by convention
+  unless the caller supplies a maximum. Unresolved sources can leave an
+  inexact lower bound or an unsure answer.
+
+  `cost_or_fn` is either a `ManaCost.t()` (containing `:X`) or a pure
+  `(non_neg_integer() -> ManaCost.t())` function (for example backed by
+  `CostModifiers.compute_total_cost/4`).
+
+  `opts`:
+    * `:probes` — shared `probe_catalog()` from an engine payment window (required for source mana)
+    * `:spend_context` — CR 106.6 spending context (default `%{kind: :optional_cost, chars: nil}`)
+    * `:any_type?` — CR 118.14 mana-of-any-type flag (default `false`)
+    * `:locked_abilities` — CR 605.3c locked ability set (default `MapSet.new()`)
+    * `:sources` — policy (default `:all_sources`)
+    * `:max` — hard prompt upper bound (e.g. `0` under CR 107.3b)
+    * `:life_cost` — outer life cost (default `0`)
+  """
+  @spec max_payable_x(
+          GameState.t(),
+          Player.id(),
+          ManaCost.t() | (non_neg_integer() -> ManaCost.t()),
+          keyword()
+        ) ::
+          {:ok, non_neg_integer(), %{exact?: boolean()}}
+          | {:error, :cannot_pay | {:unsure, unsure_reason()}}
+  def max_payable_x(%GameState{} = state, player_id, cost_or_fn, opts \\ []) when is_list(opts) do
+    policy = Keyword.get(opts, :sources, :all_sources)
+    snapshot = Layers.evaluate_snapshot(state)
+    spec = PaymentSpec.for_x(state, player_id, snapshot, opts)
+
+    with {:ok, probes} <- resolve_x_probes(state, player_id, opts[:probes], snapshot),
+         :ok <- x_life_cost(state, player_id, spec, policy, probes) do
+      {measured, aside} = partition_sources(state, probes, spec, policy)
+      unstable = Independence.unstable(probes, policy)
+      sources = Enum.reject(measured, &MapSet.member?(unstable, &1.oid))
+
+      ctx = %{
+        pool: state.players[player_id].mana_pool,
+        d1_sources: sources,
+        set_aside?:
+          aside or MapSet.size(unstable) > 0 or
+            (policy == :all_sources and Helpers.enabled?(spec)),
+        spend_context: spec.spend_context,
+        any_type?: spec.any_type?,
+        variable_spending?:
+          variable_spending?(spec.spend_context, state.players[player_id].mana_pool, probes),
+        opt_max: opts[:max]
+      }
+
+      maximum(cost_or_fn, ctx)
+    end
+  end
+
+  defp maximum(fun, ctx) when is_function(fun, 1), do: search_callback(fun, ctx)
+
+  defp maximum(raw, ctx) do
+    with {:ok, cost} <- ManaCost.normalize(raw), do: search_max_x(cost, ctx)
+  end
+
+  defp x_life_cost(state, pid, spec, policy, probes) do
+    if CostFeasibility.can_pay_life?(state.players[pid].life, spec.life_cost) do
+      :ok
+    else
+      x_infeasible_result(%{set_aside?: policy == :all_sources and map_size(probes.entries) > 0})
+    end
+  end
+
+  @doc """
+  Prepends activation events to a continuation result (`{:ok, ...}` or
+  `{:awaiting_input, ...}`), leaving `{:error, _}` untouched.
+  """
+  @spec prepend_events([term()], term()) :: term()
+  def prepend_events([], result), do: result
+  def prepend_events(evs, {:ok, st, more}), do: {:ok, st, evs ++ more}
+
+  def prepend_events(evs, {:awaiting_input, pid, pr, st, more}),
+    do: {:awaiting_input, pid, pr, st, evs ++ more}
+
+  def prepend_events(_evs, other), do: other
+
+  # --- Static and callback X bounds ---
+
+  defp resolve_x_probes(
+         %{pending_prompt: %Prompt{allow_mana_abilities?: true}} = state,
+         pid,
+         cat,
+         snapshot
+       ) do
+    {:ok, Prober.probe_missing(cat, state, pid, snapshot: snapshot)}
+  end
+
+  defp resolve_x_probes(state, pid, nil, snapshot) do
+    empty = Prober.probe_sources(state, pid)
+    resolve_x_probes(state, pid, empty, snapshot)
+  end
+
+  defp resolve_x_probes(state, pid, cat, snapshot) do
+    if Prober.complete_for_state?(cat, state, pid, snapshot: snapshot),
+      do: {:ok, cat},
+      else: {:error, {:unsure, :set_aside_sources}}
+  end
+
+  # CR 106.6, 202.3e. A restricted unit can become usable or unusable
+  # as X changes. Its predicate sees the printed cost, before reductions.
+  defp variable_spending?(%{kind: :spell, chars: %{mana_cost: cost}}, pool, probes) do
+    ManaCost.has_x?(cost) and
+      (restricted?(pool) or
+         Enum.any?(probes.outcomes_by_oid, fn {_, outs} ->
+           Enum.any?(outs, &restricted?(&1.mana_added))
+         end))
+  end
+
+  defp variable_spending?(_, _, _), do: false
+
+  defp restricted?(pool),
+    do: Enum.any?(ManaPool.restriction_counts(pool), fn {{_, r}, _} -> r != nil end)
+
+  defp at_x(%{variable_spending?: false} = ctx, _), do: ctx
+
+  defp at_x(ctx, x) do
+    mv = ManaCost.mana_value(ctx.spend_context.chars.mana_cost, x_value: x)
+    put_in(ctx.spend_context.chars.mana_value, mv)
+  end
+
+  defp search_max_x(cost, ctx) do
+    cost_fn = &ManaCost.substitute_x(cost, &1)
+    mult = Map.get(cost, :X, 0)
+    upper = static_upper(cost_fn, mult, ctx)
+
+    if ctx.variable_spending? do
+      search_down(cost_fn, ctx, upper, true)
+    else
+      case x_feasible?(cost_fn.(0), ctx) do
+        {false, next} ->
+          x_infeasible_result(next)
+
+        {true, _} when mult == 0 ->
+          {:ok, upper, %{exact?: true}}
+
+        {true, next} ->
+          {x, final} = binary_search_x(cost_fn, 0, upper + 1, next)
+          {:ok, x, %{exact?: not final.set_aside? or x == ctx.opt_max}}
+      end
+    end
+  end
+
+  defp static_upper(_, 0, ctx), do: ctx.opt_max || 0
+
+  defp static_upper(cost_fn, mult, ctx) do
+    # CR 107.4e: each two-brid symbol needs at least one unit.
+    base = cost_fn.(0) |> Map.values() |> Enum.sum()
+    available = d1_max_available_mana(ctx.pool, ctx.d1_sources)
+    min(ctx.opt_max || available, div(max(available - base, 0), mult))
+  end
+
+  # Arbitrary costs may have holes. A finite upper bound lets us prove
+  # maximality by descending enumeration, even if zero is unaffordable.
+  defp search_callback(fun, ctx) do
+    upper = ctx.opt_max || d1_max_available_mana(ctx.pool, ctx.d1_sources) + @max_x_cap
+
+    search_down(fun, ctx, upper, is_integer(ctx.opt_max))
+  end
+
+  defp search_down(fun, ctx, upper, bounded?) do
+    Enum.reduce_while(upper..0//-1, ctx, fn x, acc ->
+      case ManaCost.normalize(fun.(x)) do
+        {:ok, cost} -> callback_answer(cost, x, at_x(acc, x), bounded?)
+        error -> {:halt, error}
+      end
+    end)
+    |> case do
+      %{} = final when bounded? -> x_infeasible_result(final)
+      %{} -> {:error, {:unsure, :set_aside_sources}}
+      result -> result
+    end
+  end
+
+  defp callback_answer(cost, x, ctx, bounded?) do
+    case x_feasible?(cost, ctx) do
+      {true, next} ->
+        {:halt, {:ok, x, %{exact?: bounded? and (not next.set_aside? or x == ctx.opt_max)}}}
+
+      {false, next} ->
+        {:cont, next}
+    end
+  end
+
+  defp x_infeasible_result(%{set_aside?: true}), do: {:error, {:unsure, :set_aside_sources}}
+  defp x_infeasible_result(_x_ctx), do: {:error, :cannot_pay}
+
+  defp binary_search_x(_cost_fn, lo, hi, x_ctx) when hi - lo <= 1, do: {lo, x_ctx}
+
+  defp binary_search_x(cost_fn, lo, hi, x_ctx) do
+    mid = div(lo + hi, 2)
+
+    case x_feasible?(cost_fn.(mid), x_ctx) do
+      {true, ctx1} -> binary_search_x(cost_fn, mid, hi, ctx1)
+      {false, ctx1} -> binary_search_x(cost_fn, lo, mid, ctx1)
+    end
+  end
+
+  defp x_feasible?(cost, x_ctx) do
+    {status, combos} =
+      D1Solver.expand_bundle_choices(
+        x_ctx.d1_sources,
+        cost,
+        x_ctx.spend_context,
+        x_ctx.any_type?,
+        x_ctx.pool
+      )
+
+    next_ctx = %{x_ctx | set_aside?: x_ctx.set_aside? or status == :partial}
+
+    ok? =
+      D1Solver.feasible_any?(
+        next_ctx.pool,
+        combos,
+        cost,
+        next_ctx.spend_context,
+        next_ctx.any_type?
+      )
+
+    {ok?, next_ctx}
+  end
+
+  defp d1_max_available_mana(pool, d1_sources) do
+    Enum.reduce(d1_sources, ManaPool.total(pool), fn
+      %{kind: :single}, acc ->
+        acc + 1
+
+      %{kind: :bundle, outcome: %{total_yield: y}}, acc ->
+        acc + y
+
+      %{kind: :bundle_choice, outcomes: outcomes}, acc ->
+        acc + (outcomes |> Enum.map(& &1.total_yield) |> Enum.max(fn -> 0 end))
+
+      %{kind: :filter}, acc ->
+        acc
+    end)
+  end
+
+  # --- Core Solver (D1 Plain Flow + Engine Verification) ---
+
+  defp resolve_probes(state, player_id, spec, opts) do
+    probe_opts = Keyword.put(opts, :snapshot, spec.snapshot)
+    Prober.probe_missing(opts[:probes], state, player_id, probe_opts)
+  end
+
+  defp try_d1_and_verify(state, pid, pool, combos, spec, :witness) do
+    Enum.reduce_while(combos, :infeasible, fn combo, acc ->
+      verify_witness_combo(state, pid, pool, combo, spec, acc)
+    end)
+  end
+
+  defp try_d1_and_verify(state, pid, pool, combos, spec, :optimal) do
+    spec = with_tag_costs(state, pool, spec)
+
+    case D1Solver.solve_combinations(
+           pool,
+           combos,
+           spec.cost,
+           spec.spend_context,
+           spec.any_type?
+         ) do
+      {:ok, plan} ->
+        case verify_plan_through_engine(state, pid, plan, spec) do
+          {:ok, _, _} = ok ->
+            ok
+
+          {:engine_error, _} = err ->
+            err
+
+          :verify_failed ->
+            try_remaining_optimal_plans(state, pid, pool, combos, spec, plan)
+        end
+
+      :infeasible ->
+        :infeasible
+    end
+  end
+
+  defp with_tag_costs(_state, %{units: []}, spec), do: spec
+
+  defp with_tag_costs(state, pool, spec) do
+    context = spec.spend_context
+    counts = ManaPool.bonus_counts(pool, context, matching_tags(state, context))
+    put_in(spec.spend_context[:bonus_counts], counts)
+  end
+
+  defp matching_tags(state, context) do
+    spell_id = if context[:kind] == :spell, do: state.pending_prompt.options[:spell_id]
+    Collection.matching_mana_tags(state, spell_id)
+  end
+
+  defp verify_witness_combo(state, pid, pool, combo, spec, acc) do
+    case D1Solver.solve_witness(pool, combo, spec.cost, spec.spend_context, spec.any_type?) do
+      {:ok, plan} ->
+        case verify_plan_through_engine(state, pid, plan, spec) do
+          {:ok, _, _} = ok -> {:halt, ok}
+          {:engine_error, _} = err -> {:halt, err}
+          :verify_failed -> {:cont, :verify_failed}
+        end
+
+      :infeasible ->
+        {:cont, acc}
+    end
+  end
+
+  defp try_remaining_optimal_plans(_, _, _, _, %{partial?: true}, _), do: :verify_failed
+
+  defp try_remaining_optimal_plans(state, pid, pool, combos, spec, failed_plan) do
+    pool
+    |> D1Solver.solve_combinations_ranked(
+      combos,
+      spec.cost,
+      spec.spend_context,
+      spec.any_type?
+    )
+    |> Enum.reject(&(&1 == failed_plan))
+    |> Enum.reduce_while(:verify_failed, fn alt_plan, _acc ->
+      case verify_plan_through_engine(state, pid, alt_plan, spec) do
+        {:ok, _, _} = ok -> {:halt, ok}
+        {:engine_error, _} = err -> {:halt, err}
+        :verify_failed -> {:cont, :verify_failed}
+      end
+    end)
+  end
+
+  # --- Source Filtering & D1 / Set-Aside Partitioning ---
+
+  defp has_battlefield_altering_source?(state, probes, spec, policy) do
+    aborted? = Prober.unresolved?(state, probes, spec, policy)
+
+    aborted? or
+      Enum.any?(probes.outcomes_by_oid, fn {oid, outcomes} ->
+        Map.has_key?(state.objects, oid) and
+          state
+          |> filter_admitted_outcomes(oid, outcomes, spec, policy)
+          |> Enum.any?(&Map.get(&1, :alters_battlefield?, false))
+      end)
+  end
+
+  defp partition_sources(state, probes, spec, policy) do
+    # A source can remove the very effect that hides other abilities.
+    # Such abilities are missing even from the unavailable probe entries.
+    aborted_set_aside? =
+      Prober.unresolved?(state, probes, spec, policy) or
+        (policy == :all_sources and has_battlefield_altering_source?(state, probes, spec, policy) and
+           not Independence.stable_inventory?(
+             state,
+             probes.player_id,
+             spec.snapshot,
+             probes.entries
+           ))
+
+    probes.outcomes_by_oid
+    |> Enum.sort_by(&elem(&1, 0))
+    |> Enum.reduce({[], aborted_set_aside?}, fn {oid, outcomes}, acc ->
+      if Map.has_key?(state.objects, oid) do
+        admitted = filter_admitted_outcomes(state, oid, outcomes, spec, policy)
+        classify_permanent(oid, admitted, spec, acc)
+      else
+        acc
+      end
+    end)
+    |> then(fn {d1, set_aside?} -> {Enum.reverse(d1), set_aside?} end)
+  end
+
+  defp filter_admitted_outcomes(state, oid, outcomes, spec, policy) do
+    Enum.flat_map(outcomes, fn o ->
+      with true <- policy_admits?(o, policy),
+           false <- MapSet.member?(spec.locked_abilities, {oid, o.ab_id}),
+           false <- o.taps_self? and MapSet.member?(spec.self_tap_excluded, oid),
+           false <- o.leaves_self? and MapSet.member?(spec.self_leave_excluded, oid),
+           true <- live_object_costs_available?(state, o.object_costs) do
+        [o]
+      else
+        _ -> []
+      end
+    end)
+  end
+
+  defp policy_admits?(o, :lands_only), do: o.lands_only_eligible?
+  defp policy_admits?(o, :auto), do: o.auto_eligible?
+  defp policy_admits?(_o, :all_sources), do: true
+
+  defp live_object_costs_available?(_state, []), do: true
+
+  defp live_object_costs_available?(state, obj_costs) do
+    obj_costs
+    |> Enum.group_by(&object_cost_resource_group(Map.get(&1, :kind, :sacrifice)))
+    |> Enum.all?(fn
+      {indep_kind, specs} when indep_kind in [:add_counters_other, :reveal_from_hand] ->
+        Enum.all?(specs, fn %{count: count, candidates: cands} ->
+          Enum.count(cands, &live_object_cost_candidate?(state, indep_kind, &1)) >= count
+        end)
+
+      {_group, specs} ->
+        demands =
+          Enum.map(specs, fn %{count: count, candidates: cands} = spec ->
+            kind = Map.get(spec, :kind, :sacrifice)
+            {count, Enum.filter(cands, &live_object_cost_candidate?(state, kind, &1))}
+          end)
+
+        CostSolver.disjoint_assignable?(demands)
+    end)
+  end
+
+  defp object_cost_resource_group(kind) when kind in [:sacrifice, :return, :exile_permanent],
+    do: :battlefield_leave
+
+  defp object_cost_resource_group(:discard), do: :hand_discard
+  defp object_cost_resource_group(:reveal_from_hand), do: :reveal_from_hand
+  defp object_cost_resource_group(:exile_from_graveyard), do: :graveyard
+  defp object_cost_resource_group(:add_counters_other), do: :add_counters_other
+  defp object_cost_resource_group(other), do: other
+
+  defp live_object_cost_candidate?(state, :tap, oid) do
+    match?(%GameObject{zone: :battlefield, tapped?: false}, Map.get(state.objects, oid))
+  end
+
+  defp live_object_cost_candidate?(state, kind, oid)
+       when kind in [:sacrifice, :return, :exile_permanent, :add_counters_other] do
+    match?(%GameObject{zone: :battlefield}, Map.get(state.objects, oid))
+  end
+
+  defp live_object_cost_candidate?(state, kind, oid) when kind in [:discard, :reveal_from_hand] do
+    case Map.get(state.objects, oid) do
+      %GameObject{zone: z} -> Zones.zone_kind(z) == :hand
+      _ -> false
+    end
+  end
+
+  defp live_object_cost_candidate?(state, :exile_from_graveyard, oid) do
+    case Map.get(state.objects, oid) do
+      %GameObject{zone: z} -> Zones.zone_kind(z) == :graveyard
+      _ -> false
+    end
+  end
+
+  defp live_object_cost_candidate?(state, _other, oid) do
+    Map.has_key?(state.objects, oid)
+  end
+
+  defp classify_permanent(_oid, [], _spec, acc), do: acc
+
+  defp classify_permanent(oid, admitted, spec, {d1_acc, set_aside?}) do
+    if all_d1_self_contained?(oid, admitted, spec) do
+      case build_d1_source(oid, admitted) do
+        {:ok, d1_src} -> {[d1_src | d1_acc], set_aside?}
+        :set_aside -> keep_direct_subset(oid, admitted, d1_acc)
+      end
+    else
+      keep_direct_subset(
+        oid,
+        Enum.filter(admitted, fn o ->
+          (o.d1_self_only? or (spec[:allow_life_taps?] == true and o[:life_tap?] == true)) and
+            not outcome_conflicts_post_cost?(oid, o, spec.post_conflicts, spec.self_counter_reqs)
+        end),
+        d1_acc
+      )
+    end
+  end
+
+  defp keep_direct_subset(oid, admitted, acc) do
+    case Enum.filter(admitted, &is_nil(&1.mana_cost)) do
+      [] ->
+        {acc, true}
+
+      direct ->
+        case build_d1_source(oid, direct) do
+          {:ok, src} -> {[src | acc], true}
+          _ -> {acc, true}
+        end
+    end
+  end
+
+  defp all_d1_self_contained?(oid, outcomes, spec) do
+    conflicts = spec.post_conflicts
+
+    Enum.all?(outcomes, fn o ->
+      o.d1_self_only? and
+        not outcome_conflicts_post_cost?(oid, o, conflicts, spec.self_counter_reqs)
+    end)
+  end
+
+  defp outcome_conflicts_post_cost?(oid, o, conflicts, self_counter_reqs) do
+    tap_conflict? =
+      (o.taps_self? or o.leaves_self?) and MapSet.member?(conflicts.tap_or_leave, oid)
+
+    leave_conflict? = o.leaves_self? and MapSet.member?(conflicts.leave, oid)
+    counter_conflict? = outcome_conflicts_counters?(oid, o, conflicts, self_counter_reqs)
+    tap_conflict? or leave_conflict? or counter_conflict?
+  end
+
+  defp outcome_conflicts_counters?(oid, o, conflicts, self_counter_reqs) do
+    removes_self? = o.removes_self_counters?
+
+    ((o.leaves_self? or removes_self?) and MapSet.member?(conflicts.counter_or_leave, oid)) or
+      (removes_self? and Map.has_key?(self_counter_reqs, oid))
+  end
+
+  defp build_d1_source(oid, [first | _] = outcomes) do
+    ab_count = outcomes |> Enum.map(& &1.ab_id) |> Enum.uniq() |> length()
+
+    cond do
+      single_direct_d1?(outcomes, ab_count) ->
+        {:ok,
+         %{
+           kind: :single,
+           oid: oid,
+           land?: first.land?,
+           creature?: first.creature?,
+           outcomes: outcomes
+         }}
+
+      bundle_direct_d1?(outcomes) ->
+        {:ok,
+         %{
+           kind: :bundle,
+           oid: oid,
+           land?: first.land?,
+           creature?: first.creature?,
+           outcome: first
+         }}
+
+      bundle_choice_d1?(outcomes, ab_count) ->
+        {:ok,
+         %{
+           kind: :bundle_choice,
+           oid: oid,
+           land?: first.land?,
+           creature?: first.creature?,
+           outcomes: outcomes
+         }}
+
+      filter_d1?(outcomes, ab_count) ->
+        {:ok,
+         %{
+           kind: :filter,
+           oid: oid,
+           land?: first.land?,
+           creature?: first.creature?,
+           filter_spend_context: first.filter_spend_context,
+           outcomes: outcomes
+         }}
+
+      true ->
+        :set_aside
+    end
+  end
+
+  defp single_direct_d1?(outcomes, ab_count) do
+    Enum.all?(outcomes, &(is_nil(&1.mana_cost) and &1.total_yield == 1)) and
+      mutually_exclusive_outcomes?(outcomes, ab_count)
+  end
+
+  defp bundle_direct_d1?([%{mana_cost: nil, total_yield: y}]) when y >= 2, do: true
+  defp bundle_direct_d1?(_), do: false
+
+  defp bundle_choice_d1?(outcomes, ab_count) do
+    Enum.all?(outcomes, &is_nil(&1.mana_cost)) and
+      Enum.any?(outcomes, &(&1.total_yield >= 2)) and
+      mutually_exclusive_outcomes?(outcomes, ab_count)
+  end
+
+  defp mutually_exclusive_outcomes?(outcomes, ab_count) do
+    ab_count == 1 or Enum.all?(outcomes, & &1.taps_self?) or
+      Enum.all?(outcomes, & &1.leaves_self?)
+  end
+
+  defp filter_d1?(outcomes, 1) do
+    Enum.all?(outcomes, fn o ->
+      not is_nil(o.mana_cost) and ManaCost.mana_value(o.mana_cost) == 1 and o.total_yield == 1
+    end)
+  end
+
+  defp filter_d1?(_outcomes, _ab_count), do: false
+
+  # --- Engine Verification & Execution ---
+
+  @doc false
+  def verify_shorter_plan(state, pid, plan, opts) do
+    steps = Enum.zip(plan.activations, plan.step_details)
+    policy = Keyword.get(opts, :sources, :auto)
+    # A deleted activation may have paid generic mana that can instead
+    # come from a necessary enabler. Re-solve using only the remaining pool.
+    with {:ok, ready, events} <- do_execute_steps(state, pid, steps, [], policy),
+         {:ok, spec} <- PaymentSpec.from_state(ready, pid, opts),
+         {:ok, payment, result} <- verify_remaining_pool(ready, pid, plan, spec, opts) do
+      shorter = %{payment | activations: plan.activations, step_details: plan.step_details}
+      {:ok, shorter, prepend_events(events, result)}
+    end
+  end
+
+  defp verify_remaining_pool(state, pid, plan, spec, opts) do
+    picks =
+      for kind <- [:convoke, :improvise, :delve], id <- Map.get(plan, kind, []), do: {kind, id}
+
+    if picks == [] do
+      pool = state.players[pid].mana_pool
+      mode = if ManaPool.has_bonus?(pool), do: :optimal, else: :witness
+      try_d1_and_verify(state, pid, pool, [[]], spec, mode)
+    else
+      with [%{} = payment] <-
+             Enum.take(Helpers.candidates(state, pid, spec, picks, opts[:prefer_pool] || %{}), 1) do
+        verify_plan_through_engine(state, pid, payment, spec)
+      end
+    end
+  end
+
+  @doc false
+  def verify_plan_through_engine(state, pid, plan, spec) do
+    steps = Enum.zip(plan.activations, plan.step_details)
+
+    case do_execute_steps(state, pid, steps, [], Map.get(spec, :policy, :all_sources)) do
+      {:ok, paid_state, act_events} ->
+        # CR 106.6: activations may have created tags since the flow was built.
+        plan = Map.merge(plan, Map.get(spec, :helper_payment, %{}))
+        plan = select_tags(paid_state, pid, plan, spec)
+        answer = build_payment_answer(spec.pay_kind, plan)
+
+        paid_state
+        |> Engine.handle_action(pid, {:respond, answer})
+        |> classify_verify_result(plan, act_events)
+
+      {:error, _} ->
+        :verify_failed
+    end
+  end
+
+  defp classify_verify_result({:error, reason}, _plan, _act_events) do
+    if mana_payment_error?(reason), do: :verify_failed, else: {:engine_error, reason}
+  end
+
+  defp classify_verify_result(res, plan, act_events) do
+    events =
+      case res do
+        {:ok, _, events} -> events
+        {:awaiting_input, _, _, _, events} -> events
+      end
+
+    if Events.cancelled?(events),
+      do: {:engine_error, :action_cancelled},
+      else: {:ok, plan, prepend_events(act_events, res)}
+  end
+
+  defp mana_payment_error?(reason)
+       when reason in [
+              :insufficient_mana,
+              :invalid_mana_allocation,
+              :mana_allocation_wrong_total,
+              :mana_allocation_does_not_satisfy_cost,
+              :invalid_mana_tags,
+              :invalid_mana_payment_response,
+              :unsubstituted_x_in_cost
+            ],
+       do: true
+
+  defp mana_payment_error?({:invalid_mana_cost, _}), do: true
+  defp mana_payment_error?(_), do: false
+
+  defp select_tags(state, pid, plan, spec) do
+    pool = state.players[pid].mana_pool
+
+    if ManaPool.tags(pool) == [] do
+      plan
+    else
+      context = spec.spend_context
+      Map.put(plan, :tags, ManaPool.automatic_tags(pool, context, matching_tags(state, context)))
+    end
+  end
+
+  defp build_payment_answer({:pay_optional_x, x_val}, plan) do
+    {:pay_x, x_val, build_payment_answer(:pay_optional, plan)}
+  end
+
+  defp build_payment_answer(_kind, plan) do
+    plan
+    |> Map.take([:convoke, :improvise, :delve, :tags])
+    |> Map.put(:pay, plan_pay_allocation(plan))
+  end
+
+  defp plan_pay_allocation(%{unit_allocation: ua}) when is_map(ua) and map_size(ua) > 0, do: ua
+  defp plan_pay_allocation(%{allocation: alloc}), do: alloc
+
+  defp do_execute_steps(%GameState{} = state, _pid, [], acc_events, _policy) do
+    {:ok, state, acc_events}
+  end
+
+  defp do_execute_steps(
+         %GameState{pending_prompt: %Prompt{id: outer_id}} = state,
+         pid,
+         [{{oid, ab_id, chosen_mana}, detail} | rest],
+         acc_events,
+         policy
+       ) do
+    act_ctx = %{
+      outer_id: outer_id,
+      chosen_mana: chosen_mana,
+      detail: detail
+    }
+
+    case state
+         |> Stack.activate_mana_ability(pid, oid, ab_id)
+         |> continue_planned_activation(pid, act_ctx, []) do
+      {:ok, next_state, new_events} ->
+        if Prober.safe_transition?(policy, state, next_state, pid, {oid, ab_id}, new_events) do
+          do_execute_steps(next_state, pid, rest, acc_events ++ new_events, policy)
+        else
+          {:error, :unsafe_activation}
+        end
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
+  defp do_execute_steps(_state, _pid, _steps, _acc, _policy) do
+    {:error, :no_pending_payment}
+  end
+
+  defp continue_planned_activation(
+         {:awaiting_input, pid, %Prompt{id: outer_id}, next_state, events},
+         pid,
+         %{outer_id: outer_id},
+         acc_events
+       ) do
+    {:ok, next_state, acc_events ++ events}
+  end
+
+  defp continue_planned_activation(
+         {:awaiting_input, pid, _, state, events},
+         pid,
+         %{detail: %{answers: [answer | rest]} = detail} = act_ctx,
+         acc
+       ) do
+    next = %{act_ctx | detail: %{detail | answers: rest}}
+
+    state
+    |> Engine.handle_action(pid, Choices.action(answer))
+    |> continue_planned_activation(pid, next, acc ++ events)
+  end
+
+  defp continue_planned_activation(
+         {:awaiting_input, pid,
+          %Prompt{kind: :choose_mana, options: %{allowed: allowed} = opts} = pr, mid_state,
+          mid_events},
+         pid,
+         act_ctx,
+         acc_events
+       ) do
+    default_choice =
+      if Map.get(opts, :any_combination?, false) do
+        List.duplicate(List.first(allowed), Map.get(opts, :count, Map.get(opts, :amount, 1)))
+      else
+        List.first(allowed)
+      end
+
+    choice = act_ctx.chosen_mana || default_choice
+    {mod, fun, ctx} = pr.continuation
+
+    mod
+    |> apply(fun, [mid_state, pr, choice, ctx])
+    |> continue_planned_activation(pid, act_ctx, acc_events ++ mid_events)
+  end
+
+  defp continue_planned_activation(
+         {:awaiting_input, pid,
+          %Prompt{kind: :choose_hybrid, options: %{alternatives: alts}} = pr, mid_state,
+          mid_events},
+         pid,
+         act_ctx,
+         acc_events
+       ) do
+    choice = Map.get(act_ctx.detail, :hybrid_choice) || List.first(alts)
+    {mod, fun, ctx} = pr.continuation
+
+    mod
+    |> apply(fun, [mid_state, pr, choice, ctx])
+    |> continue_planned_activation(pid, act_ctx, acc_events ++ mid_events)
+  end
+
+  defp continue_planned_activation(
+         {:awaiting_input, pid, %Prompt{kind: :pay_mana} = inner_pr, mid_state, mid_events},
+         pid,
+         act_ctx,
+         acc_events
+       ) do
+    case resolve_inner_mana_payment(act_ctx) do
+      {:ok, pay_answer} ->
+        {mod, fun, ctx} = inner_pr.continuation
+
+        mod
+        |> apply(fun, [mid_state, inner_pr, pay_answer, ctx])
+        |> continue_planned_activation(pid, act_ctx, acc_events ++ mid_events)
+
+      :cannot_pay ->
+        {:error, :insufficient_mana}
+    end
+  end
+
+  defp continue_planned_activation({:error, _} = err, _pid, _act_ctx, _acc), do: err
+
+  defp continue_planned_activation(other, _pid, _act_ctx, _acc) do
+    {:error, {:unexpected_mana_activation_result, other}}
+  end
+
+  defp resolve_inner_mana_payment(%{detail: %{inner_pay: %{} = inner_pay} = d}) do
+    case Map.fetch(d, :inner_tags) do
+      {:ok, tags} -> {:ok, %{pay: inner_pay, tags: tags}}
+      :error -> {:ok, %{pay: inner_pay, tags: []}}
+    end
+  end
+
+  defp resolve_inner_mana_payment(_act_ctx), do: :cannot_pay
+end

@@ -1,0 +1,28 @@
+{
+  "source": "lib/preme/replacements/devour.ex",
+  "test": "test/preme/vintage_devour*_test.exs",
+  "edits": [
+    {
+      "find": "%{controller_id: ^controller, types: types}",
+      "replace": {
+        "opponents_eligible": "%{types: types}"
+      }
+    },
+    {
+      "find": ":creature in types,",
+      "replace": {
+        "allow_land": ":creature in types or :land in types,",
+        "skip_tapped": ":creature in types and not state.objects[oid].tapped?,",
+        "skip_indestructible": ":creature in types and :indestructible not in chars[oid].keywords,",
+        "skip_tokens": ":creature in types and state.objects[oid].kind != :token,",
+        "own_and_control": ":creature in types and state.objects[oid].owner_id == controller,"
+      }
+    },
+    {
+      "find": "if is_list(ids) and ids -- candidates == [] do",
+      "replace": {
+        "accept_duplicate": "ids = if is_list(ids), do: Enum.uniq(ids), else: ids\n    if is_list(ids) and ids -- candidates == [] do"
+      }
+    }
+  ]
+}

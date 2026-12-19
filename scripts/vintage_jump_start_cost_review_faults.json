@@ -1,0 +1,12 @@
+{
+  "source": "lib/preme/projection/view.ex",
+  "test": "test/preme/vintage_jump_start*_test.exs",
+  "edits": [
+    {
+      "find": "Map.put(plan, :non_mana_costs, non_mana_costs)",
+      "replace": {
+        "hide_jump_start_discard": "Map.put(plan, :non_mana_costs, if(plan.using == :jump_start, do: [], else: non_mana_costs))"
+      }
+    }
+  ]
+}

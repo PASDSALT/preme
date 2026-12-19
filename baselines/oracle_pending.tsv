@@ -1,0 +1,166 @@
+# Checked pending oracle scenarios (Batch N, D5/D19).
+# Each row lists <rel_path>#<id>\t<reason>, where <reason> is either:
+#   card <name>  — fails ONLY because <name> does not compile yet
+#   challenge    — contested rule/format issue documented in docs/oracle-challenges.md
+# Tier 1 and Tier 2 card-level checks (<tier1>, <tier2>) are never allowed here.
+scenario	reason
+oracle/scenarios/cards/lightwielder-paladin.yaml#land-turned-black-can-be-targeted-and-exiled	card Distorting Lens
+oracle/scenarios/cards/rubblebelt-recluse.yaml#not-forced-to-pay-attack-cost	card Ghostly Prison
+oracle/scenarios/cards/toski-bearer-of-secrets.yaml#not-forced-to-pay-attack-cost-for-toski	card Propaganda
+oracle/scenarios/core/adventure.yaml#castability-creature-and-permanent-permissions-refuse-adventure	card Midgar, City of Mako // Reactor Raid
+oracle/scenarios/core/adventure.yaml#casting-adventure-uses-only-alternative-characteristics-on-stack	card Scalding Viper // Steam Clean
+oracle/scenarios/core/adventure.yaml#choose-restricted-card-name-uses-alternative-characteristics	card Council of the Absolute
+oracle/scenarios/core/adventure.yaml#copying-adventure-spell-lucky-clover	card Midgar, City of Mako // Reactor Raid
+oracle/scenarios/core/adventure.yaml#exiled-by-other-effect-grants-no-cast-or-play-permission	card Midgar, City of Mako // Reactor Raid
+oracle/scenarios/core/adventure.yaml#has-an-adventure-vs-adventure-spell-triggers-and-static-effects	card Howling Galefang
+oracle/scenarios/core/adventure.yaml#instant-sorcery-permission-casts-adventure-not-main-face	card Johann, Apprentice Sorcerer
+oracle/scenarios/core/adventure.yaml#land-adventure-exile-play-timing-and-land-play-limit	card Midgar, City of Mako // Reactor Raid
+oracle/scenarios/core/adventure.yaml#off-stack-characteristics-in-graveyard-creature-artifact-and-land	card Midgar, City of Mako // Reactor Raid
+oracle/scenarios/core/adventure.yaml#off-stack-characteristics-in-hand-library-exile-and-normal-cast	card Midgar, City of Mako // Reactor Raid
+oracle/scenarios/core/animated-permanents.yaml#land-animated-by-other-effect-still-triggers-attack-ability	card Animate Land
+oracle/scenarios/core/animated-permanents.yaml#pt-switch-applies-after-animation-and-pt-setting-regardless-of-order	card About Face
+oracle/scenarios/core/battalion.yaml#battalion-does-not-count-creature-put-onto-battlefield-attacking	card Brimaz, King of Oreskos
+oracle/scenarios/core/bestow.yaml#bestow-copied-spell-enters-as-bestowed-aura-token-and-unattaches-as-creature-token	card Flamehold Grappler
+oracle/scenarios/core/bestow.yaml#bestow-copied-spell-with-illegal-target-resolves-as-creature-token	card Flamehold Grappler
+oracle/scenarios/core/bestow.yaml#bestow-cost-increases-and-reductions-and-mana-value	card Mana Matrix
+oracle/scenarios/core/bestow.yaml#bestow-unattaching-keeps-counters-as-same-object	card Glyph Elemental
+oracle/scenarios/core/bushido.yaml#multiple-instances-of-bushido-trigger-separately	card Sensei Golden-Tail
+oracle/scenarios/core/card-types.yaml#battle-card-is-a-permanent-card-while-instant-and-sorcery-are-not	card Invasion of Dominaria // Serra Faithkeeper
+oracle/scenarios/core/cascade.yaml#cascade-modal-dfc-checks-resulting-spells-mana-value	card Shaile, Dean of Radiance // Embrose, Dean of Shadow
+oracle/scenarios/core/changeling.yaml#changeling-cda-applies-before-earlier-timestamp-type-setting-effect	card Conspiracy
+oracle/scenarios/core/changeling.yaml#type-change-overwrites-changeling-while-keeping-the-ability	card Imagecrafter
+oracle/scenarios/core/choose-and-move.yaml#karoo-land-is-triggered-ability-not-replacement-effect	card Coral Atoll
+oracle/scenarios/core/choose-and-move.yaml#lair-land-subtypes-and-not-basic	card Crosis's Catacombs
+oracle/scenarios/core/choose-and-move.yaml#lair-land-tap-for-mana-before-trigger-resolves-and-sacrifice	card Crosis's Catacombs
+oracle/scenarios/core/choose-and-move.yaml#x-in-mana-cost-is-zero-in-hand-for-mana-value	card Mind into Matter
+oracle/scenarios/core/combat.yaml#combat-damage-redirected-to-second-player-triggers-for-each-player	card Captain's Maneuver
+oracle/scenarios/core/combat.yaml#creature-put-onto-battlefield-attacking-stays-attacking-through-end-of-combat	card Skyknight Vanguard
+oracle/scenarios/core/combat.yaml#creature-put-onto-battlefield-blocking-stays-blocking-through-end-of-combat	card Flash Foliage
+oracle/scenarios/core/copying-spells.yaml#copy-inherits-alternative-cost-paid-and-cannot-pay-it-anew	card Baleful Mastery
+oracle/scenarios/core/costs.yaml#discard-your-hand-cost-legal-when-empty-and-discards-all-when-nonempty	card Slate of Ancestry
+oracle/scenarios/core/counter-replacements.yaml#halving-planeswalker-loyalty-zero-sba-odd-starting-and-cost-modification	card Dakkon, Shadow Slayer
+oracle/scenarios/core/countering-abilities.yaml#green-slime-counters-artifact-or-enchantment-ability-and-destroys-source	card Green Slime
+oracle/scenarios/core/countering-abilities.yaml#interdict-refuses-planeswalker-and-locks-out-permanent-abilities-for-turn	card Interdict
+oracle/scenarios/core/countering-abilities.yaml#triggered-only-and-broad-counters-distinction	card Consign to Memory
+oracle/scenarios/core/counters.yaml#wither-and-infect-controller-puts-minus-counters-on-damaged-creature	card Nest of Scarabs
+oracle/scenarios/core/crew.yaml#becomes-crewed-intervening-if-checks-only-the-resolving-crew-activation	card Mighty Servant of Leuk-o
+oracle/scenarios/core/crew.yaml#becomes-crewed-intervening-if-fails-when-resolving-activation-used-one-creature	card Mighty Servant of Leuk-o
+oracle/scenarios/core/crew.yaml#cant-crew-vehicles-restriction-blocks-tapping-for-crew	card Revoke Privileges
+oracle/scenarios/core/crew.yaml#crews-a-vehicle-triggers-on-payment-while-becomes-crewed-triggers-on-resolution	card Mobilizer Mech
+oracle/scenarios/core/cumulative-upkeep.yaml#cumulative-upkeep-adds-age-counter-before-sacrificing-on-nonpayment	card Phyrexian Etchings
+oracle/scenarios/core/cycling.yaml#cycling-with-no-legal-target-for-trigger-still-draws	card Naya Sojourners
+oracle/scenarios/core/cycling.yaml#effect-looking-for-card-with-cycling-finds-typecycling	card Sacred Excavation
+oracle/scenarios/core/cycling.yaml#sojourner-dual-trigger-control-on-cycle-and-dies	card Naya Sojourners
+oracle/scenarios/core/dash.yaml#dash-died-or-blinked-before-end-step-delayed-trigger-does-nothing	card Cloudshift
+oracle/scenarios/core/delayed-triggers.yaml#adarkar-valkyrie-delayed-return-survives-source-death	card Adarkar Valkyrie
+oracle/scenarios/core/delayed-triggers.yaml#clockwork-can-attack-and-block-with-zero-counters	card Clockwork Avian
+oracle/scenarios/core/delayed-triggers.yaml#end-of-combat-clockwork-loses-counter-even-when-damage-prevented	card Clockwork Avian
+oracle/scenarios/core/delayed-triggers.yaml#graceful-reprieve-tracks-graveyard-card-and-fires-only-once	card Graceful Reprieve
+oracle/scenarios/core/delve.yaml#delve-cannot-pay-colorless-mana-symbol	card Teval, Arbiter of Virtue
+oracle/scenarios/core/delve.yaml#delve-multiple-instances-are-redundant	card Teval, Arbiter of Virtue
+oracle/scenarios/core/delve.yaml#delve-requires-delve-and-teval-applies-only-to-controller	card Teval, Arbiter of Virtue
+oracle/scenarios/core/delve.yaml#delve-with-additional-cost-kicker	card Teval, Arbiter of Virtue
+oracle/scenarios/core/devoid.yaml#devoid-cda-applies-before-earlier-timestamp-color-setting-effect	card Darkest Hour
+oracle/scenarios/core/devoid.yaml#layer-5-color-setting-effect-overrides-devoid-while-keeping-devoid	card Niveous Wisps
+oracle/scenarios/core/disguise.yaml#disguise-attachments-and-targets-stay-when-legal-or-fail-when-noncreature	card True Identity
+oracle/scenarios/core/disguise.yaml#disguise-face-down-spell-characteristics-seen-by-effects-and-counter-reveal	card True Identity
+oracle/scenarios/core/disguise.yaml#disguise-turn-face-up-hybrid-cost-on-opponents-turn-and-trigger	card Dog Walker
+oracle/scenarios/core/disguise.yaml#disguise-x-in-disguise-cost-sets-x-for-turned-face-up-trigger	card Aurelia's Vindicator
+oracle/scenarios/core/encore.yaml#encore-attack-cost-on-opponent-is-not-forced-even-when-affordable	card Propaganda
+oracle/scenarios/core/enter-as-copy.yaml#copying-double-faced-permanent-uses-face-currently-up	card Shaile, Dean of Radiance // Embrose, Dean of Shadow
+oracle/scenarios/core/enter-as-copy.yaml#sakashimas-protege-copies-permanent-cast-from-its-cascade-not-earlier-permanent	card Sakashima's Protege
+oracle/scenarios/core/etb-optional-costs.yaml#shockland-paying-life-does-not-override-other-tapped-replacement	card Root Maze
+oracle/scenarios/core/exalted.yaml#exalted-ignores-creature-put-onto-battlefield-attacking-even-if-sole-attacker	card Brimaz, King of Oreskos
+oracle/scenarios/core/exalted.yaml#exalted-resolves-normally-when-creature-enters-attacking-after-single-attacker	card Brimaz, King of Oreskos
+oracle/scenarios/core/flashback.yaml#bounced-flashback-spell-is-exiled-instead-of-returning-to-hand	card Unsubstantiate
+oracle/scenarios/core/foretell.yaml#foretell-effect-makes-card-without-foretell-become-foretold	card Ethereal Valkyrie
+oracle/scenarios/core/fuse.yaml#fused-untargeted-half-also-fizzles-when-all-targets-illegal	card Catch // Release
+oracle/scenarios/core/infect.yaml#poisoned-status-requires-one-or-more-poison-counters	card Chained Throatseeker
+oracle/scenarios/core/kicker.yaml#copy-of-a-kicked-permanent-spell-enters-kicked	card Double Major
+oracle/scenarios/core/kindred.yaml#kindred-enchantment-is-an-elf-permanent-but-not-a-creature	card Prowess of the Fair
+oracle/scenarios/core/kindred.yaml#kindred-permanent-card-depends-on-other-card-type	card Prowess of the Fair
+oracle/scenarios/core/kindred.yaml#kindred-spell-has-creature-subtype-and-follows-other-card-type-rules	card Prowess of the Fair
+oracle/scenarios/core/layers.yaml#color-indicator-unaffected-by-text-change-but-overwritten-by-color-change	card Swirl the Mists
+oracle/scenarios/core/layers.yaml#layer-7d-pt-switch-applies-after-later-layer-7b-and-7c-effects	card About Face
+oracle/scenarios/core/legendary-spells.yaml#legendary-instant-shares-casting-restriction-and-instant-timing	card Isildur's Fateful Strike
+oracle/scenarios/core/madness.yaml#madness-card-leaves-exile-before-trigger-resolves-does-nothing	card Pull from Eternity
+oracle/scenarios/core/manifest-and-cloak.yaml#cloak-multiple-cards-from-library-one-at-a-time	card Portcullis
+oracle/scenarios/core/manifest-and-cloak.yaml#double-faced-card-manifested-and-cloaked-cannot-transform-turns-front-face-up	card Shields of Velis Vel
+oracle/scenarios/core/manifest-and-cloak.yaml#manifest-and-cloak-instant-or-sorcery-cannot-turn-face-up-by-effect	card Break Open
+oracle/scenarios/core/manifest-and-cloak.yaml#manifest-and-cloak-prohibited-by-grafdiggers-cage	card Grafdigger's Cage
+oracle/scenarios/core/manifest-and-cloak.yaml#manifest-dread-one-card-zero-cards-and-trigger	card Paranormal Analyst
+oracle/scenarios/core/manifest-and-cloak.yaml#manifest-morph-and-disguise-creatures-and-noncreatures	card True Identity
+oracle/scenarios/core/manifest-and-cloak.yaml#manifest-multiple-cards-one-at-a-time-and-smaller-library	card Portcullis
+oracle/scenarios/core/modal-dfc.yaml#blink-back-face-creature-returns-front-face-up	card Shaile, Dean of Radiance // Embrose, Dean of Shadow
+oracle/scenarios/core/modal-dfc.yaml#cast-face-1-vs-face-2-characteristics-colors-and-mana-value	card Shaile, Dean of Radiance // Embrose, Dean of Shadow
+oracle/scenarios/core/modal-dfc.yaml#choose-card-name-accepts-either-face-refuses-both-and-matches-only-chosen-face	card Shaile, Dean of Radiance // Embrose, Dean of Shadow
+oracle/scenarios/core/modal-dfc.yaml#chosen-name-cast-and-play-restriction-matches-only-chosen-face	card Conjurer's Ban
+oracle/scenarios/core/modal-dfc.yaml#group-permission-allows-any-matching-face-and-refuses-nonmatching-face	card Flamescroll Celebrant // Revel in Silence
+oracle/scenarios/core/modal-dfc.yaml#illegal-land-casts-nonland-plays-and-opponent-turn-timing	card Shaile, Dean of Radiance // Embrose, Dean of Shadow
+oracle/scenarios/core/modal-dfc.yaml#put-modal-dfc-onto-battlefield-transformed-enters-if-permanent-stays-exiled-if-sorcery	card Jace, Vryn's Prodigy // Jace, Telepath Unbound
+oracle/scenarios/core/modal-dfc.yaml#put-onto-battlefield-without-playing-checks-front-face-only	card Shaile, Dean of Radiance // Embrose, Dean of Shadow
+oracle/scenarios/core/modal-dfc.yaml#spell-casting-restriction-blocks-front-face-but-allows-back-land-face	card Flamescroll Celebrant // Revel in Silence
+oracle/scenarios/core/modal-dfc.yaml#transform-modal-dfc-into-permanent-face-refuses-sorcery-face-and-non-dfc	card Selfless Glyphweaver // Deadly Vanity
+oracle/scenarios/core/morph.yaml#face-down-entry-suppresses-etb-abilities-and-as-turned-face-up-applies-before-sbas	card Aquamorph Entity
+oracle/scenarios/core/morph.yaml#megamorph-cast-face-up-or-turned-up-by-effect-gets-no-counter	card Break Open
+oracle/scenarios/core/morph.yaml#morph-cost-with-x-sets-x-for-turn-face-up-trigger	card Bane of the Living
+oracle/scenarios/core/persist-and-undying.yaml#persist-still-works-when-creature-stops-being-a-creature	card One with the Stars
+oracle/scenarios/core/plot.yaml#plot-doc-aurlock-reduces-plot-special-action-cost	card Doc Aurlock, Grizzled Genius
+oracle/scenarios/core/plot.yaml#plot-forbids-other-alternative-cost-and-applies-cost-increases	card Aven Interrupter
+oracle/scenarios/core/plot.yaml#plot-from-top-of-library-via-fblthp	card Fblthp, Lost on the Range
+oracle/scenarios/core/plot.yaml#plot-instant-and-flash-cards-still-require-own-empty-main-phase	card Aven Interrupter
+oracle/scenarios/core/plot.yaml#plot-leaving-exile-removes-plotted-designation	card Pull from Eternity
+oracle/scenarios/core/predefined-tokens.yaml#blood-token-with-extra-subtype-still-counts-for-blood-token-effect	card Wedding Security
+oracle/scenarios/core/predefined-tokens.yaml#clue-nontoken-satisfies-clue-cost-and-cannot-pay-multiple-costs	card Alquist Proft, Master Sleuth
+oracle/scenarios/core/predefined-tokens.yaml#heartwood-token-is-red-and-green-and-adds-r-or-g	card Aerid Konstrari
+oracle/scenarios/core/predefined-tokens.yaml#shard-token-is-enchantment-not-artifact-and-scries-then-draws	card Niko, Light of Hope
+oracle/scenarios/core/priority-and-stack.yaml#cast-trigger-resolves-even-if-spell-is-bounced	card Unsubstantiate
+oracle/scenarios/core/protection.yaml#player-with-protection-sheds-aura-blocks-targeting-and-prevents-damage	card Seht's Tiger
+oracle/scenarios/core/protection.yaml#unpreventable-damage-bypasses-protection	card Excruciator
+oracle/scenarios/core/rebound.yaml#rebound-cast-from-hand-exiles-skips-opponents-upkeep-recasts-and-goes-to-graveyard	card Vulturous Zombie
+oracle/scenarios/core/rebound.yaml#rebound-other-casting-restrictions-still-apply-rule-of-law	card Rule of Law
+oracle/scenarios/core/replacement-and-prevention.yaml#unpreventable-damage-bypasses-finite-shield-without-reducing-capacity	card Excruciator
+oracle/scenarios/core/sacrifice-triggers.yaml#actor-filtering-you-vs-opponent-vs-any-player-and-turn-condition	card Vengeful Tracker
+oracle/scenarios/core/sacrifice-triggers.yaml#blood-token-requires-both-token-status-and-blood-subtype	card Mirage Mirror
+oracle/scenarios/core/slivers.yaml#type-changed-all-slivers-creature-loses-own-buff-but-buffs-all-other-slivers	card Imagecrafter
+oracle/scenarios/core/slivers.yaml#type-changed-controller-only-sliver-loses-own-buff-but-buffs-others	card Imagecrafter
+oracle/scenarios/core/snow.yaml#adding-snow-mana-symbol-adds-colorless-mana-from-effect-source	card Elemental Resonance
+oracle/scenarios/core/snow.yaml#cost-reduction-by-snow-mana-symbol-reduces-generic-mana	card Blast-Furnace Hellkite
+oracle/scenarios/core/snow.yaml#generic-cost-reduction-does-not-reduce-snow-activated-ability-cost	card Heartstone
+oracle/scenarios/core/soulshift.yaml#soulshift-returns-noncreature-kindred-changeling-spirit-card	card Shields of Velis Vel
+oracle/scenarios/core/split-cards.yaml#choose-card-name-accepts-either-half-refuses-both-and-matches-off-stack	card Cabal Therapy
+oracle/scenarios/core/state-based-actions.yaml#world-rule-puts-older-world-permanent-into-owners-graveyard	card Gravity Sphere
+oracle/scenarios/core/state-based-actions.yaml#world-rule-simultaneous-world-permanents-all-go-to-graveyard	card Gravity Sphere
+oracle/scenarios/core/station.yaml#animating-spacecraft-by-other-effect-uses-that-effects-pt	card Alloy Animist
+oracle/scenarios/core/station.yaml#exiled-station-card-has-no-power-for-effects-reading-exiled-power	card Bishop of Binding
+oracle/scenarios/core/station.yaml#existing-permanent-becoming-copy-uses-its-own-charge-counters	card Mirage Mirror
+oracle/scenarios/core/suspend.yaml#suspend-creature-spell-stolen-on-stack-enters-without-haste	card Aethersnatch
+oracle/scenarios/core/suspend.yaml#suspend-declining-or-no-legal-target-stays-exiled-and-suspended-card-definition	card Suspended Sentence
+oracle/scenarios/core/suspend.yaml#suspend-prohibited-when-casting-is-prohibited-by-meddling-mage	card Meddling Mage
+oracle/scenarios/core/suspend.yaml#suspend-timing-follows-card-type-flash-and-needs-no-targets-at-exile	card Suspended Sentence
+oracle/scenarios/core/tokens.yaml#illegal-target-on-abstruse-interference-creates-no-eldrazi-scion	card Abstruse Interference
+oracle/scenarios/core/tokens.yaml#mid-resolution-blink-of-creature-token-cannot-return	card Acrobatic Maneuver
+oracle/scenarios/core/vehicles.yaml#effect-setting-pt-overwrites-vehicles-printed-pt	card Alloy Animist
+oracle/scenarios/core/vehicles.yaml#permanent-becoming-copy-of-crewed-vehicle-is-not-a-creature	card Mirage Mirror
+oracle/scenarios/core/zone-queries.yaml#exile-count-ignores-face-down-exiled-cards-under-406-3	card Suppress
+oracle/scenarios/templates/abilities-and-split-second-1.yaml#turn-to-frog-pt-switch-applies-after-base-pt-and-modifiers	card About Face
+oracle/scenarios/templates/counters-and-tokens-4.yaml#elvish-promenade-counts-noncreature-elf-permanent	card Prowess of the Fair
+oracle/scenarios/templates/damage-and-players-1.yaml#agent-of-masks-gains-zero-when-opponent-cant-lose-life	card Platinum Emperion
+oracle/scenarios/templates/damage-and-players-1.yaml#clear-the-mind-empty-graveyard-triggers-shuffle	card Cosi's Trickster
+oracle/scenarios/templates/damage-and-players-1.yaml#lys-alana-bowmaster-deals-two-damage-to-flyer	card Lys Alana Bowmaster
+oracle/scenarios/templates/draw-discard-2.yaml#board-the-weatherlight-reveals-saga-card	card History of Benalia
+oracle/scenarios/templates/graveyard-and-play-1.yaml#carrion-cruiser-return-is-mandatory	card Carrion Cruiser
+oracle/scenarios/templates/graveyard-and-play-1.yaml#hakoda-casts-kindred-ally-instant-from-top-on-opponents-turn	card Shields of Velis Vel
+oracle/scenarios/templates/lands-and-mana-1.yaml#lapis-orb-noncreature-dragon-spell-does-not-trigger	card Nameless Inversion
+oracle/scenarios/templates/madness-and-adventure-1.yaml#falkenrath-gorger-noncreature-vampire-card-no-madness	card Nameless Inversion
+oracle/scenarios/templates/pt-counts-and-costs-1.yaml#heedless-one-counts-noncreature-elf-permanent	card Prowess of the Fair
+oracle/scenarios/templates/stack-abilities-1.yaml#triggered-ability-refuses-activated-ability-and-colored-spell	card Consign to Memory
+oracle/scenarios/templates/stack-library-zones-1.yaml#amrou-scout-cannot-find-nonpermanent-rebel-card	card Shields of Velis Vel
+oracle/scenarios/templates/stack-library-zones-2.yaml#forerunner-finds-noncreature-merfolk-kindred-card	card Aquitect's Will
+oracle/scenarios/templates/stack-library-zones-2.yaml#snapcaster-flashback-on-card-with-no-mana-cost-is-unpayable	card Evermind
+oracle/scenarios/templates/subject-combinations-1.yaml#bumi-bash-destroys-basic-land-creature	card Living Lands
+oracle/scenarios/templates/subject-combinations-1.yaml#bumi-bash-destroys-noncreature-nonbasic-land	card Bumi Bash
+oracle/scenarios/templates/subject-combinations-1.yaml#bumi-bash-refuses-basic-noncreature-land-and-nonland-creature	card Bumi Bash
+oracle/scenarios/templates/suspend-1.yaml#dinosaurs-on-a-spaceship-non-time-counter-removed-while-exiled-does-not-trigger	card Mari, the Killing Quill
+oracle/scenarios/templates/suspend-1.yaml#riftmarked-knight-non-time-counter-removed-while-exiled-does-not-trigger	card Mari, the Killing Quill
+oracle/scenarios/templates/triggers-5.yaml#vanguard-noncreature-elf-permanent-triggers	card Prowess of the Fair

@@ -1,0 +1,13 @@
+{
+  "source": "lib/preme/triggers/collection.ex",
+  "test": "test/preme/vintage_casualty*_test.exs",
+  "edits": [
+    {
+      "find": "if id in paid, do: [{{:object, oid}, event}], else: []",
+      "replace": {
+        "any_instance_pays_all": "if paid != [], do: [{{:object, oid}, event}], else: []",
+        "trigger_on_decline": "if paid == [] or id in paid, do: [{{:object, oid}, event}], else: []"
+      }
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "source": "lib/preme/combat.ex",
+  "test": "test/preme/vintage_blocker_limit_test.exs",
+  "edits": [
+    {
+      "find": "count > 1 and RuleEffects.max_one_blocker?(rules, id)",
+      "replace": {
+        "inclusive": "count >= 1 and RuleEffects.max_one_blocker?(rules, id)",
+        "late": "count > 2 and RuleEffects.max_one_blocker?(rules, id)",
+        "pair_only": "count == 2 and RuleEffects.max_one_blocker?(rules, id)",
+        "global": "count > 1",
+        "inverted": "count > 1 and not RuleEffects.max_one_blocker?(rules, id)"
+      }
+    },
+    {
+      "find": " and not exceeds_blocker_limit?(rules, aid, min_needed)",
+      "replace": {"ignore_limit_in_search": ""}
+    },
+    {
+      "find": "validate_blocker_limits(counts_by_attacker, rules)",
+      "replace": {"ignore_limit_in_declaration": ":ok"}
+    }
+  ]
+}

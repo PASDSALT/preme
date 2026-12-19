@@ -1,0 +1,23 @@
+# Elixir
+/_build/
+/deps/
+/cover/
+/doc/
+erl_crash.dump
+*.ez
+
+# Source data, copied from the oracle repo or downloaded (scripts/data.sh). Not in git.
+/data/
+
+# ExUnit temporary directories
+/tmp/
+
+# Rebuilt from the pinned local snapshot in distributions without a baseline.
+/baselines/pool_coverage.tsv
+
+# Generated compiler snapshot, verified against the reviewed digest.
+/baselines/compiler_manifest.json
+
+/templates/abilities.yaml
+
+/templates/clauses.yaml

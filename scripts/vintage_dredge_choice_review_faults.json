@@ -1,0 +1,43 @@
+{
+  "source": "lib/preme/event_pipeline.ex",
+  "test": "test/preme/vintage_dredge*_test.exs",
+  "edits": [
+    {
+      "find": "options: choices ++ [:draw]",
+      "replace": {
+        "merge_copies": "options: Enum.uniq_by(choices, &elem(&1, 2)) ++ [:draw]",
+        "force_dredge": "options: choices"
+      }
+    },
+    {
+      "find": "Dredge.replace_draw(cleared, draw.player_id, answer, ctx)\n\n      true ->\n        {:error, :invalid_option_choice}",
+      "replace": {
+        "invalid_as_draw": "Dredge.replace_draw(cleared, draw.player_id, answer, ctx)\n\n      true ->\n        plan_and_continue(cleared, [draw], ctx.k, [], with_batch?: ctx.with_batch?)"
+      }
+    },
+    {
+      "find": "case GraveyardOrder.plans(state, new_events) do",
+      "replace": {
+        "skip_mill_order": "case (if match?([%Events.MoveZone{reason: :mill} | _], new_events), do: [], else: GraveyardOrder.plans(state, new_events)) do"
+      }
+    },
+    {
+      "find": "case Replacements.plan_batch(state, events) do",
+      "replace": {
+        "skip_mill_replacements": "case (if match?([%Events.MoveZone{reason: :mill} | _], events), do: {:done, events}, else: Replacements.plan_batch(state, events)) do"
+      }
+    },
+    {
+      "find": "[_ | _] = choices <- Dredge.options(state, pid) do",
+      "replace": {
+        "one_per_instruction": "false <- Enum.any?(prior_events, &match?(%Events.MoveZone{reason: :dredge}, &1)),\n         [_ | _] = choices <- Dredge.options(state, pid) do"
+      }
+    },
+    {
+      "find": "Dredge.resume(state, ctx, events, [])",
+      "replace": {
+        "stop_on_departure": "{:ok, state, events}"
+      }
+    }
+  ]
+}

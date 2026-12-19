@@ -1,0 +1,31 @@
+{
+  "source": "lib/preme/effects/vm.ex",
+  "test": "test/preme/vintage_equipment*_test.exs",
+  "edits": [
+    {
+      "find": "host_oids = legal_attach_choices(state, src_oids, host_oids)",
+      "replace": {
+        "include_existing_creatures": "host_oids = legal_attach_choices(state, src_oids, Enum.uniq(host_oids ++ state.zones.battlefield))",
+        "single_host_after_doubling": "host_oids = legal_attach_choices(state, src_oids, host_oids) |> Enum.take(1)"
+      }
+    },
+    {
+      "find": "if \"Equipment\" in chars.subtypes, do: chars.controller_id, else: ctx.controller_id",
+      "replace": {
+        "trigger_controller_chooses": "if \"Equipment\" in chars.subtypes, do: ctx.controller_id, else: ctx.controller_id"
+      }
+    },
+    {
+      "find": "|> Movement.filter_live_battlefield(src_oids)\n        |> Enum.map(&%Events.AttachPermanent{object_id: &1, target_id: host_oid})",
+      "replace": {
+        "force_first_answer": "|> Movement.filter_live_battlefield(src_oids)\n        |> Enum.map(&%Events.AttachPermanent{object_id: &1, target_id: hd(candidates)})"
+      }
+    },
+    {
+      "find": "def handle_choose_attach_host(\n        %GameState{} = state,\n        %Prompt{},\n        [host_oid],",
+      "replace": {
+        "accept_multiple": "def handle_choose_attach_host(\n        %GameState{} = state,\n        %Prompt{},\n        [host_oid | _],"
+      }
+    }
+  ]
+}

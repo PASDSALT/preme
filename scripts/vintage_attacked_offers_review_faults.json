@@ -1,0 +1,13 @@
+{
+  "source": "lib/preme/effects/permissions.ex",
+  "test": "test/preme/vintage_attacked*_test.exs",
+  "edits": [
+    {
+      "find": "CastPlans.check_restrictions(state, pid, obj.zone, face_chars) == :ok",
+      "replace": {
+        "offer_illegal_free_cast": "(CastPlans.check_restrictions(state, pid, obj.zone, face_chars) == :ok or CastPlans.check_aftermath_zone(obj.zone, face_chars) == :ok)",
+        "offer_based_on_owner": "CastPlans.check_restrictions(state, obj.owner_id, obj.zone, face_chars) == :ok"
+      }
+    }
+  ]
+}

@@ -1,0 +1,48 @@
+{
+  "source": "lib/preme/replacements.ex",
+  "test": "test/preme/vintage_graveyard_test.exs",
+  "edits": [
+    {
+      "find": "%GameObject{zone: zone, owner_id: owner} when zone in [:battlefield, :stack] ->",
+      "replace": {
+        "owner_chooses_stolen": "%GameObject{zone: zone, owner_id: owner} when zone in [:stack] ->"
+      }
+    },
+    {
+      "find": "to: {:library, obj.owner_id},\n         reveal?: eff.reveal?",
+      "replace": {
+        "shuffle_controller_library": "to: {:library, effective_controller_id(state, obj.object_id, obj.owner_id) || obj.owner_id},\n         reveal?: eff.reveal?"
+      }
+    },
+    {
+      "find": "if interchangeable?(sctx, kind, many) do",
+      "replace": {
+        "automatic_first_redirect": "if kind == :zone_move or interchangeable?(sctx, kind, many) do"
+      }
+    },
+    {
+      "find": "with true <- answer in ids,",
+      "replace": {
+        "stale_falls_back": "answer = if answer in ids, do: answer, else: hd(ids)\n    with true <- answer in ids,"
+      }
+    },
+    {
+      "find": "self_zone_move_candidates(obj, chars, oid, abilities)\n    else",
+      "replace": {
+        "lost_ability_still_replaces": "self_zone_move_candidates(obj, chars, oid, obj.base.abilities || abilities)\n    else"
+      }
+    },
+    {
+      "find": "to_ok? = zone_kind(ev.to) == Map.fetch!(spec, :to)",
+      "replace": {
+        "replace_bounce": "to_ok? = zone_kind(ev.to) == Map.fetch!(spec, :to) or zone_kind(ev.to) == :hand"
+      }
+    },
+    {
+      "find": "match?({:discard, %{object: :self}}, pat),\n        Characteristics.functions_in_zone?(ab, zk) do",
+      "replace": {
+        "skip_hidden_source": "match?({:discard, %{object: :self}}, pat),\n        zk != :library and Characteristics.functions_in_zone?(ab, zk) do"
+      }
+    }
+  ]
+}

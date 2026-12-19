@@ -1,0 +1,21 @@
+{
+  "source": "lib/preme/stack.ex",
+  "test": "test/preme/vintage_offspring*_test.exs",
+  "edits": [
+    {
+      "find": "defp entry_cost_choice({:offspring, cost}, id) do\n    %{\n      choice: [\n        %{id: :offspring, cost: [{:mana, cost}], trigger_id: id},\n        %{id: :decline, cost: []}",
+      "replace": {
+        "wrong_option": "defp entry_cost_choice({:offspring, cost}, id) do\n    %{\n      choice: [\n        %{id: :pay, cost: [{:mana, cost}], trigger_id: id},\n        %{id: :decline, cost: []}",
+        "wrong_color": "defp entry_cost_choice({:offspring, cost}, id) do\n    %{\n      choice: [\n        %{id: :offspring, cost: [{:mana, %{generic: ManaCost.mana_value(cost)}}], trigger_id: id},\n        %{id: :decline, cost: []}",
+        "waive_cost": "defp entry_cost_choice({:offspring, _cost}, id) do\n    %{\n      choice: [\n        %{id: :offspring, cost: [], trigger_id: id},\n        %{id: :decline, cost: []}",
+        "no_decline": "defp entry_cost_choice({:offspring, cost}, id) do\n    %{\n      choice: [\n        %{id: :offspring, cost: [{:mana, cost}], trigger_id: id}"
+      }
+    },
+    {
+      "find": "ctx.remaining_choice_additional_costs ++ choices ++ entry_choices",
+      "replace": {
+        "last_offer_only": "ctx.remaining_choice_additional_costs ++ choices ++ Enum.take(entry_choices, -1)"
+      }
+    }
+  ]
+}

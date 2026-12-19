@@ -1,0 +1,12 @@
+{
+  "source": "lib/preme/game_object.ex",
+  "test": "test/preme/vintage_renown*_test.exs",
+  "edits": [
+    {
+      "find": "meta: build_meta(to_zone, face_down?, opts)",
+      "replace": {
+        "keep_designation_across_zones": "meta: %{build_meta(to_zone, face_down?, opts) | renowned?: old_obj.meta.renowned?}"
+      }
+    }
+  ]
+}

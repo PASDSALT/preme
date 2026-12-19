@@ -1,0 +1,354 @@
+defmodule Preme.Prompt.PaymentSpec do
+  @moduledoc """
+  Read-only interpretation of pending payments for the planner.
+
+  A spell, an activation, a special action and an optional effect each keep
+  different continuation data. This module translates them into the same
+  payment constraints without resuming the action or changing its saved form.
+  """
+
+  alias Preme.Effects.VM
+  alias Preme.GameState
+  alias Preme.Layers
+  alias Preme.ManaCost
+  alias Preme.PaymentConstraints
+  alias Preme.Player
+  alias Preme.Prompt
+  alias Preme.Prompt.ActionFacts
+  alias Preme.Stack
+
+  @type t :: %{
+          cost: map(),
+          spend_context: map(),
+          any_type?: boolean(),
+          life_cost: non_neg_integer(),
+          remaining_costs: list(),
+          helpers: map(),
+          allow_mana_abilities?: boolean(),
+          locked_abilities: MapSet.t(),
+          self_tap_excluded: MapSet.t(),
+          self_leave_excluded: MapSet.t(),
+          self_counter_reqs: map(),
+          post_conflicts: map(),
+          pay_kind: :pay_mana | :pay_optional | {:pay_optional_x, non_neg_integer()},
+          snapshot: map()
+        }
+
+  @spec from_state(GameState.t(), Player.id(), keyword()) ::
+          {:ok, t()} | {:error, :no_pending_payment | :wrong_prompt_player | :cannot_pay}
+  def from_state(%GameState{pending_prompt: nil}, _player_id, _opts) do
+    {:error, :no_pending_payment}
+  end
+
+  def from_state(
+        %GameState{pending_prompt: %Prompt{player_id: expected}},
+        player_id,
+        _opts
+      )
+      when expected != player_id do
+    {:error, :wrong_prompt_player}
+  end
+
+  def from_state(
+        %GameState{pending_prompt: %Prompt{kind: :pay_mana} = prompt} = state,
+        player_id,
+        opts
+      ) do
+    snapshot = Keyword.get(opts, :snapshot) || Layers.evaluate_snapshot(state)
+
+    extract_pay_mana_spec(state, player_id, prompt, snapshot)
+    |> with_permissions(prompt)
+  end
+
+  def from_state(
+        %GameState{pending_prompt: %Prompt{kind: :pay_optional_cost} = prompt} = state,
+        _player_id,
+        opts
+      ) do
+    extract_optional_cost_spec(state, prompt, opts) |> with_permissions(prompt)
+  end
+
+  def from_state(_state, _player_id, _opts) do
+    {:error, :no_pending_payment}
+  end
+
+  defp with_permissions({:ok, spec}, prompt) do
+    helpers = helper_permissions(spec.spend_context, prompt.options)
+
+    {:ok,
+     Map.merge(spec, %{helpers: helpers, allow_mana_abilities?: prompt.allow_mana_abilities?})}
+  end
+
+  defp with_permissions(error, _), do: error
+
+  defp helper_permissions(%{kind: :spell, chars: %{keywords: kws}}, _) do
+    %{
+      has_convoke?: MapSet.member?(kws, :convoke),
+      has_improvise?: MapSet.member?(kws, :improvise),
+      has_delve?: MapSet.member?(kws, :delve)
+    }
+  end
+
+  defp helper_permissions(_, opts),
+    do: Map.take(opts || %{}, [:has_convoke?, :has_improvise?, :has_delve?])
+
+  defp spell_permissions(state, pid, id, fallback, plan_any?, snapshot) do
+    context = PaymentConstraints.spell_spend_context(state, pid, id, fallback, snapshot)
+    any? = PaymentConstraints.live_spell_mana_of_any_type?(state, pid, id, plan_any?, snapshot)
+    {context, any?}
+  end
+
+  defp extract_pay_mana_spec(
+         state,
+         player_id,
+         %Prompt{continuation: {Stack, :handle_pay_mana, ctx}},
+         snapshot
+       ) do
+    spell_id = Map.get(ctx, :spell_id)
+
+    {spend_ctx, any_type?} =
+      spell_permissions(
+        state,
+        player_id,
+        spell_id,
+        ctx[:spend_context],
+        Map.get(ctx, :plan_mana_of_any_type?, false),
+        snapshot
+      )
+
+    post_costs = get_in(ctx, [:cast_ctx, :non_mana_costs]) || []
+
+    conflicts =
+      PaymentConstraints.conflicts(
+        state,
+        player_id,
+        spell_id,
+        post_costs,
+        snapshot
+      )
+
+    {:ok,
+     %{
+       cost: Map.get(ctx, :cost) || %{},
+       spend_context: spend_ctx,
+       any_type?: any_type?,
+       life_cost: 0,
+       locked_abilities: Map.get(ctx, :locked_abilities, MapSet.new()),
+       self_tap_excluded: MapSet.new(),
+       self_leave_excluded: MapSet.new(),
+       self_counter_reqs: %{},
+       post_conflicts: conflicts,
+       remaining_costs: post_costs,
+       pay_kind: :pay_mana,
+       snapshot: snapshot
+     }}
+  end
+
+  defp extract_pay_mana_spec(
+         state,
+         player_id,
+         %Prompt{continuation: {Stack, fun, ctx}, options: pr_opts},
+         snapshot
+       )
+       when fun in [:handle_activate_pay_mana, :handle_mana_ability_pay_mana] do
+    src_oid = Map.get(ctx, :source_oid)
+    spend_ctx = PaymentConstraints.ability_spend_context(state, player_id, src_oid, snapshot)
+    ability = Map.get(ctx, :ability, %{})
+    ab_cost = Map.get(ability, :cost, [])
+
+    self_constraints =
+      PaymentConstraints.source_constraints(src_oid, ability, ab_cost, pr_opts)
+
+    post_costs = Enum.reject(ab_cost, &match?({:mana, _}, &1))
+
+    conflicts =
+      PaymentConstraints.conflicts(
+        state,
+        player_id,
+        src_oid,
+        post_costs,
+        snapshot
+      )
+
+    {:ok,
+     %{
+       cost: Map.get(ctx, :cost) || %{},
+       spend_context: spend_ctx,
+       any_type?: false,
+       life_cost: 0,
+       locked_abilities: Map.get(ctx, :locked_abilities, MapSet.new()),
+       self_tap_excluded: self_constraints.tap_excluded,
+       self_leave_excluded: self_constraints.leave_excluded,
+       self_counter_reqs: self_constraints.counter_reqs,
+       post_conflicts: conflicts,
+       remaining_costs: post_costs,
+       pay_kind: :pay_mana,
+       snapshot: snapshot
+     }}
+  end
+
+  defp extract_pay_mana_spec(
+         state,
+         player_id,
+         %Prompt{continuation: {Preme.SpecialActions, :handle_pay_mana, ctx}},
+         snapshot
+       ) do
+    post_costs = get_in(ctx, [:action_ctx, :non_mana_costs]) || []
+    conflicts = PaymentConstraints.special_action_conflicts(state, player_id, ctx, snapshot)
+
+    {:ok,
+     %{
+       cost: Map.get(ctx, :cost) || %{},
+       spend_context: Map.get(ctx, :spend_context, %{kind: :optional_cost, chars: nil}),
+       any_type?: false,
+       life_cost: 0,
+       locked_abilities: Map.get(ctx, :locked_abilities, MapSet.new()),
+       self_tap_excluded: MapSet.new(),
+       self_leave_excluded: MapSet.new([ctx.object_id]),
+       self_counter_reqs: %{},
+       post_conflicts: conflicts,
+       remaining_costs: post_costs,
+       pay_kind: :pay_mana,
+       snapshot: snapshot
+     }}
+  end
+
+  defp extract_pay_mana_spec(_state, _player_id, _prompt, _snapshot) do
+    {:error, :no_pending_payment}
+  end
+
+  defp extract_optional_cost_spec(
+         state,
+         %Prompt{continuation: {VM, fun, meta}, options: pr_opts} = prompt,
+         opts
+       )
+       when fun in [:handle_pay_optional_cost, :handle_may_pay_cost, :handle_may_pay_branch] do
+    raw_mana = Map.get(meta, :mana_cost) || %{}
+    has_x? = Map.get(meta, :has_x?, Map.get(pr_opts, :has_x?, false))
+
+    resolved =
+      if has_x? do
+        case Keyword.fetch(opts, :x_value) do
+          {:ok, x_val} when is_integer(x_val) and x_val >= 0 ->
+            {:ok, ManaCost.substitute_x(raw_mana, x_val), {:pay_optional_x, x_val}}
+
+          _ ->
+            :missing_x
+        end
+      else
+        {:ok, raw_mana, :pay_optional}
+      end
+
+    case resolved do
+      :missing_x ->
+        {:error, :cannot_pay}
+
+      {:ok, resolved_mana, pay_kind} ->
+        snapshot = Keyword.get(opts, :snapshot) || Layers.evaluate_snapshot(state)
+
+        {:ok,
+         %{
+           cost: resolved_mana,
+           spend_context: %{kind: :optional_cost, chars: nil},
+           any_type?: false,
+           life_cost: Map.get(meta, :life_cost, 0),
+           # CR 605.3c: the payment may belong to a mana ability that is still resolving.
+           locked_abilities: ActionFacts.locked_abilities(prompt),
+           self_tap_excluded: MapSet.new(),
+           self_leave_excluded: MapSet.new(),
+           self_counter_reqs: %{},
+           post_conflicts: empty_conflicts(),
+           remaining_costs: optional_demands(meta),
+           pay_kind: pay_kind,
+           snapshot: snapshot
+         }}
+    end
+  end
+
+  defp extract_optional_cost_spec(_state, _prompt, _opts), do: {:error, :no_pending_payment}
+
+  defp optional_demands(%{opt_costs: costs}) do
+    life = if costs.life > 0, do: [{:pay_life, costs.life}], else: []
+    energy = if costs.energy > 0, do: [{:pay_energy, costs.energy}], else: []
+    discards = Enum.map(costs.discard_random, fn {pred, n} -> {:discard_random, pred, n} end)
+    counters = Enum.map(costs.add_counters, fn {kind, n} -> {:add_counters, :self, kind, n} end)
+    life ++ energy ++ discards ++ counters
+  end
+
+  defp optional_demands(meta), do: Enum.reject(Map.get(meta, :costs, []), &match?({:mana, _}, &1))
+
+  @doc "Live exclusions for a hypothetical X cost. Announcement costs themselves belong to Stack."
+  def for_x(state, pid, snapshot, opts) do
+    defaults = %{
+      spend_context: %{kind: :optional_cost, chars: nil},
+      any_type?: false,
+      life_cost: 0,
+      locked_abilities: ActionFacts.locked_abilities(state.pending_prompt),
+      self_tap_excluded: MapSet.new(),
+      self_leave_excluded: MapSet.new(),
+      self_counter_reqs: %{},
+      post_conflicts: empty_conflicts(),
+      helpers: %{}
+    }
+
+    facts =
+      case from_state(state, pid, snapshot: snapshot, x_value: 0) do
+        {:ok, spec} -> spec
+        _ -> announcement_facts(state, pid, snapshot, state.pending_prompt)
+      end
+
+    defaults
+    |> Map.merge(facts)
+    |> Map.merge(Map.take(Map.new(opts), Map.keys(defaults)))
+    |> Map.put(:snapshot, snapshot)
+  end
+
+  defp announcement_facts(state, pid, snapshot, %Prompt{
+         continuation: {Stack, :handle_cast_choose_x, %{cast_ctx: cast}}
+       }) do
+    {context, any?} =
+      spell_permissions(
+        state,
+        pid,
+        cast.spell_id,
+        nil,
+        Map.get(cast, :mana_of_any_type?, false),
+        snapshot
+      )
+
+    %{
+      spend_context: context,
+      any_type?: any?,
+      helpers: helper_permissions(context, %{}),
+      locked_abilities: Map.get(cast, :locked_abilities, MapSet.new())
+    }
+  end
+
+  defp announcement_facts(state, pid, snapshot, %Prompt{
+         continuation: {Stack, :handle_activate_choose_x, %{act_ctx: act}},
+         options: opts
+       }) do
+    id = act.source_oid
+    ab = act.ability
+    constraints = PaymentConstraints.source_constraints(id, ab, ab.cost, opts)
+    post = Enum.reject(ab.cost, &match?({:mana, _}, &1))
+
+    %{
+      spend_context: PaymentConstraints.ability_spend_context(state, pid, id, snapshot),
+      self_tap_excluded: constraints.tap_excluded,
+      self_leave_excluded: constraints.leave_excluded,
+      self_counter_reqs: constraints.counter_reqs,
+      post_conflicts: PaymentConstraints.conflicts(state, pid, id, post, snapshot)
+    }
+  end
+
+  defp announcement_facts(_, _, _, _), do: %{}
+
+  def empty_conflicts do
+    %{
+      tap_or_leave: MapSet.new(),
+      leave: MapSet.new(),
+      counter_or_leave: MapSet.new()
+    }
+  end
+end

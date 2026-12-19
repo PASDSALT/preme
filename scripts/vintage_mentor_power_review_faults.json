@@ -1,0 +1,13 @@
+{
+  "source": "lib/preme/predicate/match.ex",
+  "test": "test/preme/vintage_mentor*_test.exs",
+  "edits": [
+    {
+      "find": "n when is_integer(n) -> matches_object?(chars, {:stat_cmp, :power, :lt, n}, ctx)",
+      "replace": {
+        "equal_power": "n when is_integer(n) -> matches_object?(chars, {:stat_cmp, :power, :lte, n}, ctx)",
+        "ignore_target_counters": "n when is_integer(n) -> matches_object?(%{chars | power: chars.power - Map.get(ctx.counters, \"+1/+1\", 0)}, {:stat_cmp, :power, :lt, n}, ctx)"
+      }
+    }
+  ]
+}

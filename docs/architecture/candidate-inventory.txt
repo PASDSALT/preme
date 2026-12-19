@@ -1,0 +1,210 @@
+Erlang/OTP 29 [erts-17.0.6] [source] [64-bit] [smp:6:6] [ds:6:6:10] [async-threads:1] [jit:ns]
+
+Elixir 1.20.4 (compiled with Erlang/OTP 29)
+a57b6925868f3a6f26a2ae209f2aedf56c7d351d
+21a6aa90b9d1a05332709d2e1d504a1b2c02a4ad
+fe7e91743a1bc0fcbe05d512f8e97d1ee23d0a28
+efb2e9d159b4674896a78762ee9979b2d4cc70154291d64e29ec0a00b2b795e9  mix.lock
+1607d9a8bd184600b8b4abacd96822628a12d4d9933f64e1488181f898ecf4ab  data/derived/fdn.json
+a5a9ba2cca99cc41eed2396beb72e6daa3e6ee988e6b3047e131587cf814f6b7  data/derived/pool.json
+Tracked files: 127 (nodes)
+Compile dependencies: 20 (edges)
+Exports dependencies: 266 (edges)
+Runtime dependencies: 439 (edges)
+Cycles: 4
+
+Top 10 files with most outgoing dependencies:
+  * lib/preme/stack.ex (41)
+  * lib/preme/effects/vm.ex (30)
+  * lib/preme/event_pipeline.ex (21)
+  * lib/preme/special_actions.ex (20)
+  * lib/preme/engine.ex (20)
+  * lib/preme/triggers.ex (19)
+  * lib/preme/replacements.ex (18)
+  * lib/preme/oracle/step_executor.ex (17)
+  * lib/preme/layers.ex (17)
+  * lib/preme/legal_actions.ex (16)
+
+Top 10 files with most incoming dependencies:
+  * lib/preme/characteristics.ex (35)
+  * lib/preme/game_state.ex (33)
+  * lib/preme/game_object.ex (31)
+  * lib/preme/zones.ex (28)
+  * lib/preme/events.ex (27)
+  * lib/preme/prompt.ex (26)
+  * lib/preme/mana_cost.ex (24)
+  * lib/preme/predicate.ex (23)
+  * lib/preme/card_definition.ex (22)
+  * lib/preme/player.ex (20)
+4 cycles found. Showing them in decreasing size:
+
+Cycle of length 12 (2 compile, 7 export):
+
+    lib/preme/characteristics.ex (export)
+    lib/preme/cost_modifiers.ex (export)
+    lib/preme/game_state.ex (compile)
+    lib/preme/ir/eval.ex (export)
+    lib/preme/layers.ex (export)
+    lib/preme/lki.ex (export)
+    lib/preme/mana_pool.ex
+    lib/preme/player.ex (compile)
+    lib/preme/predicate.ex (export)
+    lib/preme/projection/descriptions.ex
+    lib/preme/rule_effects.ex
+    lib/preme/turn_history.ex (export)
+
+Cycle of length 11:
+
+    lib/preme/combat.ex
+    lib/preme/effects/library_actions.ex
+    lib/preme/effects/vm.ex
+    lib/preme/engine.ex
+    lib/preme/game_start.ex
+    lib/preme/legal_actions.ex
+    lib/preme/payment_planner.ex
+    lib/preme/payment_planner/prober.ex
+    lib/preme/special_actions.ex
+    lib/preme/stack.ex
+    lib/preme/turn.ex
+
+Cycle of length 5 (3 export):
+
+    lib/preme/templates/loader.ex (export)
+    lib/preme/templates/matcher.ex (export)
+    lib/preme/templates/slots.ex
+    lib/preme/templates/subject_grammar.ex
+    lib/preme/templates/subject_grammar/parser.ex (export)
+
+Cycle of length 2:
+
+    lib/preme/event_pipeline.ex
+    lib/preme/triggers.ex
+
+ 141115 total
+  12708 lib/preme/effects/vm.ex
+   8833 lib/preme/oracle/step_executor.ex
+   7218 lib/preme/stack.ex
+   7076 lib/preme/templates/slots.ex
+   6307 lib/preme/templates/loader.ex
+   5906 lib/preme/ir/validator.ex
+   4614 lib/preme/templates/matcher.ex
+   4081 lib/preme/oracle/checks.ex
+   3824 lib/preme/replacements.ex
+   3788 lib/preme/event_pipeline.ex
+   3605 lib/preme/triggers.ex
+   3576 lib/preme/layers.ex
+   2641 lib/preme/effects/library_actions.ex
+   2425 lib/preme/ir/eval.ex
+   2356 lib/preme/projection/details.ex
+   2215 lib/preme/templates/subject_grammar/parser.ex
+   2094 lib/preme/projection/descriptions.ex
+   2091 lib/preme/targeting.ex
+   1828 lib/preme/projection/events.ex
+   1731 lib/preme/combat.ex
+   1729 lib/preme/characteristics.ex
+   1721 lib/preme/templates/subject_grammar.ex
+   1717 lib/preme/templates/manifest_gaps.ex
+   1669 lib/preme/oracle/preflight.ex
+   1627 lib/preme/projection/view.ex
+   1540 lib/preme/payment_planner/d1_solver.ex
+   1532 lib/preme/mana_pool.ex
+   1339 lib/preme/legal_actions.ex
+   1283 lib/preme/special_actions.ex
+   1261 lib/preme/templates/checker.ex
+   1255 lib/preme/oracle/plain_data_check.ex
+   1177 lib/preme/engine.ex
+   1172 lib/preme/templates/meaning_dump/by_ability.ex
+   1108 lib/preme/cost_solver.ex
+   1051 lib/preme/templates/dry_run.ex
+   1049 lib/preme/payment_planner/prober.ex
+   1037 lib/preme/card_loader.ex
+   1020 lib/preme/payment_planner.ex
+    968 lib/preme/oracle/expectations.ex
+    952 lib/preme/sba.ex
+    914 lib/preme/templates/normalizer.ex
+    888 lib/preme/templates/meaning_dump.ex
+    866 lib/preme/ir/op.ex
+    841 lib/preme/predicate.ex
+    838 lib/preme/turn.ex
+    835 lib/preme/oracle/choice_pool.ex
+    762 lib/preme/templates/pool_coverage.ex
+    745 lib/preme/events.ex
+    713 lib/preme/oracle/file_checks.ex
+    692 lib/preme/rule_effects.ex
+    689 lib/preme/templates/manifest.ex
+    678 lib/preme/game_start.ex
+    677 lib/preme/templates/runtime_semantics.ex
+    643 lib/preme/templates/wave_order.ex
+    552 lib/preme/stack/undo_diff.ex
+    506 lib/preme/stack/cost_feasibility.ex
+    501 lib/preme/oracle/trigger_order.ex
+    501 lib/preme/oracle/runner.ex
+    483 lib/preme/game_state.ex
+    470 lib/preme/oracle/setup.ex
+    467 lib/preme/templates/creature_types.ex
+    439 lib/preme/mana_cost.ex
+    415 lib/preme/turn_history.ex
+    395 lib/preme/stack/mana_rollback.ex
+    365 lib/preme/templates/scenario_gate.ex
+    362 lib/preme/deck.ex
+    358 lib/preme/payment_constraints.ex
+    335 lib/preme/templates/clause_recorder.ex
+    333 lib/preme/card_pool.ex
+    323 lib/preme/templates/baseline.ex
+    320 lib/preme/stack/cost_assignment.ex
+    303 lib/preme/payment_planner/flow.ex
+    291 lib/preme/oracle/pending.ex
+    272 lib/preme/card_definition.ex
+    261 lib/preme/game_object.ex
+    251 lib/preme/subtypes.ex
+    249 lib/preme/cost_modifiers.ex
+    247 lib/preme/prompt/payment_spec.ex
+    246 lib/preme/stack/activation_cost.ex
+    245 lib/preme/deck/pool.ex
+    243 lib/preme/stack/spell_payment.ex
+    242 lib/preme/templates/meaning_dump/analysis.ex
+    223 lib/preme/oracle/token_index.ex
+    218 lib/preme/card_store.ex
+    190 lib/mix/tasks/preme.coverage.ex
+    189 lib/preme/stack/cast_cost.ex
+    179 lib/preme/stack/counter_removal.ex
+    176 lib/preme/mode_spec.ex
+    171 lib/mix/tasks/preme.meaning.ex
+    169 lib/preme/templates.ex
+    168 lib/preme/templates/coverage.ex
+    166 lib/preme/stack/cost_events.ex
+    159 lib/preme/tokens.ex
+    159 lib/preme/stack/object_cost_prompt.ex
+    157 lib/preme/lki.ex
+    155 lib/preme/combat_state.ex
+    151 lib/preme/prompt/payment_resume.ex
+    150 lib/preme/layers/dependency_solver.ex
+    150 lib/preme/continuous_effect.ex
+    140 lib/preme/oracle/bind.ex
+    138 lib/preme/templates/meaning_dump/markdown.ex
+    133 lib/preme/target_spec.ex
+    133 lib/preme/stack/cost_candidates.ex
+    127 lib/mix/tasks/preme.manifest.ex
+    124 lib/preme/effects/library_choice.ex
+    118 lib/mix/tasks/preme.templates.ex
+    110 lib/preme/prompt.ex
+    108 lib/preme/templates/ability_words.ex
+    107 lib/preme/oracle/card_order.ex
+    104 lib/preme/pending_trigger.ex
+    100 lib/mix/tasks/preme.oracle.ex
+     94 lib/mix/tasks/preme.wave_order.ex
+     93 lib/preme/zones.ex
+     90 lib/mix/tasks/preme.dry_run.ex
+     85 lib/preme/stack/cost_demands.ex
+     78 lib/preme/prompt/action_facts.ex
+     66 lib/preme/projection.ex
+     65 lib/preme/delayed_trigger.ex
+     58 lib/preme/layers/control_reconciler.ex
+     54 lib/preme/replacement_effect.ex
+     44 lib/preme/continuation_frame.ex
+     43 lib/preme/player.ex
+     24 lib/preme/oracle/live_labels.ex
+     23 lib/preme/templates/fingerprint.ex
+     21 lib/preme/game_state/counters.ex
+     20 lib/preme/game_state/turn_schedule.ex
+      5 lib/preme.ex

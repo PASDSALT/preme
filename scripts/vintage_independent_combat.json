@@ -1,0 +1,21 @@
+{
+  "source": "lib/preme/combat.ex",
+  "test": "test/preme/vintage_blocker_limit_test.exs",
+  "edits": [
+    {
+      "find": "Enum.find(counts, fn {id, count} -> exceeds_blocker_limit?(rules, id, count) end)",
+      "replace": {
+        "declaration_total": "Enum.find(counts, fn {id, _count} -> exceeds_blocker_limit?(rules, id, Enum.sum(Map.values(counts))) end)",
+        "check_largest_group": "Enum.find(Enum.take(Enum.sort_by(counts, &elem(&1, 1), :desc), 1), fn {id, count} -> exceeds_blocker_limit?(rules, id, count) end)",
+        "global_cap": "Enum.find(counts, fn {_id, count} -> count > 1 and MapSet.size(rules.special_rules.max_one_blocker) > 0 end)"
+      }
+    },
+    {
+      "find": ":ok <- validate_blocker_limits(counts_by_attacker, rules),",
+      "replace": {
+        "menace_takes_priority": ":ok <- validate_blocker_limits(Map.reject(counts_by_attacker, fn {aid, _} -> MapSet.member?(Map.fetch!(chars_map, aid).keywords, :menace) end), rules),",
+        "check_blocker_ids": ":ok <- validate_blocker_limits(Map.new(normalized, fn {bid, aids} -> {bid, Enum.max(Enum.map(aids, &Map.fetch!(counts_by_attacker, &1)), fn -> 0 end)} end), rules),"
+      }
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+mill reverse :ok
+mill default :ok
+mill illegal_rejected :ok
+mill illegal_accepted {:fail, "illegal graveyard_order choice was accepted for alice"}
+mill bad_label {:fail, "label \"missing\" not found in live state"}
+mill partial {:fail, "prompt response rejected: :invalid_graveyard_order"}
+mill duplicate {:fail, "prompt response rejected: :invalid_graveyard_order"}
+mill malformed {:fail, "invalid graveyard_order choice for alice: \"bad\""}
+activate reverse :ok
+activate default :ok
+activate illegal_rejected :ok
+activate illegal_accepted {:fail, "illegal graveyard_order choice was accepted for alice"}
+activate bad_label {:fail, "label \"missing\" not found in live state"}
+activate partial {:fail, "prompt response rejected: :invalid_graveyard_order"}
+activate duplicate {:fail, "prompt response rejected: :invalid_graveyard_order"}
+activate malformed {:fail, "invalid graveyard_order choice for alice: \"bad\""}
+pay reverse :ok
+pay default :ok
+pay illegal_rejected :ok
+pay illegal_accepted {:fail, "illegal graveyard_order choice was accepted for alice"}
+pay bad_label {:fail, "label \"missing\" not found in live state"}
+pay partial {:fail, "prompt response rejected: :invalid_graveyard_order"}
+pay duplicate {:fail, "prompt response rejected: :invalid_graveyard_order"}
+pay malformed {:fail, "invalid graveyard_order choice for alice: \"bad\""}
+top reverse :ok
+top default {:fail, "unanswered question: library_order for alice"}
+top illegal_rejected :ok
+top illegal_accepted {:fail, "illegal library_order choice was accepted for alice"}
+top bad_label {:fail, "label \"missing\" not found in live state"}
+top partial {:fail, "prompt response rejected: :invalid_library_order"}
+top duplicate {:fail, "prompt response rejected: :invalid_library_order"}
+top identical :ok
+top side :ok
+bottom reverse :ok
+bottom default {:fail, "unanswered question: library_order for alice"}
+bottom illegal_rejected :ok
+bottom illegal_accepted {:fail, "illegal library_order choice was accepted for alice"}
+bottom bad_label {:fail, "label \"missing\" not found in live state"}
+bottom partial {:fail, "prompt response rejected: :invalid_library_order"}
+bottom duplicate {:fail, "prompt response rejected: :invalid_library_order"}
+bottom identical :ok
+bottom side :ok

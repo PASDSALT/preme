@@ -1,0 +1,384 @@
+# Additional subject grammar for merge and validation tests.
+
+subject_parts:
+  headers:
+    - id: "subj_hdr_n_other_target"
+      pattern: "{n:plural_number} other target"
+      mode: "target"
+      number: "plural"
+      count: "$n"
+      other: true
+      each_of: false
+
+    - id: "subj_hdr_up_to_n_other_target"
+      pattern: "up to {n:plural_number} other target"
+      mode: "target"
+      number: "plural"
+      count: ["up_to", "$n"]
+      other: true
+      each_of: false
+
+    - id: "subj_hdr_one_or_two_target"
+      pattern: "one or two target"
+      mode: "target"
+      number: "plural"
+      count: ["range", 1, 2]
+      other: false
+      each_of: false
+
+    - id: "subj_hdr_any_number_target"
+      pattern: "any number of target"
+      mode: "target"
+      number: "plural"
+      count: ["range", 0, "infinity"]
+      other: false
+      each_of: false
+
+    - id: "subj_hdr_any_number_other_target"
+      pattern: "any number of other target"
+      mode: "target"
+      number: "plural"
+      count: ["range", 0, "infinity"]
+      other: true
+      each_of: false
+
+    - id: "subj_hdr_each_other"
+      pattern: "each other"
+      mode: "mass_each"
+      number: "singular"
+      count: null
+      other: true
+      each_of: false
+
+    - id: "subj_hdr_all_other"
+      pattern: "all other"
+      mode: "mass_all"
+      number: "plural"
+      count: null
+      other: true
+      each_of: false
+
+  pre_modifiers:
+    - id: "subj_pre_legendary"
+      pattern: "legendary"
+      ir: ["supertype", "legendary"]
+      scope_class: "universal"
+      allowed_zones: ["battlefield", "stack", "graveyard"]
+
+    - id: "subj_pre_nonlegendary"
+      pattern: "nonlegendary"
+      ir: ["not", ["supertype", "legendary"]]
+      scope_class: "universal"
+      allowed_zones: ["battlefield", "stack", "graveyard"]
+
+    - id: "subj_pre_basic"
+      pattern: "basic"
+      ir: ["supertype", "basic"]
+      scope_class: "land_only"
+      allowed_zones: ["battlefield", "graveyard"]
+
+    - id: "subj_pre_snow"
+      pattern: "snow"
+      ir: ["supertype", "snow"]
+      scope_class: "universal"
+      allowed_zones: ["battlefield", "stack", "graveyard"]
+
+    - id: "subj_pre_nontoken"
+      pattern: "nontoken"
+      ir: "nontoken"
+      scope_class: "universal_permanent"
+      allowed_zones: ["battlefield"]
+
+    - id: "subj_pre_token"
+      pattern: "token"
+      ir: "token"
+      scope_class: "universal_permanent"
+      allowed_zones: ["battlefield"]
+
+    - id: "subj_pre_nonartifact"
+      pattern: "nonartifact"
+      ir: ["not", ["type", "artifact"]]
+      scope_class: "nonartifact"
+      allowed_zones: ["battlefield", "stack", "graveyard"]
+
+    - id: "subj_pre_nonenchantment"
+      pattern: "nonenchantment"
+      ir: ["not", ["type", "enchantment"]]
+      scope_class: "nonenchantment"
+      allowed_zones: ["battlefield", "stack", "graveyard"]
+
+    - id: "subj_pre_noncolor"
+      pattern: "non{c:color}"
+      ir: ["not", ["color", "$c"]]
+      scope_class: "universal"
+      allowed_zones: ["battlefield", "stack", "graveyard"]
+
+    - id: "subj_pre_colorless"
+      pattern: "colorless"
+      ir: ["not", ["or", [["color", "white"], ["color", "blue"], ["color", "black"], ["color", "red"], ["color", "green"]]]]
+      scope_class: "universal"
+      allowed_zones: ["battlefield", "stack", "graveyard"]
+
+    - id: "subj_pre_multicolored"
+      pattern: "multicolored"
+      ir: ["or", [["and", [["color", "white"], ["color", "blue"]]], ["and", [["color", "white"], ["color", "black"]]], ["and", [["color", "white"], ["color", "red"]]], ["and", [["color", "white"], ["color", "green"]]], ["and", [["color", "blue"], ["color", "black"]]], ["and", [["color", "blue"], ["color", "red"]]], ["and", [["color", "blue"], ["color", "green"]]], ["and", [["color", "black"], ["color", "red"]]], ["and", [["color", "black"], ["color", "green"]]], ["and", [["color", "red"], ["color", "green"]]]]]
+      scope_class: "universal"
+      allowed_zones: ["battlefield", "stack", "graveyard"]
+
+    - id: "subj_pre_monocolored"
+      pattern: "monocolored"
+      ir: ["and", [["or", [["color", "white"], ["color", "blue"], ["color", "black"], ["color", "red"], ["color", "green"]]], ["not", ["or", [["and", [["color", "white"], ["color", "blue"]]], ["and", [["color", "white"], ["color", "black"]]], ["and", [["color", "white"], ["color", "red"]]], ["and", [["color", "white"], ["color", "green"]]], ["and", [["color", "blue"], ["color", "black"]]], ["and", [["color", "blue"], ["color", "red"]]], ["and", [["color", "blue"], ["color", "green"]]], ["and", [["color", "black"], ["color", "red"]]], ["and", [["color", "black"], ["color", "green"]]], ["and", [["color", "red"], ["color", "green"]]]]]]]]
+      scope_class: "universal"
+      allowed_zones: ["battlefield", "stack", "graveyard"]
+
+    - id: "subj_pre_untapped"
+      pattern: "untapped"
+      ir: ["not", "tapped"]
+      scope_class: "universal_permanent"
+      allowed_zones: ["battlefield"]
+
+    - id: "subj_pre_blocking"
+      pattern: "blocking"
+      ir: ["and", ["attacking_or_blocking", ["not", "attacking"]]]
+      scope_class: "creature_combat"
+      allowed_zones: ["battlefield"]
+
+    - id: "subj_pre_non_spell_subtype"
+      pattern: "non-{st:spell_subtype}"
+      ir: ["not", ["subtype", "$st"]]
+      scope_class: "non_spell_subtype"
+      allowed_zones: ["stack", "graveyard"]
+
+  heads:
+    - id: "subj_head_token"
+      singular: "token"
+      plural: "tokens"
+      ir: ["token"]
+      kind: "token"
+      damageable: false
+      allow_before_card: false
+      allow_before_spell: false
+
+    - id: "subj_head_spell_act_or_trig_ability"
+      singular: "spell, activated ability, or triggered ability"
+      plural: "spells, activated abilities, or triggered abilities"
+      ir: "stack_object"
+      kind: "stack"
+      damageable: false
+      allow_before_card: false
+      allow_before_spell: false
+
+    - id: "subj_head_spell_subtype"
+      singular: "{st:spell_subtype}"
+      plural: "{st:spell_subtype}"
+      ir: [["subtype", "$st"]]
+      kind: "spell_subtype"
+      damageable: false
+      allow_before_card: true
+      allow_before_spell: true
+
+    - id: "subj_head_artifact_creature"
+      singular: "artifact creature"
+      plural: "artifact creatures"
+      ir: [["type", "artifact"], ["type", "creature"]]
+      kind: "compound"
+      card_type: "creature"
+      damageable: true
+      allow_before_card: true
+      allow_before_spell: true
+
+    - id: "subj_head_enchantment_creature"
+      singular: "enchantment creature"
+      plural: "enchantment creatures"
+      ir: [["type", "enchantment"], ["type", "creature"]]
+      kind: "compound"
+      card_type: "creature"
+      damageable: true
+      allow_before_card: true
+      allow_before_spell: true
+
+    - id: "subj_head_land_creature"
+      singular: "land creature"
+      plural: "land creatures"
+      ir: [["type", "land"], ["type", "creature"]]
+      kind: "compound"
+      card_type: "creature"
+      damageable: true
+      allow_before_card: true
+      allow_before_spell: false
+
+    - id: "subj_head_creature_token"
+      singular: "creature token"
+      plural: "creature tokens"
+      ir: [["type", "creature"], "token"]
+      kind: "compound_token"
+      card_type: "creature"
+      damageable: true
+      allow_before_card: false
+      allow_before_spell: false
+
+    - id: "subj_head_subtype_token"
+      singular: "{st:permanent_subtype} token"
+      plural: "{st:permanent_subtype} tokens"
+      ir: ["token", ["subtype", "$st"]]
+      kind: "compound_subtype_token"
+      damageable: false
+      allow_before_card: false
+      allow_before_spell: false
+
+  controllers:
+    - id: "subj_ctrl_you_own_not_control"
+      pattern: "you own but don't control"
+      ir: [["owner", "you"], ["not", ["controller", "you"]]]
+      allowed_bases: ["permanent", "spell"]
+      allow_mass_plural: true
+      anaphoric: false
+
+    - id: "subj_ctrl_defending_player_controls"
+      pattern: "defending player controls"
+      ir: ["controller_anaphoric", "defending_player"]
+      allowed_bases: ["permanent"]
+      allow_mass_plural: true
+      anaphoric: true
+
+  qualifiers:
+    - id: "subj_qual_toughness_lte"
+      pattern: "with toughness {n:pos_number} or less"
+      ir: ["stat_cmp", "toughness", "lte", "$n"]
+      scope_rule: "creature_narrow"
+      allowed_zones: ["battlefield"]
+      allow_in_static: true
+
+    - id: "subj_qual_mv_gte"
+      pattern: "with mana value {n:pos_number} or greater"
+      ir: ["mana_value_cmp", "gte", "$n"]
+      scope_rule: "shared_mv"
+      allowed_zones: ["battlefield", "graveyard", "stack"]
+      allow_in_static: true
+
+    - id: "subj_qual_mv_eq_x"
+      pattern: "with mana value X"
+      ir: ["mana_value_eq", "x"]
+      scope_rule: "shared_mv"
+      allowed_zones: ["battlefield", "graveyard", "stack"]
+      allow_in_static: true
+
+    - id: "subj_qual_mv_eq_n"
+      pattern: "with mana value {n:number}"
+      ir: ["mana_value_eq", "$n"]
+      scope_rule: "shared_mv"
+      allowed_zones: ["battlefield", "graveyard", "stack"]
+      allow_in_static: true
+
+    - id: "subj_qual_without_counter"
+      pattern: "that doesn't have a {k:counter_kind} counter on it"
+      alt_patterns:
+        - "that doesn't have an {k:counter_kind} counter on it"
+      ir: ["not", ["has_counter", "$k"]]
+      scope_rule: "single_only"
+      allowed_zones: ["battlefield"]
+      allow_in_static: true
+
+    - id: "subj_qual_thats_subtype_list"
+      pattern: "that's a {s1:permanent_subtype} or a {s2:permanent_subtype}"
+      ir: ["or", [["subtype", "$s1"], ["subtype", "$s2"]]]
+      scope_rule: "subtype_list"
+      allowed_zones: ["battlefield", "graveyard", "stack"]
+      allow_in_static: true
+
+    - id: "subj_qual_not_on_battlefield"
+      pattern: "that aren't on the battlefield"
+      ir: ["not", "permanent"]
+      scope_rule: "shared"
+      allowed_zones: ["card"]
+      allow_in_static: true
+
+  zones:
+    - id: "subj_zone_from_opponents_gy"
+      pattern: "from an opponent's graveyard"
+      preposition: "from"
+      target_in_zone: "graveyard"
+      mass_zone: null
+      allow_mass: false
+      extra_pred: ["owner", "opponent"]
+      plural_same_zone: true
+      plural_only: false
+
+    - id: "subj_zone_in_opponents_gy"
+      pattern: "in an opponent's graveyard"
+      preposition: "in"
+      target_in_zone: "graveyard"
+      mass_zone: null
+      allow_mass: false
+      extra_pred: ["owner", "opponent"]
+      plural_same_zone: true
+      plural_only: false
+
+    - id: "subj_zone_in_a_gy"
+      pattern: "in a graveyard"
+      preposition: "in"
+      target_in_zone: "graveyard"
+      mass_zone: null
+      allow_mass: false
+      plural_same_zone: true
+      plural_only: false
+
+  combinators:
+    - id: "subj_comb_other_post_target"
+      pattern: "another/other target <head> (after overlapping earlier target)"
+      description: "CR 115.3: 'another'/'other' after an overlapping earlier target excludes that target slot, not {SELF}."
+
+    - id: "subj_comb_list_shared_mv"
+      pattern: "<head_list> with mana value <limit>"
+      description: "Scope Rule 3 (CR 202.3): mana-value qualifier applies to every branch of a bare noun list."
+
+    - id: "subj_comb_list_shared_premod"
+      pattern: "<pre_modifier> <head_list>"
+      description: "Scope Rule 4: universally compatible pre-modifier on branch 1 applies to every branch."
+
+    - id: "subj_comb_list_branch_premod"
+      pattern: "<branch1_with_premod_or_compound> or/and <branch2_with_premod>"
+      description: "Scope Rule 4: branch-local pre-modifiers and compound heads stay scoped to their own branch."
+
+    - id: "subj_comb_repeated_each_objects"
+      pattern: "each <object_np1> and each <object_np2>"
+      description: "Repeated-quantifier group coordination over object zones."
+
+    - id: "subj_comb_player_or_controlled_perm"
+      pattern: "target <player>, <perm1> <ctrl>, or <perm2> <ctrl>"
+      description: "Bounded player plus per-branch-controller permanent target disjunction."
+
+subjects:
+  - id: "defending_player"
+    domain: "player"
+    verb_form: "singular"
+    pattern: "defending player"
+    ir: ["anaphoric", "defending_player"]
+
+  - id: "that_creatures_controller"
+    domain: "player"
+    verb_form: "singular"
+    pattern: "that creature's controller"
+    ir: ["anaphoric", "that_creatures_controller"]
+
+  - id: "that_spells_controller"
+    domain: "player"
+    verb_form: "singular"
+    pattern: "that spell's controller"
+    ir: ["anaphoric", "that_spells_controller"]
+
+  - id: "they"
+    domain: "player"
+    verb_form: "plural"
+    pattern: "they"
+    ir: ["anaphoric", "that_player"]
+
+  - id: "enchanted_permanent_object"
+    domain: "object"
+    pattern: "enchanted permanent"
+    ir: "enchanted_object"
+
+  - id: "gy_exile_all_graveyards"
+    domain: "gy_exile_mass"
+    pattern: "all graveyards"
+    ir: ["objects_in", "all_graveyards", "card"]

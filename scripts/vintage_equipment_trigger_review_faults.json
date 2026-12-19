@@ -1,0 +1,27 @@
+{
+  "source": "lib/preme/characteristics.ex",
+  "test": "test/preme/vintage_equipment*_test.exs",
+  "edits": [
+    {
+      "find": "filter: :self,\n      effect:\n        {:let, :tokens, {:create_token, :controller, {:custom, token, []}, 1},",
+      "replace": {
+        "other_artifact_enters": "filter: {:predicate, {:type, :artifact}},\n      effect:\n        {:let, :tokens, {:create_token, :controller, {:custom, token, []}, 1},",
+        "current_controller_creates": "filter: :self,\n      effect:\n        {:let, :tokens, {:create_token, {:controller_of, :self}, {:custom, token, []}, 1},"
+      }
+    },
+    {
+      "find": "subtypes: [\"Phyrexian\", \"Germ\"],\n            colors: [:black],\n            power: 0,\n            toughness: 0",
+      "replace": {
+        "germ_missing_phyrexian": "subtypes: [\"Germ\"],\n            colors: [:black],\n            power: 0,\n            toughness: 0",
+        "germ_survives_unequipped": "subtypes: [\"Phyrexian\", \"Germ\"],\n            colors: [:black],\n            power: 0,\n            toughness: 1"
+      }
+    },
+    {
+      "find": "%{types: [:creature], subtypes: [\"Rebel\"], colors: [:red], power: 2, toughness: 2}",
+      "replace": {
+        "white_rebel": "%{types: [:creature], subtypes: [\"Rebel\"], colors: [:white], power: 2, toughness: 2}",
+        "smaller_rebel": "%{types: [:creature], subtypes: [\"Rebel\"], colors: [:red], power: 1, toughness: 1}"
+      }
+    }
+  ]
+}

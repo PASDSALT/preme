@@ -1,0 +1,29 @@
+{
+  "source": "lib/preme/ir/eval.ex",
+  "test": "test/preme/vintage_evolve*_test.exs",
+  "edits": [
+    {
+      "find": "(other.power > source.power or other.toughness > source.toughness)",
+      "replace": {
+        "evolve_inclusive": "(other.power >= source.power or other.toughness >= source.toughness)",
+        "evolve_toughness_only": "other.toughness > source.toughness",
+        "evolve_power_only": "other.power > source.power",
+        "evolve_recheck_controller": "other.controller_id == ctx.controller_id and (other.power > source.power or other.toughness > source.toughness)"
+      }
+    },
+    {
+      "find": "source = lookup_chars_or_lki(state, chars, ctx.source_object_id, ctx)\n    entrant = triggering_object_id(ctx.triggering_subject, ctx.triggering_event)",
+      "replace": {
+        "evolve_printed_source_on_entry": "source = if Map.has_key?(ctx, :stack_object_id), do: lookup_chars_or_lki(state, chars, ctx.source_object_id, ctx), else: state.objects[ctx.source_object_id].base\n    entrant = triggering_object_id(ctx.triggering_subject, ctx.triggering_event)"
+      }
+    },
+    {
+      "find": "other = lookup_chars_or_lki(state, chars, entrant, ctx)",
+      "replace": {
+        "evolve_printed_live_entrant": "other = lookup_chars_or_lki(state, chars, entrant, ctx)\n    other = if Map.has_key?(ctx, :stack_object_id) and state.objects[entrant] != nil, do: state.objects[entrant].base, else: other",
+        "evolve_require_same_axis": "other = lookup_chars_or_lki(state, chars, entrant, ctx)\n    other =\n      if Map.has_key?(ctx, :stack_object_id) and state.objects[ctx.source_object_id] != nil and other != nil and state.objects[entrant] != nil do\n        initial = state.objects[entrant].base\n        before = state.objects[ctx.source_object_id].base\n        %{other | power: if(initial.power > before.power, do: other.power, else: source.power),\n                  toughness: if(initial.toughness > before.toughness, do: other.toughness, else: source.toughness)}\n      else\n        other\n      end",
+        "evolve_ignore_lki": "other = Map.get(chars, entrant)"
+      }
+    }
+  ]
+}

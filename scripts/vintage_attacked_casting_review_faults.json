@@ -1,0 +1,48 @@
+{
+  "source": "lib/preme/stack/cast_plans.ex",
+  "test": "test/preme/vintage_attacked*_test.exs",
+  "edits": [
+    {
+      "find": "with :ok <- check_restrictions(state, player_id, obj.zone, chars),",
+      "replace": {
+        "advertised_actions_only": "with :ok <- (if Map.has_key?(opts, :snapshot), do: check_restrictions(state, player_id, obj.zone, chars), else: check_aftermath_zone(obj.zone, chars)),",
+        "active_player_instead_of_caster": "with :ok <- check_restrictions(state, state.active_player_id, obj.zone, chars),",
+        "exempt_flashback": "with :ok <- (if obj.zone == {:graveyard, player_id}, do: :ok, else: check_restrictions(state, player_id, obj.zone, chars)),"
+      }
+    },
+    {
+      "find": "not attacked_this_step?(state, player_id) do",
+      "replace": {
+        "require_empty_stack": "(not attacked_this_step?(state, player_id) or state.zones.stack != []) do",
+        "only_one_cast": "(not attacked_this_step?(state, player_id) or Enum.any?(state.turn_history.spells_cast, &(&1.player_id == player_id))) do",
+        "requires_current_attacker": "(not attacked_this_step?(state, player_id) or {:player, player_id} not in Map.values(state.combat.attackers)) do",
+        "include_entering_attackers": "not (attacked_this_step?(state, player_id) or (state.step == :declare_attackers and {:player, player_id} in Map.values(state.combat.attackers))) do",
+        "include_attacking_player": "not (attacked_this_step?(state, player_id) or TurnHistory.attacked_this_turn?(state.turn_history, player_id)) do"
+      }
+    },
+    {
+      "find": "%{step: :declare_attackers, combat: %{attacked_players: attacked}}",
+      "replace": {
+        "until_end_of_combat": "%{phase: :combat, combat: %{attacked_players: attacked}}"
+      }
+    },
+    {
+      "find": "MapSet.member?(attacked, pid)",
+      "replace": {
+        "any_attack_qualifies": "MapSet.member?(attacked, pid) or MapSet.size(attacked) > 0"
+      }
+    },
+    {
+      "find": "if :instant in types or MapSet.member?(kw, :flash) or",
+      "replace": {
+        "grant_instant_timing": "if :instant in types or MapSet.member?(kw, :flash) or Enum.any?(abilities, &(&1.kind == :cast_restriction)) or"
+      }
+    },
+    {
+      "find": "&match?(%{kind: :cast_restriction, condition: :attacked_this_step}, &1)",
+      "replace": {
+        "apply_to_unrestricted_spells": "&match?(%{kind: _}, &1)"
+      }
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "source": "lib/preme/event_pipeline.ex",
+  "test": "test/preme/vintage_riot*_test.exs",
+  "edits": [
+    {
+      "find": "register_entering_effects(next_state, done_ev, :battlefield, done_ev.object_ids)",
+      "replace": {
+        "omit_token_haste": "{next_state, [done_ev]}"
+      }
+    },
+    {
+      "find": "when is_integer(oid) and not is_map_key(state.objects, oid) do",
+      "replace": {
+        "stale_borrowed_choice": "when is_integer(oid) and is_map_key(state.objects, oid) do"
+      }
+    }
+  ]
+}

@@ -1,0 +1,2 @@
+activate_ability 26 251cbece373c8d3a86a9aafb60a37a6494ac2843c7bd9dd41cb6ff6b304d8f1d
+activate_mana_ability 26 5b94850c48fb71ed6b2ca7880ced0f50c4346fd590f4d17418b427f52baad6f7

@@ -1,0 +1,21 @@
+{
+  "source": "lib/preme/replacements.ex",
+  "test": "test/preme/vintage_aftermath*_test.exs",
+  "edits": [
+    {
+      "find": "match?(%{cast_from_zone: :graveyard}, obj.stack_data) and :aftermath in chars.keywords",
+      "replace": {
+        "miss_aftermath_exit": "match?(%{cast_from_zone: :hand}, obj.stack_data) and :aftermath in chars.keywords",
+        "only_owners_spell": "match?(%{cast_from_zone: :graveyard}, obj.stack_data) and :aftermath in chars.keywords and chars.controller_id == obj.owner_id",
+        "exile_either_half_from_graveyard": "match?(%{cast_from_zone: :graveyard}, obj.stack_data) and obj.base.layout == \"split\"",
+        "only_replace_graveyard_destination": "match?(%{cast_from_zone: :graveyard}, obj.stack_data) and :aftermath in chars.keywords and match?({:graveyard, _}, to_zone)"
+      }
+    },
+    {
+      "find": "stack_exile_candidates(obj, chars, oid, to_zone) ++",
+      "replace": {
+        "only_on_normal_resolution": "(if ev.reason == :resolve_spell, do: stack_exile_candidates(obj, chars, oid, to_zone), else: []) ++"
+      }
+    }
+  ]
+}

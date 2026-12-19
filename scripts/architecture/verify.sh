@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Compare this checkout to the public release snapshots.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+export MIX_ENV=test
+
+case "${1:---full}" in
+  --quick|--full) mode=${1:---full} ;;
+  *) echo "usage: $0 [--quick|--full]" >&2; exit 2 ;;
+esac
+if (( $# > 1 )); then echo "usage: $0 [--quick|--full]" >&2; exit 2; fi
+
+reference=docs/architecture/release
+out=$(mktemp -d)
+echo "Saving comparison to $out"
+scripts/check_oracle.sh
+python3 -I scripts/mutate.py --check
+python3 -I scripts/vintage_mutations.py --check-plans
+sha256sum -c "$reference/inputs.sha256"
+test "$(git rev-parse HEAD:oracle)" = "$(cat "$reference/oracle.rev")"
+mix compile --warnings-as-errors
+scripts/architecture/inventory.sh > "$out/inventory.txt"
+
+compare() {
+  local script=$1
+  local label=${script//_/-}
+  shift
+  mix run --no-compile "scripts/architecture/$script.exs" "$@" > "$out/$label.txt"
+  diff -u "$reference/$label.txt" "$out/$label.txt"
+  echo "Matched $label"
+}
+
+for fixture in revision_e face_down layer_vm oracle_targets departure_choices candidate_boundaries special_costs meaning_reports activation_mana activation_choices nested_payments mana_rollback payment_constraints cost_events activation_costs spell_payments trigger_orders card_orders cost_assignments cost_candidates object_costs x_payments migration library_choices manifest; do
+  compare "$fixture"
+done
+
+if [[ $mode == --full ]]; then
+  compare compiler_pool
+  # Run serially so the oracle does not compete with the latency tests.
+  mix test --no-compile --seed 1701 --timeout 240000 | tee "$out/tests.log"
+  compare oracle "$out/results.etf"
+fi

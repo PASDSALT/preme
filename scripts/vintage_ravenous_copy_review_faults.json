@@ -1,0 +1,12 @@
+{
+  "source": "lib/preme/replacements.ex",
+  "test": "test/preme/vintage_ravenous*_test.exs",
+  "edits": [
+    {
+      "find": "%{ev | meta: Map.delete(next_meta, :entry_copy_payments)}",
+      "replace": {
+        "forget_copied_entry_x": "%{ev | meta: Map.delete(next_meta, :entry_copy_payments), x_value: nil}"
+      }
+    }
+  ]
+}

@@ -1,0 +1,34 @@
+{
+  "source": "lib/preme/replacements.ex",
+  "test": "test/preme/vintage_converge*_test.exs",
+  "edits": [
+    {
+      "find": "defp entry_modification(mod, ev, info) when mod in [:sunburst, :plus_one_per_color_spent] do",
+      "replace": {
+        "skip_converge": "defp entry_modification(:plus_one_per_color_spent, _ev, _info), do: nil\n  defp entry_modification(:sunburst = mod, ev, info) do"
+      }
+    },
+    {
+      "find": "defp entry_counter_kind(:plus_one_per_color_spent, _info), do: \"+1/+1\"",
+      "replace": {
+        "charge_not_growth": "defp entry_counter_kind(:plus_one_per_color_spent, _info), do: \"charge\""
+      }
+    },
+    {
+      "find": "Enum.count([:W, :U, :B, :R, :G], &(&1 in types))",
+      "replace": {
+        "base_counter": "Enum.count([:W, :U, :B, :R, :G], &(&1 in types)) + 1",
+        "skip_first_color": "max(Enum.count([:W, :U, :B, :R, :G], &(&1 in types)) - 1, 0)",
+        "cap_at_four": "min(Enum.count([:W, :U, :B, :R, :G], &(&1 in types)), 4)",
+        "colorless_counts": "Enum.count([:C, :W, :U, :B, :R, :G], &(&1 in types))",
+        "green_missing": "Enum.count([:W, :U, :B, :R], &(&1 in types))"
+      }
+    },
+    {
+      "find": "{:event, %{ev | enters_with_counters: scaled}}",
+      "replace": {
+        "skip_entry_multiplier": "_ = scaled\n    {:event, ev}"
+      }
+    }
+  ]
+}

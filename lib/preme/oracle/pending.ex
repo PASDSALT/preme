@@ -1,0 +1,291 @@
+defmodule Preme.Oracle.Pending do
+  @moduledoc """
+  Checked pending-scenario list for post-Foundations oracle runs (`baselines/oracle_pending.tsv`).
+
+  Oracle files past Foundations are written ahead of the engine, so some scenarios
+  depend on a card the engine does not compile yet, or are under an active rules
+  challenge (`docs/oracle-challenges.md`). Each row in `baselines/oracle_pending.tsv`
+  names `<rel_path>#<id>` and one checked reason:
+
+    * `card <name>` — the scenario fails **only** because `<name>` does not compile yet;
+    * `challenge` — the scenario fails on a contested rule/format issue documented in
+      `docs/oracle-challenges.md` (not a card-compilation failure).
+
+  Pending entries never suppress Tier 1 or Tier 2 card-level checks (`:tier1` / `:tier2`),
+  and a listed scenario that passes, fails for a different reason than listed, or is
+  missing from a full run fails the run so the list stays exact.
+  """
+
+  @default_rel Path.join(["baselines", "oracle_pending.tsv"])
+
+  @type reason :: {:card, String.t()} | :challenge
+  @type entries :: %{optional(String.t()) => reason()}
+
+  @doc "Default path of the committed pending-scenarios TSV."
+  @spec default_path(Path.t()) :: Path.t()
+  def default_path(root \\ File.cwd!()), do: Path.join(root, @default_rel)
+
+  @doc """
+  Reads and validates a pending-scenarios TSV file.
+
+  Returns `{:ok, entries}` (empty map if the file does not exist when
+  `allow_missing?: true` is passed) or `{:error, reason}`.
+  """
+  @spec read(Path.t(), keyword()) :: {:ok, entries()} | {:error, term()}
+  def read(path \\ default_path(), opts \\ []) when is_binary(path) and is_list(opts) do
+    allow_missing? = Keyword.get(opts, :allow_missing?, false)
+
+    case File.read(path) do
+      {:ok, content} ->
+        parse(content)
+
+      {:error, :enoent} when allow_missing? ->
+        {:ok, %{}}
+
+      {:error, reason} ->
+        {:error, {:pending_read_error, path, reason}}
+    end
+  end
+
+  @doc "Parses TSV content into a validated `entries()` map."
+  @spec parse(String.t()) :: {:ok, entries()} | {:error, term()}
+  def parse(content) when is_binary(content) do
+    content
+    |> String.split(~r/\r?\n/)
+    |> Enum.with_index(1)
+    |> Enum.reduce_while({:ok, %{}}, &parse_line/2)
+  end
+
+  @doc "Formats a parsed pending reason back to its TSV string representation."
+  @spec format_reason(reason()) :: String.t()
+  def format_reason({:card, name}), do: "card #{name}"
+  def format_reason(:challenge), do: "challenge"
+
+  @doc """
+  Applies `pending` entries to a list of runner `results`.
+
+  Options:
+    * `:check_stale?` — when `true` (default `false`), any entry in `pending`
+      not matched by a result in `results` produces a `:fail` entry so removed
+      or renamed scenarios cannot rot in the TSV.
+  """
+  @spec apply_to_results([map()], entries(), keyword()) :: [map()]
+  def apply_to_results(results, pending, opts \\ [])
+      when is_list(results) and is_map(pending) and is_list(opts) do
+    check_stale? = Keyword.get(opts, :check_stale?, false)
+
+    {rev_applied, seen} =
+      Enum.reduce(results, {[], MapSet.new()}, fn res, {acc, seen_acc} ->
+        {next_res, next_seen} = apply_one(res, pending, seen_acc)
+        {[next_res | acc], next_seen}
+      end)
+
+    applied = Enum.reverse(rev_applied)
+
+    if check_stale? do
+      applied ++ stale_entry_failures(pending, seen)
+    else
+      applied
+    end
+  end
+
+  @doc """
+  Returns `true` iff `actual_reason` matches the expected pending `reason()`.
+  """
+  @spec failure_matches_reason?(String.t() | nil, reason()) :: boolean()
+  def failure_matches_reason?(actual_reason, {:card, card_name})
+      when is_binary(actual_reason) and is_binary(card_name) do
+    actual_reason == "card does not compile: #{card_name}" or
+      String.starts_with?(actual_reason, "card does not compile: #{card_name} (") or
+      String.starts_with?(actual_reason, "cites.card #{card_name} does not compile in full (") or
+      String.starts_with?(actual_reason, "cites.card #{card_name} does not compile in full;") or
+      String.starts_with?(actual_reason, "token of #{card_name} does not compile:")
+  end
+
+  def failure_matches_reason?(actual_reason, :challenge) when is_binary(actual_reason) do
+    not disallowed_challenge_failure?(actual_reason)
+  end
+
+  def failure_matches_reason?(_actual_reason, _expected), do: false
+
+  # --- Parsing Helpers ---
+
+  defp parse_line({raw, line_no}, {:ok, acc}) do
+    line = String.trim(raw)
+
+    if line == "" or String.starts_with?(line, "#") or line == "scenario\treason" do
+      {:cont, {:ok, acc}}
+    else
+      parse_data_row(line, line_no, acc)
+    end
+  end
+
+  defp parse_data_row(line, line_no, acc) do
+    case String.split(line, "\t") do
+      [key, raw_reason] ->
+        with :ok <- validate_scenario_key(key, line_no),
+             {:ok, reason} <- parse_reason(raw_reason, line_no),
+             :ok <- reject_duplicate_key(acc, key, line_no) do
+          {:cont, {:ok, Map.put(acc, key, reason)}}
+        else
+          {:error, _} = err -> {:halt, err}
+        end
+
+      _other ->
+        {:halt, {:error, {:invalid_pending_row, line_no, line}}}
+    end
+  end
+
+  defp validate_scenario_key(key, line_no) do
+    case String.split(key, "#") do
+      [file, id] when file != "" and id != "" ->
+        if String.contains?(file, [" ", "\t"]) or String.contains?(id, [" ", "\t"]) do
+          {:error, {:invalid_pending_key, line_no, key}}
+        else
+          :ok
+        end
+
+      _ ->
+        {:error, {:invalid_pending_key, line_no, key}}
+    end
+  end
+
+  defp parse_reason("challenge", _line_no), do: {:ok, :challenge}
+
+  defp parse_reason("card " <> name, line_no) do
+    trimmed = String.trim(name)
+
+    if trimmed != "" and trimmed == name do
+      {:ok, {:card, trimmed}}
+    else
+      {:error, {:invalid_pending_reason, line_no, "card " <> name}}
+    end
+  end
+
+  defp parse_reason(other, line_no), do: {:error, {:invalid_pending_reason, line_no, other}}
+
+  defp reject_duplicate_key(acc, key, line_no) do
+    if Map.has_key?(acc, key) do
+      {:error, {:duplicate_pending_entry, line_no, key}}
+    else
+      :ok
+    end
+  end
+
+  # --- Result Application Helpers ---
+
+  defp apply_one(%{file: file, id: id} = res, pending, seen) do
+    key = "#{file}##{id}"
+
+    case Map.fetch(pending, key) do
+      :error ->
+        {res, seen}
+
+      {:ok, expected} ->
+        {evaluate_pending_match(res, key, expected), MapSet.put(seen, key)}
+    end
+  end
+
+  defp evaluate_pending_match(%{kind: kind} = res, key, _expected)
+       when kind in [:tier1, :tier2, :deck] do
+    %{
+      res
+      | status: :fail,
+        reason:
+          "pending entry #{key} cannot suppress a #{kind} check; " <>
+            "remove it from baselines/oracle_pending.tsv"
+    }
+  end
+
+  defp evaluate_pending_match(%{status: :pass} = res, key, expected) do
+    %{
+      res
+      | status: :fail,
+        reason:
+          "pending scenario passed (listed as #{format_reason(expected)}); " <>
+            "remove #{key} from baselines/oracle_pending.tsv"
+    }
+  end
+
+  defp evaluate_pending_match(%{status: :fail, reason: actual} = res, _key, expected) do
+    if failure_matches_reason?(actual, expected) do
+      res
+      |> Map.put(:status, :pending)
+      |> Map.put(:pending_reason, format_reason(expected))
+    else
+      %{
+        res
+        | status: :fail,
+          reason:
+            "pending scenario failed for a different reason than listed " <>
+              "(expected #{format_reason(expected)}, got: #{actual}); " <>
+              "update baselines/oracle_pending.tsv"
+      }
+    end
+  end
+
+  defp evaluate_pending_match(%{status: :blocked, reason: actual} = res, _key, expected) do
+    %{
+      res
+      | status: :fail,
+        reason:
+          "pending scenario was blocked instead of failing as listed " <>
+            "(expected #{format_reason(expected)}, got blocked: #{actual}); " <>
+            "update baselines/oracle_pending.tsv"
+    }
+  end
+
+  defp stale_entry_failures(pending, seen) do
+    pending
+    |> Map.keys()
+    |> Enum.reject(&MapSet.member?(seen, &1))
+    |> Enum.sort()
+    |> Enum.map(fn key ->
+      [file, id] = String.split(key, "#", parts: 2)
+      expected = Map.fetch!(pending, key)
+
+      %{
+        file: file,
+        id: id,
+        kind: :scenario,
+        status: :fail,
+        reason:
+          "stale pending entry (#{format_reason(expected)}): scenario not found in run; " <>
+            "remove #{key} from baselines/oracle_pending.tsv"
+      }
+    end)
+  end
+
+  @disallowed_challenge_prefixes [
+    "card does not compile:",
+    "cites.card ",
+    "token of ",
+    "YAML parse error:",
+    "template file ",
+    "invalid non-map",
+    "missing or invalid",
+    "empty scenarios",
+    "exception:",
+    "setup failed:",
+    "unknown card in setup:",
+    "cannot resolve token_of ",
+    "ambiguous token_of ",
+    "filler basic land ",
+    "oracle check failed:",
+    "lands_only payment violation:",
+    "retarget kept_division check",
+    "CR 401.2 ",
+    "CR 400.6 ",
+    "projection check ",
+    "prompt cancellable? check",
+    "choose_targets bounds check",
+    "event leak ",
+    "plain-data check",
+    "plain data",
+    "engine failed to cancel"
+  ]
+
+  defp disallowed_challenge_failure?(reason) do
+    Enum.any?(@disallowed_challenge_prefixes, &String.starts_with?(reason, &1))
+  end
+end

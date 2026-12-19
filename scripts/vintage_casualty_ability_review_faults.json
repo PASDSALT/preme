@@ -1,0 +1,14 @@
+{
+  "source": "lib/preme/characteristics.ex",
+  "test": "test/preme/vintage_casualty*_test.exs",
+  "edits": [
+    {
+      "find": "copy_cost: keyword,\n      effect: {:copy_spell, :triggering_object, %{count: 1, new_targets?: true}},\n      source_zones: [:stack],",
+      "replace": {
+        "duplicate_copy": "copy_cost: keyword,\n      effect: {:copy_spell, :triggering_object, %{count: 2, new_targets?: true}},\n      source_zones: [:stack],",
+        "keep_only": "copy_cost: keyword,\n      effect: {:copy_spell, :triggering_object, %{count: 1, new_targets?: false}},\n      source_zones: [:stack],",
+        "battlefield_trigger": "copy_cost: keyword,\n      effect: {:copy_spell, :triggering_object, %{count: 1, new_targets?: true}},\n      source_zones: [:battlefield],"
+      }
+    }
+  ]
+}

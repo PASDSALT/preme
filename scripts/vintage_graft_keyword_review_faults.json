@@ -1,0 +1,30 @@
+{
+  "source": "lib/preme/characteristics.ex",
+  "test": "test/preme/vintage_graft*_test.exs",
+  "edits": [
+    {
+      "find": "replace_with: {:enters_with_counters, \"+1/+1\", n},\n      text: \"Graft #{n}\"",
+      "replace": {
+        "cap_printed_count": "replace_with: {:enters_with_counters, \"+1/+1\", min(n, 5)},\n      text: \"Graft #{n}\"",
+        "wrong_entry_counter": "replace_with: {:enters_with_counters, \"charge\", n},\n      text: \"Graft #{n}\""
+      }
+    },
+    {
+      "find": "filter: {:predicate, {:and, [:other, {:type, :creature}]}},\n      condition: {:matches, :self, {:has_counter, \"+1/+1\"}},",
+      "replace": {
+        "trigger_for_self": "filter: {:predicate, {:and, [{:type, :creature}]}},\n      condition: {:matches, :self, {:has_counter, \"+1/+1\"}},",
+        "include_noncreatures": "filter: {:predicate, {:and, [:other]}},\n      condition: {:matches, :self, {:has_counter, \"+1/+1\"}},",
+        "friendly_entrants_only": "filter: {:predicate, {:and, [:other, {:controller, :you}, {:type, :creature}]}},\n      condition: {:matches, :self, {:has_counter, \"+1/+1\"}},",
+        "skip_tokens": "filter: {:predicate, {:and, [:other, :nontoken, {:type, :creature}]}},\n      condition: {:matches, :self, {:has_counter, \"+1/+1\"}},",
+        "omit_intervening_if": "filter: {:predicate, {:and, [:other, {:type, :creature}]}},\n      condition: nil,"
+      }
+    },
+    {
+      "find": "effect: {:may, :controller, {:move_counter, :self, :triggering_object, \"+1/+1\"}},",
+      "replace": {
+        "always_move": "effect: {:move_counter, :self, :triggering_object, \"+1/+1\"},",
+        "active_player_chooses": "effect: {:may, :active_player, {:move_counter, :self, :triggering_object, \"+1/+1\"}},"
+      }
+    }
+  ]
+}

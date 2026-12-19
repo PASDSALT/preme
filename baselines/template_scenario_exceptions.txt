@@ -1,0 +1,7 @@
+# Templates in abilities.yaml, clauses.yaml, or prefixes.yaml not used by any
+# Foundations card, token, or emblem, pending oracle scenarios in
+# oracle/scenarios/templates/*.yaml (D5, Batch K).
+#
+# Held strictly to shrinking by test/preme/batch_k_tooling_test.exs.
+double_each_kind_of_counter
+trigger_enchanted_becomes_untapped

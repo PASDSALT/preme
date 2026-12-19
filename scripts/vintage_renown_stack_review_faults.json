@@ -1,0 +1,12 @@
+{
+  "source": "lib/preme/stack.ex",
+  "test": "test/preme/vintage_renown*_test.exs",
+  "edits": [
+    {
+      "find": "source_object_id: sd.source_object_id,",
+      "replace": {
+        "follow_returned_source": "source_object_id: Enum.find(state.zones.battlefield, sd.source_object_id, fn id -> state.objects[id].entity_id == sd.source_entity_id end),"
+      }
+    }
+  ]
+}

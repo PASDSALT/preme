@@ -1,0 +1,12 @@
+{
+  "source": "lib/preme/projection/details.ex",
+  "test": "test/preme/vintage_jump_start*_test.exs",
+  "edits": [
+    {
+      "find": "defp project_cast_method(method, _obj, _chars, _viewer), do: method",
+      "replace": {
+        "display_as_flashback": "defp project_cast_method(method, _obj, _chars, _viewer), do: if(method == :jump_start, do: :flashback, else: method)"
+      }
+    }
+  ]
+}

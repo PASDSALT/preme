@@ -1,0 +1,13 @@
+{
+  "source": "lib/preme/triggers/collection.ex",
+  "test": "test/preme/vintage_expiry*_test.exs",
+  "edits": [
+    {
+      "find": "if Map.get(counters, \"time\", 0) == 0 do",
+      "replace": {
+        "only_one_removed": "if amt == 1 and Map.get(counters, \"time\", 0) == 0 do",
+        "only_upkeep": "if scan_state.step == :upkeep and Map.get(counters, \"time\", 0) == 0 do"
+      }
+    }
+  ]
+}

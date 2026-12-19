@@ -1,0 +1,47 @@
+{
+  "source": "lib/preme/stack/cast_plans.ex",
+  "test": "test/preme/vintage_retrace*_test.exs",
+  "edits": [
+    {
+      "find": "if obj.zone == {:graveyard, player_id} and :retrace in chars.keywords do",
+      "replace": {
+        "retrace_from_exile": "if obj.zone in [{:graveyard, player_id}, :exile] and :retrace in chars.keywords do",
+        "foreign_graveyard": "if match?({:graveyard, _}, obj.zone) and :retrace in chars.keywords do"
+      }
+    },
+    {
+      "find": "if :instant in types or MapSet.member?(kw, :flash) or",
+      "replace": {
+        "instant_retrace": "if plan.using == :retrace or :instant in types or MapSet.member?(kw, :flash) or"
+      }
+    },
+    {
+      "find": "defp filter_plans_by_using(plans, nil), do: {:ok, plans}",
+      "replace": {
+        "require_explicit": "defp filter_plans_by_using([%{using: :retrace}], nil), do: {:error, :unavailable_cast_method}\n  defp filter_plans_by_using(plans, nil), do: {:ok, plans}"
+      }
+    },
+    {
+      "find": "extra_non_mana: [{:discard, {:and, [:card, {:type, :land}]}, 1}]",
+      "replace": {
+        "no_discard": "extra_non_mana: []",
+        "discard_any": "extra_non_mana: [{:discard, :card, 1}]",
+        "exclude_creature_land": "extra_non_mana: [{:discard, {:and, [:card, {:type, :land}, {:not, {:type, :creature}}]}, 1}]",
+        "two_lands": "extra_non_mana: [{:discard, {:and, [:card, {:type, :land}]}, 2}]"
+      }
+    },
+    {
+      "find": "extra_non_mana: [{:discard, {:and, [:card, {:type, :land}]}, 1}],\n        mana_of_any_type?: false,",
+      "replace": {
+        "ignore_color": "extra_non_mana: [{:discard, {:and, [:card, {:type, :land}]}, 1}],\n        mana_of_any_type?: true,"
+      }
+    },
+    {
+      "find": "non_mana: extras.extra_non_mana,\n        leave_stack_replacement: nil,",
+      "replace": {
+        "charge_other_grant": "non_mana: (if :retrace in chars.keywords and not is_nil(extras.permission_source), do: [{:discard, {:and, [:card, {:type, :land}]}, 1}], else: extras.extra_non_mana),\n        leave_stack_replacement: nil,",
+        "exile_like_flashback": "non_mana: extras.extra_non_mana,\n        leave_stack_replacement: (if Map.get(extras, :normal_method) == :retrace, do: :exile_always, else: nil),"
+      }
+    }
+  ]
+}

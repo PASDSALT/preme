@@ -1,0 +1,18 @@
+{
+  "source": "lib/preme/replacements.ex",
+  "test": "test/preme/vintage_expiry*_test.exs",
+  "edits": [
+    {
+      "find": "Map.new(ev.enters_with_counters || %{}, fn {k, v} ->\n        if counter_kind_matches?(kind_filter, k), do: {k, v * n}, else: {k, v}",
+      "replace": {
+        "skip_doubling": "Map.new(ev.enters_with_counters || %{}, fn {k, v} ->\n        if k not in [\"fade\", \"time\"] and counter_kind_matches?(kind_filter, k), do: {k, v * n}, else: {k, v}"
+      }
+    },
+    {
+      "find": "updated = Map.update(ev.enters_with_counters || %{}, kind, count, &(&1 + count))",
+      "replace": {
+        "overwrite_duplicate": "updated = Map.put(ev.enters_with_counters || %{}, kind, count)"
+      }
+    }
+  ]
+}

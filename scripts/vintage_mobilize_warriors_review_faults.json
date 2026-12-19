@@ -1,0 +1,39 @@
+{
+  "source": "lib/preme/effects/vm.ex",
+  "test": "test/preme/vintage_mobilize*_test.exs",
+  "edits": [
+    {
+      "find": "token_def: Tokens.build_definition(warrior),\n        amount: n,\n        enters_tapped?: true,\n        enters_attacking: :mobilize",
+      "replace": {
+        "force_single": "token_def: Tokens.build_definition(warrior),\n        amount: min(n, 1),\n        enters_tapped?: true,\n        enters_attacking: :mobilize",
+        "enter_untapped": "token_def: Tokens.build_definition(warrior),\n        amount: n,\n        enters_tapped?: false,\n        enters_attacking: :mobilize"
+      }
+    },
+    {
+      "find": "subtypes: [\"Warrior\"],\n        colors: [:red]",
+      "replace": {
+        "white_warriors": "subtypes: [\"Warrior\"],\n        colors: [:white]"
+      }
+    },
+    {
+      "find": "if ExecutionContext.live_player?(state, ctx.controller_id) do\n      warrior = %{",
+      "replace": {
+        "require_live_source": "if ExecutionContext.live_player?(state, ctx.controller_id) and Map.has_key?(state.objects, ctx.source_object_id) do\n      warrior = %{"
+      }
+    },
+    {
+      "find": "text: \"Sacrifice them at the beginning of the next end step.\",\n          event: {:step_begins, :end_step}",
+      "replace": {
+        "cleanup_before_main": "text: \"Sacrifice them at the beginning of the next end step.\",\n          event: {:step_begins, :end_of_combat}"
+      }
+    },
+    {
+      "find": "effect: {:sacrifice, {:tracked, :all}},\n          tracked_object_ids: all_oids,",
+      "replace": {
+        "current_controller_sacrifices": "effect: {:sacrifice_by_controller, {:tracked, :all}},\n          tracked_object_ids: all_oids,",
+        "exile_warriors": "effect: {:move_zone, {:tracked, :all}, :exile, %{from: :battlefield}},\n          tracked_object_ids: all_oids,",
+        "track_first": "effect: {:sacrifice, {:tracked, :all}},\n          tracked_object_ids: Enum.take(all_oids, 1),"
+      }
+    }
+  ]
+}

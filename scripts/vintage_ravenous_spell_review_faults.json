@@ -1,0 +1,21 @@
+{
+  "source": "lib/preme/stack.ex",
+  "test": "test/preme/vintage_ravenous*_test.exs",
+  "edits": [
+    {
+      "find": "bestowed?: obj.bestowed?,\n      x_value: Map.get(sd_map, :x_value),",
+      "replace": {
+        "lose_copy_x": "bestowed?: obj.bestowed?,\n      x_value: if(cast?, do: Map.get(sd_map, :x_value)),",
+        "include_copy_costs": "bestowed?: obj.bestowed?,\n      x_value: if(Map.get(sd_map, :entry_copy_payments, %{}) == %{}, do: Map.get(sd_map, :x_value), else: (Map.get(sd_map, :x_value) || 0) + 1),",
+        "count_each_x_symbol": "bestowed?: obj.bestowed?,\n      x_value: if(Map.get(sd_map, :x_value), do: Map.get(sd_map, :x_value) * Map.get(obj.base.mana_cost || %{}, :X, 1)),"
+      }
+    },
+    {
+      "find": "ability_id: Map.get(sd, :ability_id),\n      x_value: Map.get(sd, :x_value),\n      divisions: Map.get(sd, :divisions, %{}),",
+      "replace": {
+        "forget_on_resolution": "ability_id: Map.get(sd, :ability_id),\n      x_value: nil,\n      divisions: Map.get(sd, :divisions, %{}),",
+        "require_live_source": "ability_id: Map.get(sd, :ability_id),\n      x_value: if(Map.has_key?(state.objects, sd.source_object_id), do: Map.get(sd, :x_value)),\n      divisions: Map.get(sd, :divisions, %{}),"
+      }
+    }
+  ]
+}

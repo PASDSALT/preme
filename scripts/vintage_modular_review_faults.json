@@ -1,0 +1,33 @@
+{
+  "source": "lib/preme/characteristics.ex",
+  "test": "test/preme/vintage_modular_test.exs",
+  "edits": [
+    {
+      "find": "{:may, :controller,\n         {:modify_counters, :add, {:slot, :t1},",
+      "replace": {
+        "target_controller_decides": "{:may, {:controller_of, {:slot, :t1}},\n         {:modify_counters, :add, {:slot, :t1},",
+        "owner_decides": "{:may, {:owner_of, :self},\n         {:modify_counters, :add, {:slot, :t1},",
+        "active_player_decides": "{:may, :active_player,\n         {:modify_counters, :add, {:slot, :t1},"
+      }
+    },
+    {
+      "find": "{:lki_counter_count, :self, \"+1/+1\"}",
+      "replace": {
+        "include_charge": "{:add, {:lki_counter_count, :self, \"+1/+1\"}, {:lki_counter_count, :self, \"charge\"}}",
+        "cancel_pairs_on_lethal": "{:max, 0, {:sub, {:lki_counter_count, :self, \"+1/+1\"}, {:lki_counter_count, :self, \"-1/-1\"}}}"
+      }
+    },
+    {
+      "find": "filter: {:and, [:permanent, {:type, :artifact}, {:type, :creature}]},\n          count: 1",
+      "replace": {
+        "own_targets_only": "filter: {:and, [:permanent, {:type, :artifact}, {:type, :creature}, {:controller, :you}]},\n          count: 1"
+      }
+    },
+    {
+      "find": "event: :dies,\n      filter: :self,\n      targets: [\n        %TargetSpec{\n          id: :t1,\n          filter: {:and, [:permanent, {:type, :artifact}, {:type, :creature}]}",
+      "replace": {
+        "leaves_including_bounce": "event: :leaves_battlefield,\n      filter: :self,\n      targets: [\n        %TargetSpec{\n          id: :t1,\n          filter: {:and, [:permanent, {:type, :artifact}, {:type, :creature}]}"
+      }
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "source": "lib/preme/characteristics.ex",
+  "test": "test/preme/vintage_mentor*_test.exs",
+  "edits": [
+    {
+      "find": "      event: :attacks,\n      filter: :self,\n      targets: [\n        %TargetSpec{\n          id: :t1,",
+      "replace": {
+        "any_attacker": "      event: :attacks,\n      filter: :controller,\n      targets: [\n        %TargetSpec{\n          id: :t1,"
+      }
+    },
+    {
+      "find": "               :attacking,\n               {:stat_cmp, :power, :lt, {:source_stat, :power}}",
+      "replace": {
+        "idle_targets": "               {:stat_cmp, :power, :lt, {:source_stat, :power}}",
+        "tapped_only": "               :attacking, :tapped,\n               {:stat_cmp, :power, :lt, {:source_stat, :power}}"
+      }
+    },
+    {
+      "find": "          count: 1\n        }\n      ],\n      effect: {:modify_counters, :add, {:slot, :t1}, \"+1/+1\", 1},",
+      "replace": {
+        "optional_target": "          count: {:up_to, 1}\n        }\n      ],\n      effect: {:modify_counters, :add, {:slot, :t1}, \"+1/+1\", 1},",
+        "counter_on_source": "          count: 1\n        }\n      ],\n      effect: {:modify_counters, :add, :self, \"+1/+1\", 1},",
+        "two_counters": "          count: 1\n        }\n      ],\n      effect: {:modify_counters, :add, {:slot, :t1}, \"+1/+1\", 2},"
+      }
+    },
+    {
+      "find": "    end)\n  end\n\n  def synthesize_keyword_triggers(_), do: []",
+      "replace": {
+        "merge_instances": "    end) |> Enum.uniq_by(fn %{text: \"Mentor\"} -> :mentor; other -> other end)\n  end\n\n  def synthesize_keyword_triggers(_), do: []"
+      }
+    }
+  ]
+}

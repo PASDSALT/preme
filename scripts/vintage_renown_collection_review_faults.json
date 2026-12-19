@@ -1,0 +1,19 @@
+{
+  "source": "lib/preme/triggers/collection.ex",
+  "test": "test/preme/vintage_renown*_test.exs",
+  "edits": [
+    {
+      "find": "%Events.DealDamage{combat?: true, amount: amt, source_id: src, target: {:player, _}}",
+      "replace": {
+        "combat_to_any_recipient": "%Events.DealDamage{combat?: true, amount: amt, source_id: src}",
+        "any_damage_to_player": "%Events.DealDamage{amount: amt, source_id: src, target: {:player, _}}"
+      }
+    },
+    {
+      "find": "evaluate_condition(state, Map.get(ab, :condition), cond_ctx)",
+      "replace": {
+        "skip_trigger_check": "(Map.get(ab, :condition) == :not_renowned or evaluate_condition(state, Map.get(ab, :condition), cond_ctx))"
+      }
+    }
+  ]
+}

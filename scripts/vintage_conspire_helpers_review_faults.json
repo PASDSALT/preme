@@ -1,0 +1,31 @@
+{
+  "source": "lib/preme/stack/cost_candidates.ex",
+  "test": "test/preme/vintage_conspire*_test.exs",
+  "edits": [
+    {
+      "find": "zone != :battlefield or chars.controller_id === ctx.controller_id,",
+      "replace": {
+        "allow_opponent_creatures": "zone != :battlefield or tap_status == :untapped or chars.controller_id === ctx.controller_id,",
+        "owner_instead_of_controller": "zone != :battlefield or obj.owner_id === ctx.controller_id,"
+      }
+    },
+    {
+      "find": "tap_status == :any or obj.tapped? === false,",
+      "replace": {
+        "summoning_sickness_applies": "tap_status == :any or (obj.tapped? === false and not Characteristics.summoning_sick_for?(obj, chars)),"
+      }
+    },
+    {
+      "find": "select(state, :battlefield, ctx, pred, excluded, chars_map, :untapped)",
+      "replace": {
+        "allow_tapped": "select(state, :battlefield, ctx, pred, excluded, chars_map, :any)"
+      }
+    },
+    {
+      "find": "excluded = Map.get(cast_ctx, :selected_tap_oids, MapSet.new())",
+      "replace": {
+        "reuse_tapped_helpers": "excluded = Map.get(cast_ctx, :selected_cost_oids, MapSet.new())"
+      }
+    }
+  ]
+}

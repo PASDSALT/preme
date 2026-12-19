@@ -1,0 +1,2476 @@
+abilities:
+  - id: "self_enters_tapped"
+    kind: "replacement"
+    cr: "614.1d"
+    pattern: "{SELF} enters tapped."
+    ir:
+      kind: "replacement"
+      event: "enters_battlefield"
+      applies_to: "self"
+      replace_with: "enters_tapped"
+
+  - id: "kicker_ability"
+    kind: "kicker"
+    cr: "702.33a"
+    pattern: "Kicker {cost:mana_cost}"
+    ir:
+      kind: "kicker"
+      cost: "$cost"
+
+  - id: "enchant_ability"
+    kind: "enchant"
+    cr: "702.5a"
+    pattern: "Enchant {filter:enchant_filter}"
+    ir:
+      kind: "enchant"
+      filter: "$filter"
+
+  - id: "equip_ability"
+    kind: "activated"
+    cr: "702.6a"
+    pattern: "Equip {cost:mana_cost}"
+    ir:
+      kind: "activated"
+      equip: true
+      cost: [["mana", "$cost"]]
+      timing: "sorcery"
+      targets:
+        - id: "t1"
+          filter: ["and", ["permanent", ["type", "creature"], ["controller", "you"]]]
+          count: 1
+      effect: ["attach_self", ["slot", "t1"]]
+      source_zones: ["battlefield"]
+
+  - id: "static_plural_pt"
+    kind: "static"
+    cr: "613.4c"
+    pattern: "{target:static_plural} get {pt:pt_mod}."
+    ir:
+      kind: "static"
+      filter: "$target"
+      modifications:
+        - ["layer7c", ["modify_pt", "$pt"]]
+
+  - id: "static_plural_pt_keywords"
+    kind: "static"
+    cr: "613.1f"
+    pattern: "{target:static_plural} get {pt:pt_mod} and have {kws:keyword_list}."
+    ir:
+      kind: "static"
+      filter: "$target"
+      modifications:
+        - ["layer7c", ["modify_pt", "$pt"]]
+        - ["layer6_keywords", "$kws"]
+
+  - id: "static_singular_pt"
+    kind: "static"
+    cr: "613.4c"
+    pattern: "{target:static_singular} gets {pt:pt_mod}."
+    ir:
+      kind: "static"
+      filter: "$target"
+      modifications:
+        - ["layer7c", ["modify_pt", "$pt"]]
+
+  - id: "static_singular_keywords"
+    kind: "static"
+    cr: "613.1f"
+    pattern: "{target:static_singular} has {kws:keyword_list}."
+    ir:
+      kind: "static"
+      filter: "$target"
+      modifications:
+        - ["layer6_keywords", "$kws"]
+
+  - id: "static_singular_pt_keywords"
+    kind: "static"
+    cr: "613.1f"
+    pattern: "{target:static_singular} gets {pt:pt_mod} and has {kws:keyword_list}."
+    ir:
+      kind: "static"
+      filter: "$target"
+      modifications:
+        - ["layer7c", ["modify_pt", "$pt"]]
+        - ["layer6_keywords", "$kws"]
+
+  - id: "static_during_your_turn_pt_keywords"
+    kind: "static"
+    cr: "613.1f"
+    pattern: "During your turn, {target:static_singular} gets {pt:pt_mod} and has {kws:keyword_list}."
+    ir:
+      kind: "static"
+      filter: "$target"
+      condition: "during_your_turn"
+      modifications:
+        - ["layer7c", ["modify_pt", "$pt"]]
+        - ["layer6_keywords", "$kws"]
+
+  - id: "static_as_long_as_pt_keywords"
+    kind: "static"
+    cr: "613.1f"
+    pattern: "As long as {cond:static_condition}, {target:static_singular} gets {pt:pt_mod} and has {kws:keyword_list}."
+    ir:
+      kind: "static"
+      filter: "$target"
+      condition: "$cond"
+      modifications:
+        - ["layer7c", ["modify_pt", "$pt"]]
+        - ["layer6_keywords", "$kws"]
+
+  - id: "static_pt_as_long_as"
+    kind: "static"
+    cr: "613.4c"
+    pattern: "{target:static_singular} gets {pt:pt_mod} as long as {cond:static_condition}."
+    ir:
+      kind: "static"
+      filter: "$target"
+      condition: "$cond"
+      modifications:
+        - ["layer7c", ["modify_pt", "$pt"]]
+
+  - id: "static_additional_pt_as_long_as"
+    kind: "static"
+    cr: "613.4c"
+    pattern: "{target:static_singular} gets an additional {pt:pt_mod} as long as {cond:static_condition}."
+    ir:
+      kind: "static"
+      filter: "$target"
+      condition: "$cond"
+      modifications:
+        - ["layer7c", ["modify_pt", "$pt"]]
+
+  - id: "static_cant_block"
+    kind: "static"
+    cr: "509.1b"
+    pattern: "{target:static_singular} can't block."
+    ir:
+      kind: "static"
+      filter: "$target"
+      modifications:
+        - ["rule", "cant_block"]
+
+  - id: "static_cant_attack_or_block"
+    kind: "static"
+    cr: "508.1c"
+    pattern: "{target:static_singular} can't attack or block."
+    ir:
+      kind: "static"
+      filter: "$target"
+      modifications:
+        - ["rule", "cant_attack"]
+        - ["rule", "cant_block"]
+
+  - id: "self_enters_with_counter_singular"
+    kind: "replacement"
+    cr: "614.1c"
+    pattern: "{SELF} enters with {count:singular_one} {counter:counter_kind} counter on it."
+    ir:
+      kind: "replacement"
+      event: "enters_battlefield"
+      applies_to: "self"
+      replace_with: ["enters_with_counters", "$counter", "$count"]
+
+  - id: "self_enters_with_counters_plural"
+    kind: "replacement"
+    cr: "614.1c"
+    pattern: "{SELF} enters with {count:plural_number} {counter:counter_kind} counters on it."
+    ir:
+      kind: "replacement"
+      event: "enters_battlefield"
+      applies_to: "self"
+      replace_with: ["enters_with_counters", "$counter", "$count"]
+
+  - id: "self_enters_with_counter_singular_if"
+    kind: "replacement"
+    cr: "614.1c"
+    pattern: "{SELF} enters with {count:singular_one} {counter:counter_kind} counter on it {cond:if_condition}."
+    ir:
+      kind: "replacement"
+      event: "enters_battlefield"
+      applies_to: "self"
+      replace_with: ["enters_with_counters", "$counter", "$count"]
+      condition: "$cond"
+
+  - id: "static_you_control"
+    kind: "static"
+    cr: "613.1b"
+    pattern: "You control {target:static_singular}."
+    ir:
+      kind: "static"
+      filter: "$target"
+      modifications:
+        - ["layer2", ["set_controller", "source_controller"]]
+
+  - id: "static_loses_all_and_is"
+    kind: "static"
+    cr: "613.1d"
+    pattern: "{target:static_singular} loses all abilities and is {tp:type_phrase} with base power and toughness {pt:pt_set}."
+    ir:
+      kind: "static"
+      filter: "$target"
+      modifications:
+        - ["type_phrase", "set", "$tp"]
+        - ["layer6", "lose_all_abilities"]
+        - ["layer7b", ["set_base_pt", "$pt"]]
+
+  - id: "static_loses_all_and_is_named"
+    kind: "static"
+    cr: "612.8"
+    pattern: "{target:static_singular} loses all abilities and is {tp:type_phrase} with base power and toughness {pt:pt_set} named {name:proper_name}."
+    ir:
+      kind: "static"
+      filter: "$target"
+      modifications:
+        - ["layer3", ["set_name", "$name"]]
+        - ["type_phrase", "set", "$tp"]
+        - ["layer6", "lose_all_abilities"]
+        - ["layer7b", ["set_base_pt", "$pt"]]
+
+  - id: "static_is_with_ability_loses_others"
+    kind: "static"
+    cr: "613.1f"
+    pattern: "{target:static_singular} is {tp:type_phrase} with \"{inner:granted_ability}\" and loses all other card types and abilities."
+    ir:
+      kind: "static"
+      filter: "$target"
+      modifications:
+        - ["type_phrase", "replace", "$tp"]
+        - ["layer6", "lose_all_abilities"]
+        - ["layer6", ["grant_ability", "$inner"]]
+
+  - id: "static_pt_keywords_and_type"
+    kind: "static"
+    cr: "205.1b"
+    pattern: "{target:static_singular} gets {pt:pt_mod}, has {kws:keyword_list}, and is {tp:type_phrase} in addition to its other types."
+    ir:
+      kind: "static"
+      filter: "$target"
+      modifications:
+        - ["type_phrase", "add", "$tp"]
+        - ["layer6_keywords", "$kws"]
+        - ["layer7c", ["modify_pt", "$pt"]]
+
+  - id: "static_as_long_as_keywords_and_type"
+    kind: "static"
+    cr: "205.1b"
+    pattern: "As long as {SELF} {cond:self_condition}, it has {kws:keyword_list} and is {tp:type_phrase} in addition to its other types."
+    ir:
+      kind: "static"
+      filter: "self"
+      condition: "$cond"
+      modifications:
+        - ["type_phrase", "add", "$tp"]
+        - ["layer6_keywords", "$kws"]
+
+  - id: "static_self_chosen_type"
+    kind: "static"
+    cr: "205.1b"
+    pattern: "{SELF} is the chosen type in addition to its other types."
+    ir:
+      kind: "static"
+      filter: "self"
+      modifications:
+        - ["layer4", "add_chosen_creature_type"]
+
+  - id: "static_player_keyword"
+    kind: "static"
+    cr: "702.11c"
+    pattern: "You have {kw:player_keyword}."
+    ir:
+      kind: "static"
+      filter: ["player", "you"]
+      modifications:
+        - ["player", ["grant_keyword", "$kw"]]
+
+  # --- CR 614 / CR 615: replacement and prevention effects (pattern + modification) ---
+
+  - id: "replace_damage_double"
+    kind: "replacement"
+    cr: "614.1a"
+    pattern: "If {src:damage_source} would deal damage to {rec:damage_recipient}, it deals double that damage instead."
+    ir:
+      kind: "replacement"
+      pattern: ["damage", {source: "$src", recipient: "$rec"}]
+      modification: ["multiply_amount", 2]
+
+  - id: "prevent_damage_to"
+    kind: "prevention"
+    cr: "615.1a"
+    pattern: "Prevent all {k:damage_kind}damage that would be dealt to {who:prevention_subject}."
+    ir:
+      kind: "prevention"
+      pattern: ["damage", {recipient: "$who", combat: "$k"}]
+      modification: "prevent"
+
+  - id: "prevent_damage_to_and_by_self"
+    kind: "prevention"
+    cr: "615.1a"
+    pattern: "Prevent all {k:damage_kind}damage that would be dealt to and dealt by {SELF}."
+    ir:
+      kind: "prevention"
+      pattern: ["damage", {source_or_recipient: "self", combat: "$k"}]
+      modification: "prevent"
+
+  - id: "replace_life_gain_plus"
+    kind: "replacement"
+    cr: "614.1a"
+    pattern: "If you would gain life, you gain that much life plus {n:pos_number} instead."
+    ir:
+      kind: "replacement"
+      pattern: ["gain_life", "you"]
+      modification: ["add_amount", "$n"]
+
+  - id: "replace_tokens_twice"
+    kind: "replacement"
+    cr: "614.16"
+    local_pattern_sha256: a774995cbdf7ee2d73679ae422bfdcb2205735dc4753330e3435a16be8e2e07b
+    ir:
+      kind: "replacement"
+      pattern: ["create_tokens", "you"]
+      modification: ["multiply_amount", 2]
+
+  - id: "replace_counters_twice"
+    kind: "replacement"
+    cr: "614.16"
+    local_pattern_sha256: 25466de35a1f8fba5af9c24f6451b5736f687d42b3ffa3a848eb59cd902a2164
+    ir:
+      kind: "replacement"
+      pattern: ["put_counters", ["and", ["permanent", ["controller", "you"]]]]
+      modification: ["multiply_amount", 2]
+
+  - id: "replace_to_graveyard_exile"
+    kind: "replacement"
+    cr: "614.1a"
+    pattern: "If an {what:card_filter} card would be put into a graveyard from anywhere, exile it instead."
+    ir:
+      kind: "replacement"
+      # "card": a copy of a spell is not a card (CR 707.10, 108.2).
+      pattern: ["zone_move", {object: ["and", ["card", "$what"]], from: "any", to: "graveyard"}]
+      modification: ["redirect", "exile"]
+
+  - id: "as_enters_choose"
+    kind: "replacement"
+    cr: "614.12a"
+    pattern: "As {SELF} enters, choose a {k:choice_kind}."
+    ir:
+      kind: "replacement"
+      event: "enters_battlefield"
+      applies_to: "self"
+      replace_with: ["choose", "$k"]
+
+  # --- Batch 8: Flashback, Cost Reductions, Additional & Alternative Costs, Scaled Statics ---
+
+  - id: "flashback_ability"
+    kind: "flashback"
+    cr: "702.34a"
+    pattern: "Flashback {cost:mana_cost}"
+    ir:
+      kind: "flashback"
+      cost: [["mana", "$cost"]]
+
+  - id: "static_cost_reduction"
+    kind: "static"
+    cr: "601.2f"
+    pattern: "{spells:spell_cost_filter} you cast cost {cost:mana_cost} less to cast."
+    ir:
+      kind: "static"
+      filter: ["player", "you"]
+      modifications:
+        - ["rule", ["cost_reduction", {filter: "$spells", mana: "$cost"}]]
+
+  - id: "self_cost_reduction_if"
+    kind: "cost_reduction"
+    cr: "601.2f"
+    pattern: "{SELF} costs {cost:mana_cost} less to cast {cond:if_condition}."
+    ir:
+      kind: "cost_reduction"
+      mana: "$cost"
+      condition: "$cond"
+
+  - id: "self_cost_reduction_x"
+    kind: "cost_reduction"
+    cr: "601.2f"
+    pattern: "{SELF} costs {X} less to cast, where X is {val:dynamic_value}."
+    ir:
+      kind: "cost_reduction"
+      amount: "$val"
+
+  - id: "additional_cost_single"
+    kind: "additional_cost"
+    cr: "118.8"
+    pattern: "As an additional cost to cast {SELF}, {c:additional_cost}."
+    ir:
+      kind: "additional_cost"
+      cost_from: "$c"
+
+  - id: "additional_cost_choice"
+    kind: "additional_cost"
+    cr: "118.8"
+    pattern: "As an additional cost to cast {SELF}, {a:additional_cost} or {b:additional_cost}."
+    ir:
+      kind: "additional_cost"
+      choice: ["$a", "$b"]
+
+  - id: "alternative_cost_if"
+    kind: "alternative_cost"
+    cr: "118.9"
+    pattern: "You may pay {cost:mana_cost} rather than pay {SELF}'s mana cost {cond:if_condition}."
+    ir:
+      kind: "alternative_cost"
+      cost: [["mana", "$cost"]]
+      condition: "$cond"
+
+  - id: "static_cast_without_paying"
+    kind: "static"
+    cr: "118.9"
+    local_pattern_sha256: f16eef51ac626925e2d8761cab0d1f3daca35f26004e2dc1d4757818ac6ce160
+    ir:
+      kind: "static"
+      filter: ["player", "you"]
+      modifications:
+        - ["rule", ["alt_cost_permission", {kind: "without_paying", from: "hand"}]]
+
+  - id: "self_enters_with_counters_if_kicked"
+    kind: "replacement"
+    cr: "614.1c"
+    pattern: "If {SELF} was kicked, it enters with {count:plural_number} {counter:counter_kind} counters on it."
+    ir:
+      kind: "replacement"
+      event: "enters_battlefield"
+      applies_to: "self"
+      replace_with: ["enters_with_counters", "$counter", "$count"]
+      condition: ["paid_cost?", "kicker"]
+
+  - id: "as_enters_choose_and_counters"
+    kind: "replacement"
+    cr: "614.12a"
+    pattern: "As {SELF} enters, choose a creature type. {SELF} enters with a {k:counter_kind} counter on it for each creature you control of the chosen type."
+    ir:
+      kind: "replacement"
+      event: "enters_battlefield"
+      applies_to: "self"
+      replace_with:
+        - "choose_and_enters_with_counters"
+        - "creature_type"
+        - "$k"
+        - ["count", ["objects_in", "battlefield", ["and", ["permanent", ["type", "creature"], ["controller", "you"], ["subtype_chosen", "creature_type"]]]]]
+
+  - id: "static_plural_pt_for_each_counter"
+    kind: "static"
+    cr: "613.4c"
+    pattern: "{target:static_plural} get {pt:pt_mod} for each {k:counter_kind} counter on {SELF}."
+    ir:
+      kind: "static"
+      filter: "$target"
+      modifications:
+        - ["layer7c", ["modify_pt_scaled", "$pt", ["object_stat", ["counters", "$k"], "self"]]]
+
+  # --- Batch 9: Affinity, Combat Rules, Layer 7a CDAs, Zone Cast/Play Permissions ---
+
+  - id: "affinity_for_subtype"
+    kind: "cost_reduction"
+    cr: "702.41a"
+    pattern: "Affinity for {st:plural_subtype}"
+    ir:
+      kind: "cost_reduction"
+      affinity: true
+      amount: ["count", ["objects_in", "battlefield", ["and", ["permanent", ["subtype", "$st"], ["controller", "you"]]]]]
+
+  - id: "static_must_attack"
+    kind: "static"
+    cr: "508.1d"
+    pattern: "{target:static_singular} attacks each combat if able."
+    ir:
+      kind: "static"
+      filter: "$target"
+      modifications:
+        - ["rule", "must_attack"]
+
+  - id: "static_cant_be_blocked_by_power_lte"
+    kind: "static"
+    cr: "509.1b"
+    pattern: "{target:static_singular} can't be blocked by creatures with power {n:pos_number} or less."
+    ir:
+      kind: "static"
+      filter: "$target"
+      modifications:
+        - ["rule", ["cant_be_blocked_by", ["stat_cmp", "power", "lte", "$n"]]]
+
+  - id: "cda_pt_dynamic"
+    kind: "static"
+    cr: "604.3"
+    pattern: "{SELF}'s power and toughness are each equal to {val:dynamic_value}."
+    ir:
+      kind: "static"
+      filter: "self"
+      source_zones: ["battlefield", "hand", "graveyard", "exile", "stack", "library", "command"]
+      modifications:
+        - ["layer7a", ["set_pt_cda", "$val"]]
+
+  - id: "cast_from_gy_remove_counters"
+    kind: "cast_permission"
+    cr: "601.3"
+    pattern: "You may cast {SELF} from your graveyard by removing {n:plural_number} counters from among creatures you control in addition to paying its other costs."
+    ir:
+      kind: "cast_permission"
+      from: "your_graveyard"
+      additional_cost:
+        - ["remove_counters_among", ["and", ["permanent", ["type", "creature"], ["controller", "you"]]], "any", "$n"]
+
+  - id: "static_play_each_perm_type_from_gy"
+    kind: "static"
+    cr: "601.3"
+    local_pattern_sha256: 5d773184de35c6eeb87b39fa99793c19e5a717e86d5065c9d2175d9c449d9ffa 0 117 keep
+    ir:
+      kind: "static"
+      filter: ["player", "you"]
+      condition: "during_your_turn"
+      modifications:
+        - ["rule", ["play_permission", {from: "your_graveyard", allow_lands: true, filter: "permanent_card", per_permanent_type_per_turn: true, mana_of_any_type: false}]]
+
+  - id: "static_play_exiled_not_owned_with_counter"
+    kind: "static"
+    cr: "601.3"
+    pattern: "During your turn, you may play cards you don't own with {k:counter_kind} counters on them from exile, and mana of any type can be spent to cast those spells."
+    ir:
+      kind: "static"
+      filter: ["player", "you"]
+      condition: "during_your_turn"
+      modifications:
+        - ["rule", ["play_permission", {from: "exile", allow_lands: true, filter: ["and", ["card", ["not", ["owner", "you"]], ["has_counter", "$k"]]], per_permanent_type_per_turn: false, mana_of_any_type: true}]]
+
+  # --- Batch 10: Crew, static grants, win/lose, flash, extra lands, uncounterable, top-of-library, ETB counters, graveyard-shuffle ---
+
+  - id: "crew"
+    kind: "keyword"
+    cr: "702.122a"
+    pattern: "Crew {n:pos_number}"
+    ir:
+      kind: "keyword"
+      keywords: [["crew", "$n"]]
+
+  - id: "static_plural_have_keyword"
+    kind: "static"
+    cr: "613.1f"
+    pattern: "{target:static_plural} have {kws:keyword_list}."
+    ir:
+      kind: "static"
+      filter: "$target"
+      modifications:
+        - ["layer6_keywords", "$kws"]
+
+  - id: "static_equipped_has_ability"
+    kind: "static"
+    cr: "613.1f"
+    pattern: "{target:static_singular} has \"{inner:granted_ability}\""
+    ir:
+      kind: "static"
+      filter: "$target"
+      modifications:
+        - ["layer6", ["grant_ability", "$inner"]]
+
+  - id: "static_cant_lose_opponents_cant_win"
+    kind: "static"
+    cr: "104.2b"
+    local_pattern_sha256: c75c69cf51a7416994f1646d01e94cff7df659d0f4c3c7a1883ae0497f023065
+    ir:
+      kind: "static_group"
+      statics:
+        - kind: "static"
+          filter: ["player", "you"]
+          modifications:
+            - ["rule", "cant_lose"]
+        - kind: "static"
+          filter: ["player", "opponents"]
+          modifications:
+            - ["rule", "cant_win"]
+
+  - id: "static_cast_spells_as_flash"
+    kind: "static"
+    cr: "601.3b"
+    local_pattern_sha256: cd67e7ffd98826b30f8e5dc211249a61540cef090f5d3331366b3028fc0740df
+    ir:
+      kind: "static"
+      filter: ["player", "you"]
+      modifications:
+        - ["rule", ["conditional_flash", "any"]]
+
+  - id: "static_extra_land_play"
+    kind: "static"
+    cr: "305.2"
+    local_pattern_sha256: e3bac298aa148bce52c37cfc489f03bb8973446c0b65a07d75bb78c8b2729df0
+    ir:
+      kind: "static"
+      filter: ["player", "you"]
+      modifications:
+        - ["rule", ["extra_land_plays", 1]]
+
+  - id: "static_self_cant_be_countered"
+    kind: "static"
+    cr: "101.2"
+    pattern: "{SELF} can't be countered."
+    ir:
+      kind: "static"
+      filter: "self"
+      source_zones: ["stack"]
+      modifications:
+        - ["rule", "cant_be_countered"]
+
+  - id: "static_spells_you_control_cant_be_countered"
+    kind: "static"
+    cr: "101.2"
+    pattern: "{spells:spell_cost_filter} you control can't be countered."
+    ir:
+      kind: "static"
+      filter: ["player", "you"]
+      modifications:
+        - ["rule", ["cant_be_countered_filter", ["and", ["spell", ["controller", "you"], "$spells"]]]]
+
+  - id: "static_look_top_of_library"
+    kind: "static"
+    cr: "401.5"
+    local_pattern_sha256: a77a3e18e5dd76b3608a9aa1c6856735c98b3349aaf13454f012807e9d752395
+    ir:
+      kind: "static"
+      filter: ["player", "you"]
+      modifications:
+        - ["rule", ["look_top_of_library", "you"]]
+
+  - id: "static_cast_creature_spells_top_of_library"
+    kind: "static"
+    cr: "601.3"
+    local_pattern_sha256: fd0b4079fdbcf164cfc3cf2458a8e61c6f680532460dc020844c8df713cc35e1
+    ir:
+      kind: "static"
+      filter: ["player", "you"]
+      modifications:
+        - ["rule", ["play_permission", {from: "your_top_of_library", allow_lands: false, filter: ["and", ["card", ["type", "creature"]]], per_permanent_type_per_turn: false, mana_of_any_type: false}]]
+
+  - id: "static_spend_any_mana_on_spells"
+    kind: "static"
+    cr: "118.14"
+    local_pattern_sha256: 94b70aebb2c24dc3e5be9c25e77d5847d79b9097f73fb1d663f27bbbd3a98f97
+    ir:
+      kind: "static"
+      filter: ["player", "you"]
+      modifications:
+        - ["rule", ["spend_any_mana", ["and", ["spell", ["type", "creature"]]]]]
+
+  - id: "self_cost_reduction_for_each"
+    kind: "cost_reduction"
+    cr: "601.2f"
+    pattern: "{SELF} costs {1} less to cast for {val:for_each_value}."
+    ir:
+      kind: "cost_reduction"
+      amount: "$val"
+
+  - id: "self_enters_with_x_counters"
+    kind: "replacement"
+    cr: "614.1c"
+    pattern: "{SELF} enters with X {counter:counter_kind} counters on it."
+    ir:
+      kind: "replacement"
+      event: "enters_battlefield"
+      applies_to: "self"
+      replace_with: ["enters_with_counters", "$counter", "x"]
+
+  - id: "enters_with_additional_counter_per_subtype"
+    kind: "replacement"
+    cr: "614.1d"
+    pattern: "Each other {st:creature_type} you control enters with an additional {k:counter_kind} counter on it for each {st2:creature_type} you already control."
+    ir:
+      kind: "replacement"
+      pattern: ["enters", ["and", ["other", "permanent", ["subtype", "$st"], ["controller", "you"]]]]
+      modification: ["enters_with_counters", "$k", ["count", ["objects_in", "battlefield", ["and", ["permanent", ["subtype", "$st2"], ["controller", "you"]]]]]]
+
+  - id: "replace_self_graveyard_redirect"
+    kind: "replacement"
+    cr: "614.1a"
+    pattern: "If {SELF} would be put into a graveyard from anywhere, {move:self_graveyard_redirect} instead."
+    ir:
+      kind: "replacement"
+      source_zones: ["battlefield", "hand", "graveyard", "exile", "stack", "library", "command"]
+      pattern: ["zone_move", {object: "self", from: "any", to: "graveyard"}]
+      modification: "$move"
+
+  # --- Batch 11: Long tail, part 2 abilities ---
+
+  - id: "static_no_max_hand_size"
+    kind: "static"
+    cr: "402.2"
+    local_pattern_sha256: 3e8ec77233a81ecc949cbebfbc1157c952a3e4fa0a8de0a1a6c4ef6fe22b7858
+    ir:
+      kind: "static"
+      filter: ["player", "you"]
+      modifications:
+        - ["rule", ["set_max_hand_size", "infinity"]]
+
+  - id: "static_cant_be_blocked_by_subtype"
+    kind: "static"
+    cr: "509.1b"
+    pattern: "{SELF} can't be blocked by {st:plural_subtype}."
+    ir:
+      kind: "static"
+      filter: "self"
+      modifications:
+        - ["rule", ["cant_be_blocked_by", ["subtype", "$st"]]]
+
+  - id: "static_opponents_creatures_enter_tapped"
+    kind: "replacement"
+    cr: "614.1d"
+    local_pattern_sha256: fcc2bc91fb0d7c4f489c2dd5b6bc5caf26d78a729250e1a873b903677419e046
+    ir:
+      kind: "replacement"
+      pattern: ["enters", ["and", ["permanent", ["type", "creature"], ["controller", "opponent"]]]]
+      modification: "enters_tapped"
+
+  - id: "static_pt_and_keywords_as_long_as"
+    kind: "static"
+    cr: "613.1f"
+    pattern: "{target:static_singular} gets {pt:pt_mod} and has {kws:keyword_list} as long as {cond:static_condition}."
+    ir:
+      kind: "static"
+      filter: "$target"
+      condition: "$cond"
+      modifications:
+        - ["layer7c", ["modify_pt", "$pt"]]
+        - ["layer6_keywords", "$kws"]
+
+  - id: "static_as_long_as_keywords"
+    kind: "static"
+    cr: "613.1f"
+    pattern: "As long as {cond:static_condition}, {target:static_singular} has {kws:keyword_list}."
+    ir:
+      kind: "static"
+      filter: "$target"
+      condition: "$cond"
+      modifications:
+        - ["layer6_keywords", "$kws"]
+
+  - id: "static_during_your_turn_singular_keywords"
+    kind: "static"
+    cr: "613.1f"
+    pattern: "During your turn, {target:static_singular} has {kws:keyword_list}."
+    ir:
+      kind: "static"
+      filter: "$target"
+      condition: "during_your_turn"
+      modifications:
+        - ["layer6_keywords", "$kws"]
+
+  - id: "static_during_your_turn_plural_keywords"
+    kind: "static"
+    cr: "613.1f"
+    pattern: "During your turn, {target:static_plural} have {kws:keyword_list}."
+    ir:
+      kind: "static"
+      filter: "$target"
+      condition: "during_your_turn"
+      modifications:
+        - ["layer6_keywords", "$kws"]
+
+  - id: "static_power_cda_gy_instant_sorcery"
+    kind: "static"
+    cr: "604.3"
+    pattern: "{SELF}'s power is equal to the number of instant and sorcery cards in your graveyard."
+    ir:
+      kind: "static"
+      filter: "self"
+      source_zones: ["battlefield", "hand", "graveyard", "exile", "stack", "library", "command"]
+      modifications:
+        - ["layer7a", ["set_cda_power", ["count", ["objects_in", "your_graveyard", ["and", ["card", ["or", [["type", "instant"], ["type", "sorcery"]]]]]]]]]
+
+  - id: "as_enters_look_hand_choose_name"
+    kind: "replacement"
+    cr: "614.1c"
+    pattern: "As {SELF} enters, look at an opponent's hand, then choose any card name."
+    ir:
+      kind: "replacement"
+      event: "enters_battlefield"
+      applies_to: "self"
+      replace_with: ["look_hand_and_choose_name", "opponent"]
+
+  - id: "static_chosen_name_cant_activate"
+    kind: "static"
+    cr: "602.5"
+    local_pattern_sha256: b1b5409831376c6b476cbeabb4325eab0fe493ac950b7bf8eb85f53f1826f191
+    ir:
+      kind: "static"
+      filter: ["player", "all"]
+      modifications:
+        - ["rule", ["block_non_mana_activated_abilities", ["chosen", "card_name"]]]
+
+  - id: "enters_with_counters_if_cast"
+    kind: "replacement"
+    cr: "614.1c"
+    pattern: "{SELF} enters with {n:plural_number} {k:counter_kind} counters on it if you cast it."
+    ir:
+      kind: "replacement"
+      event: "enters_battlefield"
+      applies_to: "self"
+      condition: "was_cast"
+      replace_with: ["enters_with_counters", "$k", "$n"]
+
+  - id: "conditional_flash_surcharge"
+    kind: "conditional_flash_cost"
+    cr: "601.3b"
+    pattern: "You may cast {SELF} as though it had flash if you pay {cost:mana_cost} more to cast it."
+    ir:
+      kind: "conditional_flash_cost"
+      cost: "$cost"
+
+  # --- Batch 12: Long tail, part 3 abilities ---
+
+  - id: "static_players_cant_gain_life"
+    kind: "static"
+    cr: "119.7"
+    local_pattern_sha256: 5e692867c986edcbec9469787bf62c35778a4cf37d51324918fac182fbfe8f41
+    ir:
+      kind: "static"
+      filter: ["player", "all"]
+      modifications:
+        - ["rule", "cant_gain_life"]
+
+  - id: "static_self_doesnt_untap_in_untap_step"
+    kind: "static"
+    cr: "502.3"
+    pattern: "{SELF} doesn't untap during your untap step."
+    ir:
+      kind: "static"
+      filter: "self"
+      modifications:
+        - ["rule", "doesnt_untap_in_untap_step"]
+
+  - id: "static_doesnt_untap_in_untap_step"
+    kind: "static"
+    cr: "502.3"
+    pattern: "{who:static_singular} doesn't untap during its controller's untap step."
+    ir:
+      kind: "static"
+      filter: "$who"
+      modifications:
+        - ["rule", "doesnt_untap_in_untap_step"]
+
+  - id: "opening_hand_begin_battlefield"
+    kind: "opening_hand"
+    cr: "103.6"
+    pattern: "If {SELF} is in your opening hand, you may begin the game with it on the battlefield."
+    ir:
+      kind: "opening_hand"
+      action: "begin_on_battlefield"
+
+  - id: "enters_with_counter_if_cast_from_hand"
+    kind: "replacement"
+    cr: "614.1c"
+    pattern: "{SELF} enters with {n:singular_one} {k:counter_kind} counter on it if you cast it from your hand."
+    ir:
+      kind: "replacement"
+      event: "enters_battlefield"
+      applies_to: "self"
+      condition: "was_cast_from_hand"
+      replace_with: ["enters_with_counters", "$k", "$n"]
+
+  - id: "enters_with_x_counters_where_x"
+    kind: "replacement"
+    cr: "614.1c"
+    pattern: "{SELF} enters with X {k:counter_kind} counters on it, where X is {val:dynamic_value}."
+    ir:
+      kind: "replacement"
+      event: "enters_battlefield"
+      applies_to: "self"
+      replace_with: ["enters_with_counters", "$k", "$val"]
+
+  - id: "static_self_has_keywords_as_long_as"
+    kind: "static"
+    cr: "613.1f"
+    pattern: "{SELF} has {kws:keyword_list} as long as {cond:self_as_long_as_condition}."
+    ir:
+      kind: "static"
+      filter: "self"
+      condition: "$cond"
+      modifications:
+        - ["layer6_keywords", "$kws"]
+
+  - id: "deck_any_number_named"
+    kind: "deck_rule"
+    cr: "100.2a"
+    pattern: "A deck can have any number of cards named {name:proper_name}."
+    ir:
+      kind: "deck_rule"
+      rule: ["any_number_in_deck", "$name"]
+
+  # CR 100.2a: a card may set its own finite copy limit rather than the default four
+  # ("A deck can have up to N cards named <itself>.").
+  - id: "deck_up_to_named"
+    kind: "deck_rule"
+    cr: "100.2a"
+    pattern: "A deck can have up to {limit:plural_number} cards named {name:proper_name}."
+    ir:
+      kind: "deck_rule"
+      rule: ["max_in_deck", "$name", "$limit"]
+
+  # --- Batch 13: Long tail, part 4 abilities ---
+
+  - id: "static_singular_pt_for_each_subtype"
+    kind: "static"
+    cr: "613.4c"
+    pattern: "{target:static_singular} gets {pt:pt_mod} for each {st:permanent_subtype} you control."
+    ir:
+      kind: "static"
+      filter: "$target"
+      modifications:
+        - ["layer7c", ["modify_pt_scaled", "$pt", ["count", ["objects_in", "battlefield", ["and", ["permanent", ["subtype", "$st"], ["controller", "you"]]]]]]]
+
+  - id: "static_cant_be_blocked_as_long_as"
+    kind: "static"
+    cr: "509.1b"
+    pattern: "{target:static_singular} can't be blocked as long as {cond:static_condition}."
+    ir:
+      kind: "static"
+      filter: "$target"
+      condition: "$cond"
+      modifications:
+        - ["rule", ["cant_be_blocked_by", "any"]]
+
+  - id: "replace_opponent_discard_to_battlefield"
+    kind: "replacement"
+    cr: "614.1a"
+    pattern: "If a spell or ability an opponent controls causes you to discard {SELF}, put it onto the battlefield instead of putting it into your graveyard."
+    ir:
+      kind: "replacement"
+      pattern: ["discard", {object: "self", by: "opponent"}]
+      modification: ["redirect", "battlefield", {controller: "owner"}]
+      source_zones: ["hand"]
+
+  # --- Batch 14: Long tail, part 5 abilities ---
+
+  - id: "static_singular_pt_for_each_basic_land_type"
+    kind: "static"
+    cr: "613.4c"
+    pattern: "{target:static_singular} gets {pt:pt_mod} for each basic {st:basic_land_type} you control."
+    ir:
+      kind: "static"
+      filter: "$target"
+      source_zones: ["battlefield"]
+      modifications:
+        - ["layer7c", ["modify_pt_scaled", "$pt", ["count", ["objects_in", "battlefield", ["and", ["permanent", ["supertype", "basic"], ["subtype", "$st"], ["controller", "you"]]]]]]]
+
+  - id: "self_enters_tapped_and_choose"
+    kind: "replacement"
+    cr: "614.1c"
+    pattern: "{SELF} enters tapped. As it enters, choose a {k:choice_kind}."
+    ir:
+      kind: "replacement"
+      event: "enters_battlefield"
+      applies_to: "self"
+      replace_with: ["enters_tapped_and_choose", "$k"]
+
+  # --- Batch N: Template wave 1 abilities ---
+
+  - id: "static_plural_have_ability"
+    kind: "static"
+    cr: "613.1f"
+    pattern: "{target:static_plural} have \"{inner:granted_ability}\""
+    ir: {"filter": "$target", "kind": "static", "modifications": [["layer6", ["grant_ability", "$inner"]]]}
+
+  - id: "static_singular_cant_be_blocked"
+    kind: "static"
+    cr: "509.1b"
+    pattern: "{target:static_singular} can't be blocked."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["rule", ["cant_be_blocked_by", "any"]]]}
+
+  - id: "affinity_for_artifacts"
+    kind: "cost_reduction"
+    cr: "702.41a"
+    local_pattern_sha256: 5e0ac1810403d16492756e0943f58781f30c114dab4aa0e2a85aba982bead8e2
+    ir: {"affinity": true, "amount": ["count", ["objects_in", "battlefield", ["and", ["permanent", ["type", "artifact"], ["controller", "you"]]]]], "kind": "cost_reduction"}
+
+  - id: "static_singular_pt_and_ability"
+    kind: "static"
+    cr: "613.1f"
+    pattern: "{target:static_singular} gets {pt:pt_mod} and has \"{inner:granted_ability}\""
+    ir: {"filter": "$target", "kind": "static", "modifications": [["layer7c", ["modify_pt", "$pt"]], ["layer6", ["grant_ability", "$inner"]]]}
+
+  - id: "static_singular_pt_as_long_as_control_basic_land_type"
+    kind: "static"
+    cr: "613.4c"
+    pattern: "{target:static_singular} gets {pt:pt_mod} as long as you control a {st:basic_land_type}."
+    ir: {"condition": ["exists", ["objects_in", "battlefield", ["and", ["permanent", ["subtype", "$st"], ["controller", "you"]]]]], "filter": "$target", "kind": "static", "modifications": [["layer7c", ["modify_pt", "$pt"]]]}
+
+  # --- Batch O: Template wave 2 abilities ---
+
+  - id: "self_enters_tapped_unless_planeswalker"
+    kind: "replacement"
+    cr: "614.1d"
+    pattern: "{SELF} enters tapped unless you control a planeswalker."
+    ir: {"applies_to": "self", "condition": ["not", ["exists", ["objects_in", "battlefield", ["and", ["permanent", ["type", "planeswalker"], ["controller", "you"]]]]]], "event": "enters_battlefield", "kind": "replacement", "replace_with": "enters_tapped"}
+
+  - id: "static_singular_cant_be_blocked_by_color"
+    kind: "static"
+    cr: "509.1b"
+    pattern: "{target:static_singular} can't be blocked by {c:color} creatures."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["rule", ["cant_be_blocked_by", ["and", ["permanent", ["type", "creature"], ["color", "$c"]]]]]]}
+
+  - id: "equip_subtype"
+    kind: "activated"
+    cr: "702.6b"
+    pattern: "Equip {st:creature_type} {cost:mana_cost}"
+    ir: {"cost": [["mana", "$cost"]], "effect": ["attach_self", ["slot", "t1"]], "equip": true, "kind": "activated", "source_zones": ["battlefield"], "targets": [{"count": 1, "filter": ["and", ["permanent", ["type", "creature"], ["subtype", "$st"], ["controller", "you"]]], "id": "t1"}], "timing": "sorcery"}
+
+  - id: "cda_pt_lands_you_control"
+    kind: "static"
+    cr: "604.3"
+    pattern: "{SELF}'s power and toughness are each equal to the number of lands you control."
+    ir: {"filter": "self", "kind": "static", "modifications": [["layer7a", ["set_pt_cda", ["count", ["objects_in", "battlefield", ["and", ["permanent", ["type", "land"], ["controller", "you"]]]]]]]], "source_zones": ["battlefield", "hand", "graveyard", "exile", "stack", "library", "command"]}
+
+  - id: "static_singular_pt_for_each_artifact"
+    kind: "static"
+    cr: "613.4c"
+    pattern: "{target:static_singular} gets {pt:pt_mod} for each artifact you control."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["layer7c", ["modify_pt_scaled", "$pt", ["count", ["objects_in", "battlefield", ["and", ["permanent", ["type", "artifact"], ["controller", "you"]]]]]]]]}
+
+  - id: "cda_power_dynamic"
+    kind: "static"
+    cr: "604.3"
+    pattern: "{SELF}'s power is equal to {val:dynamic_value}."
+    ir: {"filter": "self", "kind": "static", "modifications": [["layer7a", ["set_cda_power", "$val"]]], "source_zones": ["battlefield", "hand", "graveyard", "exile", "stack", "library", "command"]}
+
+  - id: "static_singular_pt_as_long_as_n_artifacts"
+    kind: "static"
+    cr: "613.4c"
+    pattern: "{target:static_singular} gets {pt:pt_mod} as long as you control {n:plural_number} or more artifacts."
+    ir: {"condition": ["cmp", "gte", ["count", ["objects_in", "battlefield", ["and", ["permanent", ["type", "artifact"], ["controller", "you"]]]]], "$n"], "filter": "$target", "kind": "static", "modifications": [["layer7c", ["modify_pt", "$pt"]]]}
+
+  - id: "self_enters_tapped_unless_a_or_a_subtype"
+    kind: "replacement"
+    cr: "614.1d"
+    pattern: "{SELF} enters tapped unless you control a {st1:permanent_subtype} or a {st2:permanent_subtype}."
+    ir: {"applies_to": "self", "condition": ["not", ["exists", ["objects_in", "battlefield", ["and", ["permanent", ["or", [["subtype", "$st1"], ["subtype", "$st2"]]], ["controller", "you"]]]]]], "event": "enters_battlefield", "kind": "replacement", "replace_with": "enters_tapped"}
+
+  - id: "static_singular_pt_as_long_as_opponent_color_perm"
+    kind: "static"
+    cr: "613.4c"
+    pattern: "{target:static_singular} gets {pt:pt_mod} as long as an opponent controls a {c:color} permanent."
+    ir: {"condition": ["exists", ["objects_in", "battlefield", ["and", ["permanent", ["color", "$c"], ["controller", "opponent"]]]]], "filter": "$target", "kind": "static", "modifications": [["layer7c", ["modify_pt", "$pt"]]]}
+
+  - id: "static_ignore_landwalk"
+    kind: "static"
+    cr: "702.14"
+    pattern: "Creatures with {kw:landwalk_keyword} can be blocked as though they didn't have {=kw}."
+    ir: {"filter": ["player", "all"], "kind": "static", "modifications": [["rule", ["ignore_landwalk", "$kw"]]]}
+
+  - id: "cycling_ability"
+    kind: "activated"
+    cr: "702.29a"
+    pattern: "Cycling {cost:cycling_mana_cost}"
+    ir: {"cost": [["mana", "$cost"], ["discard", "self"]], "cycling": true, "effect": ["draw_cards", "controller", 1], "kind": "activated", "source_zones": ["hand"]}
+
+  - id: "cycling_cost_ability"
+    kind: "activated"
+    cr: "702.29a"
+    pattern: "Cycling—{costs:cost_list}."
+    ir: {"cost": ["append_cost", "$costs", ["discard", "self"]], "cycling": true, "effect": ["draw_cards", "controller", 1], "kind": "activated", "source_zones": ["hand"]}
+
+  - id: "typecycling_ability"
+    kind: "activated"
+    cr: "702.29e"
+    pattern: "{kind:cycling_type}cycling {cost:cycling_mana_cost}"
+    ir: {"cost": [["mana", "$cost"], ["discard", "self"]], "cycling": true, "effect": ["search_library", "controller", "$kind", {"destination": "hand", "max": 1, "reveal": true, "shuffle": true, "tapped": false, "up_to": false}], "kind": "activated", "source_zones": ["hand"]}
+
+  - id: "static_cycling_cost_reduction"
+    kind: "static"
+    cr: "702.29a"
+    pattern: "Cycling abilities you activate cost {cost:mana_cost} less to activate."
+    ir: {"filter": ["player", "you"], "kind": "static", "modifications": [["rule", ["cycling_cost_reduction", "$cost"]]]}
+
+  - id: "static_hand_cards_have_cycling"
+    kind: "static"
+    cr: "702.29a"
+    pattern: "Each {filter:hand_cycling_card_filter} card in your hand has cycling {cost:mana_cost}."
+    ir: {"filter": ["and", [["in_zone", "your_hand"], "card", "$filter"]], "kind": "static", "modifications": [["layer6", ["grant_ability", {"cost": [["mana", "$cost"], ["discard", "self"]], "cycling": true, "effect": ["draw_cards", "controller", 1], "kind": "activated", "source_zones": ["hand"]}]]]}
+
+  - id: "static_players_cant_cycle"
+    kind: "static"
+    cr: "702.29a"
+    local_pattern_sha256: b1e214319fe78c1ea4a7b37b6fe68b74ddc5a9d174a94370adfe6c950fcd48c5
+    ir: {"filter": ["player", "all"], "kind": "static", "modifications": [["rule", "cant_cycle"]]}
+
+  - id: "echo_ability"
+    kind: "triggered"
+    cr: "702.30a"
+    pattern: "Echo {cost:cycling_mana_cost}"
+    ir: {"condition": "came_under_control_since_last_upkeep", "echo": true, "effect": ["may_pay_cost", "controller", [["mana", "$cost"]], {"if_not_paid": ["sacrifice", "self"], "if_paid": null}], "event": ["step_begins", "upkeep"], "filter": "controller", "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "echo_cost_ability"
+    kind: "triggered"
+    cr: "702.30a"
+    pattern: "Echo—{costs:cost_list}."
+    ir: {"condition": "came_under_control_since_last_upkeep", "echo": true, "effect": ["may_pay_cost", "controller", "$costs", {"if_not_paid": ["sacrifice", "self"], "if_paid": null}], "event": ["step_begins", "upkeep"], "filter": "controller", "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "return_self_from_graveyard_during_upkeep"
+    kind: "activated"
+    cr: "602.5"
+    pattern: "{3}{W}{W}: Return {SELF} from your graveyard to your hand. Activate only during your upkeep."
+    ir: {"cost": [["mana", "{3}{W}{W}"]], "effect": ["move_zone", "self", "hand", {"from": "your_graveyard"}], "kind": "activated", "source_zones": ["graveyard"], "activation_condition": "during_your_upkeep"}
+
+  - id: "phase_out_self"
+    kind: "activated"
+    cr: "702.26b"
+    pattern: "{U}{U}: {SELF} phases out."
+    ir: {"cost": [["mana", "{U}{U}"]], "effect": ["phase_out", "self"], "kind": "activated", "source_zones": ["battlefield"]}
+
+  - id: "unearth_ability"
+    kind: "activated"
+    cr: "702.84a"
+    pattern: "Unearth {cost:cycling_mana_cost}"
+    ir: {"cost": [["mana", "$cost"]], "effect": ["unearth_return", "self"], "kind": "activated", "source_zones": ["graveyard"], "timing": "sorcery", "unearth": true}
+
+  - id: "static_gy_cards_have_unearth"
+    kind: "static"
+    cr: "702.84a"
+    pattern: "Each {filter:gy_unearth_filter} card in your graveyard has unearth {cost:mana_cost}."
+    ir: {"filter": ["and", [["in_zone", "your_graveyard"], "card", "$filter"]], "kind": "static", "modifications": [["layer6", ["grant_ability", {"cost": [["mana", "$cost"]], "effect": ["unearth_return", "self"], "kind": "activated", "source_zones": ["graveyard"], "timing": "sorcery", "unearth": true}]]]}
+
+  - id: "static_singular_protection_chosen_color"
+    kind: "static"
+    cr: "702.16a"
+    pattern: "{target:static_singular} has protection from the chosen color."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["layer6", ["grant_protection_chosen_color", "normal"]]]}
+
+  - id: "static_plural_protection_chosen_color"
+    kind: "static"
+    cr: "702.16a"
+    pattern: "{target:static_plural} have protection from the chosen color."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["layer6", ["grant_protection_chosen_color", "normal"]]]}
+
+  - id: "static_singular_protection_no_remove_self"
+    kind: "static"
+    cr: "702.16n"
+    pattern: "{target:static_singular} has protection from {qual:protection_quality_list}. This effect doesn't remove {SELF}."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["layer6", ["grant_protection", "$qual", "exempt_self"]]]}
+
+  - id: "static_singular_protection_chosen_color_no_remove_self"
+    kind: "static"
+    cr: "702.16n"
+    pattern: "{target:static_singular} has protection from the chosen color. This effect doesn't remove {SELF}."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["layer6", ["grant_protection_chosen_color", "exempt_self"]]]}
+
+  - id: "static_singular_pt_protection_no_remove_self"
+    kind: "static"
+    cr: "702.16n"
+    pattern: "{target:static_singular} gets {pt:pt_mod} and has protection from {qual:protection_quality_list}. This effect doesn't remove {SELF}."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["layer7c", ["modify_pt", "$pt"]], ["layer6", ["grant_protection", "$qual", "exempt_self"]]]}
+
+  - id: "static_can_block_shadow_as_shadow"
+    kind: "static"
+    cr: "702.28b"
+    pattern: "{target:static_singular} can block creatures with shadow as though it had shadow."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["rule", "can_block_shadow_as_shadow"]]}
+
+  - id: "static_can_block_shadow_ignore"
+    kind: "static"
+    cr: "702.28b"
+    pattern: "{target:static_singular} can block creatures with shadow as though they didn't have shadow."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["rule", "can_block_shadow_ignore"]]}
+
+  - id: "static_singular_can_block_only"
+    kind: "static"
+    cr: "509.1b"
+    pattern: "{target:static_singular} can block only {pred:blocker_attacker_filter}."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["rule", ["can_block_only", "$pred"]]]}
+
+  - id: "static_plural_can_block_only"
+    kind: "static"
+    cr: "509.1b"
+    pattern: "{target:static_plural} can block only {pred:blocker_attacker_filter}."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["rule", ["can_block_only", "$pred"]]]}
+
+  - id: "static_singular_cant_block_pred"
+    kind: "static"
+    cr: "509.1b"
+    pattern: "{target:static_singular} can't block {pred:blocker_attacker_filter}."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["rule", ["cant_block_attackers", "$pred"]]]}
+
+  - id: "static_plural_cant_block_pred"
+    kind: "static"
+    cr: "509.1b"
+    pattern: "{target:static_plural} can't block {pred:blocker_attacker_filter}."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["rule", ["cant_block_attackers", "$pred"]]]}
+
+  - id: "bestow_ability"
+    kind: "bestow"
+    cr: "702.103a"
+    pattern: "Bestow {cost:mana_cost}"
+    ir: {"cost": [["mana", "$cost"]], "kind": "bestow"}
+
+  - id: "static_spells_have_cascade"
+    kind: "static"
+    cr: "702.85a"
+    pattern: "{spells:spell_cost_filter} you cast have cascade."
+    ir: {"filter": ["and", ["cast_spell", ["controller", "you"], "$spells"]], "kind": "static", "modifications": [["layer6", ["grant_keyword", "cascade"]]]}
+
+  - id: "static_hand_spells_have_cascade"
+    kind: "static"
+    cr: "702.85a"
+    pattern: "{spells:spell_cost_filter} you cast from your hand have cascade."
+    ir: {"filter": ["and", ["cast_from_own_hand", ["controller", "you"], "$spells"]], "kind": "static", "modifications": [["layer6", ["grant_keyword", "cascade"]]]}
+
+  - id: "static_spells_mv_gte_have_cascade"
+    kind: "static"
+    cr: "702.85a"
+    pattern: "Spells you cast with mana value {n:pos_number} or greater have cascade."
+    ir: {"filter": ["and", ["cast_spell", ["controller", "you"], ["mana_value_cmp", "gte", "$n"]]], "kind": "static", "modifications": [["layer6", ["grant_keyword", "cascade"]]]}
+
+  - id: "static_first_spell_has_cascade"
+    kind: "static"
+    cr: "702.85a"
+    local_pattern_sha256: 76ece11b4c66996bd9fc9980cd3e184fd679ac95066933a398a80401aff06288 0 47 keep
+    ir: {"filter": ["and", ["cast_spell", ["controller", "you"], ["first_spell_cast_this_turn", "any"]]], "kind": "static", "modifications": [["layer6", ["grant_keyword", "cascade"]]]}
+
+  - id: "static_first_spell_from_exile_has_cascade"
+    kind: "static"
+    cr: "702.85a"
+    local_pattern_sha256: 12fc19637678310f44fc91da0e05eb88d905687e9a77d9d1b7e3d3a37cf31b39 0 58 keep
+    ir: {"filter": ["and", ["cast_spell", ["controller", "you"], ["first_spell_cast_this_turn", "exile"]]], "kind": "static", "modifications": [["layer6", ["grant_keyword", "cascade"]]]}
+
+  - id: "static_spells_have_storm"
+    kind: "static"
+    cr: "702.40a"
+    pattern: "{spells:spell_cost_filter} you cast have storm."
+    ir: {"filter": ["and", ["cast_spell", ["controller", "you"], "$spells"]], "kind": "static", "modifications": [["layer6", ["grant_keyword", "storm"]]]}
+
+  - id: "flash_or_sacrifice_cleanup"
+    kind: "conditional_flash_sacrifice"
+    cr: "603.7g"
+    pattern: "You may cast {SELF} as though it had flash. If you cast it any time a sorcery couldn't have been cast, the controller of the permanent it becomes sacrifices it at the beginning of the next cleanup step."
+    ir: {"kind": "conditional_flash_sacrifice"}
+
+  # --- Batch R: Mechanics wave 3 abilities ---
+
+  - id: "static_singular_cant_be_blocked_and_keywords"
+    kind: "static"
+    cr: "702.18a"
+    pattern: "{target:static_singular} can't be blocked and has {kws:keyword_list}."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["rule", ["cant_be_blocked_by", "any"]], ["layer6_keywords", "$kws"]]}
+
+  - id: "static_singular_cant_be_blocked_by_keyword"
+    kind: "static"
+    cr: "702.31b"
+    pattern: "{target:static_singular} can't be blocked by creatures with {kw:keyword}."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["rule", ["cant_be_blocked_by", ["keyword", "$kw"]]]]}
+
+  - id: "unearth_cost_ability"
+    kind: "activated"
+    cr: "702.84a"
+    pattern: "Unearth—{costs:cost_list}."
+    ir: {"cost": "$costs", "effect": ["unearth_return", "self"], "kind": "activated", "source_zones": ["graveyard"], "timing": "sorcery", "unearth": true}
+
+  - id: "cumulative_upkeep_ability"
+    kind: "triggered"
+    cr: "702.24a"
+    pattern: "Cumulative upkeep {cost:mana_cost}"
+    ir: {"cumulative_upkeep": true, "effect": ["cumulative_upkeep", "self", [["mana", "$cost"]]], "event": ["step_begins", "upkeep"], "filter": "controller", "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "cumulative_upkeep_cost_ability"
+    kind: "triggered"
+    cr: "702.24a"
+    pattern: "Cumulative upkeep—{costs:cost_list}."
+    ir: {"cumulative_upkeep": true, "effect": ["cumulative_upkeep", "self", "$costs"], "event": ["step_begins", "upkeep"], "filter": "controller", "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "encore_ability"
+    kind: "activated"
+    cr: "702.141a"
+    pattern: "Encore {cost:mana_cost}"
+    ir: {"cost": [["mana", "$cost"], ["exile_from_graveyard", "self"]], "effect": ["encore_create_tokens"], "encore": true, "kind": "activated", "source_zones": ["graveyard"], "timing": "sorcery"}
+
+  - id: "static_gy_cards_have_encore_mana_cost"
+    kind: "static"
+    cr: "702.141a"
+    pattern: "Each {filter:gy_encore_filter} card in your graveyard has encore. Its encore cost is equal to its mana cost."
+    ir: {"filter": ["and", [["in_zone", "your_graveyard"], "card", "$filter"]], "kind": "static", "modifications": [["layer6", ["grant_ability", {"cost": [["mana", "card_mana_cost"], ["exile_from_graveyard", "self"]], "effect": ["encore_create_tokens"], "encore": true, "kind": "activated", "source_zones": ["graveyard"], "timing": "sorcery"}]]]}
+
+  - id: "self_enters_tapped_with_counters_plural"
+    kind: "replacement"
+    cr: "614.1c"
+    pattern: "{SELF} enters tapped with {count:plural_number} {counter:counter_kind} counters on it."
+    ir: {"applies_to": "self", "event": "enters_battlefield", "kind": "replacement", "replace_with": ["enters_tapped_and_with_counters", "$counter", "$count"]}
+
+  - id: "ninjutsu_ability"
+    kind: "activated"
+    cr: "702.49a"
+    pattern: "Ninjutsu {cost:mana_cost}"
+    ir: {"cost": [["mana", "$cost"], "reveal_self_from_hand", ["return_unblocked_attacker", 1]], "effect": ["put_self_onto_bf_tapped_and_attacking"], "kind": "activated", "ninjutsu": true, "source_zones": ["hand"]}
+
+  - id: "static_ninjutsu_cost_reduction"
+    kind: "static"
+    cr: "702.49a"
+    pattern: "Ninjutsu abilities you activate cost {cost:mana_cost} less to activate."
+    ir: {"filter": ["player", "you"], "kind": "static", "modifications": [["rule", ["ninjutsu_cost_reduction", "$cost"]]]}
+
+  - id: "trigger_cast_subtype_gains_bloodthirst"
+    kind: "triggered"
+    cr: "702.54a"
+    pattern: "Whenever you cast a {st:creature_type} creature spell, it gains bloodthirst {n:pos_number}."
+    ir: {"caster": "you", "effect": ["register_effect", "continuous", {"duration": "permanent", "modifications": [["layer6", ["grant_keyword", ["bloodthirst", "$n"]]]], "target": "triggering_object"}], "event": "cast_spell", "filter": ["predicate", ["and", ["spell", ["type", "creature"], ["subtype", "$st"]]]], "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "static_spells_you_control_have_rebound"
+    kind: "static"
+    cr: "702.88a"
+    pattern: "{spells:spell_cost_filter} you control have rebound."
+    ir: {"filter": ["and", ["spell", ["controller", "you"], "$spells"]], "kind": "static", "modifications": [["layer6", ["grant_keyword", "rebound"]]]}
+
+  - id: "replace_explore_twice"
+    kind: "replacement"
+    cr: "701.44a"
+    local_pattern_sha256: 2b2daab76cf5bf09b05c0d3ad89a9117aebd1abe582ff0b18e06f04e420f9891
+    ir: {"kind": "replacement", "modification": ["multiply_amount", 2], "pattern": ["explore", ["and", ["permanent", ["type", "creature"], ["controller", "you"]]]]}
+
+  - id: "static_singular_pt_for_each_card_in_hand"
+    kind: "static"
+    cr: "613.4c"
+    pattern: "{target:static_singular} gets {pt:pt_mod} for each card in your hand."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["layer7c", ["modify_pt_scaled", "$pt", ["count", ["objects_in", "your_hand", "card"]]]]]}
+
+  - id: "static_singular_keywords_as_long_as"
+    kind: "static"
+    cr: "613.1f"
+    pattern: "{target:static_singular} has {kws:keyword_list} as long as {cond:static_condition}."
+    ir: {"condition": "$cond", "filter": "$target", "kind": "static", "modifications": [["layer6_keywords", "$kws"]]}
+
+  - id: "static_as_long_as_plural_pt"
+    kind: "static"
+    cr: "613.4c"
+    pattern: "As long as {cond:static_condition}, {target:static_plural} get {pt:pt_mod}."
+    ir: {"condition": "$cond", "filter": "$target", "kind": "static", "modifications": [["layer7c", ["modify_pt", "$pt"]]]}
+
+  # --- Batch S: Mechanics Wave 4 abilities ---
+
+  - id: "station_ability"
+    kind: "activated"
+    cr: "702.184a"
+    pattern: "Station"
+    ir:
+      kind: "activated"
+      station: true
+      timing: "sorcery"
+      source_zones: ["battlefield"]
+      cost: [["tap_objects", ["and", ["other", "permanent", ["type", "creature"], ["controller", "you"], ["not", "tapped"]]], 1]]
+      effect: ["station_add_charge_counters"]
+
+  - id: "station_threshold_ability"
+    kind: "station_striation"
+    cr: "722.2"
+    pattern: "{n:pos_number}+ | {inner:station_body}"
+    ir:
+      kind: "station_striation"
+      threshold: "$n"
+      abilities: "$inner"
+
+  - id: "as_enters_pay_life_or_tapped"
+    kind: "replacement"
+    cr: "614.1c"
+    pattern: "As {SELF} enters, you may pay {n:pos_number} life. If you don't, it enters tapped."
+    ir:
+      kind: "replacement"
+      event: "enters_battlefield"
+      applies_to: "self"
+      replace_with: ["optional_pay_life_or_tapped", "$n"]
+
+  - id: "as_enters_reveal_card_or_tapped"
+    kind: "replacement"
+    cr: "614.1c"
+    pattern: "As {SELF} enters, you may reveal {filter:hand_reveal_card} card from your hand. If you don't, {SELF} enters tapped."
+    ir:
+      kind: "replacement"
+      event: "enters_battlefield"
+      applies_to: "self"
+      replace_with: ["optional_reveal_from_hand_or_tapped", "$filter", null]
+
+  - id: "as_enters_reveal_or_control_tapped"
+    kind: "replacement"
+    cr: "614.1c"
+    pattern: "As {SELF} enters, you may reveal a {st:permanent_subtype} card from your hand. {SELF} enters tapped unless you revealed a {=st} card this way or you control a {=st}."
+    ir:
+      kind: "replacement"
+      event: "enters_battlefield"
+      applies_to: "self"
+      replace_with: ["optional_reveal_from_hand_or_tapped", ["subtype", "$st"], ["and", ["permanent", ["controller", "you"], ["subtype", "$st"]]]]
+
+  - id: "as_enters_return_perm_with_counter"
+    kind: "replacement"
+    cr: "614.1c"
+    pattern: "As {SELF} enters, you may return {filter:choose_own_permanent} you control to its owner's hand. If you do, {SELF} enters with {count:singular_one} {k:counter_kind} counter on it."
+    ir:
+      kind: "replacement"
+      event: "enters_battlefield"
+      applies_to: "self"
+      replace_with: ["optional_return_permanent_for_counters", "$filter", "$k", "$count"]
+
+  - id: "self_enters_tapped_unless_cond"
+    kind: "replacement"
+    cr: "614.1d"
+    pattern: "{SELF} enters tapped unless {cond:unless_condition}."
+    ir:
+      kind: "replacement"
+      event: "enters_battlefield"
+      applies_to: "self"
+      condition: ["not", "$cond"]
+      replace_with: "enters_tapped"
+
+  - id: "static_cant_attack_or_block_unless"
+    kind: "static"
+    cr: "508.1c"
+    pattern: "{target:static_singular} can't attack or block unless {cond:static_condition}."
+    ir:
+      kind: "static"
+      filter: "$target"
+      condition: ["not", "$cond"]
+      modifications:
+        - ["rule", "cant_attack"]
+        - ["rule", "cant_block"]
+
+  - id: "static_pt_instead_as_long_as"
+    kind: "static"
+    cr: "613.4c"
+    pattern: "{target:static_singular} gets {base:pt_mod}. It gets {alt:pt_mod} instead as long as {cond:static_condition}."
+    ir:
+      kind: "static_group"
+      statics:
+        - kind: "static"
+          filter: "$target"
+          condition: ["not", "$cond"]
+          modifications:
+            - ["layer7c", ["modify_pt", "$base"]]
+        - kind: "static"
+          filter: "$target"
+          condition: "$cond"
+          modifications:
+            - ["layer7c", ["modify_pt", "$alt"]]
+
+  - id: "static_as_long_as_additional_pt_keywords"
+    kind: "static"
+    cr: "613.4c"
+    pattern: "As long as {cond:static_condition}, {target:static_singular} gets an additional {pt:pt_mod} and has {kws:keyword_list}."
+    ir:
+      kind: "static"
+      filter: "$target"
+      condition: "$cond"
+      modifications:
+        - ["layer7c", ["modify_pt", "$pt"]]
+        - ["layer6_keywords", "$kws"]
+
+  - id: "static_as_long_as_plural_keywords"
+    kind: "static"
+    cr: "613.1f"
+    pattern: "As long as {cond:static_condition}, {target:static_plural} have {kws:keyword_list}."
+    ir:
+      kind: "static"
+      filter: "$target"
+      condition: "$cond"
+      modifications:
+        - ["layer6_keywords", "$kws"]
+
+  # --- Batch T: Format Wave 1 abilities ---
+
+  - id: "static_spells_have_convoke"
+    kind: "static"
+    cr: "702.51a"
+    pattern: "{spells:spell_cost_filter} you cast have convoke."
+    ir:
+      kind: "static"
+      filter: ["and", ["spell", ["controller", "you"], "$spells"]]
+      modifications:
+        - ["layer6", ["grant_keyword", "convoke"]]
+
+  - id: "self_enters_with_counters_for_each_convoked"
+    kind: "replacement"
+    cr: "702.51c"
+    pattern: "{SELF} enters with {count:plural_number} {counter:counter_kind} counters on it for each creature that convoked it."
+    ir:
+      kind: "replacement"
+      event: "enters_battlefield"
+      applies_to: "self"
+      replace_with: ["enters_with_counters", "$counter", ["mul", "$count", "convoked_count"]]
+
+  - id: "static_spells_have_improvise"
+    kind: "static"
+    cr: "702.126a"
+    pattern: "{spells:spell_cost_filter} you cast have improvise."
+    ir:
+      kind: "static"
+      filter: ["and", ["spell", ["controller", "you"], "$spells"]]
+      modifications:
+        - ["layer6", ["grant_keyword", "improvise"]]
+
+  - id: "morph_ability"
+    kind: "morph"
+    cr: "702.37a"
+    pattern: "Morph {cost:cycling_mana_cost}"
+    ir:
+      kind: "morph"
+      cost: [["mana", "$cost"]]
+
+  - id: "morph_cost_ability"
+    kind: "morph"
+    cr: "702.37a"
+    pattern: "Morph—{costs:cost_list}."
+    ir:
+      kind: "morph"
+      cost: "$costs"
+
+  - id: "megamorph_ability"
+    kind: "morph"
+    cr: "702.37b"
+    pattern: "Megamorph {cost:cycling_mana_cost}"
+    ir:
+      kind: "morph"
+      cost: [["mana", "$cost"]]
+      megamorph: true
+
+  - id: "disguise_ability"
+    kind: "disguise"
+    cr: "702.168a"
+    pattern: "Disguise {cost:cycling_mana_cost}"
+    ir:
+      kind: "disguise"
+      cost: [["mana", "$cost"]]
+
+  - id: "as_turned_face_up_counters_plural"
+    kind: "replacement"
+    cr: "708.8"
+    pattern: "As {SELF} is turned face up, put {count:plural_number} {counter:counter_kind} counters on it."
+    ir:
+      kind: "replacement"
+      event: "turned_face_up"
+      applies_to: "self"
+      replace_with: ["enters_with_counters", "$counter", "$count"]
+
+  - id: "static_morph_cost_increase"
+    kind: "static"
+    cr: "702.37e"
+    pattern: "All morph costs cost {cost:mana_cost} more."
+    ir:
+      kind: "static"
+      filter: ["player", "all"]
+      modifications:
+        - ["rule", ["morph_cost_increase", "$cost"]]
+
+  - id: "static_self_pt_for_each_face_down_creature"
+    kind: "static"
+    cr: "613.4c"
+    pattern: "{SELF} gets {pt:pt_mod} for each face-down creature on the battlefield."
+    ir:
+      kind: "static"
+      filter: "self"
+      modifications:
+        - ["layer7c", ["modify_pt_scaled", "$pt", ["count", ["objects_in", "battlefield", ["and", ["permanent", ["type", "creature"], "face_down"]]]]]]
+
+  - id: "madness_ability"
+    kind: "madness"
+    cr: "702.35a"
+    pattern: "Madness {cost:cycling_mana_cost}"
+    ir:
+      kind: "madness"
+      cost: [["mana", "$cost"]]
+
+  - id: "static_subtype_cards_off_bf_have_madness"
+    kind: "static"
+    cr: "702.35a"
+    pattern: "Each {st:creature_type} creature card you own that isn't on the battlefield has madness. The madness cost is equal to its mana cost."
+    ir:
+      kind: "static"
+      filter: ["and", ["card", ["type", "creature"], ["subtype", "$st"], ["owner", "you"], ["not", ["in_zone", "battlefield"]]]]
+      modifications:
+        - ["layer6", "grant_madness_equal_mana_cost"]
+
+  - id: "suspend_ability"
+    kind: "suspend"
+    cr: "702.62a"
+    pattern: "Suspend {n:pos_number}—{cost:cycling_mana_cost}"
+    ir:
+      kind: "suspend"
+      count: "$n"
+      cost: "$cost"
+
+  - id: "suspend_x_nonzero_ability"
+    kind: "suspend"
+    cr: "702.62a"
+    pattern: "Suspend X—{cost:x_mana_cost}. X can't be 0."
+    ir:
+      kind: "suspend"
+      count: "x_nonzero"
+      cost: "$cost"
+
+  - id: "foretell_ability"
+    kind: "foretell"
+    cr: "702.143a"
+    pattern: "Foretell {cost:cycling_mana_cost}"
+    ir:
+      kind: "foretell"
+      cost: "$cost"
+
+  - id: "static_foretell_cost_reduction_any_turn"
+    kind: "static"
+    cr: "702.143a"
+    pattern: "Foretelling cards from your hand costs {cost:mana_cost} less and can be done on any player's turn."
+    ir:
+      kind: "static"
+      filter: ["player", "you"]
+      modifications:
+        - ["rule", ["foretell_cost_reduction", "$cost"]]
+        - ["rule", "foretell_any_turn"]
+
+  - id: "plot_ability"
+    kind: "plot"
+    cr: "702.170a"
+    pattern: "Plot {cost:cycling_mana_cost}"
+    ir:
+      kind: "plot"
+      cost: "$cost"
+
+  - id: "buyback_ability"
+    kind: "buyback"
+    cr: "702.27a"
+    pattern: "Buyback {cost:cycling_mana_cost}"
+    ir:
+      kind: "buyback"
+      cost: [["mana", "$cost"]]
+
+  - id: "buyback_cost_ability"
+    kind: "buyback"
+    cr: "702.27a"
+    pattern: "Buyback—{costs:cost_list}."
+    ir:
+      kind: "buyback"
+      cost: "$costs"
+
+  - id: "static_buyback_cost_reduction"
+    kind: "static"
+    cr: "702.27a"
+    pattern: "Buyback costs cost {cost:mana_cost} less."
+    ir:
+      kind: "static"
+      filter: ["player", "all"]
+      modifications:
+        - ["rule", ["buyback_cost_reduction", "$cost"]]
+
+  - id: "dash_ability"
+    kind: "dash"
+    cr: "702.109a"
+    pattern: "Dash {cost:cycling_mana_cost}"
+    ir:
+      kind: "dash"
+      cost: "$cost"
+
+  - id: "static_dash_cost_reduction"
+    kind: "static"
+    cr: "702.109a"
+    pattern: "Dash costs you pay cost {cost:mana_cost} less."
+    ir:
+      kind: "static"
+      filter: ["player", "you"]
+      modifications:
+        - ["rule", ["dash_cost_reduction", "$cost"]]
+
+  - id: "static_singular_block_additional_one"
+    kind: "static"
+    cr: "509.1a"
+    pattern: "{target:static_single_ref} can block an additional creature each combat."
+    ir:
+      kind: "static"
+      filter: "$target"
+      modifications:
+        - ["rule", ["block_additional", 1]]
+
+  - id: "static_singular_block_additional_plural"
+    kind: "static"
+    cr: "509.1a"
+    pattern: "{target:static_singular} can block an additional {n:plural_number} creatures each combat."
+    ir:
+      kind: "static"
+      filter: "$target"
+      modifications:
+        - ["rule", ["block_additional", "$n"]]
+
+  - id: "static_singular_block_any_number"
+    kind: "static"
+    cr: "509.1a"
+    pattern: "{target:static_singular} can block any number of creatures."
+    ir:
+      kind: "static"
+      filter: "$target"
+      modifications:
+        - ["rule", "block_any_number"]
+
+  - id: "static_each_block_additional_one"
+    kind: "static"
+    cr: "509.1a"
+    pattern: "{target:mass_singular_subject} can block an additional creature each combat."
+    ir:
+      kind: "static"
+      filter: ["unwrap_bf_predicate", "$target"]
+      modifications:
+        - ["rule", ["block_additional", 1]]
+
+  - id: "static_singular_pt_and_block_additional"
+    kind: "static"
+    cr: "509.1a"
+    pattern: "{target:static_singular} gets {pt:pt_mod} and can block an additional creature each combat."
+    ir:
+      kind: "static"
+      filter: "$target"
+      modifications:
+        - ["layer7c", ["modify_pt", "$pt"]]
+        - ["rule", ["block_additional", 1]]
+
+  # --- Batch U: Template wave C1 ---
+  - id: "alt_cost_sac_plural_subtype"
+    kind: "alternative_cost"
+    cr: "118.9"
+    pattern: "You may sacrifice {n:plural_number} {st:plural_subtype} rather than pay {SELF}'s mana cost."
+    ir: {"cost": [["sacrifice", ["and", ["permanent", ["subtype", "$st"], ["controller", "you"]]], "$n"]], "kind": "alternative_cost"}
+
+  - id: "self_enters_with_counter_singular_if_kicked"
+    kind: "replacement"
+    cr: "614.1c"
+    pattern: "If {SELF} was kicked, it enters with {count:singular_one} {counter:counter_kind} counter on it."
+    ir: {"applies_to": "self", "condition": ["paid_cost?", "kicker"], "event": "enters_battlefield", "kind": "replacement", "replace_with": ["enters_with_counters", "$counter", "$count"]}
+
+  - id: "static_singular_cant_attack"
+    kind: "static"
+    cr: "508.1c"
+    pattern: "{target:static_singular} can't attack."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["rule", "cant_attack"]]}
+
+  - id: "static_plural_cant_block"
+    kind: "static"
+    cr: "509.1b"
+    pattern: "{target:static_plural} can't block."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["rule", "cant_block"]]}
+
+  - id: "static_plural_must_attack"
+    kind: "static"
+    cr: "508.1d"
+    pattern: "{target:static_plural} attack each combat if able."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["rule", "must_attack"]]}
+
+  - id: "static_singular_pt_for_each_creature"
+    kind: "static"
+    cr: "613.4c"
+    pattern: "{target:static_singular} gets {pt:pt_mod} for each creature you control."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["layer7c", ["modify_pt_scaled", "$pt", ["count", ["objects_in", "battlefield", ["and", ["permanent", ["type", "creature"], ["controller", "you"]]]]]]]]}
+
+  - id: "static_as_long_as_singular_pt_and_ability"
+    kind: "static"
+    cr: "613.1f"
+    pattern: "As long as {cond:static_condition}, {target:static_singular} gets {pt:pt_mod} and has \"{inner:granted_ability}\""
+    ir: {"condition": "$cond", "filter": "$target", "kind": "static", "modifications": [["layer7c", ["modify_pt", "$pt"]], ["layer6", ["grant_ability", "$inner"]]]}
+
+  - id: "static_play_lands_from_gy"
+    kind: "static"
+    cr: "601.3"
+    local_pattern_sha256: 1b0f605613678baf4d5b39c840009061823b7db0cf8620695622eeda8c8c0e25
+    ir: {"filter": ["player", "you"], "kind": "static", "modifications": [["rule", ["play_permission", {"allow_lands": true, "filter": ["and", ["card", ["type", "land"]]], "from": "your_graveyard", "mana_of_any_type": false, "per_permanent_type_per_turn": false}]]]}
+
+  - id: "cda_pt_subtypes_on_battlefield"
+    kind: "static"
+    cr: "604.3"
+    pattern: "{SELF}'s power and toughness are each equal to the number of {st:plural_subtype} on the battlefield."
+    ir: {"filter": "self", "kind": "static", "modifications": [["layer7a", ["set_pt_cda", ["count", ["objects_in", "battlefield", ["and", ["permanent", ["subtype", "$st"]]]]]]]], "source_zones": ["battlefield", "hand", "graveyard", "exile", "stack", "library", "command"]}
+
+  - id: "cda_pt_creature_cards_your_gy"
+    kind: "static"
+    cr: "604.3"
+    pattern: "{SELF}'s power and toughness are each equal to the number of creature cards in your graveyard."
+    ir: {"filter": "self", "kind": "static", "modifications": [["layer7a", ["set_pt_cda", ["count", ["objects_in", "your_graveyard", ["and", ["card", ["type", "creature"]]]]]]]], "source_zones": ["battlefield", "hand", "graveyard", "exile", "stack", "library", "command"]}
+
+  - id: "static_as_long_as_enchanted_creature_is_color_pt_kw"
+    kind: "static"
+    cr: "613.1f"
+    pattern: "As long as enchanted creature is {c:color}, it gets {pt:pt_mod} and has {kws:keyword_list}."
+    ir: {"condition": ["matches", "enchanted_object", ["color", "$c"]], "filter": ["and", ["attached", "permanent"]], "kind": "static", "modifications": [["layer7c", ["modify_pt", "$pt"]], ["layer6_keywords", "$kws"]]}
+
+  - id: "static_singular_has_two_abilities"
+    kind: "static"
+    cr: "613.1f"
+    pattern: "{target:static_singular} has \"{a:granted_ability}\" and \"{b:granted_ability}\""
+    ir: {"filter": "$target", "kind": "static", "modifications": [["layer6", ["grant_ability", "$a"]], ["layer6", ["grant_ability", "$b"]]]}
+
+  - id: "static_as_long_as_control_artifact_pt_keywords"
+    kind: "static"
+    cr: "613.1f"
+    pattern: "As long as you control an artifact, {target:static_singular} gets {pt:pt_mod} and has {kws:keyword_list}."
+    ir: {"condition": ["exists", ["objects_in", "battlefield", ["and", ["permanent", ["type", "artifact"], ["controller", "you"]]]]], "filter": "$target", "kind": "static", "modifications": [["layer7c", ["modify_pt", "$pt"]], ["layer6_keywords", "$kws"]]}
+
+  - id: "static_singular_pt_for_each_creature_card_in_gy"
+    kind: "static"
+    cr: "613.4c"
+    pattern: "{target:static_singular} gets {pt:pt_mod} for each creature card in your graveyard."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["layer7c", ["modify_pt_scaled", "$pt", ["count", ["objects_in", "your_graveyard", ["and", ["card", ["type", "creature"]]]]]]]]}
+
+  - id: "static_singular_must_be_blocked"
+    kind: "static"
+    cr: "509.1c"
+    pattern: "{target:static_singular} must be blocked if able."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["rule", "must_be_blocked"]], "source_zones": ["battlefield"]}
+
+  - id: "self_cost_reduction_if_targets_attacking_creature"
+    kind: "cost_reduction"
+    cr: "601.2f"
+    pattern: "{SELF} costs {cost:mana_cost} less to cast if it targets an attacking creature."
+    ir: {"condition": ["targets_match", ["and", ["permanent", ["type", "creature"], "attacking"]]], "kind": "cost_reduction", "mana": "$cost"}
+
+  - id: "static_self_has_keywords_as_long_as_control_color_creature"
+    kind: "static"
+    cr: "613.1f"
+    pattern: "{SELF} has {kws:keyword_list} as long as you control a {c:color} creature."
+    ir: {"condition": ["exists", ["objects_in", "battlefield", ["and", ["permanent", ["type", "creature"], ["color", "$c"], ["controller", "you"]]]]], "filter": "self", "kind": "static", "modifications": [["layer6_keywords", "$kws"]]}
+
+  - id: "static_in_gy_control_basic_land_type_plural_keywords"
+    kind: "static"
+    cr: "113.6b"
+    pattern: "As long as {SELF} is in your graveyard and you control a {st:basic_land_type}, {target:static_plural} have {kws:keyword_list}."
+    ir: {"condition": ["exists", ["objects_in", "battlefield", ["and", ["permanent", ["subtype", "$st"], ["controller", "you"]]]]], "filter": "$target", "kind": "static", "modifications": [["layer6_keywords", "$kws"]], "source_zones": ["graveyard"]}
+
+  - id: "static_cast_subtype_spells_top_of_library"
+    kind: "static"
+    cr: "601.3"
+    pattern: "You may cast {st:creature_type} spells from the top of your library."
+    ir: {"filter": ["player", "you"], "kind": "static", "modifications": [["rule", ["play_permission", {"allow_lands": false, "filter": ["and", ["card", ["subtype", "$st"]]], "from": "your_top_of_library", "mana_of_any_type": false, "per_permanent_type_per_turn": false}]]]}
+
+  - id: "static_singular_keywords_as_long_as_n_artifacts"
+    kind: "static"
+    cr: "613.1f"
+    pattern: "{target:static_singular} has {kws:keyword_list} as long as you control {n:plural_number} or more artifacts."
+    ir: {"condition": ["cmp", "gte", ["count", ["objects_in", "battlefield", ["and", ["permanent", ["type", "artifact"], ["controller", "you"]]]]], "$n"], "filter": "$target", "kind": "static", "modifications": [["layer6_keywords", "$kws"]]}
+
+  - id: "static_as_long_as_control_another_multicolored_pt_keywords"
+    kind: "static"
+    cr: "613.1f"
+    pattern: "As long as you control another multicolored permanent, {target:static_singular} gets {pt:pt_mod} and has {kws:keyword_list}."
+    ir: {"condition": ["exists", ["objects_in", "battlefield", ["and", ["other", "permanent", ["controller", "you"], ["or", [["and", [["color", "white"], ["color", "blue"]]], ["and", [["color", "white"], ["color", "black"]]], ["and", [["color", "white"], ["color", "red"]]], ["and", [["color", "white"], ["color", "green"]]], ["and", [["color", "blue"], ["color", "black"]]], ["and", [["color", "blue"], ["color", "red"]]], ["and", [["color", "blue"], ["color", "green"]]], ["and", [["color", "black"], ["color", "red"]]], ["and", [["color", "black"], ["color", "green"]]], ["and", [["color", "red"], ["color", "green"]]]]]]]]], "filter": "$target", "kind": "static", "modifications": [["layer7c", ["modify_pt", "$pt"]], ["layer6_keywords", "$kws"]]}
+
+
+  # --- Batch V: Template wave C2 ---
+  - id: "self_enters_tapped_unless_subtype"
+    kind: "replacement"
+    cr: "614.1d"
+    pattern: "{SELF} enters tapped unless you control a {st:permanent_subtype}."
+    ir: {"applies_to": "self", "condition": ["not", ["exists", ["objects_in", "battlefield", ["and", ["permanent", ["subtype", "$st"], ["controller", "you"]]]]]], "event": "enters_battlefield", "kind": "replacement", "replace_with": "enters_tapped"}
+
+  - id: "static_opponents_cant_gain_life"
+    kind: "static"
+    cr: "119.7"
+    local_pattern_sha256: a73d4763f85503c672250c933c2fd05d79cce346dcfbf9721d2af6ddb66ae01f
+    ir: {"filter": ["player", "opponents"], "kind": "static", "modifications": [["rule", "cant_gain_life"]]}
+
+  - id: "static_singular_loses_all_and_doesnt_untap"
+    kind: "static"
+    cr: "613.1f"
+    pattern: "{target:static_singular} loses all abilities and doesn't untap during its controller's untap step."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["layer6", "lose_all_abilities"], ["rule", "doesnt_untap_in_untap_step"]]}
+
+  - id: "self_enters_with_counter_per_gy_creature"
+    kind: "replacement"
+    cr: "614.1c"
+    pattern: "{SELF} enters with a {k:counter_kind} counter on it for each creature card in your graveyard."
+    ir: {"applies_to": "self", "event": "enters_battlefield", "kind": "replacement", "replace_with": ["enters_with_counters", "$k", ["count", ["objects_in", "your_graveyard", ["and", ["card", ["type", "creature"]]]]]]}
+
+  - id: "static_as_long_as_enchanted_is_creature_pt"
+    kind: "static"
+    cr: "613.4c"
+    pattern: "As long as enchanted permanent is a creature, it gets {pt:pt_mod}."
+    ir: {"condition": ["matches", "enchanted_object", ["type", "creature"]], "filter": ["and", ["attached", "permanent"]], "kind": "static", "modifications": [["layer7c", ["modify_pt", "$pt"]]]}
+
+  - id: "static_singular_base_pt_and_has_keywords"
+    kind: "static"
+    cr: "613.4b"
+    pattern: "{target:static_singular} has base power and toughness {pt:pt_set} and has {kws:keyword_list}."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["layer7b", ["set_base_pt", "$pt"]], ["layer6_keywords", "$kws"]]}
+
+  - id: "static_singular_cant_be_blocked_except_two_keywords"
+    kind: "static"
+    cr: "509.1b"
+    pattern: "{target:static_singular} can't be blocked except by creatures with {k1:keyword} or {k2:keyword}."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["rule", ["cant_be_blocked_by", ["and", [["type", "creature"], ["not", ["or", [["keyword", "$k1"], ["keyword", "$k2"]]]]]]]]]}
+
+  - id: "static_singular_pt_and_doesnt_untap"
+    kind: "static"
+    cr: "613.4c"
+    pattern: "{target:static_singular} gets {pt:pt_mod} and doesn't untap during its controller's untap step."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["layer7c", ["modify_pt", "$pt"]], ["rule", "doesnt_untap_in_untap_step"]]}
+
+  - id: "static_plural_lose_all_abilities_base_pt"
+    kind: "static"
+    cr: "613.1f"
+    pattern: "{target:static_plural} lose all abilities and have base power and toughness {pt:pt_set}."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["layer6", "lose_all_abilities"], ["layer7b", ["set_base_pt", "$pt"]]]}
+
+  - id: "static_singular_pt_as_long_as_opponent_controls_an_basic_land_type"
+    kind: "static"
+    cr: "613.4c"
+    pattern: "{target:static_singular} gets {pt:pt_mod} as long as an opponent controls an {st:basic_land_type}."
+    ir: {"condition": ["exists", ["objects_in", "battlefield", ["and", ["permanent", ["subtype", "$st"], ["controller", "opponent"]]]]], "filter": "$target", "kind": "static", "modifications": [["layer7c", ["modify_pt", "$pt"]]]}
+
+  - id: "replace_damage_double_any_source_recipient"
+    kind: "replacement"
+    cr: "614.1a"
+    local_pattern_sha256: 1bb19c79ec4efdb68920f038afdc32e4c9ceeaa61223dccb101800018309bbf2
+    ir: {"kind": "replacement", "modification": ["multiply_amount", 2], "pattern": ["damage", {"recipient": "any", "source": "any"}]}
+
+  - id: "self_cost_reduction_for_each_creature_bf"
+    kind: "cost_reduction"
+    cr: "601.2f"
+    pattern: "{SELF} costs {1} less to cast for each creature on the battlefield."
+    ir: {"amount": ["count", ["objects_in", "battlefield", ["and", ["permanent", ["type", "creature"]]]]], "kind": "cost_reduction"}
+
+  - id: "static_all_players_cost_reduction"
+    kind: "static"
+    cr: "601.2f"
+    pattern: "{spells:spell_cost_filter} cost {cost:mana_cost} less to cast."
+    ir: {"filter": ["player", "all"], "kind": "static", "modifications": [["rule", ["cost_reduction", {"filter": "$spells", "mana": "$cost"}]]]}
+
+  - id: "static_as_long_as_enchanted_creature_is_subtype_kw"
+    kind: "static"
+    cr: "613.1f"
+    pattern: "As long as enchanted creature is a {st:creature_type}, it has {kws:keyword_list}."
+    ir: {"condition": ["matches", "enchanted_object", ["subtype", "$st"]], "filter": ["and", ["attached", "permanent"]], "kind": "static", "modifications": [["layer6_keywords", "$kws"]]}
+
+  - id: "static_creature_spells_cant_be_countered"
+    kind: "static"
+    cr: "101.2"
+    local_pattern_sha256: 877d2a567ec98d3b855b6572731f925e1be97886172a8545ec4e6ee711197720
+    ir: {"filter": ["player", "all"], "kind": "static", "modifications": [["rule", ["cant_be_countered_filter", ["and", ["spell", ["type", "creature"]]]]]]}
+
+  - id: "static_plural_base_pt"
+    kind: "static"
+    cr: "613.4b"
+    pattern: "{target:static_plural} have base power and toughness {pt:pt_set}."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["layer7b", ["set_base_pt", "$pt"]]]}
+
+  - id: "static_plural_have_keywords_and_must_attack"
+    kind: "static"
+    cr: "508.1d"
+    pattern: "{target:static_plural} have {kws:keyword_list} and attack each combat if able."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["layer6_keywords", "$kws"], ["rule", "must_attack"]]}
+
+  - id: "static_singular_pt_as_long_as_n_lands"
+    kind: "static"
+    cr: "613.4c"
+    pattern: "{target:static_singular} gets {pt:pt_mod} as long as you control {n:plural_number} or more lands."
+    ir: {"condition": ["cmp", "gte", ["count", ["objects_in", "battlefield", ["and", ["permanent", ["type", "land"], ["controller", "you"]]]]], "$n"], "filter": "$target", "kind": "static", "modifications": [["layer7c", ["modify_pt", "$pt"]]]}
+
+  - id: "static_spells_cost_less_not_your_turn"
+    kind: "static"
+    cr: "601.2f"
+    pattern: "During turns other than yours, spells you cast cost {cost:mana_cost} less to cast."
+    ir: {"condition": ["not", "during_your_turn"], "filter": ["player", "you"], "kind": "static", "modifications": [["rule", ["cost_reduction", {"filter": "any", "mana": "$cost"}]]]}
+
+  - id: "static_as_long_as_enchanted_is_creature_pt_keywords"
+    kind: "static"
+    cr: "613.4c"
+    pattern: "As long as enchanted permanent is a creature, it gets {pt:pt_mod} and has {kws:keyword_list}."
+    ir: {"condition": ["matches", "enchanted_object", ["type", "creature"]], "filter": ["and", ["attached", "permanent"]], "kind": "static", "modifications": [["layer7c", ["modify_pt", "$pt"]], ["layer6_keywords", "$kws"]]}
+
+  - id: "static_as_long_as_enchanted_is_equipment_has_ability"
+    kind: "static"
+    cr: "613.1f"
+    pattern: "As long as enchanted permanent is an Equipment, it has \"{inner:granted_ability}\""
+    ir: {"condition": ["matches", "enchanted_object", ["subtype", "Equipment"]], "filter": ["and", ["attached", "permanent"]], "kind": "static", "modifications": [["layer6", ["grant_ability", "$inner"]]]}
+
+  - id: "self_enters_tapped_unless_n_other_subtypes"
+    kind: "replacement"
+    cr: "614.1d"
+    pattern: "{SELF} enters tapped unless you control {n:plural_number} or more other {st:plural_subtype}."
+    ir: {"applies_to": "self", "condition": ["not", ["cmp", "gte", ["count", ["objects_in", "battlefield", ["and", ["other", "permanent", ["subtype", "$st"], ["controller", "you"]]]]], "$n"]], "event": "enters_battlefield", "kind": "replacement", "replace_with": "enters_tapped"}
+
+  # --- Batch W: Helper wave 1 ---
+  - id: "enters_with_additional_counter"
+    kind: "replacement"
+    cr: "614.1d"
+    pattern: "{who:static_singular} enters with an additional {k:counter_kind} counter on it."
+    ir: {"kind": "replacement", "modification": ["enters_with_counters", "$k", 1], "pattern": ["enters", "$who"]}
+
+  - id: "replace_counters_by_you_twice"
+    kind: "replacement"
+    cr: "122.6"
+    local_pattern_sha256: 55ef0de6d8b81449233712ecc8a9bd1aabe93a39fa49e23a327e97d5db9a6525
+    ir: {"kind": "replacement", "modification": ["multiply_amount", 2], "pattern": ["put_counters_by", "you", "permanent_or_player", "any"]}
+
+  - id: "replace_counters_by_opponent_half"
+    kind: "replacement"
+    cr: "122.6"
+    local_pattern_sha256: c595d8894b3cd62655deb60097fe2d99d0848a03f65ccec6de864352f9371235
+    ir: {"kind": "replacement", "modification": "halve_floor", "pattern": ["put_counters_by", "opponent", "permanent_or_player", "any"]}
+
+  - id: "replace_kind_counters_by_you_on_artifact_twice"
+    kind: "replacement"
+    cr: "122.6"
+    pattern: "If you would put one or more {k:counter_kind} counters on an artifact you control, put twice that many {=k} counters on that artifact instead."
+    ir: {"kind": "replacement", "modification": ["multiply_amount", 2], "pattern": ["put_counters_by", "you", ["and", ["permanent", ["type", "artifact"], ["controller", "you"]]], "$k"]}
+
+  - id: "static_hand_nonland_have_foretell_reduced"
+    kind: "static"
+    cr: "702.143a"
+    pattern: "Each nonland card in your hand without foretell has foretell. Its foretell cost is equal to its mana cost reduced by {cost:mana_cost}."
+    ir: {"filter": ["and", [["in_zone", "your_hand"], "card", ["not", ["type", "land"]]]], "kind": "static", "modifications": [["layer6", ["grant_ability", {"cost": ["card_mana_cost_reduced", "$cost"], "kind": "foretell", "skip_if_has_foretell": true}]]]}
+
+  - id: "static_plural_lose_all_abilities"
+    kind: "static"
+    cr: "613.1f"
+    pattern: "{target:static_plural} lose all abilities."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["layer6", "lose_all_abilities"]]}
+
+  - id: "static_singular_pt_and_loses_all"
+    kind: "static"
+    cr: "613.1f"
+    pattern: "{target:static_singular} gets {pt:pt_mod} and loses all abilities."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["layer7c", ["modify_pt", "$pt"]], ["layer6", "lose_all_abilities"]]}
+
+  - id: "static_plural_cant_attack_you"
+    kind: "static"
+    cr: "508.1c"
+    pattern: "{target:static_plural} can't attack you."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["rule", ["cant_attack_player", "controller"]]]}
+
+  - id: "static_plural_cant_attack_you_or_pws"
+    kind: "static"
+    cr: "508.1c"
+    pattern: "{target:static_plural} can't attack you or planeswalkers you control."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["rule", ["cant_attack_player_or_planeswalkers", "controller"]]]}
+
+  - id: "static_singular_cant_attack_you_or_pws"
+    kind: "static"
+    cr: "508.1c"
+    pattern: "{target:static_singular} can't attack you or planeswalkers you control."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["rule", ["cant_attack_player_or_planeswalkers", "controller"]]]}
+
+  - id: "static_singular_pt_keywords_cant_attack_you_or_pws"
+    kind: "static"
+    cr: "508.1c"
+    pattern: "{target:static_singular} gets {pt:pt_mod}, has {kws:keyword_list}, and can't attack you or planeswalkers you control."
+    ir: {"filter": "$target", "kind": "static", "modifications": [["layer7c", ["modify_pt", "$pt"]], ["layer6_keywords", "$kws"], ["rule", ["cant_attack_player_or_planeswalkers", "controller"]]]}
+
+  - id: "cda_pt_plus_one_card_types_gy"
+    kind: "static"
+    cr: "604.3"
+    pattern: "{SELF}'s power is equal to the number of card types among cards in {gy:gy_card_types_scope} and its toughness is equal to that number plus {n:pos_number}."
+    ir: {"filter": "self", "kind": "static", "modifications": [["layer7a", ["set_pt_cda_pair", ["count_card_types", "$gy"], ["add", ["count_card_types", "$gy"], "$n"]]]], "source_zones": ["battlefield", "hand", "graveyard", "exile", "stack", "library", "command"]}
+
+  - id: "cda_power_plus_card_types_gy"
+    kind: "static"
+    cr: "604.3"
+    pattern: "{SELF}'s power is equal to {n:pos_number} plus the number of card types among cards in {gy:gy_card_types_scope}."
+    ir: {"filter": "self", "kind": "static", "modifications": [["layer7a", ["set_cda_power", ["add", "$n", ["count_card_types", "$gy"]]]]], "source_zones": ["battlefield", "hand", "graveyard", "exile", "stack", "library", "command"]}
+
+  - id: "prevent_n_damage_from_source"
+    kind: "prevention"
+    cr: "615.1"
+    pattern: "If {src:prevention_damage_source} would deal damage to {rec:prevention_damage_recipient}, prevent {amount:pos_number} of that damage."
+    ir: {"kind": "prevention", "modification": ["prevent_amount", "$amount"], "pattern": ["damage", {"combat": "any", "recipient": "$rec", "source": "$src"}]}
+
+  - id: "enter_as_copy"
+    kind: "replacement"
+    cr: "707.5"
+    pattern: "You may have {SELF} enter as a copy of {what:copy_permanent_filter}."
+    ir: {"applies_to": "self", "event": "enters_battlefield", "kind": "replacement", "replace_with": ["enter_as_copy", "$what", null, null]}
+
+  - id: "enter_as_copy_except"
+    kind: "replacement"
+    cr: "707.5"
+    pattern: "You may have {SELF} enter as a copy of {what:copy_permanent_filter}, except {exc:copy_exceptions}"
+    ir: {"applies_to": "self", "event": "enters_battlefield", "kind": "replacement", "replace_with": ["enter_as_copy", "$what", "$exc", null]}
+
+  - id: "if_enter_as_copy"
+    kind: "replacement"
+    cr: "707.5"
+    pattern: "{cond:sentence_if_condition}, you may have {SELF} enter as a copy of {what:copy_permanent_filter}."
+    ir: {"applies_to": "self", "event": "enters_battlefield", "kind": "replacement", "replace_with": ["enter_as_copy", "$what", null, "$cond"]}
+
+  # --- Batch X: Helper wave 2 abilities ---
+
+  - id: "static_all_players_cost_increase"
+    kind: "static"
+    cr: "601.2f"
+    pattern: "{spells:spell_cost_filter} cost {cost:mana_cost} more to cast."
+    ir:
+      kind: "static"
+      filter: ["player", "all"]
+      modifications:
+        - ["rule", ["cost_increase", {filter: "$spells", mana: "$cost"}]]
+
+  - id: "static_opponents_cost_increase"
+    kind: "static"
+    cr: "601.2f"
+    pattern: "{spells:spell_cost_filter} your opponents cast cost {cost:mana_cost} more to cast."
+    ir:
+      kind: "static"
+      filter: ["player", "opponents"]
+      modifications:
+        - ["rule", ["cost_increase", {filter: "$spells", mana: "$cost"}]]
+
+  - id: "static_you_cost_increase"
+    kind: "static"
+    cr: "601.2f"
+    pattern: "{spells:spell_cost_filter} you cast cost {cost:mana_cost} more to cast."
+    ir:
+      kind: "static"
+      filter: ["player", "you"]
+      modifications:
+        - ["rule", ["cost_increase", {filter: "$spells", mana: "$cost"}]]
+
+  - id: "static_opponents_targeting_self_cost_increase"
+    kind: "static"
+    cr: "601.2f"
+    pattern: "Spells your opponents cast that target {SELF} cost {cost:mana_cost} more to cast."
+    ir:
+      kind: "static"
+      filter: ["player", "opponents"]
+      modifications:
+        - ["rule", ["cost_increase", {filter: ["targets_object", "self"], mana: "$cost"}]]
+
+  # Vintage conditional land entry
+
+  - id: "self_enters_tapped_unless_more_other_lands"
+    kind: "replacement"
+    cr: "614.1d"
+    pattern: "{SELF} enters tapped unless you control {n:plural_number} or more other lands."
+    ir:
+      kind: "replacement"
+      event: "enters_battlefield"
+      applies_to: "self"
+      condition: ["not", ["cmp", "gte", ["count", ["objects_in", "battlefield", ["and", ["permanent", "other", ["type", "land"], ["controller", "you"]]]]], "$n"]]
+      replace_with: "enters_tapped"
+
+  - id: "self_enters_tapped_unless_fewer_other_lands"
+    kind: "replacement"
+    cr: "614.1d"
+    pattern: "{SELF} enters tapped unless you control {n:plural_number} or fewer other lands."
+    ir:
+      kind: "replacement"
+      event: "enters_battlefield"
+      applies_to: "self"
+      condition: ["not", ["cmp", "lte", ["count", ["objects_in", "battlefield", ["and", ["permanent", "other", ["type", "land"], ["controller", "you"]]]]], "$n"]]
+      replace_with: "enters_tapped"
+
+  - id: "self_enters_tapped_unless_basic_lands"
+    kind: "replacement"
+    cr: "614.1d"
+    pattern: "{SELF} enters tapped unless you control {n:plural_number} or more basic lands."
+    ir:
+      kind: "replacement"
+      event: "enters_battlefield"
+      applies_to: "self"
+      condition: ["not", ["cmp", "gte", ["count", ["objects_in", "battlefield", ["and", ["permanent", ["type", "land"], ["supertype", "basic"], ["controller", "you"]]]]], "$n"]]
+      replace_with: "enters_tapped"
+
+  - id: "self_enters_tapped_unless_a_basic_land"
+    kind: "replacement"
+    cr: "614.1d"
+    pattern: "{SELF} enters tapped unless you control a basic land."
+    ir:
+      kind: "replacement"
+      event: "enters_battlefield"
+      applies_to: "self"
+      condition: ["not", ["exists", ["objects_in", "battlefield", ["and", ["permanent", ["type", "land"], ["supertype", "basic"], ["controller", "you"]]]]]]
+      replace_with: "enters_tapped"
+
+  - id: "self_enters_tapped_unless_opponent_lands"
+    kind: "replacement"
+    cr: "614.1d"
+    pattern: "{SELF} enters tapped unless your opponents control {n:plural_number} or more lands."
+    ir:
+      kind: "replacement"
+      event: "enters_battlefield"
+      applies_to: "self"
+      condition: ["not", ["cmp", "gte", ["count", ["objects_in", "battlefield", ["and", ["permanent", ["type", "land"], ["controller", "opponent"]]]]], "$n"]]
+      replace_with: "enters_tapped"
+
+  - id: "self_enters_tapped_unless_opponents"
+    kind: "replacement"
+    cr: "614.1d"
+    pattern: "{SELF} enters tapped unless you have {n:plural_number} or more opponents."
+    ir:
+      kind: "replacement"
+      event: "enters_battlefield"
+      applies_to: "self"
+      condition: ["not", ["cmp", "gte", ["count", "each_opponent"], "$n"]]
+      replace_with: "enters_tapped"
+
+  - id: "self_enters_tapped_unless_an_or_a_subtype"
+    kind: "replacement"
+    cr: "614.1d"
+    pattern: "{SELF} enters tapped unless you control an {st1:permanent_subtype} or a {st2:permanent_subtype}."
+    ir:
+      kind: "replacement"
+      event: "enters_battlefield"
+      applies_to: "self"
+      condition: ["not", ["exists", ["objects_in", "battlefield", ["and", ["permanent", ["or", [["subtype", "$st1"], ["subtype", "$st2"]]], ["controller", "you"]]]]]]
+      replace_with: "enters_tapped"
+
+  - id: "self_enters_tapped_unless_a_or_an_subtype"
+    kind: "replacement"
+    cr: "614.1d"
+    pattern: "{SELF} enters tapped unless you control a {st1:permanent_subtype} or an {st2:permanent_subtype}."
+    ir:
+      kind: "replacement"
+      event: "enters_battlefield"
+      applies_to: "self"
+      condition: ["not", ["exists", ["objects_in", "battlefield", ["and", ["permanent", ["or", [["subtype", "$st1"], ["subtype", "$st2"]]], ["controller", "you"]]]]]]
+      replace_with: "enters_tapped"
+
+  - id: "self_enters_tapped_unless_an_subtype"
+    kind: "replacement"
+    cr: "614.1d"
+    pattern: "{SELF} enters tapped unless you control an {st:permanent_subtype}."
+    ir:
+      kind: "replacement"
+      event: "enters_battlefield"
+      applies_to: "self"
+      condition: ["not", ["exists", ["objects_in", "battlefield", ["and", ["permanent", ["subtype", "$st"], ["controller", "you"]]]]]]
+      replace_with: "enters_tapped"
+
+  # Vintage blocking restrictions and triggers
+
+  - id: "static_cant_be_blocked_by_power_gte"
+    kind: "static"
+    cr: "509.1b"
+    pattern: "{target:static_singular} can't be blocked by creatures with power {n:pos_number} or greater."
+    ir:
+      kind: "static"
+      filter: "$target"
+      modifications:
+        - ["rule", ["cant_be_blocked_by", ["stat_cmp", "power", "gte", "$n"]]]
+
+  - id: "static_self_max_one_blocker"
+    kind: "static"
+    cr: "509.1b"
+    pattern: "{SELF} can't be blocked by more than one creature."
+    ir:
+      kind: "static"
+      filter: "self"
+      modifications:
+        - ["rule", "max_one_blocker"]
+
+  - id: "self_leaves_return_linked_exiled"
+    kind: "triggered"
+    cr: "607.2a"
+    pattern: "When {SELF} leaves the battlefield, return the exiled card to the battlefield under its owner's control."
+    ir:
+      kind: "triggered"
+      event: "leaves_battlefield"
+      filter: "self"
+      source_zones: ["battlefield"]
+      effect: ["move_zone", ["linked_exiled", "self"], "battlefield", {from: "exile", controller: "owner"}]
+
+  - id: "modular"
+    kind: "keyword"
+    cr: "702.43a"
+    pattern: "Modular {n:pos_number}"
+    ir:
+      kind: "keyword"
+      keywords: [["modular", "$n"]]
+
+  - id: "trigger_self_damage_gain_that_much"
+    kind: "triggered"
+    cr: "603.2"
+    pattern: "Whenever {SELF} deals damage, you gain that much life."
+    ir:
+      kind: "triggered"
+      event: "deals_damage"
+      filter: "self"
+      effect: ["change_life", "gain", "controller", "triggering_damage_amount"]
+
+  - id: "trigger_nonmana_activation_damage_player"
+    kind: "triggered"
+    cr: "602.2b"
+    pattern: "Whenever a player activates an ability that isn't a mana ability, {SELF} deals 1 damage to that player."
+    ir:
+      kind: "triggered"
+      event: "activates_nonmana_ability"
+      filter: "any"
+      effect: ["deal_damage", "triggering_player", 1]
+
+  - id: "trigger_self_enters_green_spent_destroy_artifact"
+    kind: "triggered"
+    cr: "603.4"
+    pattern: "When {SELF} enters, if {G} was spent to cast it, destroy target artifact."
+    ir:
+      kind: "triggered"
+      event: "enters_battlefield"
+      filter: "self"
+      condition: ["mana_spent_to_cast", "G"]
+      targets:
+        - id: "t1"
+          filter: ["and", ["permanent", ["type", "artifact"]]]
+          count: 1
+      effect: ["destroy", ["slot", "t1"]]
+
+  - id: "trigger_equipped_combat_damage_charge_counters"
+    kind: "triggered"
+    cr: "510.2"
+    pattern: "Whenever equipped creature deals combat damage, put two charge counters on {SELF}."
+    ir:
+      kind: "triggered"
+      event: "deals_combat_damage"
+      filter: ["predicate", ["and", ["attached", ["type", "creature"]]]]
+      effect: ["modify_counters", "add", "self", "charge", 2]
+
+  - id: "trigger_artifact_dies_may_have_opponent_lose_life"
+    kind: "triggered"
+    cr: "603.5"
+    local_pattern_sha256: a5bfea4e1722bfbb3944c1074f6b6128fabab86ab434e700d01fbb922531a6c3
+    ir:
+      kind: "triggered"
+      event: "dies"
+      filter: ["predicate", ["and", ["permanent", ["type", "artifact"]]]]
+      targets:
+        - id: "t1"
+          filter: "opponent"
+          count: 1
+      effect: ["may", "controller", ["change_life", "lose", ["slot", "t1"], 1]]
+
+  - id: "static_self_attack_requires_island"
+    kind: "static"
+    cr: "508.1c"
+    pattern: "{SELF} can't attack unless defending player controls an Island."
+    ir:
+      kind: "static"
+      filter: "self"
+      modifications:
+        - ["rule", "defender_requires_island"]
+
+  - id: "replace_card_or_token_to_graveyard_exile"
+    kind: "replacement"
+    cr: "614.1a"
+    local_pattern_sha256: ba7e6db3f7c43acde143a5d93cd611f3650649514dc0b3e97191e40eb186d285
+    ir:
+      kind: "replacement"
+      pattern: ["zone_move", {object: ["or", ["card", "token"]], from: "any", to: "graveyard"}]
+      modification: ["redirect", "exile"]
+
+  - id: "replace_opponent_card_to_graveyard_exile"
+    kind: "replacement"
+    cr: "614.1a"
+    local_pattern_sha256: fefe1b9b0029748c5596371f42bf3f4fbf57be502e3369f24ac06d3d35fee56b
+    ir:
+      kind: "replacement"
+      # CR 400.3: A card can only go to its owner's graveyard.
+      pattern: ["zone_move", {object: ["and", ["card", ["owner", "opponent"]]], from: "any", to: "graveyard"}]
+      modification: ["redirect", "exile"]
+
+  - id: "afterlife"
+    kind: "keyword"
+    cr: "702.135a"
+    pattern: "Afterlife {n:pos_number}"
+    ir:
+      kind: "keyword"
+      keywords: [["afterlife", "$n"]]
+
+  - id: "fabricate"
+    kind: "keyword"
+    cr: "702.123a"
+    pattern: "Fabricate {n:pos_number}"
+    ir:
+      kind: "keyword"
+      keywords: [["fabricate", "$n"]]
+
+  - id: "renown"
+    kind: "keyword"
+    cr: "702.112a"
+    pattern: "Renown {n:pos_number}"
+    ir:
+      kind: "keyword"
+      keywords: [["renown", "$n"]]
+
+  - id: "mobilize"
+    kind: "keyword"
+    cr: "702.181a"
+    pattern: "Mobilize {n:pos_number}"
+    ir:
+      kind: "keyword"
+      keywords: [["mobilize", "$n"]]
+
+  - id: "dredge"
+    kind: "keyword"
+    cr: "702.52a"
+    pattern: "Dredge {n:pos_number}"
+    ir:
+      kind: "keyword"
+      keywords: [["dredge", "$n"]]
+
+  - id: "fading"
+    kind: "keyword"
+    cr: "702.32a"
+    pattern: "Fading {n:pos_number}"
+    ir:
+      kind: "keyword"
+      keywords: [["fading", "$n"]]
+
+  - id: "vanishing"
+    kind: "keyword"
+    cr: "702.63a"
+    pattern: "Vanishing {n:pos_number}"
+    ir:
+      kind: "keyword"
+      keywords: [["vanishing", "$n"]]
+
+  - id: "graft"
+    kind: "keyword"
+    cr: "702.58a"
+    pattern: "Graft {n:pos_number}"
+    ir:
+      kind: "keyword"
+      keywords: [["graft", "$n"]]
+
+  - id: "rampage"
+    kind: "keyword"
+    cr: "702.23a"
+    pattern: "Rampage {n:pos_number}"
+    ir:
+      kind: "keyword"
+      keywords: [["rampage", "$n"]]
+  - id: "cast_only_when_attacked"
+    kind: "cast_restriction"
+    cr: "508.6"
+    pattern: "Cast {SELF} only during the declare attackers step and only if you've been attacked this step."
+    ir: {"kind": "cast_restriction", "condition": "attacked_this_step"}
+  - id: "casualty"
+    kind: "keyword"
+    cr: "702.153a"
+    pattern: "Casualty {n:pos_number}"
+    ir:
+      kind: "keyword"
+      keywords: [["casualty", "$n"]]
+  - id: "squad"
+    kind: "keyword"
+    cr: "702.157a"
+    pattern: "Squad {cost:mana_cost}"
+    ir:
+      kind: "keyword"
+      keywords: [["squad", "$cost"]]
+  - id: "offspring"
+    kind: "keyword"
+    cr: "702.175a"
+    pattern: "Offspring {cost:mana_cost}"
+    ir:
+      kind: "keyword"
+      keywords: [["offspring", "$cost"]]
+
+  - id: "self_enters_with_counters_per_color_spent"
+    kind: "replacement"
+    cr: "614.1c"
+    pattern: "{SELF} enters with a +1/+1 counter on it for each color of mana spent to cast it."
+    ir:
+      kind: "replacement"
+      event: "enters_battlefield"
+      applies_to: "self"
+      replace_with: "plus_one_per_color_spent"
+
+  - id: "devour"
+    kind: "keyword"
+    cr: "702.82a"
+    pattern: "Devour {n:pos_number}"
+    ir:
+      kind: "keyword"
+      keywords: [["devour", "$n"]]

@@ -1,0 +1,33 @@
+{
+  "source": "lib/preme/characteristics.ex",
+  "test": "test/preme/vintage_modular_test.exs",
+  "edits": [
+    {
+      "find": "replace_with: {:enters_with_counters, \"+1/+1\", n},\n      text: \"Modular #{n}\"",
+      "replace": {
+        "one_on_entry": "replace_with: {:enters_with_counters, \"+1/+1\", 1},\n      text: \"Modular #{n}\"",
+        "cap_at_three": "replace_with: {:enters_with_counters, \"+1/+1\", min(n, 3)},\n      text: \"Modular #{n}\""
+      }
+    },
+    {
+      "find": "{:lki_counter_count, :self, \"+1/+1\"}",
+      "replace": {
+        "printed_on_death": "n",
+        "count_charge": "{:lki_counter_count, :self, \"charge\"}"
+      }
+    },
+    {
+      "find": "filter: {:and, [:permanent, {:type, :artifact}, {:type, :creature}]}",
+      "replace": {
+        "any_creature": "filter: {:and, [:permanent, {:type, :creature}]}",
+        "any_artifact": "filter: {:and, [:permanent, {:type, :artifact}]}"
+      }
+    },
+    {
+      "find": "{:modify_counters, :add, {:slot, :t1}, \"+1/+1\", {:lki_counter_count, :self, \"+1/+1\"}}",
+      "replace": {
+        "transfer_charge": "{:modify_counters, :add, {:slot, :t1}, \"charge\", {:lki_counter_count, :self, \"+1/+1\"}}"
+      }
+    }
+  ]
+}

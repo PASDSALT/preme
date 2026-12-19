@@ -1,0 +1,12 @@
+{
+  "source": "lib/preme/stack.ex",
+  "test": "test/preme/vintage_evolve*_test.exs",
+  "edits": [
+    {
+      "find": "source_object_id: sd.source_object_id,",
+      "replace": {
+        "evolve_follow_entity": "source_object_id:\n        if(Map.get(sd, :condition) == :evolve_larger,\n          do: Enum.find(state.zones.battlefield, sd.source_object_id, &(state.objects[&1].entity_id == sd.source_entity_id)),\n          else: sd.source_object_id\n        ),"
+      }
+    }
+  ]
+}

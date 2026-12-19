@@ -1,0 +1,33 @@
+{
+  "source": "lib/preme/characteristics.ex",
+  "test": "test/preme/vintage_token*_test.exs",
+  "edits": [
+    {
+      "find": "    servo = %{\n      types: [:artifact, :creature],\n      subtypes: [\"Servo\"],\n      colors: [],\n      power: 1,",
+      "replace": {
+        "servo_nonartifact": "    servo = %{\n      types: [:creature],\n      subtypes: [\"Servo\"],\n      colors: [],\n      power: 1,",
+        "servo_white": "    servo = %{\n      types: [:artifact, :creature],\n      subtypes: [\"Servo\"],\n      colors: [:white],\n      power: 1,",
+        "servo_power": "    servo = %{\n      types: [:artifact, :creature],\n      subtypes: [\"Servo\"],\n      colors: [],\n      power: 2,"
+      }
+    },
+    {
+      "find": "      event: :enters_battlefield,\n      filter: :self,\n      effect:\n        {:may_pay_cost, :controller, [{:add_counters, :self, \"+1/+1\", n}],",
+      "replace": {
+        "each_entry": "      event: :enters_battlefield,\n      filter: {:predicate, {:type, :creature}},\n      effect:\n        {:may_pay_cost, :controller, [{:add_counters, :self, \"+1/+1\", n}],",
+        "single_counter": "      event: :enters_battlefield,\n      filter: :self,\n      effect:\n        {:may_pay_cost, :controller, [{:add_counters, :self, \"+1/+1\", 1}],",
+        "active_chooses": "      event: :enters_battlefield,\n      filter: :self,\n      effect:\n        {:may_pay_cost, :active_player, [{:add_counters, :self, \"+1/+1\", n}],",
+        "current_chooses": "      event: :enters_battlefield,\n      filter: :self,\n      effect:\n        {:may_pay_cost, {:controller_of, :self}, [{:add_counters, :self, \"+1/+1\", n}],"
+      }
+    },
+    {
+      "find": "%{if_paid: nil, if_not_paid: {:create_token, :controller, {:custom, servo, []}, n}}",
+      "replace": {
+        "single_servo": "%{if_paid: nil, if_not_paid: {:create_token, :controller, {:custom, servo, []}, 1}}",
+        "servo_cap_two": "%{if_paid: nil, if_not_paid: {:create_token, :controller, {:custom, servo, []}, min(n, 2)}}",
+        "owner_servos": "%{if_paid: nil, if_not_paid: {:create_token, {:owner_of, :self}, {:custom, servo, []}, n}}",
+        "neither": "%{if_paid: nil, if_not_paid: nil}",
+        "reversed": "%{if_not_paid: nil, if_paid: {:create_token, :controller, {:custom, servo, []}, n}}"
+      }
+    }
+  ]
+}

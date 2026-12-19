@@ -1,0 +1,12 @@
+{
+  "source": "lib/preme/replacements.ex",
+  "test": "test/preme/vintage_myriad*_test.exs",
+  "edits": [
+    {
+      "find": "{:ok, finish_attacking_token(state, sub, answer, pid)}",
+      "replace": {
+        "ignore_walker_answer": "{:ok, finish_attacking_token(state, sub, {:player, pid}, pid)}"
+      }
+    }
+  ]
+}

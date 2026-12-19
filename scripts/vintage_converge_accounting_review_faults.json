@@ -1,0 +1,19 @@
+{
+  "source": "lib/preme/event_pipeline.ex",
+  "test": "test/preme/vintage_converge*_test.exs",
+  "edits": [
+    {
+      "find": "record_spell_payment(ev.spent_on, snow_spent, player.mana_pool, next_pool)",
+      "replace": {
+        "include_filter_input": "record_spell_payment(List.first(state.zones.stack), snow_spent, player.mana_pool, next_pool)"
+      }
+    },
+    {
+      "find": "types = for {type, n} <- before_pool.mana, n > after_pool.mana[type], do: type",
+      "replace": {
+        "all_available": "types = for {type, n} <- before_pool.mana, n > 0, do: type\n        _ = after_pool",
+        "exclude_snow_spells": "types = for {type, n} <- before_pool.mana, n > after_pool.mana[type] and snow_spent == 0, do: type"
+      }
+    }
+  ]
+}

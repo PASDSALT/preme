@@ -1,0 +1,39 @@
+{
+  "source": "lib/preme/characteristics.ex",
+  "test": "test/preme/vintage_battle_cry*_test.exs",
+  "edits": [
+    {
+      "find": "event: :attacks,\n      filter: :self,\n      effect:\n        {:register_effect, :continuous,\n         %{\n           duration: :until_end_of_turn,\n           target: {:objects_in, :battlefield, {:and, [:other, {:type, :creature}, :attacking]}},",
+      "replace": {
+        "when_blocked": "event: :becomes_blocked,\n      filter: :self,\n      effect:\n        {:register_effect, :continuous,\n         %{\n           duration: :until_end_of_turn,\n           target: {:objects_in, :battlefield, {:and, [:other, {:type, :creature}, :attacking]}},",
+        "every_creature_attacking": "event: :attacks,\n      filter: {:predicate, {:type, :creature}},\n      effect:\n        {:register_effect, :continuous,\n         %{\n           duration: :until_end_of_turn,\n           target: {:objects_in, :battlefield, {:and, [:other, {:type, :creature}, :attacking]}},",
+        "no_cleanup": "event: :attacks,\n      filter: :self,\n      effect:\n        {:register_effect, :continuous,\n         %{\n           duration: :permanent,\n           target: {:objects_in, :battlefield, {:and, [:other, {:type, :creature}, :attacking]}},"
+      }
+    },
+    {
+      "find": "[:other, {:type, :creature}, :attacking]",
+      "replace": {
+        "include_self": "[{:type, :creature}, :attacking]",
+        "all_other_creatures": "[:other, {:type, :creature}]",
+        "tapped_instead_of_attacking": "[:other, {:type, :creature}, :tapped]",
+        "skip_tokens": "[:other, {:type, :creature}, :attacking, :nontoken]",
+        "skip_other_sources": "[:other, {:type, :creature}, :attacking, {:not, {:keyword, :battle_cry}}]",
+        "skip_shroud": "[:other, {:type, :creature}, :attacking, {:not, {:keyword, :shroud}}]"
+      }
+    },
+    {
+      "find": "modifications: [{:layer7c, {:modify_pt, {1, 0}}}]\n         }},\n      source_zones: [:battlefield],\n      text: \"Battle cry\"",
+      "replace": {
+        "boost_toughness": "modifications: [{:layer7c, {:modify_pt, {1, 1}}}]\n         }},\n      source_zones: [:battlefield],\n      text: \"Battle cry\"",
+        "extra_power": "modifications: [{:layer7c, {:modify_pt, {2, 0}}}]\n         }},\n      source_zones: [:battlefield],\n      text: \"Battle cry\"",
+        "ambiguous_trigger_summary": "modifications: [{:layer7c, {:modify_pt, {1, 0}}}]\n         }},\n      source_zones: [:battlefield],\n      text: \"Myriad\""
+      }
+    },
+    {
+      "find": "text: \"Battle cry\"\n    }\n\n    [stamp_keyword_provenance(trigger, from_oid, from_opts)]",
+      "replace": {
+        "first_instance_only": "text: \"Battle cry\"\n    }\n\n    if line == 1, do: [stamp_keyword_provenance(trigger, from_oid, from_opts)], else: []"
+      }
+    }
+  ]
+}

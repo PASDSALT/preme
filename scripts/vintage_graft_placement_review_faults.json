@@ -1,0 +1,31 @@
+{
+  "source": "lib/preme/replacements.ex",
+  "test": "test/preme/vintage_graft*_test.exs",
+  "edits": [
+    {
+      "find": "Map.update(ev.enters_with_counters || %{}, kind, count, &(&1 + count))",
+      "replace": {
+        "collapse_repeated_instances": "Map.put(ev.enters_with_counters || %{}, kind, count)"
+      }
+    },
+    {
+      "find": "[\n                %Events.RemoveCounter{object_id: move.from, kind: move.kind, amount: 1}\n                | cleaned_done\n              ]",
+      "replace": {
+        "omit_debit": "cleaned_done",
+        "refund_when_rounded_to_zero": "if Enum.any?(cleaned_done, &match?(%Events.AddCounter{}, &1)), do: [\n                %Events.RemoveCounter{object_id: move.from, kind: move.kind, amount: 1}\n                | cleaned_done\n              ], else: cleaned_done"
+      }
+    },
+    {
+      "find": "object_id: move.to,",
+      "replace": {
+        "credit_source": "object_id: move.from,"
+      }
+    },
+    {
+      "find": "item = recheck_counter_move(state, item)",
+      "replace": {
+        "lose_atomicity_after_concession": "item = item"
+      }
+    }
+  ]
+}

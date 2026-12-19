@@ -1,0 +1,19 @@
+{
+  "source": "lib/preme/effects/vm.ex",
+  "test": "test/preme/vintage_equipment*_test.exs",
+  "edits": [
+    {
+      "find": "token_def = Tokens.build_definition(spec, keywords)\n        pids = Eval.resolve_live_players_apnap(state, subj, ctx, env)",
+      "replace": {
+        "skip_if_source_gone": "token_def = Tokens.build_definition(spec, keywords)\n        pids = Eval.resolve_live_players_apnap(state, subj, ctx, env)\n        pids = if Map.get(ctx, :source_object_id) in state.zones.battlefield, do: pids, else: []"
+      }
+    },
+    {
+      "find": "Movement.filter_live_battlefield(state, Eval.resolve_objects(state, src_subj, ctx, env))\n\n    host_oids =",
+      "replace": {
+        "follow_recast": "Movement.filter_live_battlefield(state, Eval.resolve_objects(state, src_subj, ctx, env))\n\n    eid = ExecutionContext.resolve_source_entity_id(state, Map.get(ctx, :source_object_id), ctx)\n    src_oids = if src_oids == [] and not is_nil(eid),\n      do: Enum.filter(state.zones.battlefield, &(state.objects[&1].entity_id == eid)),\n      else: src_oids\n\n    host_oids =",
+        "skip_if_equipped": "Movement.filter_live_battlefield(state, Eval.resolve_objects(state, src_subj, ctx, env))\n      |> Enum.reject(&(not is_nil(state.objects[&1].attached_to)))\n\n    host_oids ="
+      }
+    }
+  ]
+}

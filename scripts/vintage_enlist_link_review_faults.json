@@ -1,0 +1,13 @@
+{
+  "source": "lib/preme/triggers/collection.ex",
+  "test": "test/preme/vintage_enlist*_test.exs",
+  "edits": [
+    {
+      "find": "case Map.fetch(paid, {source_oid, id}) do\n      {:ok, helper} -> [{{:object, helper}, event}]\n      :error -> []\n    end",
+      "replace": {
+        "trigger_despite_declining": "case Map.fetch(paid, {source_oid, id}) do\n      {:ok, helper} -> [{{:object, helper}, event}]\n      :error -> [{{:object, source_oid}, event}]\n    end",
+        "reuse_first_helper": "case Map.fetch(paid, {source_oid, id}) do\n      {:ok, helper} -> [{{:object, List.first(Map.values(paid), helper)}, event}]\n      :error -> []\n    end"
+      }
+    }
+  ]
+}

@@ -1,0 +1,809 @@
+defmodule Preme.Stack.UndoDiff do
+  @moduledoc """
+  Captures and reverses the non-mana state changes of one mana activation.
+  The diff is stored in pending prompts. Its keys and value shapes are part
+  of the saved activation record. Mana pools are replayed by ManaRollback.
+  """
+
+  alias Preme.CombatState
+  alias Preme.GameState
+  alias Preme.Player
+
+  def between(nil, _after_s), do: nil
+
+  def between(before_s, after_s) do
+    {moved_objects, created_objects} = diff_moved_and_created_objects(before_s, after_s)
+    obj_diffs = diff_in_place_objects(before_s.objects, after_s.objects)
+    {life_deltas, player_counter_deltas} = diff_player_fields(before_s.players, after_s.players)
+
+    %{
+      player_life_deltas: life_deltas,
+      player_counter_deltas: player_counter_deltas,
+      object_tapped_changes: obj_diffs.tapped_changes,
+      object_counter_deltas: obj_diffs.counter_deltas,
+      object_counter_timestamps: obj_diffs.counter_timestamps,
+      object_damage_deltas: obj_diffs.damage_deltas,
+      deathtouch_changes: deathtouch_changes(before_s.objects, after_s.objects),
+      object_activation_deltas: obj_diffs.activation_deltas,
+      object_attached_changes: obj_diffs.attached_changes,
+      moved_objects: moved_objects,
+      created_objects: created_objects,
+      added_lki: Map.keys(after_s.lki) -- Map.keys(before_s.lki),
+      added_trigger_ids: added_struct_ids(before_s.pending_triggers, after_s.pending_triggers),
+      added_delayed_triggers: after_s.delayed_triggers -- before_s.delayed_triggers,
+      added_ce_ids: added_struct_ids(before_s.continuous_effects, after_s.continuous_effects),
+      consumed_effects:
+        consumed_effects(before_s.replacement_effects, after_s.replacement_effects),
+      added_re_ids: added_struct_ids(before_s.replacement_effects, after_s.replacement_effects),
+      added_exile_links: after_s.exile_links -- before_s.exile_links,
+      removed_records: removed_records(before_s, after_s),
+      state_trigger_changes:
+        set_change(before_s.in_flight_state_triggers, after_s.in_flight_state_triggers),
+      linked_exile_changes: linked_exile_changes(before_s.objects, after_s.objects),
+      combat_diff: diff_combat_state(before_s.combat, after_s.combat),
+      history_diff: diff_turn_history(before_s.turn_history, after_s.turn_history)
+    }
+  end
+
+  # Records with their own lifetime (CR 603.7, 610.3) may disappear even
+  # when their source stays put. Keep their order and leave later additions alone.
+  defp removed_records(before_s, after_s) do
+    for field <- [:pending_triggers, :continuous_effects, :delayed_triggers, :exile_links],
+        original = Map.fetch!(before_s, field),
+        current = Map.fetch!(after_s, field),
+        missing = original -- current,
+        missing != [] do
+      # A continuous effect can migrate to a new object without changing
+      # identity. Restore it only if a later activation hasn't changed it again.
+      changes = Enum.map(missing, &{&1, changed_record(field, &1, current)})
+      {field, original, changes}
+    end
+  end
+
+  defp changed_record(field, record, current)
+       when field in [:continuous_effects, :pending_triggers],
+       do: Enum.find(current, &(&1.id == record.id))
+
+  defp changed_record(_, _, _), do: nil
+
+  # CR 704.5h is independent of marked damage (e.g. wither).
+  defp deathtouch_changes(before, current) do
+    for {id, obj} <- before,
+        live = current[id],
+        live.damaged_by_deathtouch? != obj.damaged_by_deathtouch?,
+        do: {id, obj.damaged_by_deathtouch?}
+  end
+
+  defp linked_exile_changes(before_objs, after_objs) do
+    for {oid, obj} <- before_objs,
+        current = Map.get(after_objs, oid),
+        obj.linked_exiled_ids != current.linked_exiled_ids do
+      {oid, current.linked_exiled_ids -- obj.linked_exiled_ids}
+    end
+  end
+
+  defp set_change(before_set, after_set) do
+    {MapSet.difference(after_set, before_set), MapSet.difference(before_set, after_set)}
+  end
+
+  defp restore_set(set, nil), do: set
+
+  defp restore_set(set, {added, removed}),
+    do: set |> MapSet.difference(added) |> MapSet.union(removed)
+
+  defp diff_combat_state(same, same), do: nil
+
+  defp diff_combat_state(%CombatState{} = b_c, %CombatState{} = a_c) do
+    removed_attackers =
+      for {aid, target} <- b_c.attackers,
+          not Map.has_key?(a_c.attackers, aid) do
+        %{
+          oid: aid,
+          target: target,
+          defender: Map.get(b_c.attacker_defenders, aid),
+          blocked_by: Map.get(b_c.blocked_by, aid),
+          unblocked?: MapSet.member?(b_c.unblocked_attackers, aid),
+          blocked?: MapSet.member?(b_c.blocked_attackers, aid),
+          first_strike?: MapSet.member?(b_c.had_first_strike_at_start, aid)
+        }
+      end
+
+    removed_blockers =
+      for {bid, aids} <- b_c.blockers,
+          not Map.has_key?(a_c.blockers, bid) do
+        %{
+          oid: bid,
+          blocking: aids,
+          first_strike?: MapSet.member?(b_c.had_first_strike_at_start, bid)
+        }
+      end
+
+    cleared_targets =
+      for {aid, target} <- b_c.attackers,
+          not is_nil(target),
+          Map.get(a_c.attackers, aid) == nil and Map.has_key?(a_c.attackers, aid) do
+        {aid, target}
+      end
+
+    %{
+      removed_attackers: removed_attackers,
+      removed_blockers: removed_blockers,
+      cleared_targets: cleared_targets
+    }
+  end
+
+  defp diff_combat_state(_b_c, _a_c), do: nil
+
+  defp added_struct_ids(before_list, after_list) do
+    before_ids = MapSet.new(before_list, & &1.id)
+
+    for item <- after_list,
+        not MapSet.member?(before_ids, item.id),
+        into: MapSet.new(),
+        do: item.id
+  end
+
+  # CR 615.7 / 734.1: another retained activation may consume the same shield.
+  # Record only this activation's share, including the last point that removed it.
+  defp consumed_effects(same, same), do: []
+
+  defp consumed_effects(before_effects, after_effects) do
+    live = Map.new(after_effects, &{&1.id, &1})
+
+    for {effect, index} <- Enum.with_index(before_effects),
+        current <- [Map.get(live, effect.id)],
+        is_nil(current) or current.remaining != effect.remaining do
+      {index, effect, if(current, do: effect.remaining - current.remaining, else: :removed)}
+    end
+  end
+
+  defp undo_replacements(effects, diff) do
+    existing = Enum.reject(effects, &MapSet.member?(diff.added_re_ids, &1.id))
+    Enum.reduce(Map.get(diff, :consumed_effects, []), existing, &restore_effect/2)
+  end
+
+  defp restore_effect({index, effect, :removed}, effects),
+    do: List.insert_at(effects, index, effect)
+
+  defp restore_effect({index, effect, refund}, effects) do
+    case Enum.find_index(effects, &(&1.id == effect.id)) do
+      nil -> List.insert_at(effects, index, with_remaining(effect, refund))
+      pos -> List.update_at(effects, pos, &with_remaining(&1, &1.remaining + refund))
+    end
+  end
+
+  defp with_remaining(effect, n), do: %{effect | remaining: n, modification: {:prevent_up_to, n}}
+
+  defp diff_player_fields(before_players, after_players) do
+    Enum.reduce(before_players, {[], []}, fn {pid, b_p}, {life_acc, cnt_acc} ->
+      a_p = Map.fetch!(after_players, pid)
+      delta = a_p.life - b_p.life
+      next_life = if delta != 0, do: [{pid, delta} | life_acc], else: life_acc
+
+      p_cnts =
+        diff_count_maps(b_p.counters || %{}, a_p.counters || %{})
+        |> Enum.map(fn {kind, d} -> {pid, kind, d} end)
+
+      {next_life, p_cnts ++ cnt_acc}
+    end)
+  end
+
+  defp diff_in_place_objects(before_objs, after_objs) do
+    init = %{
+      tapped_changes: [],
+      counter_deltas: [],
+      counter_timestamps: [],
+      damage_deltas: [],
+      activation_deltas: [],
+      attached_changes: []
+    }
+
+    Enum.reduce(before_objs, init, fn {oid, b_obj}, acc ->
+      case Map.fetch(after_objs, oid) do
+        {:ok, a_obj} -> accumulate_in_place_object_diff(oid, b_obj, a_obj, acc)
+        :error -> acc
+      end
+    end)
+  end
+
+  defp accumulate_in_place_object_diff(oid, b_obj, a_obj, acc) do
+    tapped =
+      if b_obj.tapped? != a_obj.tapped?,
+        do: [{oid, b_obj.tapped?, a_obj.tapped?} | acc.tapped_changes],
+        else: acc.tapped_changes
+
+    counters =
+      diff_count_maps(b_obj.counters || %{}, a_obj.counters || %{})
+      |> Enum.map(fn {kind, d} -> {oid, kind, d} end)
+
+    dmg_d = a_obj.damage_marked - b_obj.damage_marked
+
+    damage =
+      if dmg_d != 0, do: [{oid, dmg_d} | acc.damage_deltas], else: acc.damage_deltas
+
+    acts =
+      diff_count_maps(b_obj.activations || %{}, a_obj.activations || %{})
+      |> Enum.map(fn {ab_id, d} -> {oid, ab_id, d} end)
+
+    attached =
+      if b_obj.attached_to != a_obj.attached_to,
+        do: [{oid, b_obj.attached_to, a_obj.attached_to} | acc.attached_changes],
+        else: acc.attached_changes
+
+    %{
+      acc
+      | tapped_changes: tapped,
+        counter_deltas: counters ++ acc.counter_deltas,
+        counter_timestamps: counter_timestamps(oid, b_obj, a_obj) ++ acc.counter_timestamps,
+        damage_deltas: damage,
+        activation_deltas: acts ++ acc.activation_deltas,
+        attached_changes: attached
+    }
+  end
+
+  # CR 613.7c: another placement timestamps all counters of the kind,
+  # even if the net count change is zero. A later retained removal could
+  # also take the last counter after this activation removed only some.
+  defp counter_timestamps(oid, before_obj, after_obj) do
+    for {kind, stamp} <- before_obj.counter_timestamps,
+        next = after_obj.counter_timestamps[kind] || :removed,
+        stamp != next or before_obj.counters[kind] != after_obj.counters[kind],
+        do: {oid, kind, stamp, next}
+  end
+
+  defp diff_moved_and_created_objects(before_s, after_s) do
+    removed_oids =
+      for oid <- Map.keys(before_s.objects),
+          not Map.has_key?(after_s.objects, oid),
+          do: oid
+
+    added_oids =
+      for oid <- Map.keys(after_s.objects),
+          not Map.has_key?(before_s.objects, oid),
+          do: oid
+
+    by_prev =
+      for new_oid <- added_oids,
+          prev = Map.fetch!(after_s.objects, new_oid).previous_object_id,
+          is_integer(prev),
+          into: %{},
+          do: {prev, new_oid}
+
+    moved_objects =
+      Enum.map(removed_oids, &build_moved_object_record(&1, before_s, after_s, by_prev))
+
+    paired_new = MapSet.new(moved_objects, & &1.new_oid)
+
+    created_objects =
+      for new_oid <- added_oids,
+          not MapSet.member?(paired_new, new_oid),
+          do: {new_oid, Map.fetch!(after_s.objects, new_oid).zone}
+
+    {moved_objects, created_objects}
+  end
+
+  defp build_moved_object_record(old_oid, before_s, after_s, by_prev) do
+    old_obj = Map.fetch!(before_s.objects, old_oid)
+    new_oid = Map.get(by_prev, old_oid)
+    new_zone = if new_oid, do: Map.fetch!(after_s.objects, new_oid).zone, else: nil
+
+    old_zone_index =
+      before_s.zones
+      |> Map.get(old_obj.zone, [])
+      |> Enum.find_index(&(&1 == old_oid))
+
+    {had_lki?, prev_lki} =
+      case Map.fetch(before_s.lki, old_oid) do
+        {:ok, v} -> {true, v}
+        :error -> {false, nil}
+      end
+
+    %{
+      old_oid: old_oid,
+      new_oid: new_oid,
+      old_obj: old_obj,
+      old_zone: old_obj.zone,
+      original_order: before_s.zones[old_obj.zone],
+      old_zone_index: old_zone_index,
+      new_zone: new_zone,
+      had_lki?: had_lki?,
+      prev_lki: prev_lki
+    }
+  end
+
+  # CR 734.1: earlier actions and later retained activations can contribute
+  # to the same count. Capture and undo only this activation's contribution.
+  # madness_graveyard_links maps object IDs to IDs, not counts.
+  @history_count_fields [
+    :ability_activations,
+    :ability_resolutions,
+    :ability_triggers,
+    :damage_dealt_to_players,
+    :attack_counts,
+    :cards_drawn,
+    :cards_discarded,
+    :cards_cycled,
+    :investigate_counts,
+    :life_gained,
+    :life_lost,
+    :life_gain_events,
+    :permission_uses
+  ]
+
+  @history_sets [:loyalty_activated_objects, :players_attacked, :combat_damage_to_players]
+
+  defp diff_turn_history(b_th, a_th) do
+    diff = %{
+      sets:
+        for(
+          field <- @history_sets,
+          do: {field, set_change(Map.fetch!(b_th, field), Map.fetch!(a_th, field))}
+        ),
+      cast_entries: a_th.spells_cast -- b_th.spells_cast,
+      madness_links:
+        for(
+          {key, value} <- a_th.madness_graveyard_links,
+          prior = Map.get(b_th.madness_graveyard_links, key, :absent),
+          prior != value,
+          do: {key, prior, value}
+        ),
+      creatures_died: a_th.creatures_died - b_th.creatures_died,
+      put_in_graveyard:
+        MapSet.difference(a_th.put_in_graveyard_this_turn, b_th.put_in_graveyard_this_turn),
+      damage_dealt: MapSet.difference(a_th.damage_dealt_this_turn, b_th.damage_dealt_this_turn)
+    }
+
+    Enum.reduce(@history_count_fields, diff, fn field, acc ->
+      deltas = diff_count_maps(Map.fetch!(b_th, field), Map.fetch!(a_th, field))
+      Map.put(acc, field, deltas)
+    end)
+  end
+
+  defp diff_count_maps(same, same), do: []
+
+  defp diff_count_maps(before_map, after_map) do
+    keys = MapSet.union(MapSet.new(Map.keys(before_map)), MapSet.new(Map.keys(after_map)))
+
+    Enum.reduce(keys, [], fn k, acc ->
+      delta = Map.get(after_map, k, 0) - Map.get(before_map, k, 0)
+      if delta != 0, do: [{k, delta} | acc], else: acc
+    end)
+  end
+
+  @doc "Undo the announcement move using the same zone, LKI and link rules as a cost move."
+  def restore_spell(state, before, spell_id, origin_id) do
+    if match?(%{zone: :stack}, state.objects[spell_id]) and
+         Map.has_key?(before.objects, origin_id) do
+      move = build_moved_object_record(origin_id, before, state, %{origin_id => spell_id})
+      links = for link <- before.exile_links, link.exiled_object_id == origin_id, do: {link, nil}
+
+      state
+      |> undo_moved_objects([move])
+      |> restore_records([{:exile_links, before.exile_links, links}])
+    else
+      state
+    end
+  end
+
+  def restore(state, diff), do: restore(state, diff, MapSet.new())
+  def restore(state, nil, _hits), do: state
+
+  def restore(state, diff, retained_hits) do
+    state
+    |> undo_created_objects(diff.created_objects)
+    |> undo_moved_objects(diff.moved_objects)
+    |> undo_combat_state(Map.get(diff, :combat_diff))
+    |> undo_in_place_objects(diff, retained_hits)
+    |> undo_player_fields(diff)
+    |> undo_collections_and_history(diff)
+  end
+
+  defp undo_combat_state(state, nil), do: state
+  defp undo_combat_state(%GameState{combat: nil} = state, _diff), do: state
+
+  defp undo_combat_state(%GameState{combat: %CombatState{} = combat} = state, diff) do
+    combat =
+      combat
+      |> restore_removed_attackers(state, diff.removed_attackers)
+      |> restore_removed_blockers(state.objects, diff.removed_blockers)
+      |> restore_cleared_attack_targets(state, diff.cleared_targets)
+
+    %{state | combat: combat}
+  end
+
+  defp restore_removed_attackers(combat, state, removed) do
+    Enum.reduce(removed, combat, fn entry, acc ->
+      if Map.has_key?(state.objects, entry.oid) do
+        restore_single_attacker(acc, state, entry)
+      else
+        acc
+      end
+    end)
+  end
+
+  defp restore_single_attacker(combat, state, entry) do
+    live_blockers = Enum.filter(entry.blocked_by || [], &Map.has_key?(combat.blockers, &1))
+    target = if attackable?(entry.target, state), do: entry.target
+    blockers = insert_id_into_entries(combat.blockers, live_blockers, entry.oid)
+
+    blocked_by =
+      maybe_put_map(
+        combat.blocked_by,
+        live_blockers != [] or not is_nil(entry.blocked_by),
+        entry.oid,
+        live_blockers
+      )
+
+    %{
+      combat
+      | attackers: Map.put(combat.attackers, entry.oid, target),
+        attacker_defenders:
+          maybe_put_map(
+            combat.attacker_defenders,
+            attackable?({:player, entry.defender}, state),
+            entry.oid,
+            entry.defender
+          ),
+        blockers: blockers,
+        blocked_by: blocked_by,
+        unblocked_attackers:
+          maybe_put_set(combat.unblocked_attackers, Map.get(entry, :unblocked?, false), entry.oid),
+        blocked_attackers: maybe_put_set(combat.blocked_attackers, entry.blocked?, entry.oid),
+        had_first_strike_at_start:
+          maybe_put_set(combat.had_first_strike_at_start, entry.first_strike?, entry.oid)
+    }
+  end
+
+  # CR 506.4, 800.4a: a departure may have taken what was attacked. The creature is then
+  # still attacking, but nothing and nobody, as it would be had it never left combat.
+  defp attackable?({:object, oid}, state), do: Map.has_key?(state.objects, oid)
+
+  defp attackable?({:player, pid}, state),
+    do: match?(%Player{lost?: false}, Map.get(state.players, pid))
+
+  defp attackable?(nil, _state), do: false
+
+  defp restore_removed_blockers(combat, objects, removed) do
+    Enum.reduce(removed, combat, fn entry, acc ->
+      if Map.has_key?(objects, entry.oid) do
+        restore_single_blocker(acc, entry)
+      else
+        acc
+      end
+    end)
+  end
+
+  defp restore_single_blocker(combat, entry) do
+    live_aids = Enum.filter(entry.blocking, &Map.has_key?(combat.attackers, &1))
+
+    %{
+      combat
+      | blockers: Map.put(combat.blockers, entry.oid, live_aids),
+        blocked_by: insert_id_into_entries(combat.blocked_by, live_aids, entry.oid),
+        had_first_strike_at_start:
+          maybe_put_set(combat.had_first_strike_at_start, entry.first_strike?, entry.oid)
+    }
+  end
+
+  defp insert_id_into_entries(map, keys, oid) do
+    Enum.reduce(keys, map, fn k, acc ->
+      Map.update(acc, k, [oid], &append_unique_id(&1, oid))
+    end)
+  end
+
+  defp append_unique_id(ids, oid), do: if(oid in ids, do: ids, else: ids ++ [oid])
+  defp maybe_put_map(map, true, k, v), do: Map.put(map, k, v)
+  defp maybe_put_map(map, false, _k, _v), do: map
+  defp maybe_put_set(set, true, val), do: MapSet.put(set, val)
+  defp maybe_put_set(set, false, _val), do: set
+
+  defp restore_cleared_attack_targets(combat, state, cleared) do
+    Enum.reduce(cleared, combat, fn {aid, target}, acc ->
+      if attackable?(target, state) and match?(%{^aid => nil}, acc.attackers) do
+        %{acc | attackers: Map.put(acc.attackers, aid, target)}
+      else
+        acc
+      end
+    end)
+  end
+
+  defp undo_created_objects(state, []), do: state
+
+  defp undo_created_objects(state, created_objects) do
+    Enum.reduce(created_objects, state, fn {oid, zone}, acc ->
+      zones = Map.update(acc.zones, zone, [], &List.delete(&1, oid))
+      objects = Map.delete(acc.objects, oid)
+      %{acc | zones: zones, objects: objects}
+    end)
+  end
+
+  @doc false
+  def restorable_move?(state, move) do
+    not match?(%{lost?: true}, state.players[move.old_obj.owner_id])
+  end
+
+  defp undo_moved_objects(state, []), do: state
+
+  defp undo_moved_objects(state, moved_objects) do
+    moved_objects
+    |> Enum.filter(&restorable_move?(state, &1))
+    |> Enum.sort_by(&(&1.old_zone_index || 0))
+    |> Enum.reduce(state, &undo_single_moved_object/2)
+  end
+
+  defp undo_single_moved_object(
+         %{
+           old_oid: old_oid,
+           new_oid: new_oid,
+           old_obj: old_obj,
+           old_zone: old_zone,
+           old_zone_index: idx,
+           new_zone: new_zone,
+           had_lki?: had_lki?,
+           prev_lki: prev_lki
+         } = move,
+         state
+       ) do
+    zones =
+      state.zones
+      |> maybe_delete_from_zone(new_zone, new_oid)
+      |> Map.update!(
+        old_zone,
+        &restore_position(&1, old_zone, old_oid, Map.get(move, :original_order, idx))
+      )
+
+    objects =
+      state.objects
+      |> maybe_delete_object(new_oid)
+      |> Map.put(old_oid, old_obj)
+
+    lki =
+      if had_lki?,
+        do: Map.put(state.lki, old_oid, prev_lki),
+        else: Map.delete(state.lki, old_oid)
+
+    %{state | zones: zones, objects: objects, lki: lki}
+  end
+
+  defp maybe_delete_from_zone(zones, nil, _oid), do: zones
+  defp maybe_delete_from_zone(zones, _zone, nil), do: zones
+
+  defp maybe_delete_from_zone(zones, zone, oid) do
+    Map.update(zones, zone, [], &List.delete(&1, oid))
+  end
+
+  defp maybe_delete_object(objects, nil), do: objects
+  defp maybe_delete_object(objects, oid), do: Map.delete(objects, oid)
+
+  defp undo_in_place_objects(state, diff, retained_hits) do
+    objects =
+      state.objects
+      |> undo_object_tapped_changes(diff.object_tapped_changes)
+      |> undo_object_counter_deltas(diff.object_counter_deltas)
+      |> restore_counter_timestamps(Map.get(diff, :object_counter_timestamps, []))
+      |> undo_object_damage_deltas(diff.object_damage_deltas)
+      |> undo_deathtouch(Map.get(diff, :deathtouch_changes, []), retained_hits)
+      |> undo_object_activation_deltas(diff.object_activation_deltas)
+      |> undo_object_attached_changes(diff.object_attached_changes)
+      |> undo_linked_exile(Map.get(diff, :linked_exile_changes, []))
+
+    %{state | objects: objects}
+  end
+
+  defp undo_object_tapped_changes(objects, changes) do
+    Enum.reduce(changes, objects, fn {oid, before_tapped?, _after_tapped?}, acc ->
+      update_existing_object(acc, oid, &%{&1 | tapped?: before_tapped?})
+    end)
+  end
+
+  defp undo_object_counter_deltas(objects, deltas) do
+    Enum.reduce(deltas, objects, fn {oid, kind, delta}, acc ->
+      update_existing_object(acc, oid, &undo_single_object_counter_delta(&1, kind, delta))
+    end)
+  end
+
+  defp undo_single_object_counter_delta(obj, kind, delta) do
+    next_counters = subtract_count_map_key(obj.counters || %{}, kind, delta)
+
+    next_ts =
+      if Map.has_key?(next_counters, kind),
+        do: obj.counter_timestamps || %{},
+        else: Map.delete(obj.counter_timestamps || %{}, kind)
+
+    %{obj | counters: next_counters, counter_timestamps: next_ts}
+  end
+
+  defp restore_counter_timestamps(objects, changes) do
+    Enum.reduce(changes, objects, fn {oid, kind, stamp, after_stamp}, acc ->
+      update_existing_object(acc, oid, &restore_counter_timestamp(&1, kind, stamp, after_stamp))
+    end)
+  end
+
+  # A newer placement in a retained activation still takes precedence.
+  defp restore_counter_timestamp(obj, kind, stamp, after_stamp) do
+    if Map.has_key?(obj.counters, kind) and obj.counter_timestamps[kind] in [nil, after_stamp],
+      do: put_in(obj.counter_timestamps[kind], stamp),
+      else: obj
+  end
+
+  defp undo_deathtouch(objects, changes, retained_hits) do
+    for {id, previous} <- changes, not MapSet.member?(retained_hits, id), reduce: objects do
+      acc -> update_existing_object(acc, id, &%{&1 | damaged_by_deathtouch?: previous})
+    end
+  end
+
+  defp undo_object_damage_deltas(objects, deltas) do
+    Enum.reduce(deltas, objects, fn {oid, delta}, acc ->
+      update_existing_object(acc, oid, &%{&1 | damage_marked: max(&1.damage_marked - delta, 0)})
+    end)
+  end
+
+  defp undo_object_activation_deltas(objects, deltas) do
+    Enum.reduce(deltas, objects, fn {oid, ab_id, delta}, acc ->
+      update_existing_object(acc, oid, fn obj ->
+        %{obj | activations: subtract_count_map_key(obj.activations || %{}, ab_id, delta)}
+      end)
+    end)
+  end
+
+  defp undo_object_attached_changes(objects, changes) do
+    Enum.reduce(changes, objects, fn {oid, before_att, _after_att}, acc ->
+      update_existing_object(acc, oid, &%{&1 | attached_to: before_att})
+    end)
+  end
+
+  defp undo_linked_exile(objects, changes) do
+    Enum.reduce(changes, objects, fn {oid, added}, acc ->
+      update_existing_object(acc, oid, &%{&1 | linked_exiled_ids: &1.linked_exiled_ids -- added})
+    end)
+  end
+
+  defp update_existing_object(objects, oid, fun) do
+    case Map.fetch(objects, oid) do
+      {:ok, obj} -> Map.put(objects, oid, fun.(obj))
+      :error -> objects
+    end
+  end
+
+  defp undo_player_fields(state, diff) do
+    players =
+      state.players
+      |> undo_player_life_deltas(diff.player_life_deltas)
+      |> undo_player_counter_deltas(diff.player_counter_deltas)
+
+    %{state | players: players}
+  end
+
+  defp undo_player_life_deltas(players, deltas) do
+    Enum.reduce(deltas, players, fn {pid, delta}, acc ->
+      Map.update!(acc, pid, &%{&1 | life: &1.life - delta})
+    end)
+  end
+
+  defp undo_player_counter_deltas(players, deltas) do
+    Enum.reduce(deltas, players, fn {pid, kind, delta}, acc ->
+      Map.update!(acc, pid, fn p ->
+        %{p | counters: subtract_count_map_key(p.counters || %{}, kind, delta)}
+      end)
+    end)
+  end
+
+  defp undo_collections_and_history(state, diff) do
+    %{
+      state
+      | lki: Map.drop(state.lki, Map.get(diff, :added_lki, [])),
+        pending_triggers:
+          Enum.reject(state.pending_triggers, &MapSet.member?(diff.added_trigger_ids, &1.id)),
+        delayed_triggers: state.delayed_triggers -- diff.added_delayed_triggers,
+        continuous_effects:
+          Enum.reject(state.continuous_effects, &MapSet.member?(diff.added_ce_ids, &1.id)),
+        replacement_effects: undo_replacements(state.replacement_effects, diff),
+        exile_links: state.exile_links -- diff.added_exile_links,
+        in_flight_state_triggers:
+          restore_set(state.in_flight_state_triggers, Map.get(diff, :state_trigger_changes)),
+        turn_history: undo_turn_history_diff(state.turn_history, diff.history_diff)
+    }
+    |> restore_records(Map.get(diff, :removed_records, []))
+  end
+
+  defp restore_records(state, changes) do
+    Enum.reduce(changes, state, fn {field, original, removed}, acc ->
+      records = Enum.filter(removed, fn {record, _} -> restorable?(acc, field, record) end)
+
+      Map.update!(acc, field, fn current ->
+        Enum.reduce(records, current, &restore_record(&2, field, &1, original))
+      end)
+    end)
+  end
+
+  defp restore_record(current, field, {item, nil}, original) do
+    if item in current, do: current, else: restore_position(current, field, item, original)
+  end
+
+  defp restore_record(current, _field, {item, changed}, _original),
+    do: Enum.map(current, fn record -> if record == changed, do: item, else: record end)
+
+  defp restorable?(state, :exile_links, link) do
+    match?(%{zone: :battlefield}, state.objects[link.source_object_id]) and
+      match?(%{zone: :exile}, state.objects[link.exiled_object_id])
+  end
+
+  defp restorable?(state, field, record) when field in [:delayed_triggers, :pending_triggers],
+    do: not match?(%{lost?: true}, state.players[record.controller_id])
+
+  defp restorable?(_state, _field, _record), do: true
+
+  defp undo_madness_link({key, prior, value}, links) do
+    case links do
+      %{^key => ^value} when prior == :absent -> Map.delete(links, key)
+      %{^key => ^value} -> Map.put(links, key, prior)
+      _ -> links
+    end
+  end
+
+  defp undo_turn_history_diff(th, h_diff) do
+    history = %{
+      th
+      | madness_graveyard_links:
+          Enum.reduce(
+            Map.get(h_diff, :madness_links, []),
+            th.madness_graveyard_links,
+            &undo_madness_link/2
+          ),
+        spells_cast: th.spells_cast -- Map.get(h_diff, :cast_entries, []),
+        creatures_died: max(th.creatures_died - h_diff.creatures_died, 0),
+        put_in_graveyard_this_turn:
+          MapSet.difference(th.put_in_graveyard_this_turn, h_diff.put_in_graveyard),
+        damage_dealt_this_turn: MapSet.difference(th.damage_dealt_this_turn, h_diff.damage_dealt)
+    }
+
+    history =
+      Enum.reduce(Map.get(h_diff, :sets, []), history, fn {field, changes}, acc ->
+        Map.update!(acc, field, &restore_set(&1, changes))
+      end)
+
+    Enum.reduce(@history_count_fields, history, fn field, acc ->
+      # Older saved prompts only contain a subset of the count fields.
+      case Map.get(h_diff, field, []) do
+        [] -> acc
+        deltas -> Map.update!(acc, field, &subtract_count_map(&1, deltas))
+      end
+    end)
+  end
+
+  defp subtract_count_map(map, deltas) do
+    Enum.reduce(deltas, map, fn {k, delta}, acc ->
+      subtract_count_map_key(acc, k, delta)
+    end)
+  end
+
+  defp subtract_count_map_key(map, key, delta) do
+    next_val = Map.get(map, key, 0) - delta
+    if next_val <= 0, do: Map.delete(map, key), else: Map.put(map, key, next_val)
+  end
+
+  defp restore_position(list, zone, item, original) when is_list(original) do
+    # CR 404.2: Later arrivals go above the old graveyard. Elsewhere
+    # insert relative to the nearest surviving original neighbor.
+    {earlier, later} = Enum.split_while(original, &(&1 != item))
+    positions = list |> Enum.with_index() |> Map.new()
+    next = Enum.find_value(later, &Map.get(positions, &1))
+    previous = Enum.find_value(Enum.reverse(earlier), &Map.get(positions, &1))
+
+    cond do
+      next -> List.insert_at(list, next, item)
+      previous -> List.insert_at(list, previous + 1, item)
+      match?({:graveyard, _}, zone) -> list ++ [item]
+      true -> [item | list]
+    end
+  end
+
+  # Older serialized activations stored only an index.
+  defp restore_position(list, {:library, _}, origin_oid, nil), do: [origin_oid | list]
+
+  defp restore_position(list, _origin_zone, origin_oid, idx) when is_integer(idx) do
+    List.insert_at(list, min(idx, length(list)), origin_oid)
+  end
+
+  defp restore_position(list, _origin_zone, origin_oid, _idx), do: list ++ [origin_oid]
+end

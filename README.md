@@ -1,21 +1,36 @@
 # PREME
 
-Pat’s Really Excellent Magic Engine is a two-player *Magic: The Gathering* rules engine in Elixir. It accepts actions, resolves rules and returns a new game state with an event log. The engine can pause for decisions such as choosing a target, ordering triggers or paying a cost.
+**PREME** (Pat's Really Excellent Magic Engine) is a pure functional *Magic: The Gathering* rules engine written in Elixir. Given a game state and a player's action, it enforces Magic's rules, asks for player decisions when the rules require one, and returns the updated state along with a log of everything that happened.
 
-Card support is incomplete. The independent [PREME Oracle](https://github.com/PASDSALT/preme-oracle) describes expected behavior in scenarios and deck checks. This repository pins a specific revision so the engine and its tests can evolve independently.
+It is paired with [PREME Oracle](https://github.com/PASDSALT/preme-oracle), an independent test specification of **15,800 game scenarios** and **23 deck-building checks**, pinned here as a read-only Git submodule so the engine and its test suite evolve separately.
 
-## Try it without downloading cards
+> **Note:** PREME is a rules engine library, not a playable game client. It includes no UI, no card art, and no bundled card database. Card support is still a work in progress (all 517 *Foundations* cards and 41.09% of *Vintage* cards compile today).
 
-Use Elixir 1.20 with Erlang/OTP 29. The setup scripts target Linux with Bash, Git, tar and GNU coreutils. From the root of this checkout, install the locked dependencies and run the offline suite.
+## Why this exists
 
-```sh
-mix deps.get --check-locked
-scripts/test_offline.sh
-```
+*Magic: The Gathering* has one of the largest and most intricate rulebooks of any game: hundreds of pages of numbered rules, tens of thousands of cards that bend or override those rules, and complex interactions between timing, hidden information, continuous effects, and player choices. PREME is part of an experiment in building complex, specification-driven software with AI coding agents—testing what engineering and verification practices actually hold up when a plain-English spec alone is not enough.
 
-The script runs the tests in a temporary directory with the standalone portion of the grammar. It needs no card database, rulebook or oracle checkout. This is a fast subset of the test suite. To run every test, follow the import steps below.
+Two failure modes make rules engines especially hard to build and maintain:
 
-You can also try a transition in `iex -S mix` with no card files.
+1. **Hardcoding cards into engine code** turns tens of thousands of cards into an unmaintainable tangle of special cases.
+2. **Letting the engine grade its own homework** hides subtle bugs behind tests written to match what the code happens to do rather than what the rules require.
+
+PREME is built around the opposite principles:
+
+- **No card data in engine code.** The core engine (`lib/preme/`) implements Magic's general machinery—turns, priority, the spell and ability stack, combat, mana payment, continuous-effect layers, triggers, replacement effects, and state-based actions—with zero hardcoded card names or card-specific rules. Instead, a declarative YAML grammar (`templates/`) compiles card rules text into executable instructions at load time. If any line on a card isn't recognized, the whole card fails loudly as unsupported rather than silently running half-implemented.
+- **Independent verification.** Gameplay behavior is tested against [PREME Oracle](https://github.com/PASDSALT/preme-oracle), whose scenarios were written from Magic's official *Comprehensive Rules* and card rulings without looking at engine code. Alongside the engine itself, this repository includes the design chapters, 20 card-expansion cycle reports, architecture studies, and mutation-testing plans used to verify each mechanic independently.
+
+## How it works
+
+PREME is a deterministic, immutable state machine with no background processes or hidden global state. Set the random seed during setup to make a game reproducible. Each player action goes through `Preme.Engine.handle_action/3` and returns one of three results:
+
+- `{:ok, next_state, events}` — the action completed; `next_state` is the new immutable game state and `events` logs what happened.
+- `{:awaiting_input, player, prompt, next_state, events}` — the rules require a decision mid-action (such as choosing a target, picking blockers, ordering simultaneous triggers, or paying a cost). Send the answer back with `Engine.handle_action(next_state, player, {:respond, answer})`.
+- `{:error, reason}` — the action is illegal; keep the prior state unchanged.
+
+Because Magic involves hidden information (hands, libraries, and face-down cards), callers do not inspect internal state directly. `Preme.Projection.for_player/2` (and `filter_events/4`) returns a redacted view showing only what that player—or a spectator—is allowed to see.
+
+You can try a minimal state transition in `iex -S mix` right away with no card files:
 
 ```elixir
 alias Preme.{Engine, Projection}
@@ -28,13 +43,54 @@ alias Preme.{Engine, Projection}
   players: %{alice: %{name: "Alice"}, bob: %{name: "Bob"}}
 })
 
+Engine.legal_actions(state, :alice)
+#=> [:pass_priority, :concede]
+
 {:ok, finished, events} = Engine.handle_action(state, :alice, :concede)
-Projection.for_player(finished, :bob)
+#=> events: [%Preme.Events.PlayerConceded{player_id: :alice},
+#=>          %Preme.Events.GameEnded{outcome: {:win, :bob}}]
+
+Projection.for_player(finished, :bob) |> Map.take([:status, :outcome])
+#=> %{status: :finished, outcome: {:win, :bob}}
 ```
 
-The original state is immutable. When an action returns `{:awaiting_input, player, prompt, next, events}`, send the response to `Engine.handle_action/3` using `next`, the requested player and `{:respond, answer}`. On an error, keep the prior state.
+When local card data is loaded, `Preme.CardLoader` normalizes each card's text and runs it through `Preme.Templates`, compiling supported abilities into an intermediate representation (`Preme.IR`) executed by the engine's effect VM.
 
-## Compile cards and run the oracle
+## What it covers
+
+PREME targets Magic's broadest classic card pool—the *Vintage* format, covering nearly every regular tournament card ever printed (excluding joke cards and digital-only cards)—starting with the 517-card *Foundations* introductory set as a complete baseline.
+
+On the reference snapshot (November 27, 2026 card and ruling data and November 6, 2026 *Comprehensive Rules*, template library `0.54.0`, pinned oracle `285c247`):
+
+| Area | Status | Notes |
+| --- | --- | --- |
+| *Foundations* card compilation | 517 / 517 (100%) | Complete introductory set baseline |
+| *Vintage* card compilation | 13,334 / 32,454 (41.09%) | 19,120 cards remain unsupported (unmatched abilities, layouts, or symbols) |
+| [PREME Oracle](https://github.com/PASDSALT/preme-oracle) (default run) | 18,647 passed, 160 pending, 0 failed, 0 blocked | Covers 15,800 gameplay scenarios, 23 deck checks, and 2,984 per-card compilation checks (Tier 2); known gaps are tracked in [oracle_pending.tsv](baselines/oracle_pending.tsv) |
+| Engine test suite (`test/`) | 3,141 checks (208 files) | 3,132 unit, integration, and simulation tests plus 9 property-based tests; 44 files (370 checks) run offline with no card data |
+
+**Compilation is not the same as behavioral verification.** A compiling card has all of its rules text matched by the template grammar and translated into valid instructions, which does not by itself prove every card interaction is bug-free in gameplay. Behavioral evidence comes from the oracle scenarios, per-mechanic review suites, bounded reference models, mutation tests, and automated games tracked in the [coverage scorecard](docs/vintage-scorecard.md).
+
+While [PREME Oracle](https://github.com/PASDSALT/preme-oracle) focuses on two-player games, PREME's internal state model supports N players and is exercised in two-, three-, and four-player automated games during expansion cycles.
+
+## Try it
+
+Requires Elixir 1.20 and Erlang/OTP 29. The setup and verification scripts target Linux with Bash, Git, `tar`, and GNU coreutils (plus Python 3 for the regression and mutation checks below).
+
+### Quick check (no external data needed)
+
+From the repository root, install the locked dependencies and run the offline test suite:
+
+```sh
+mix deps.get --check-locked
+scripts/test_offline.sh
+```
+
+This copies the engine and 44 offline test files into a temporary directory and runs 370 checks against the standalone portion of the template grammar (the rules that do not depend on local card files). It needs no card database, rulebook, or oracle checkout. You can also run the `iex -S mix` example above without downloading any card data.
+
+### Full setup (with your own local rules and card data)
+
+Like PREME Oracle, this repository does not include or redistribute Wizards of the Coast's official rulebook, card text, or Scryfall's card database. Instead, a subset of template rules (`templates/*.yaml.in`) and test fixtures (`test/fixtures/line_digests.tsv`) store SHA-256 digests that setup resolves against copies you download locally.
 
 ```sh
 git submodule update --init -- oracle
@@ -45,47 +101,58 @@ mix preme.templates
 mix preme.oracle
 ```
 
-Setup downloads the [pinned inputs](https://github.com/PASDSALT/preme-oracle/blob/285c2475713b14c137a3c90e43d5c4cd511742e5/data/README.md) from their providers through the oracle importer. If you already have these files, run `scripts/data.sh /absolute/path/to/inputs` with a directory containing `rules/` and `scryfall/`. Input checksums must match. Provider links can expire.
+Here is what each step does:
 
-The full suite includes all 208 test files, including card compilation, game simulations, property checks and the [payment planner specification](docs/core/23-batch-b-for-drivers-legal-actions-automatic-payment.md) regression. The tests use local inputs and require no model credentials. A full run takes several minutes. Test output can include imported card details, so keep logs local.
-
-The importer expands the oracle cases and fills in exact text references in `templates/*.yaml.in` from your local card file. Setup regenerates the card coverage table and compiler manifest and checks both against reviewed SHA-256 digests. Tests resolve named text fixtures from the same local file using line digests. Keep the downloaded inputs, expanded YAML and coverage table local. Git ignores these files. If setup reports a conflicting file, preserve it elsewhere before rebuilding.
-
-For a single case file, run `mix preme.oracle oracle/scenarios/core/flying.yaml`. The default run includes authored scenarios, template scenarios, Tier 2 checks and decks. Pending cases identify known gaps in support. Optional Tier 1 checks require a separate reviewed selection as described in the [oracle import guide](https://github.com/PASDSALT/preme-oracle/blob/main/data/IMPORT.md). Set `PREME_TIER1` to the path of the verified selection before the first setup to include them.
+- **`scripts/data.sh`** downloads the [pinned reference inputs](https://github.com/PASDSALT/preme-oracle/blob/285c2475713b14c137a3c90e43d5c4cd511742e5/data/README.md) (~113 MB) from their providers through the oracle importer, expands the oracle scenarios, resolves the local-digest entries in `templates/*.yaml.in`, and regenerates the local card coverage table and compiler manifest—checking both against reviewed SHA-256 digests. If you already have the reference files locally, pass their parent directory instead: `scripts/data.sh /absolute/path/to/inputs` (containing `rules/` and `scryfall/`). Input checksums must match, and provider links can expire over time. Git ignores the downloaded inputs, expanded files and generated baselines in their default locations. Save test logs under `tmp/` or outside the repository. If setup flags a conflicting older snapshot, move it aside before rebuilding.
+- **`scripts/check_oracle.sh`** confirms the pinned `oracle/` submodule is clean and matches `HEAD`.
+- **`mix test`** runs all 208 test files (3,141 checks), including card compilation, automated game simulations, property-based tests, and the [payment planner specification](docs/core/23-batch-b-for-drivers-legal-actions-automatic-payment.md) regression. It uses local inputs only, needs no model or API credentials, and takes several minutes. Test output can include imported card details, so keep logs local.
+- **`mix preme.templates`** validates the locally expanded template grammar, checks template scenario coverage, and prints the *Foundations* coverage report.
+- **`mix preme.oracle`** executes the independent oracle suite against the engine (18,807 default checks: authored scenarios, template scenarios, Tier 2 card checks, and deck checks; pending cases mark known gaps). Pass a path to run a single file, such as `mix preme.oracle oracle/scenarios/core/flying.yaml`. Optional Tier 1 checks validate reviewed cards that rely purely on already-tested templates and require a separate selection file (see the [oracle import guide](https://github.com/PASDSALT/preme-oracle/blob/main/data/IMPORT.md)); set `PREME_TIER1=/path/to/selection` before the first setup to include them.
 
 ## Where to start
 
-- [Engine](lib/preme/engine.ex) handles actions and prompts. [Projection](lib/preme/projection.ex) exposes each player's view.
-- [Templates](lib/preme/templates.ex) compile supported text into instructions. [CardLoader](lib/preme/card_loader.ex) builds definitions from local inputs.
-- [Oracle runner](lib/preme/oracle/runner.ex) runs the independent cases through the engine adapter. Propose scenario changes in the oracle repository. Advance the submodule in a standalone commit named `Bump oracle to <sha>`.
+### Code
+
+- [Engine](lib/preme/engine.ex) — main entry point for setup, legal actions, state transitions, and decision prompts.
+- [Projection](lib/preme/projection.ex) — per-player and spectator views that redact hidden information.
+- [Templates](lib/preme/templates.ex) and [CardLoader](lib/preme/card_loader.ex) — local card loading, text normalization, and ability compilation.
+- [Oracle runner](lib/preme/oracle/runner.ex) — executes PREME Oracle scenarios and deck checks through the engine adapter. Propose scenario or rule-expectation changes in [PREME Oracle](https://github.com/PASDSALT/preme-oracle), and advance the submodule pin in a standalone commit titled `Bump oracle to <sha>`.
+- [Module ownership guide](docs/architecture/OWNERSHIP.md) — quick map of where each subsystem lives across `lib/preme/`.
+
+### Design and engineering record
+
+- [Core engine design](docs/CORE.md) — index of the 42 design chapters under `docs/core/`.
+- [Template grammar and IR](docs/TEMPLATES.md) — how rules text is normalized, matched, and compiled into executable operations.
+- [Coverage scorecard](docs/vintage-scorecard.md) — summary and links for the 20 Vintage card-expansion cycles.
+- [Testing standard](docs/testing-vintage.md) — how each batch is verified through independent review, mutation testing, reference models, and gameplay checks.
+- [Architecture study](docs/architecture/README.md) — refactoring measurements comparing internal engine revisions.
 
 ## Engineering and regression checks
 
-Start with the [engine design](docs/CORE.md) and [template grammar](docs/TEMPLATES.md).
-The [coverage scorecard](docs/vintage-scorecard.md) links the twenty expansion cycles.
-The [testing guide](docs/testing-vintage.md) describes how the tests exercise those changes.
-
-After setup, run these checks with Python 3, Elixir 1.20.4 and OTP 29, the versions
-used to record the snapshots.
+After completing the full setup, you can compare your checkout against the saved release snapshots using Python 3, Elixir 1.20.4, and Erlang/OTP 29 (the versions used to record them):
 
 ```sh
 scripts/architecture/verify.sh --quick
 scripts/architecture/verify.sh --full
 ```
 
-The quick run checks the inputs, mutation targets and 25 focused replays. The full
-run also checks the compiler output, runs ExUnit and compares oracle results.
-Use the default oracle selection for the release comparison. Mutation plan validation
-checks that edits still apply. It does not execute the mutants.
+- `--quick` verifies the pinned inputs, validates all 96 mutation plans and reports which historical mutation targets remain available without running the mutants, and replays 25 focused subsystem comparisons against saved snapshots.
+- `--full` also compares compiler output across the card pool, runs the full ExUnit suite, and compares default oracle results against the release baseline. Use the default oracle selection (without `PREME_TIER1`) for the release comparison.
 
-The [architecture study](docs/architecture/README.md) and development notes preserve
-historical results. Earlier commit IDs, workspace paths and internal reports may be
-unavailable in this fresh history. Some grammar examples use placeholders or
-descriptions. Use the locally built templates for exact patterns.
+The [architecture study](docs/architecture/README.md) and development notes preserve historical records from earlier work. Older commit IDs, workspace paths, and internal reports referenced there may not exist in this fresh repository history, and some grammar examples in prose use descriptions or placeholders—inspect the locally generated `templates/*.yaml` files after setup for exact patterns.
 
-For a local playtest, run `mix run scripts/playtest.exs --policy heuristic --games 1`.
-Keep game logs local. Selecting a hosted model can send game information to its provider.
+To run a local automated game between built-in heuristic bots (no external APIs), run:
 
-## License
+```sh
+mix run scripts/playtest.exs --policy heuristic --games 1
+```
 
-The [MIT License](LICENSE) covers PREME’s original code, grammar, tests and documentation. Card names and rule numbers identify the behavior under test. Third-party material you import locally, including card text, rulings and the official rules, remains subject to its own terms. PREME is an independent project unaffiliated with Wizards of the Coast or Scryfall.
+Keep game logs local. Selecting an optional hosted LLM policy can send game state to that provider.
+
+## Unofficial notice, license, and dependencies
+
+PREME is an unofficial, independent project. Wizards of the Coast and Scryfall do not sponsor or endorse it. *Magic: The Gathering* and associated materials belong to their respective owners. See [PREME Oracle's external inputs guide](https://github.com/PASDSALT/preme-oracle/blob/285c2475713b14c137a3c90e43d5c4cd511742e5/data/README.md) for the data providers.
+
+The [MIT License](LICENSE) covers PREME's original code, template grammar, tests, and documentation in this repository. It grants no rights to third-party material, including the card text, rulings, and official rules you import locally. Card names and rule numbers identify what the engine and tests cover.
+
+Mix fetches dependencies separately from Hex, each under its own license: [yaml_elixir](https://hex.pm/packages/yaml_elixir) (MIT) and [yamerl](https://hex.pm/packages/yamerl) (BSD 2-Clause) at runtime, plus [stream_data](https://hex.pm/packages/stream_data) (Apache 2.0), [credo](https://hex.pm/packages/credo) (MIT, with `bunt`, `file_system`, and `jason`), and [dialyxir](https://hex.pm/packages/dialyxir) (Apache 2.0, with `erlex`) for development and testing.

@@ -44,6 +44,13 @@ defmodule Preme.Projection.Events do
     prepare(events, before_state, after_state).(viewer)
   end
 
+  # Events whose `advance_ctx_before/2` clauses consult `before_library_oids` or `library_eids`.
+  # Keep in sync with `advance_ctx_before/2` below (ratcheted by `engine_cache_ratchets_test.exs`).
+  @library_tracking_events [Events.ShuffleLibrary, Events.SurveilCompleted]
+
+  @doc false
+  def library_tracking_events, do: @library_tracking_events
+
   # Only the immutable transition is shared. A fresh visibility context,
   # including both projected views, must be built for every viewer.
   @doc false
@@ -52,6 +59,9 @@ defmodule Preme.Projection.Events do
   def prepare([], _, _), do: fn _viewer -> [] end
 
   def prepare(events, before_state, after_state) do
+    needs_lib_tracking? =
+      Enum.any?(events, fn ev -> is_struct(ev) and ev.__struct__ in @library_tracking_events end)
+
     shared = %{
       before_state: before_state,
       after_state: after_state,
@@ -59,9 +69,10 @@ defmodule Preme.Projection.Events do
       after_snap: Characteristics.snapshot(after_state),
       turn_order: after_state.turn_order,
       ceased_oids: collect_ceased_oids(events),
-      before_library_oids: collect_before_library_oids(before_state),
-      library_eids: collect_library_eids(before_state),
-      oid_to_eid: build_oid_to_eid(before_state, after_state, events)
+      before_library_oids:
+        if(needs_lib_tracking?, do: collect_before_library_oids(before_state), else: %{}),
+      library_eids: if(needs_lib_tracking?, do: collect_library_eids(before_state), else: %{}),
+      event_oid_to_eid: Enum.reduce(events, %{}, &add_event_oid_to_eid/2)
     }
 
     fn viewer ->
@@ -81,32 +92,34 @@ defmodule Preme.Projection.Events do
       after_snap: after_snap
     } = shared
 
-    before_proj = View.for_player_with_snapshot(before_state, before_snap, viewer)
-    after_proj = View.for_player_with_snapshot(after_state, after_snap, viewer)
+    before_info = View.event_context_info(before_state, before_snap, viewer)
+    after_info = View.event_context_info(after_state, after_snap, viewer)
 
     before_entering_bf = Details.entering_battlefield_oids(before_state)
     after_entering_bf = Details.entering_battlefield_oids(after_state)
 
     before_visible_oids =
-      before_proj
-      |> collect_projected_oids()
+      before_info.visible_oids
+      |> then(&collect_prompt_oids(before_info.pending_prompt, &1))
       |> MapSet.union(before_entering_bf)
 
-    after_visible_oids =
-      after_proj
-      |> collect_projected_oids()
-      |> MapSet.union(after_entering_bf)
+    after_prompt_oids = collect_prompt_oids(after_info.pending_prompt, MapSet.new())
 
-    after_prompt_oids = collect_prompt_oids(after_proj.pending_prompt, MapSet.new())
+    after_visible_oids =
+      after_info.visible_oids
+      |> MapSet.union(after_prompt_oids)
+      |> MapSet.union(after_entering_bf)
 
     {after_public_oids, after_hidden_by_eid} =
       partition_after_visible_oids(
         after_visible_oids,
         %{
+          before_state: before_state,
+          after_state: after_state,
           before_objects: before_state.objects,
           after_objects: after_state.objects,
           viewer: viewer,
-          oid_to_eid: shared.oid_to_eid,
+          event_oid_to_eid: shared.event_oid_to_eid,
           entering_bf: after_entering_bf,
           prompt_oids: after_prompt_oids
         }
@@ -128,8 +141,8 @@ defmodule Preme.Projection.Events do
       allowed_oids: allowed_oids,
       shown_eids: MapSet.new(),
       authorized_eids: authorized_eids,
-      before_names: build_name_index(before_state, before_snap, before_proj),
-      after_names: build_name_index(after_state, after_snap, after_proj)
+      before_name_overrides: before_info.name_overrides,
+      after_name_overrides: after_info.name_overrides
     })
   end
 
@@ -152,7 +165,7 @@ defmodule Preme.Projection.Events do
         {MapSet.put(pub, oid), hid}
 
       MapSet.member?(info.prompt_oids, oid) and Map.has_key?(info.before_objects, oid) ->
-        {pub, index_hidden_oid(hid, Map.get(info.oid_to_eid, oid), oid)}
+        {pub, index_hidden_oid(hid, lookup_oid_to_eid(info, oid), oid)}
 
       true ->
         {pub, hid}
@@ -253,7 +266,7 @@ defmodule Preme.Projection.Events do
 
     gy_in_lib =
       Enum.filter(List.wrap(gy_ids), fn oid ->
-        eid = Map.get(ctx.oid_to_eid, oid)
+        eid = lookup_oid_to_eid(ctx, oid)
         is_integer(eid) and MapSet.member?(lib_eids, eid)
       end)
 
@@ -267,7 +280,7 @@ defmodule Preme.Projection.Events do
 
     eid_set =
       Enum.reduce(oids, MapSet.new(), fn oid, acc ->
-        case Map.get(ctx.oid_to_eid, oid) do
+        case lookup_oid_to_eid(ctx, oid) do
           eid when is_integer(eid) -> MapSet.put(acc, eid)
           _ -> acc
         end
@@ -454,26 +467,33 @@ defmodule Preme.Projection.Events do
   defp maybe_put_eid(set, eid) when is_integer(eid), do: MapSet.put(set, eid)
   defp maybe_put_eid(set, _), do: set
 
-  defp build_oid_to_eid(before_state, after_state, events) do
-    base =
-      %{}
-      |> merge_state_oid_to_eid(before_state)
-      |> merge_state_oid_to_eid(after_state)
+  defp lookup_oid_to_eid(ctx, oid) when is_integer(oid) do
+    case Map.fetch(ctx.event_oid_to_eid, oid) do
+      {:ok, eid} ->
+        eid
 
-    Enum.reduce(events, base, &add_event_oid_to_eid/2)
+      :error ->
+        object_eid(ctx.after_state.objects, oid) ||
+          object_eid(ctx.before_state.objects, oid) ||
+          lki_eid(ctx.before_state.lki, oid) ||
+          lki_eid(ctx.after_state.lki, oid)
+    end
   end
 
-  defp merge_state_oid_to_eid(acc, state) do
-    from_objs =
-      Enum.reduce(state.objects, acc, fn
-        {oid, %GameObject{entity_id: eid}}, m when is_integer(eid) -> Map.put(m, oid, eid)
-        _, m -> m
-      end)
+  defp lookup_oid_to_eid(_ctx, _oid), do: nil
 
-    Enum.reduce(state.lki, from_objs, fn
-      {oid, %{entity_id: eid}}, m when is_integer(eid) -> Map.put_new(m, oid, eid)
-      _, m -> m
-    end)
+  defp object_eid(objects, oid) do
+    case Map.get(objects, oid) do
+      %GameObject{entity_id: eid} when is_integer(eid) -> eid
+      _ -> nil
+    end
+  end
+
+  defp lki_eid(lki, oid) do
+    case Map.get(lki, oid) do
+      %{entity_id: eid} when is_integer(eid) -> eid
+      _ -> nil
+    end
   end
 
   defp add_event_oid_to_eid(
@@ -544,6 +564,9 @@ defmodule Preme.Projection.Events do
     end)
   end
 
+  defp update_library_eids_move(lib_map, _from, _to, _eid) when map_size(lib_map) == 0,
+    do: lib_map
+
   defp update_library_eids_move(lib_map, from, to, eid) when is_integer(eid) do
     lib_map
     |> maybe_remove_library_zone(from, eid)
@@ -562,6 +585,8 @@ defmodule Preme.Projection.Events do
   end
 
   defp maybe_add_library_zone(lib_map, _zone, _eid), do: lib_map
+
+  defp remove_library_eid(lib_map, _pid, _eid) when map_size(lib_map) == 0, do: lib_map
 
   defp remove_library_eid(lib_map, pid, eid) when is_integer(eid) do
     Map.update(lib_map, pid, MapSet.new(), &MapSet.delete(&1, eid))
@@ -690,41 +715,25 @@ defmodule Preme.Projection.Events do
     end
   end
 
-  defp build_name_index(state, snap, proj) do
-    from_objs =
-      Map.new(state.objects, fn {oid, obj} ->
-        {oid, chars_display_name(obj, snap.chars)}
-      end)
-
-    from_lki =
-      Map.new(state.lki, fn {oid, lki} ->
-        {oid, lki_display_name(lki)}
-      end)
-
-    from_proj = projected_names(proj)
-
-    from_lki
-    |> Map.merge(from_objs)
-    |> Map.merge(from_proj)
+  defp lookup_state_name(state, snap, overrides, oid) do
+    case Map.fetch(overrides, oid) do
+      {:ok, name} -> name
+      :error -> lookup_object_or_lki_name(state, snap.chars, oid)
+    end
   end
 
-  defp projected_names(proj) do
-    zone_objs =
-      proj.battlefield ++
-        Map.get(proj, :entering_battlefield, []) ++
-        proj.stack ++
-        proj.exile ++
-        proj.command ++
-        Enum.flat_map(Map.values(proj.players), &player_projected_objects/1)
+  defp lookup_object_or_lki_name(state, chars_map, oid) do
+    case Map.fetch(state.objects, oid) do
+      {:ok, obj} -> chars_display_name(obj, chars_map)
+      :error -> lookup_lki_name(state.lki, oid)
+    end
+  end
 
-    Enum.reduce(zone_objs, %{}, fn
-      %{object_id: oid, name: name}, acc
-      when is_integer(oid) and is_binary(name) and name != "" ->
-        Map.put(acc, oid, name)
-
-      _, acc ->
-        acc
-    end)
+  defp lookup_lki_name(lki_map, oid) do
+    case Map.fetch(lki_map, oid) do
+      {:ok, lki} -> lki_display_name(lki)
+      :error -> nil
+    end
   end
 
   defp chars_display_name(%GameObject{kind: :ability}, _chars_map), do: nil
@@ -1587,7 +1596,8 @@ defmodule Preme.Projection.Events do
   end
 
   defp lookup_indexed_name(ctx, oid) when is_integer(oid) do
-    Map.get(ctx.after_names, oid) || Map.get(ctx.before_names, oid)
+    lookup_state_name(ctx.after_state, ctx.after_snap, ctx.after_name_overrides, oid) ||
+      lookup_state_name(ctx.before_state, ctx.before_snap, ctx.before_name_overrides, oid)
   end
 
   defp lookup_indexed_name(_ctx, _oid), do: nil

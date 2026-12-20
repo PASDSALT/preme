@@ -6,11 +6,14 @@ defmodule Preme.Triggers.Collection do
 
   alias Preme.Characteristics
   alias Preme.CombatState
+  alias Preme.ContinuousEffect
   alias Preme.DelayedTrigger
   alias Preme.Events
   alias Preme.GameObject
   alias Preme.GameState
   alias Preme.IR.Eval
+  alias Preme.Layers.CardMeta
+  alias Preme.Layers.ObjectCache
   alias Preme.LKI
   alias Preme.ModeSpec
   alias Preme.PendingTrigger
@@ -157,35 +160,15 @@ defmodule Preme.Triggers.Collection do
     end
   end
 
-  defp has_possible_state_triggers?(%GameState{continuous_effects: [_ | _]}), do: true
-
-  defp has_possible_state_triggers?(%GameState{objects: objects}) do
-    Enum.any?(objects, fn {_oid, obj} ->
-      case GameObject.effective_copy_base(obj) do
-        %{abilities: abs} when is_list(abs) ->
-          Enum.any?(abs, &ability_has_state_trigger?/1)
-
-        _ ->
-          false
-      end
-    end)
+  defp has_possible_state_triggers?(%GameState{continuous_effects: ces, objects: objects}) do
+    ObjectCache.sync(objects).state_trigger_count > 0 or
+      Enum.any?(ces, &ce_has_state_trigger?/1)
   end
 
-  defp ability_has_state_trigger?(%{kind: :triggered, event: :state_trigger}), do: true
+  defp ce_has_state_trigger?(%ContinuousEffect{modifications: mods}),
+    do: CardMeta.mods_have_state_trigger?(mods)
 
-  defp ability_has_state_trigger?(%{kind: :static, modifications: mods}) when is_list(mods) do
-    Enum.any?(mods, fn
-      {:layer6, {:grant_ability, inner}} -> ability_has_state_trigger?(inner)
-      _ -> false
-    end)
-  end
-
-  defp ability_has_state_trigger?(%{kind: :static_group, statics: statics})
-       when is_list(statics) do
-    Enum.any?(statics, &ability_has_state_trigger?/1)
-  end
-
-  defp ability_has_state_trigger?(_), do: false
+  defp ce_has_state_trigger?(_), do: false
 
   # CR 603.8: A state-triggered ability doesn't trigger again while an instance of it is
   # waiting to go on the stack (including in-flight during `flush_pending`) or is on `:stack`.
@@ -849,52 +832,128 @@ defmodule Preme.Triggers.Collection do
   defp scan_objects(before_state, after_state, event, look_back?, chars_map) do
     scan_state = if look_back?, do: before_state, else: after_state
 
-    object_ids =
-      scan_state.objects
-      |> Map.keys()
-      |> Enum.sort()
+    object_ids = candidate_trigger_oids(scan_state)
 
     Enum.reduce(object_ids, {after_state, []}, fn oid, acc ->
       scan_single_object(scan_state, chars_map, oid, event, look_back?, acc)
     end)
   end
 
+  defp candidate_trigger_oids(%GameState{} = scan_state) do
+    summary = ObjectCache.sync(scan_state.objects)
+
+    if summary.off_board_filter_count > 0 or
+         Enum.any?(scan_state.continuous_effects, &ce_may_grant_library_trigger?/1) do
+      scan_state.objects |> Map.keys() |> Enum.sort()
+    else
+      collect_non_library_trigger_oids(scan_state, summary)
+    end
+  end
+
+  defp collect_non_library_trigger_oids(
+         %GameState{zones: zones, objects: objects} = state,
+         summary
+       ) do
+    # Scan every zone except `{:library, _}` so any future zone added to `Preme.Zones`
+    # (e.g. `:sideboard`, `:attraction_deck`, `:ante`) is automatically scanned.
+    non_lib =
+      Enum.reduce(zones, [], fn
+        {{:library, _}, _oids}, acc -> acc
+        {_zone_key, oids}, acc when is_list(oids) -> oids ++ acc
+        _, acc -> acc
+      end)
+
+    extras = extra_trigger_oids(state.continuous_effects, summary)
+    oids = if extras == [], do: non_lib, else: Enum.uniq(non_lib ++ extras)
+
+    oids
+    |> Enum.filter(&Map.has_key?(objects, &1))
+    |> Enum.sort()
+  end
+
+  defp extra_trigger_oids(ces, summary) do
+    ce_oids =
+      Enum.flat_map(ces, fn
+        %ContinuousEffect{affected_object_ids: %MapSet{} = oids} -> MapSet.to_list(oids)
+        _ -> []
+      end)
+
+    if map_size(summary.library_trigger_oids) == 0 and
+         map_size(summary.off_board_active_oids) == 0 and ce_oids == [] do
+      []
+    else
+      Map.keys(summary.library_trigger_oids) ++
+        Map.keys(summary.off_board_active_oids) ++ ce_oids
+    end
+  end
+
+  defp ce_may_grant_library_trigger?(%ContinuousEffect{
+         affected_object_ids: oids,
+         modifications: mods
+       })
+       when is_list(mods) do
+    is_nil(oids) and
+      Enum.any?(mods, fn
+        {layer, _} when layer in [:layer1, :layer4, :layer6] -> true
+        _ -> false
+      end)
+  end
+
+  defp ce_may_grant_library_trigger?(_), do: false
+
+  defp triggered_abilities_for_pass(%{abilities: []}, _zone_kind, _look_back?), do: []
+
   defp triggered_abilities_for_pass(chars, zone_kind, look_back?) do
     Enum.filter(chars.abilities, fn
       %{kind: :triggered, event: ev_m} = ab ->
-        Characteristics.functions_in_zone?(ab, zone_kind, subtypes: chars.subtypes) and
-          matcher_in_pass?(ev_m, look_back?)
+        matcher_in_pass?(ev_m, look_back?) and
+          Characteristics.functions_in_zone?(ab, zone_kind, subtypes: chars.subtypes)
 
       _ ->
         false
     end)
   end
 
-  defp scan_single_object(
+  defp scan_single_object(scan_state, chars_map, oid, event, look_back?, acc) do
+    chars = Map.fetch!(chars_map, oid)
+
+    if chars.abilities == [] do
+      acc
+    else
+      scan_nonempty_object(scan_state, chars_map, oid, chars, event, look_back?, acc)
+    end
+  end
+
+  defp scan_nonempty_object(
          scan_state,
          chars_map,
          oid,
+         chars,
          event,
          look_back?,
-         {acc_state, acc_events}
+         {acc_state, _acc_events} = acc
        ) do
     obj = Map.fetch!(scan_state.objects, oid)
-    chars = Map.fetch!(chars_map, oid)
     ctrl = chars.controller_id || obj.owner_id
 
     # CR 603.3a / PIE finding #15: Lost players do not queue triggers.
     if player_lost?(acc_state, ctrl) do
-      {acc_state, acc_events}
+      acc
     else
       zone_kind = Zones.zone_kind(obj.zone)
       source = %{oid: oid, obj: obj, chars: chars, ctrl: ctrl}
-
-      chars
-      |> triggered_abilities_for_pass(zone_kind, look_back?)
-      |> Enum.reduce({acc_state, acc_events}, fn ab, acc ->
-        queue_ability_matches(scan_state, chars_map, source, ab, event, look_back?, acc)
-      end)
+      trigs = triggered_abilities_for_pass(chars, zone_kind, look_back?)
+      queue_object_triggers(trigs, scan_state, chars_map, source, event, look_back?, acc)
     end
+  end
+
+  defp queue_object_triggers([], _scan_state, _chars_map, _source, _event, _look_back?, acc),
+    do: acc
+
+  defp queue_object_triggers(trigs, scan_state, chars_map, source, event, look_back?, acc) do
+    Enum.reduce(trigs, acc, fn ab, inner_acc ->
+      queue_ability_matches(scan_state, chars_map, source, ab, event, look_back?, inner_acc)
+    end)
   end
 
   defp queue_ability_matches(scan_state, chars_map, source, ab, event, look_back?, acc) do

@@ -143,17 +143,6 @@ defmodule Preme.PaymentPlanner.Prober do
 
     locks = ActionFacts.locked_abilities(state.pending_prompt)
     battlefield = Zones.ids(state, :battlefield)
-
-    common =
-      {Map.take(state.objects, battlefield), Map.take(snapshot.chars, battlefield), battlefield,
-       snapshot.rules, state.replacement_effects, state.continuous_effects,
-       state.delayed_triggers, state.active_player_id, state.turn_number, state.phase, state.step}
-
-    deps = %{
-      battlefield: common,
-      general: %{state | pending_prompt: nil, priority_player_id: nil}
-    }
-
     filter = Keyword.get(opts, :source_filter, fn _, _, _ -> true end)
 
     sources =
@@ -179,6 +168,23 @@ defmodule Preme.PaymentPlanner.Prober do
         }
       end
 
+    has_general? = Enum.any?(sources, &(&1.scope == :general))
+
+    common =
+      {Map.take(state.objects, battlefield), Map.take(snapshot.chars, battlefield), battlefield,
+       snapshot.rules, state.replacement_effects, state.continuous_effects,
+       state.delayed_triggers, state.active_player_id, state.turn_number, state.phase, state.step}
+
+    deps =
+      if has_general? do
+        %{
+          battlefield: common,
+          general: %{state | pending_prompt: nil, priority_player_id: nil}
+        }
+      else
+        %{battlefield: common}
+      end
+
     %{
       pid: pid,
       sources: sources,
@@ -190,7 +196,10 @@ defmodule Preme.PaymentPlanner.Prober do
   end
 
   defp unchanged_dependencies(%{dependencies: prior}, deps) do
-    for {scope, facts} <- deps, prior[scope] == facts, into: MapSet.new(), do: scope
+    for {scope, facts} <- deps,
+        Map.has_key?(prior, scope) and prior[scope] == facts,
+        into: MapSet.new(),
+        do: scope
   end
 
   defp unchanged_dependencies(_, _), do: MapSet.new()

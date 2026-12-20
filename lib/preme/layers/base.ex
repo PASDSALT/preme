@@ -3,9 +3,34 @@ defmodule Preme.Layers.Base do
   alias Preme.CardDefinition
   alias Preme.Characteristics
   alias Preme.GameObject
+  alias Preme.Layers.CardMeta
   alias Preme.ManaCost
   alias Preme.Subtypes
   alias Preme.Templates.CreatureTypes
+
+  @empty_card_def %CardDefinition{oracle_id: "", name: "", layout: "normal"}
+
+  # Exhaustive partition of `%Preme.GameObject.Meta{}` fields for the template fast-path
+  # clause of `fast_characteristics/1`, verified by `test/preme/engine_cache_ratchets_test.exs`.
+  @fast_char_meta_checked_fields [:copy_base, :dashed?, :face_down_kind]
+  @fast_char_meta_ignored_fields [
+    :convoked_by,
+    :foretold_cost,
+    :foretold_turn,
+    :move_batch_id,
+    :move_reason,
+    :on_adventure_for,
+    :plotted_turn,
+    :renowned?,
+    :snow_mana_spent,
+    :turned_face_up_batch_id
+  ]
+
+  @doc false
+  def fast_char_meta_checked_fields, do: @fast_char_meta_checked_fields
+
+  @doc false
+  def fast_char_meta_ignored_fields, do: @fast_char_meta_ignored_fields
   # CR 122.1b: Standard keyword counter names mapped to keyword atoms.
   @keyword_counter_map %{
     "flying" => :flying,
@@ -160,61 +185,43 @@ defmodule Preme.Layers.Base do
     }
   end
 
+  def fast_characteristics(
+        %GameObject{
+          zone: zone,
+          face_down?: false,
+          bestowed?: false,
+          counters: counters,
+          active_face: active_face,
+          meta: %{dashed?: dashed?}
+        } = obj
+      )
+      when zone != :stack and map_size(counters) == 0 and (zone != :battlefield or not dashed?) do
+    raw_base = GameObject.effective_copy_base(obj) || @empty_card_def
+    meta = CardMeta.fetch(raw_base, zone, active_face)
+    template = if zone == :battlefield, do: meta.bf_chars, else: meta.off_chars
+    %{template | controller_id: obj.controller_id}
+  end
+
   def fast_characteristics(%GameObject{} = obj) do
-    raw_base =
-      GameObject.effective_copy_base(obj) ||
-        %CardDefinition{oracle_id: "", name: "", layout: "normal"}
-
-    {base, split_names} = CardDefinition.effective_base(raw_base, obj.zone, obj.active_face)
+    raw_base = GameObject.effective_copy_base(obj) || @empty_card_def
+    meta = CardMeta.fetch(raw_base, obj.zone, obj.active_face)
+    base = meta.eff_base
     types = base.types
+    {keywords, kw_abs} = apply_keyword_counters_fast(obj, meta.keywords)
+    {keywords, dash_abs} = apply_dash_haste_fast(obj, base.abilities, keywords)
+    subtypes = fast_subtypes(meta, base, types, keywords, kw_abs, dash_abs)
+    colors = fast_colors(meta, base, keywords, kw_abs, dash_abs)
+    base_abilities = meta.base_abilities ++ kw_abs ++ dash_abs
 
-    {keywords, kw_counter_abilities} =
-      apply_keyword_counters_fast(obj, extract_base_keywords(base.abilities))
+    {types, subtypes, abilities, keywords, intrinsic} =
+      maybe_apply_bestow_fast(obj, types, subtypes, base_abilities, keywords, meta.intrinsic)
 
-    dash_ab =
-      if obj.zone == :battlefield and obj.meta.dashed? do
-        Enum.find(base.abilities, &match?(%{kind: :dash}, &1))
-      else
-        nil
-      end
-
-    {keywords, dash_haste_abilities} =
-      if is_nil(dash_ab) do
-        {keywords, []}
-      else
-        {MapSet.put(keywords, :haste),
-         [
-           %{
-             id: {:granted_keyword, {:static, obj.object_id, Map.get(dash_ab, :id)}, 0},
-             line: nil,
-             kind: :keyword,
-             keywords: [:haste],
-             granted?: true
-           }
-         ]}
-      end
-
-    subtypes = apply_changeling_cda(base.subtypes, types, keywords)
-    colors = apply_devoid_cda(base.colors, keywords)
-    keyword_triggers = Characteristics.synthesize_keyword_triggers(base.abilities)
-
-    base_abilities =
-      base.abilities ++ keyword_triggers ++ kw_counter_abilities ++ dash_haste_abilities
-
-    {types, subtypes, abilities, keywords} =
-      if obj.bestowed? and obj.zone in [:stack, :battlefield] do
-        apply_bestow_fields(types, subtypes, base_abilities, keywords)
-      else
-        {types, subtypes, base_abilities, keywords}
-      end
-
-    intrinsic = Characteristics.intrinsic_land_abilities(obj.zone, types, subtypes)
-    {power, toughness} = fast_pt(obj, types, base)
+    {power, toughness} = fast_pt_normalized(obj, types, meta.norm_power, meta.norm_toughness)
     loyalty = effective_loyalty(obj, types, base.loyalty)
 
     %Characteristics{
       name: base.name,
-      names: split_names,
+      names: meta.split_names,
       mana_cost: base.mana_cost,
       mana_value: effective_mana_value(obj, base),
       supertypes: base.supertypes,
@@ -230,6 +237,57 @@ defmodule Preme.Layers.Base do
       controller_id: obj.controller_id
     }
   end
+
+  defp apply_dash_haste_fast(
+         %GameObject{zone: :battlefield, meta: %{dashed?: true}} = obj,
+         abilities,
+         keywords
+       ) do
+    case Enum.find(abilities, &match?(%{kind: :dash}, &1)) do
+      nil ->
+        {keywords, []}
+
+      dash_ab ->
+        {MapSet.put(keywords, :haste),
+         [
+           %{
+             id: {:granted_keyword, {:static, obj.object_id, Map.get(dash_ab, :id)}, 0},
+             line: nil,
+             kind: :keyword,
+             keywords: [:haste],
+             granted?: true
+           }
+         ]}
+    end
+  end
+
+  defp apply_dash_haste_fast(_obj, _abilities, keywords), do: {keywords, []}
+
+  defp fast_subtypes(meta, _base, _types, _keywords, [], []), do: meta.subtypes
+
+  defp fast_subtypes(_meta, base, types, keywords, _kw_abs, _dash_abs),
+    do: apply_changeling_cda(base.subtypes, types, keywords)
+
+  defp fast_colors(meta, _base, _keywords, [], []), do: meta.colors
+
+  defp fast_colors(_meta, base, keywords, _kw_abs, _dash_abs),
+    do: apply_devoid_cda(base.colors, keywords)
+
+  defp maybe_apply_bestow_fast(
+         %GameObject{bestowed?: true, zone: zone},
+         types,
+         subtypes,
+         base_abilities,
+         keywords,
+         _intrinsic
+       )
+       when zone in [:stack, :battlefield] do
+    {t2, st2, ab2, kw2} = apply_bestow_fields(types, subtypes, base_abilities, keywords)
+    {t2, st2, ab2, kw2, Characteristics.intrinsic_land_abilities(zone, t2, st2)}
+  end
+
+  defp maybe_apply_bestow_fast(_obj, types, subtypes, base_abilities, keywords, intrinsic),
+    do: {types, subtypes, base_abilities, keywords, intrinsic}
 
   def face_down_base_definition(kind) when kind in [:disguise, :cloak] do
     %CardDefinition{
@@ -276,6 +334,25 @@ defmodule Preme.Layers.Base do
       abilities: [],
       supported?: true
     }
+  end
+
+  defp fast_pt_normalized(%GameObject{zone: :battlefield} = obj, types, norm_p, norm_t) do
+    if :creature in types do
+      # CR 208.5: A creature with no power or toughness value defaults each nil to 0.
+      apply_pt_counters_fast(
+        obj,
+        types,
+        default_creature_pt(norm_p),
+        default_creature_pt(norm_t)
+      )
+    else
+      # CR 208.3: A noncreature permanent has no power or toughness.
+      {nil, nil}
+    end
+  end
+
+  defp fast_pt_normalized(%GameObject{} = obj, types, norm_p, norm_t) do
+    apply_pt_counters_fast(obj, types, norm_p, norm_t)
   end
 
   defp fast_pt(%GameObject{zone: :battlefield} = obj, types, base) do
@@ -358,15 +435,13 @@ defmodule Preme.Layers.Base do
   end
 
   def initial_working_entry(%GameObject{} = obj) do
-    raw_base =
-      GameObject.effective_copy_base(obj) ||
-        %CardDefinition{oracle_id: "", name: "", layout: "normal"}
-
-    {base, split_names} = CardDefinition.effective_base(raw_base, obj.zone, obj.active_face)
-    keywords = extract_base_keywords(base.abilities)
-    subtypes = apply_changeling_cda(base.subtypes, base.types, keywords)
-    keyword_triggers = Characteristics.synthesize_keyword_triggers(base.abilities)
-    base_abilities = base.abilities ++ keyword_triggers
+    raw_base = GameObject.effective_copy_base(obj) || @empty_card_def
+    meta = CardMeta.fetch(raw_base, obj.zone, obj.active_face)
+    base = meta.eff_base
+    split_names = meta.split_names
+    keywords = meta.keywords
+    subtypes = meta.subtypes
+    base_abilities = meta.base_abilities
 
     {types, subtypes, abilities, keywords} =
       if obj.bestowed? and obj.zone in [:stack, :battlefield] do
@@ -391,8 +466,8 @@ defmodule Preme.Layers.Base do
       types: types,
       subtypes: subtypes,
       colors: base.colors,
-      power: normalize_base_pt(base.power),
-      toughness: normalize_base_pt(base.toughness),
+      power: meta.norm_power,
+      toughness: meta.norm_toughness,
       loyalty: effective_loyalty(obj, types, base.loyalty),
       defense: effective_defense(obj, types, base.defense),
       keywords: keywords,
@@ -422,7 +497,8 @@ defmodule Preme.Layers.Base do
 
   # CR 702.73a / CR 205.3d / CR 604.3: Changeling is a CDA functioning in all zones,
   # granting every CR 205.3m creature type to Creature or Kindred objects.
-  defp apply_changeling_cda(subtypes, types, keywords) do
+  @doc false
+  def apply_changeling_cda(subtypes, types, keywords) do
     if MapSet.member?(keywords, :changeling) and (:creature in types or :kindred in types) do
       existing = MapSet.new(subtypes)
       extras = Enum.reject(CreatureTypes.all(), &MapSet.member?(existing, &1))
@@ -478,9 +554,10 @@ defmodule Preme.Layers.Base do
   defp default_creature_pt(v), do: v
 
   # CR 208.2a: An undefined `*` power/toughness defaults to 0 (`*` -> 0, `1+*` / `*+1` -> 1).
-  defp normalize_base_pt({:dynamic, "*"}), do: 0
+  @doc false
+  def normalize_base_pt({:dynamic, "*"}), do: 0
 
-  defp normalize_base_pt({:dynamic, s}) when is_binary(s) do
+  def normalize_base_pt({:dynamic, s}) when is_binary(s) do
     case Regex.run(~r/^(?:(\d+)\+\*|\*\+(\d+))$/, s) do
       [_, n] when n != "" -> String.to_integer(n)
       [_, "", n] when n != "" -> String.to_integer(n)
@@ -488,7 +565,7 @@ defmodule Preme.Layers.Base do
     end
   end
 
-  defp normalize_base_pt(v), do: v
+  def normalize_base_pt(v), do: v
 
   defp apply_pt_counters_fast(
          %GameObject{zone: zone, kind: kind, counters: counters},
@@ -644,7 +721,8 @@ defmodule Preme.Layers.Base do
     end
   end
 
-  defp extract_base_keywords(abilities) when is_list(abilities) do
+  @doc false
+  def extract_base_keywords(abilities) when is_list(abilities) do
     Enum.reduce(abilities, MapSet.new(), fn ab, acc ->
       MapSet.union(acc, ability_keywords(ab))
     end)

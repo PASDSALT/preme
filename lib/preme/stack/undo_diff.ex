@@ -8,13 +8,32 @@ defmodule Preme.Stack.UndoDiff do
   alias Preme.CombatState
   alias Preme.GameState
   alias Preme.Player
+  alias Preme.TermIdentity
 
   def between(nil, _after_s), do: nil
 
   def between(before_s, after_s) do
-    {moved_objects, created_objects} = diff_moved_and_created_objects(before_s, after_s)
-    obj_diffs = diff_in_place_objects(before_s.objects, after_s.objects)
+    {obj_diffs, removed_oids, added_oids} = diff_all_objects(before_s.objects, after_s.objects)
+
+    {moved_objects, created_objects} =
+      build_moved_and_created(removed_oids, added_oids, before_s, after_s)
+
     {life_deltas, player_counter_deltas} = diff_player_fields(before_s.players, after_s.players)
+
+    added_lki =
+      if TermIdentity.same?(before_s.lki, after_s.lki),
+        do: [],
+        else: Map.keys(after_s.lki) -- Map.keys(before_s.lki)
+
+    added_delayed =
+      if TermIdentity.same?(before_s.delayed_triggers, after_s.delayed_triggers),
+        do: [],
+        else: after_s.delayed_triggers -- before_s.delayed_triggers
+
+    added_exile_links =
+      if TermIdentity.same?(before_s.exile_links, after_s.exile_links),
+        do: [],
+        else: after_s.exile_links -- before_s.exile_links
 
     %{
       player_life_deltas: life_deltas,
@@ -23,23 +42,23 @@ defmodule Preme.Stack.UndoDiff do
       object_counter_deltas: obj_diffs.counter_deltas,
       object_counter_timestamps: obj_diffs.counter_timestamps,
       object_damage_deltas: obj_diffs.damage_deltas,
-      deathtouch_changes: deathtouch_changes(before_s.objects, after_s.objects),
+      deathtouch_changes: obj_diffs.deathtouch_changes,
       object_activation_deltas: obj_diffs.activation_deltas,
       object_attached_changes: obj_diffs.attached_changes,
       moved_objects: moved_objects,
       created_objects: created_objects,
-      added_lki: Map.keys(after_s.lki) -- Map.keys(before_s.lki),
+      added_lki: added_lki,
       added_trigger_ids: added_struct_ids(before_s.pending_triggers, after_s.pending_triggers),
-      added_delayed_triggers: after_s.delayed_triggers -- before_s.delayed_triggers,
+      added_delayed_triggers: added_delayed,
       added_ce_ids: added_struct_ids(before_s.continuous_effects, after_s.continuous_effects),
       consumed_effects:
         consumed_effects(before_s.replacement_effects, after_s.replacement_effects),
       added_re_ids: added_struct_ids(before_s.replacement_effects, after_s.replacement_effects),
-      added_exile_links: after_s.exile_links -- before_s.exile_links,
+      added_exile_links: added_exile_links,
       removed_records: removed_records(before_s, after_s),
       state_trigger_changes:
         set_change(before_s.in_flight_state_triggers, after_s.in_flight_state_triggers),
-      linked_exile_changes: linked_exile_changes(before_s.objects, after_s.objects),
+      linked_exile_changes: obj_diffs.linked_exile_changes,
       combat_diff: diff_combat_state(before_s.combat, after_s.combat),
       history_diff: diff_turn_history(before_s.turn_history, after_s.turn_history)
     }
@@ -51,6 +70,7 @@ defmodule Preme.Stack.UndoDiff do
     for field <- [:pending_triggers, :continuous_effects, :delayed_triggers, :exile_links],
         original = Map.fetch!(before_s, field),
         current = Map.fetch!(after_s, field),
+        not TermIdentity.same?(original, current),
         missing = original -- current,
         missing != [] do
       # A continuous effect can migrate to a new object without changing
@@ -66,24 +86,12 @@ defmodule Preme.Stack.UndoDiff do
 
   defp changed_record(_, _, _), do: nil
 
-  # CR 704.5h is independent of marked damage (e.g. wither).
-  defp deathtouch_changes(before, current) do
-    for {id, obj} <- before,
-        live = current[id],
-        live.damaged_by_deathtouch? != obj.damaged_by_deathtouch?,
-        do: {id, obj.damaged_by_deathtouch?}
-  end
-
-  defp linked_exile_changes(before_objs, after_objs) do
-    for {oid, obj} <- before_objs,
-        current = Map.get(after_objs, oid),
-        obj.linked_exiled_ids != current.linked_exiled_ids do
-      {oid, current.linked_exiled_ids -- obj.linked_exiled_ids}
-    end
-  end
-
   defp set_change(before_set, after_set) do
-    {MapSet.difference(after_set, before_set), MapSet.difference(before_set, after_set)}
+    if TermIdentity.same?(before_set, after_set) do
+      {MapSet.new(), MapSet.new()}
+    else
+      {MapSet.difference(after_set, before_set), MapSet.difference(before_set, after_set)}
+    end
   end
 
   defp restore_set(set, nil), do: set
@@ -91,9 +99,15 @@ defmodule Preme.Stack.UndoDiff do
   defp restore_set(set, {added, removed}),
     do: set |> MapSet.difference(added) |> MapSet.union(removed)
 
-  defp diff_combat_state(same, same), do: nil
+  defp diff_combat_state(b_c, a_c) do
+    if TermIdentity.same?(b_c, a_c) or b_c == a_c do
+      nil
+    else
+      do_diff_combat_state(b_c, a_c)
+    end
+  end
 
-  defp diff_combat_state(%CombatState{} = b_c, %CombatState{} = a_c) do
+  defp do_diff_combat_state(%CombatState{} = b_c, %CombatState{} = a_c) do
     removed_attackers =
       for {aid, target} <- b_c.attackers,
           not Map.has_key?(a_c.attackers, aid) do
@@ -132,22 +146,32 @@ defmodule Preme.Stack.UndoDiff do
     }
   end
 
-  defp diff_combat_state(_b_c, _a_c), do: nil
+  defp do_diff_combat_state(_b_c, _a_c), do: nil
 
   defp added_struct_ids(before_list, after_list) do
-    before_ids = MapSet.new(before_list, & &1.id)
+    if TermIdentity.same?(before_list, after_list) do
+      MapSet.new()
+    else
+      before_ids = MapSet.new(before_list, & &1.id)
 
-    for item <- after_list,
-        not MapSet.member?(before_ids, item.id),
-        into: MapSet.new(),
-        do: item.id
+      for item <- after_list,
+          not MapSet.member?(before_ids, item.id),
+          into: MapSet.new(),
+          do: item.id
+    end
   end
 
   # CR 615.7 / 734.1: another retained activation may consume the same shield.
   # Record only this activation's share, including the last point that removed it.
-  defp consumed_effects(same, same), do: []
-
   defp consumed_effects(before_effects, after_effects) do
+    if TermIdentity.same?(before_effects, after_effects) or before_effects == after_effects do
+      []
+    else
+      compute_consumed_effects(before_effects, after_effects)
+    end
+  end
+
+  defp compute_consumed_effects(before_effects, after_effects) do
     live = Map.new(after_effects, &{&1.id, &1})
 
     for {effect, index} <- Enum.with_index(before_effects),
@@ -188,57 +212,125 @@ defmodule Preme.Stack.UndoDiff do
     end)
   end
 
-  defp diff_in_place_objects(before_objs, after_objs) do
-    init = %{
+  defp diff_all_objects(before_objs, after_objs) do
+    empty = %{
       tapped_changes: [],
       counter_deltas: [],
       counter_timestamps: [],
       damage_deltas: [],
       activation_deltas: [],
-      attached_changes: []
+      attached_changes: [],
+      deathtouch_changes: [],
+      linked_exile_changes: []
     }
 
-    Enum.reduce(before_objs, init, fn {oid, b_obj}, acc ->
-      case Map.fetch(after_objs, oid) do
-        {:ok, a_obj} -> accumulate_in_place_object_diff(oid, b_obj, a_obj, acc)
-        :error -> acc
-      end
-    end)
+    if TermIdentity.same?(before_objs, after_objs) do
+      {empty, [], []}
+    else
+      do_diff_all_objects(before_objs, after_objs, empty)
+    end
+  end
+
+  defp do_diff_all_objects(before_objs, after_objs, empty) do
+    {diffs, rev_removed} =
+      diff_objects_loop(:maps.iterator(before_objs), after_objs, empty, [])
+
+    removed_oids = Enum.reverse(rev_removed)
+    added_oids = find_added_oids(before_objs, after_objs, removed_oids)
+    {diffs, removed_oids, added_oids}
+  end
+
+  defp find_added_oids(before_objs, after_objs, [])
+       when map_size(before_objs) == map_size(after_objs),
+       do: []
+
+  defp find_added_oids(before_objs, after_objs, _removed_oids) do
+    for oid <- Map.keys(after_objs), not Map.has_key?(before_objs, oid), do: oid
+  end
+
+  defp diff_objects_loop(iter, after_objs, acc, removed) do
+    case :maps.next(iter) do
+      {oid, b_obj, next_iter} ->
+        {next_acc, next_removed} =
+          diff_one_object(oid, b_obj, Map.fetch(after_objs, oid), acc, removed)
+
+        diff_objects_loop(next_iter, after_objs, next_acc, next_removed)
+
+      :none ->
+        {acc, removed}
+    end
+  end
+
+  defp diff_one_object(oid, _b_obj, :error, acc, removed), do: {acc, [oid | removed]}
+
+  defp diff_one_object(oid, b_obj, {:ok, a_obj}, acc, removed) do
+    if TermIdentity.same?(b_obj, a_obj) do
+      {acc, removed}
+    else
+      {accumulate_in_place_object_diff(oid, b_obj, a_obj, acc), removed}
+    end
   end
 
   defp accumulate_in_place_object_diff(oid, b_obj, a_obj, acc) do
-    tapped =
-      if b_obj.tapped? != a_obj.tapped?,
-        do: [{oid, b_obj.tapped?, a_obj.tapped?} | acc.tapped_changes],
-        else: acc.tapped_changes
-
-    counters =
-      diff_count_maps(b_obj.counters || %{}, a_obj.counters || %{})
-      |> Enum.map(fn {kind, d} -> {oid, kind, d} end)
-
-    dmg_d = a_obj.damage_marked - b_obj.damage_marked
-
-    damage =
-      if dmg_d != 0, do: [{oid, dmg_d} | acc.damage_deltas], else: acc.damage_deltas
-
-    acts =
-      diff_count_maps(b_obj.activations || %{}, a_obj.activations || %{})
-      |> Enum.map(fn {ab_id, d} -> {oid, ab_id, d} end)
-
-    attached =
-      if b_obj.attached_to != a_obj.attached_to,
-        do: [{oid, b_obj.attached_to, a_obj.attached_to} | acc.attached_changes],
-        else: acc.attached_changes
+    counters = diff_object_count_field(oid, b_obj.counters, a_obj.counters)
+    acts = diff_object_count_field(oid, b_obj.activations, a_obj.activations)
 
     %{
       acc
-      | tapped_changes: tapped,
+      | tapped_changes: maybe_prepend_tapped(acc.tapped_changes, oid, b_obj, a_obj),
         counter_deltas: counters ++ acc.counter_deltas,
-        counter_timestamps: counter_timestamps(oid, b_obj, a_obj) ++ acc.counter_timestamps,
-        damage_deltas: damage,
+        counter_timestamps: maybe_prepend_timestamps(acc.counter_timestamps, oid, b_obj, a_obj),
+        damage_deltas: maybe_prepend_damage(acc.damage_deltas, oid, b_obj, a_obj),
         activation_deltas: acts ++ acc.activation_deltas,
-        attached_changes: attached
+        attached_changes: maybe_prepend_attached(acc.attached_changes, oid, b_obj, a_obj),
+        deathtouch_changes: maybe_prepend_deathtouch(acc.deathtouch_changes, oid, b_obj, a_obj),
+        linked_exile_changes:
+          maybe_prepend_linked_exile(acc.linked_exile_changes, oid, b_obj, a_obj)
     }
+  end
+
+  defp diff_object_count_field(oid, before_map, after_map) do
+    diff_count_maps(before_map || %{}, after_map || %{})
+    |> Enum.map(fn {kind, d} -> {oid, kind, d} end)
+  end
+
+  defp maybe_prepend_tapped(acc, oid, %{tapped?: b}, %{tapped?: a}) when b != a,
+    do: [{oid, b, a} | acc]
+
+  defp maybe_prepend_tapped(acc, _oid, _b, _a), do: acc
+
+  defp maybe_prepend_damage(acc, oid, %{damage_marked: b}, %{damage_marked: a}) when a != b,
+    do: [{oid, a - b} | acc]
+
+  defp maybe_prepend_damage(acc, _oid, _b, _a), do: acc
+
+  defp maybe_prepend_attached(acc, oid, %{attached_to: b}, %{attached_to: a}) when b != a,
+    do: [{oid, b, a} | acc]
+
+  defp maybe_prepend_attached(acc, _oid, _b, _a), do: acc
+
+  defp maybe_prepend_deathtouch(
+         acc,
+         oid,
+         %{damaged_by_deathtouch?: b},
+         %{damaged_by_deathtouch?: a}
+       )
+       when b != a,
+       do: [{oid, b} | acc]
+
+  defp maybe_prepend_deathtouch(acc, _oid, _b, _a), do: acc
+
+  defp maybe_prepend_linked_exile(acc, oid, %{linked_exiled_ids: b}, %{linked_exiled_ids: a}) do
+    if TermIdentity.same?(b, a) or b == a, do: acc, else: [{oid, a -- b} | acc]
+  end
+
+  defp maybe_prepend_timestamps(acc, oid, b_obj, a_obj) do
+    if TermIdentity.same?(b_obj.counter_timestamps, a_obj.counter_timestamps) and
+         TermIdentity.same?(b_obj.counters, a_obj.counters) do
+      acc
+    else
+      counter_timestamps(oid, b_obj, a_obj) ++ acc
+    end
   end
 
   # CR 613.7c: another placement timestamps all counters of the kind,
@@ -251,17 +343,9 @@ defmodule Preme.Stack.UndoDiff do
         do: {oid, kind, stamp, next}
   end
 
-  defp diff_moved_and_created_objects(before_s, after_s) do
-    removed_oids =
-      for oid <- Map.keys(before_s.objects),
-          not Map.has_key?(after_s.objects, oid),
-          do: oid
+  defp build_moved_and_created([], [], _before_s, _after_s), do: {[], []}
 
-    added_oids =
-      for oid <- Map.keys(after_s.objects),
-          not Map.has_key?(before_s.objects, oid),
-          do: oid
-
+  defp build_moved_and_created(removed_oids, added_oids, before_s, after_s) do
     by_prev =
       for new_oid <- added_oids,
           prev = Map.fetch!(after_s.objects, new_oid).previous_object_id,
@@ -359,9 +443,15 @@ defmodule Preme.Stack.UndoDiff do
     end)
   end
 
-  defp diff_count_maps(same, same), do: []
-
   defp diff_count_maps(before_map, after_map) do
+    if TermIdentity.same?(before_map, after_map) or before_map == after_map do
+      []
+    else
+      compute_count_map_deltas(before_map, after_map)
+    end
+  end
+
+  defp compute_count_map_deltas(before_map, after_map) do
     keys = MapSet.union(MapSet.new(Map.keys(before_map)), MapSet.new(Map.keys(after_map)))
 
     Enum.reduce(keys, [], fn k, acc ->

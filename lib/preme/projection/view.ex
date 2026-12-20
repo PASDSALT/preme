@@ -154,6 +154,131 @@ defmodule Preme.Projection.View do
     }
   end
 
+  @doc false
+  # Lightweight projection for `Preme.Projection.Events` returning only the exact
+  # viewer-visible object IDs, projected prompt (for prompt-exposed OIDs), and the
+  # sparse map of object IDs whose projected display name differs from `chars.name`
+  # (authorized face-down exiled cards and stack abilities).
+  @spec event_context_info(GameState.t(), map(), Player.id() | :spectator) :: %{
+          visible_oids: MapSet.t(GameObject.object_id()),
+          pending_prompt: map() | nil,
+          name_overrides: %{optional(GameObject.object_id()) => String.t()}
+        }
+  def event_context_info(
+        %GameState{zones: zones} = state,
+        %{chars: chars_map, rules: rules},
+        viewer_id
+      ) do
+    bf_ids = Map.get(zones, :battlefield, [])
+
+    eb_ids =
+      Enum.filter(Details.entering_battlefield_oid_list(state), &Map.has_key?(state.objects, &1))
+
+    stack_ids = Map.get(zones, :stack, [])
+    exile_ids = Map.get(zones, :exile, [])
+    cmd_ids = Map.get(zones, :command, [])
+    player_oids = collect_player_visible_oids(state, rules, viewer_id)
+
+    visible_oids =
+      MapSet.new(bf_ids ++ eb_ids ++ stack_ids ++ exile_ids ++ cmd_ids ++ player_oids)
+
+    name_overrides =
+      %{}
+      |> collect_exile_name_overrides(state, chars_map, rules, exile_ids, viewer_id)
+      |> collect_stack_name_overrides(state, chars_map, rules, stack_ids, viewer_id)
+
+    pending_prompt =
+      if state.pending_prompt == nil,
+        do: nil,
+        else: project_prompt(state, chars_map, rules, state.pending_prompt, viewer_id)
+
+    %{
+      visible_oids: visible_oids,
+      pending_prompt: pending_prompt,
+      name_overrides: name_overrides
+    }
+  end
+
+  defp collect_player_visible_oids(%GameState{zones: zones} = state, rules, viewer_id) do
+    Enum.reduce(state.players, [], fn {pid, _player}, acc ->
+      hand = if pid == viewer_id, do: Map.get(zones, {:hand, pid}, []), else: []
+      gy = Map.get(zones, {:graveyard, pid}, [])
+      top = visible_library_top_oids(state, pid, rules, viewer_id)
+      top ++ hand ++ gy ++ acc
+    end)
+  end
+
+  defp visible_library_top_oids(state, pid, rules, viewer_id) do
+    case List.first(Map.get(state.zones, {:library, pid}, [])) do
+      nil ->
+        []
+
+      top_oid ->
+        top_viewers = zone_visible_players(state, top_oid, {:library, pid}, rules)
+
+        globally_visible? =
+          top_viewers != [] and Enum.all?(state.turn_order, &(&1 in top_viewers))
+
+        if viewer_id in top_viewers or (viewer_id == :spectator and globally_visible?),
+          do: [top_oid],
+          else: []
+    end
+  end
+
+  defp collect_exile_name_overrides(acc, _state, _chars_map, _rules, [], _viewer_id), do: acc
+
+  defp collect_exile_name_overrides(acc, state, chars_map, rules, exile_ids, viewer_id) do
+    Enum.reduce(exile_ids, acc, fn oid, m ->
+      maybe_put_exile_override(m, Map.get(state.objects, oid), state, chars_map, rules, viewer_id)
+    end)
+  end
+
+  defp maybe_put_exile_override(
+         acc,
+         %GameObject{object_id: oid, zone: :exile, face_down?: true} = obj,
+         state,
+         chars_map,
+         rules,
+         viewer_id
+       ) do
+    if face_down_exile_visibility(state, obj, rules, viewer_id, false) == :authorized do
+      eff_chars = authorized_exile_chars(obj, Map.fetch!(chars_map, oid))
+      maybe_put_nonempty_name(acc, oid, eff_chars.name)
+    else
+      acc
+    end
+  end
+
+  defp maybe_put_exile_override(acc, _obj, _state, _chars_map, _rules, _viewer_id), do: acc
+
+  defp collect_stack_name_overrides(acc, _state, _chars_map, _rules, [], _viewer_id), do: acc
+
+  defp collect_stack_name_overrides(acc, state, chars_map, rules, stack_ids, viewer_id) do
+    Enum.reduce(stack_ids, acc, fn oid, m ->
+      maybe_put_stack_override(m, Map.get(state.objects, oid), state, chars_map, rules, viewer_id)
+    end)
+  end
+
+  defp maybe_put_stack_override(
+         acc,
+         %GameObject{object_id: oid, kind: :ability} = obj,
+         state,
+         chars_map,
+         rules,
+         viewer_id
+       ) do
+    sd = obj.stack_data || %{}
+    source = Details.project_ability_source_ref(state, chars_map, rules, sd, viewer_id, oid)
+    if source.hidden?, do: acc, else: maybe_put_nonempty_name(acc, oid, source.name)
+  end
+
+  defp maybe_put_stack_override(acc, _obj, _state, _chars_map, _rules, _viewer_id), do: acc
+
+  defp maybe_put_nonempty_name(acc, oid, name) when is_binary(name) and name != "",
+    do: Map.put(acc, oid, name)
+
+  defp maybe_put_nonempty_name(acc, _oid, _name), do: acc
+
   @doc """
   Full unredacted projection for omniscient drivers and tests, preserving
   the opaque `%Preme.GameState{}` boundary while exposing hidden zones,

@@ -48,20 +48,150 @@ defmodule Preme.Targeting do
   def legal_targets(%GameState{} = state, %TargetSpec{filter: filter}, ctx, chars_map \\ nil) do
     cm = chars_map || Characteristics.all(state)
     norm_filter = Predicate.normalize(filter)
+    {players?, zones} = filter_target_scope(norm_filter)
 
     player_refs =
-      state
-      |> GameState.active_players()
-      |> Enum.map(&{:player, &1})
+      if players? do
+        state
+        |> GameState.active_players()
+        |> Enum.map(&{:player, &1})
+      else
+        []
+      end
 
     object_refs =
-      state.objects
-      |> Map.keys()
+      state
+      |> candidate_object_ids(zones, ctx)
       |> Enum.sort()
       |> Enum.map(&{:object, &1})
 
     Enum.filter(player_refs ++ object_refs, &valid_target?(state, norm_filter, &1, ctx, cm))
   end
+
+  defp candidate_object_ids(%GameState{objects: objects}, :all, _ctx), do: Map.keys(objects)
+  defp candidate_object_ids(_state, [], _ctx), do: []
+
+  defp candidate_object_ids(%GameState{} = state, [single], ctx) do
+    zone_oids_for_kind(state, single, ctx)
+  end
+
+  defp candidate_object_ids(%GameState{} = state, kinds, ctx) do
+    kinds
+    |> Enum.flat_map(&zone_oids_for_kind(state, &1, ctx))
+    |> Enum.uniq()
+  end
+
+  defp zone_oids_for_kind(%GameState{zones: zones}, z, _ctx)
+       when z in [:battlefield, :stack, :exile, :command] do
+    Map.get(zones, z, [])
+  end
+
+  defp zone_oids_for_kind(%GameState{zones: zones} = state, :your_graveyard, ctx) do
+    case Map.get(ctx, :controller_id) do
+      nil -> zone_oids_for_kind(state, :graveyard, ctx)
+      pid -> Map.get(zones, {:graveyard, pid}, [])
+    end
+  end
+
+  defp zone_oids_for_kind(%GameState{zones: zones} = state, :your_hand, ctx) do
+    case Map.get(ctx, :controller_id) do
+      nil -> zone_oids_for_kind(state, :hand, ctx)
+      pid -> Map.get(zones, {:hand, pid}, [])
+    end
+  end
+
+  defp zone_oids_for_kind(%GameState{zones: zones, turn_order: order}, kind, _ctx)
+       when kind in [:graveyard, :hand, :library] do
+    Enum.flat_map(order, &Map.get(zones, {kind, &1}, []))
+  end
+
+  defp filter_target_scope(pred) when pred in [:player, :opponent, :controller],
+    do: {true, []}
+
+  defp filter_target_scope(pred)
+       when pred in [:permanent, :attached, :attacking, :attacking_or_blocking],
+       do: {false, [:battlefield]}
+
+  defp filter_target_scope(pred)
+       when pred in [
+              :spell,
+              :cast_spell,
+              :cast_from_own_hand,
+              :stack_object,
+              :activated_ability,
+              :triggered_ability
+            ],
+       do: {false, [:stack]}
+
+  defp filter_target_scope({:first_spell_cast_this_turn, _}), do: {false, [:stack]}
+
+  defp filter_target_scope({:in_zone, z})
+       when z in [
+              :battlefield,
+              :stack,
+              :graveyard,
+              :your_graveyard,
+              :your_hand,
+              :exile,
+              :command,
+              :hand,
+              :library
+            ],
+       do: {false, [z]}
+
+  defp filter_target_scope(:any), do: {true, :all}
+  defp filter_target_scope({:not_in_slot, _}), do: {true, :all}
+
+  defp filter_target_scope({:and, preds}) when is_list(preds) and preds != [] do
+    if List.improper?(preds) do
+      {true, :all}
+    else
+      Enum.reduce(preds, {true, :all}, fn p, {p_acc, z_acc} ->
+        {p_sub, z_sub} = filter_target_scope(p)
+        {p_acc and p_sub, intersect_zone_scopes(z_acc, z_sub)}
+      end)
+    end
+  end
+
+  defp filter_target_scope({:or, preds}) when is_list(preds) and preds != [] do
+    if List.improper?(preds) do
+      {true, :all}
+    else
+      Enum.reduce(preds, {false, []}, fn p, {p_acc, z_acc} ->
+        {p_sub, z_sub} = filter_target_scope(p)
+        {p_acc or p_sub, union_zone_scopes(z_acc, z_sub)}
+      end)
+    end
+  end
+
+  # Fail open for any unrecognized predicate so adding new player or object predicates
+  # to `Preme.Predicate.Match` can never silently hide valid targets.
+  defp filter_target_scope(_other), do: {true, :all}
+
+  defp intersect_zone_scopes(:all, z), do: z
+  defp intersect_zone_scopes(z, :all), do: z
+
+  defp intersect_zone_scopes(z1, z2) do
+    left = Enum.filter(z1, &zone_covered_by?(&1, z2))
+    right = Enum.filter(z2, &narrow_zone_in_broad?(&1, z1))
+    left ++ right
+  end
+
+  defp zone_covered_by?(z, list) do
+    z in list or broad_zone(z) in list
+  end
+
+  defp narrow_zone_in_broad?(z, list) do
+    z not in list and broad_zone(z) in list
+  end
+
+  defp broad_zone(:your_graveyard), do: :graveyard
+  defp broad_zone(:your_hand), do: :hand
+  defp broad_zone(_), do: nil
+
+  defp union_zone_scopes(:all, _), do: :all
+  defp union_zone_scopes(_, :all), do: :all
+  defp union_zone_scopes(z1, z2), do: Enum.uniq(z1 ++ z2)
 
   @doc """
   Checks whether a single `target_ref` (`{:object, oid}` | `{:player, pid}`) is a

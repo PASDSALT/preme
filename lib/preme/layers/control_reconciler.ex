@@ -36,7 +36,8 @@ defmodule Preme.Layers.ControlReconciler do
       bf_objs == [] ->
         []
 
-      Layers.fast_path_state?(state) and Enum.all?(bf_objs, &(observed(&1) == &1.controller_id)) ->
+      not Layers.has_layer2_effects?(state) and
+          Enum.all?(bf_objs, &(observed(&1) == &1.controller_id)) ->
         []
 
       true ->

@@ -27,8 +27,11 @@ defmodule Preme.Layers do
   alias Preme.GameState
   alias Preme.IR.Eval
   alias Preme.Layers.Base
+  alias Preme.Layers.CardMeta
   alias Preme.Layers.Dependency
+  alias Preme.Layers.ObjectCache
   alias Preme.LKI
+  alias Preme.TermIdentity
 
   use Preme.Templates.ClauseRecorder, functions: [:apply_single_mod, :apply_player_rule_mod]
   alias Preme.Predicate.Match
@@ -40,6 +43,66 @@ defmodule Preme.Layers do
   # CR 613.1–613.4: Layer 1 has no effects in Foundations (an object's starting values
   # are its copiable values, `obj.base`; see `copiable_values/2`); 7d stays a seam.
   @layers [:layer2, :layer3, :layer4, :layer5, :layer6, :layer7a, :layer7b, :layer7c]
+  @snapshot_cache_key :preme_layers_snapshot_cache
+  @snapshot_cache_limit 4
+
+  # Exhaustive partition of `%Preme.GameState{}` fields for the process-local snapshot cache,
+  # verified by `test/preme/engine_cache_ratchets_test.exs`. Adding any field to `%GameState{}`
+  # (e.g. `day_night`, `monarch`, `initiative`) requires classifying it here and updating
+  # `layer_inputs_key/1` + `same_layer_inputs?/2` if Layers/IR.Eval can read it.
+  @layer_input_fields [
+    :objects,
+    :zones,
+    :continuous_effects,
+    :combat,
+    :lki,
+    :turn_history,
+    :players,
+    :active_player_id,
+    :turn_order,
+    :phase,
+    :step,
+    :turn_number
+  ]
+
+  @ignored_layer_input_fields [
+    :counters,
+    :delayed_triggers,
+    :exile_links,
+    :format_version,
+    :frozen_library_tops,
+    :in_flight_state_triggers,
+    :mandatory_loop_tracker,
+    :outcome,
+    :passed_priority,
+    :pending_prompt,
+    :pending_triggers,
+    :phased_out,
+    :predefined_tokens,
+    :priority_player_id,
+    :replacement_effects,
+    :rng,
+    :seed,
+    :status,
+    :suspended_prompts,
+    :turn_schedule
+  ]
+
+  @doc false
+  def layer_input_fields, do: @layer_input_fields
+
+  @doc false
+  def ignored_layer_input_fields, do: @ignored_layer_input_fields
+
+  @doc false
+  # Clears all process-local Layers/ObjectCache/CardMeta caches in the calling process.
+  @spec clear_process_caches() :: :ok
+  def clear_process_caches do
+    Process.delete(@snapshot_cache_key)
+    ObjectCache.clear_cache()
+    CardMeta.clear_cache()
+    :ok
+  end
 
   @type snapshot :: %{
           chars: %{optional(GameObject.object_id()) => Characteristics.t()},
@@ -51,12 +114,26 @@ defmodule Preme.Layers do
   """
   @spec evaluate_snapshot(GameState.t()) :: snapshot()
   def evaluate_snapshot(%GameState{} = state) do
-    if fast_path?(state) do
-      %{chars: fast_characteristics_map(state.objects), rules: RuleEffects.empty()}
+    case fetch_cached_snapshot(state) do
+      {:ok, snap} ->
+        snap
+
+      :miss ->
+        snap = compute_snapshot(state)
+        put_cached_snapshot(state, snap)
+        snap
+    end
+  end
+
+  defp compute_snapshot(%GameState{} = state) do
+    summary = ObjectCache.sync(state.objects)
+
+    if state.continuous_effects == [] and summary.active_static_count == 0 do
+      %{chars: summary.fast_chars, rules: RuleEffects.empty()}
     else
-      active_ids = collect_active_object_ids(state)
+      active_ids = collect_active_object_ids(state, summary)
       {working, started} = run_layers(state, @layers, active_ids)
-      chars = build_characteristics_map(state.objects, working)
+      chars = build_characteristics_map(summary.fast_chars, working)
       rules = evaluate_rule_effects(state, working, started)
       %{chars: chars, rules: rules}
     end
@@ -67,30 +144,13 @@ defmodule Preme.Layers do
   """
   @spec evaluate_all(GameState.t()) :: %{optional(GameObject.object_id()) => Characteristics.t()}
   def evaluate_all(%GameState{} = state) do
-    if fast_path?(state) do
-      fast_characteristics_map(state.objects)
-    else
-      active_ids = collect_active_object_ids(state)
-      {working, _started} = run_layers(state, @layers, active_ids)
-      build_characteristics_map(state.objects, working)
-    end
+    evaluate_snapshot(state).chars
   end
 
-  defp fast_characteristics_map(objects) do
-    Map.new(objects, fn {oid, obj} -> {oid, fast_characteristics(obj)} end)
-  end
-
-  defp build_characteristics_map(objects, working) do
-    Map.new(objects, fn {oid, obj} ->
-      {oid, working_or_fast_characteristics(working, oid, obj)}
+  defp build_characteristics_map(base_chars, working) do
+    Enum.reduce(working, base_chars, fn {oid, entry}, acc ->
+      Map.put(acc, oid, Base.entry_to_characteristics(entry))
     end)
-  end
-
-  defp working_or_fast_characteristics(working, oid, obj) do
-    case Map.fetch(working, oid) do
-      {:ok, entry} -> Base.entry_to_characteristics(entry)
-      :error -> fast_characteristics(obj)
-    end
   end
 
   @doc """
@@ -98,23 +158,18 @@ defmodule Preme.Layers do
   """
   @spec evaluate_object(GameState.t(), GameObject.object_id()) :: Characteristics.t()
   def evaluate_object(%GameState{} = state, object_id) do
-    obj = Map.fetch!(state.objects, object_id)
+    case fetch_cached_snapshot(state) do
+      {:ok, %{chars: chars}} ->
+        Map.fetch!(chars, object_id)
 
-    if fast_path?(state) do
-      fast_characteristics(obj)
-    else
-      evaluate_object_non_fast(state, object_id, obj)
-    end
-  end
+      :miss ->
+        summary = ObjectCache.sync(state.objects)
 
-  defp evaluate_object_non_fast(state, object_id, obj) do
-    active_ids = collect_active_object_ids(state)
-
-    if MapSet.member?(active_ids, object_id) do
-      {working, _started} = run_layers(state, @layers, active_ids)
-      working |> Map.fetch!(object_id) |> Base.entry_to_characteristics()
-    else
-      fast_characteristics(obj)
+        if state.continuous_effects == [] and summary.active_static_count == 0 do
+          Map.fetch!(summary.fast_chars, object_id)
+        else
+          Map.fetch!(evaluate_snapshot(state).chars, object_id)
+        end
     end
   end
 
@@ -123,11 +178,70 @@ defmodule Preme.Layers do
   """
   @spec rule_effects(GameState.t()) :: RuleEffects.t()
   def rule_effects(%GameState{} = state) do
-    if fast_path?(state) do
-      RuleEffects.empty()
-    else
-      evaluate_snapshot(state).rules
+    case fetch_cached_snapshot(state) do
+      {:ok, %{rules: rules}} ->
+        rules
+
+      :miss ->
+        if fast_path?(state) do
+          RuleEffects.empty()
+        else
+          evaluate_snapshot(state).rules
+        end
     end
+  end
+
+  defp fetch_cached_snapshot(%GameState{} = state) do
+    case Process.get(@snapshot_cache_key) do
+      entries when is_list(entries) -> find_cached_snapshot(entries, state, [])
+      _ -> :miss
+    end
+  end
+
+  defp find_cached_snapshot([], _state, _rev_seen), do: :miss
+
+  defp find_cached_snapshot([{key, snap} = entry | rest], state, rev_seen) do
+    if same_layer_inputs?(state, key) do
+      if rev_seen != [] do
+        Process.put(@snapshot_cache_key, [entry | Enum.reverse(rev_seen, rest)])
+      end
+
+      {:ok, snap}
+    else
+      find_cached_snapshot(rest, state, [entry | rev_seen])
+    end
+  end
+
+  defp put_cached_snapshot(%GameState{} = state, snap) do
+    key = layer_inputs_key(state)
+    existing = Process.get(@snapshot_cache_key) || []
+    next = [{key, snap} | Enum.take(existing, @snapshot_cache_limit - 1)]
+    Process.put(@snapshot_cache_key, next)
+    :ok
+  end
+
+  defp layer_inputs_key(%GameState{} = s) do
+    {s.objects, s.zones, s.continuous_effects, s.combat, s.lki, s.turn_history, s.players,
+     s.active_player_id, s.turn_order, s.phase, s.step, s.turn_number}
+  end
+
+  defp same_layer_inputs?(%GameState{} = s, key) do
+    same_layer_board_inputs?(s, key) and same_layer_turn_inputs?(s, key)
+  end
+
+  defp same_layer_board_inputs?(s, {o2, z2, ce2, c2, l2, _th2, _p2, _ap2, _to2, _ph2, _st2, _tn2}) do
+    TermIdentity.same?(s.objects, o2) and
+      TermIdentity.same?(s.zones, z2) and
+      TermIdentity.same?(s.continuous_effects, ce2) and
+      TermIdentity.same?(s.combat, c2) and
+      TermIdentity.same?(s.lki, l2)
+  end
+
+  defp same_layer_turn_inputs?(s, {_o2, _z2, _ce2, _c2, _l2, th2, p2, ap2, to2, ph2, st2, tn2}) do
+    s.step == st2 and s.phase == ph2 and s.turn_number == tn2 and s.active_player_id == ap2 and
+      TermIdentity.same?(s.turn_history, th2) and
+      TermIdentity.same?(s.players, p2) and
+      TermIdentity.same?(s.turn_order, to2)
   end
 
   @all_colors [:white, :blue, :black, :red, :green]
@@ -142,54 +256,28 @@ defmodule Preme.Layers do
   @spec fast_path_state?(GameState.t()) :: boolean()
   def fast_path_state?(%GameState{} = state), do: fast_path?(state)
 
+  @doc false
+  # True when any continuous effect or live object could produce a Layer 2 control change.
+  @spec has_layer2_effects?(GameState.t()) :: boolean()
+  def has_layer2_effects?(%GameState{} = state) do
+    ObjectCache.sync(state.objects).layer2_static_count > 0 or
+      Enum.any?(state.continuous_effects, &floating_has_layer2?/1)
+  end
+
+  defp floating_has_layer2?(%ContinuousEffect{modifications: mods}),
+    do: CardMeta.mods_have_layer2?(mods)
+
+  defp floating_has_layer2?(_), do: false
+
   defp fast_path?(%GameState{continuous_effects: [_ | _]}), do: false
 
-  defp fast_path?(%GameState{} = state) do
-    not Enum.any?(state.objects, fn {_oid,
-                                     %GameObject{
-                                       zone: zone,
-                                       bestowed?: bestowed?,
-                                       face_down?: face_down?,
-                                       active_face: active_face
-                                     } = obj} ->
-      not face_down? and
-        (bestowed? or
-           (
-             zone_kind = Zones.zone_kind(zone)
-
-             case GameObject.effective_copy_base(obj) do
-               %CardDefinition{} = base ->
-                 {eff_base, _} = CardDefinition.effective_base(base, zone, active_face)
-                 Enum.any?(eff_base.abilities, &static_active_in_zone?(&1, zone_kind))
-
-               _ ->
-                 false
-             end
-           ))
-    end)
+  defp fast_path?(%GameState{objects: objects}) do
+    ObjectCache.sync(objects).active_static_count == 0
   end
-
-  defp static_active_in_zone?(%{kind: :static} = ab, zone_kind) do
-    Characteristics.functions_in_zone?(ab, zone_kind)
-  end
-
-  defp static_active_in_zone?(%{kind: :static_group, statics: subs}, zone_kind)
-       when is_list(subs) do
-    Enum.any?(subs, &static_active_in_zone?(&1, zone_kind))
-  end
-
-  # CR 702.98a: Unleash enforces a static blocking restriction while the permanent has a
-  # +1/+1 counter on it, so any battlefield permanent with printed :unleash must bypass fast_path?.
-  defp static_active_in_zone?(%{kind: :keyword, keywords: kws}, :battlefield)
-       when is_list(kws) do
-    :unleash in kws
-  end
-
-  defp static_active_in_zone?(_, _zone_kind), do: false
 
   # --- Active Object Collection ---
 
-  defp collect_active_object_ids(%GameState{} = state) do
+  defp collect_active_object_ids(%GameState{} = state, summary) do
     bf_ids = Zones.ids(state, :battlefield)
     stack_ids = Zones.ids(state, :stack)
     cmd_ids = Zones.ids(state, :command)
@@ -200,74 +288,26 @@ defmodule Preme.Layers do
         _ -> []
       end)
 
-    # CR 122.1a / PIE finding #5: Include off-battlefield :card objects carrying
-    # counters so their ±X/±Y counters always evaluate inside Layer 7c.
-    off_board_counter_ids =
-      for {oid, %GameObject{zone: zone, kind: :card, face_down?: face_down?, counters: counters}} <-
-            state.objects,
-          zone not in [:battlefield, :stack, :command],
-          not (zone == :exile and face_down?),
-          is_map(counters) and map_size(counters) > 0 do
-        oid
-      end
-
-    # CR 604.3 / CR 113.6: Include off-battlefield objects with static abilities that
-    # function in their current zone (such as Layer 7a P/T CDAs).
-    off_board_static_ids =
-      for {oid,
-           %GameObject{
-             zone: zone,
-             face_down?: face_down?,
-             active_face: active_face,
-             base: %CardDefinition{} = base
-           }} <-
-            state.objects,
-          zone not in [:battlefield, :stack, :command],
-          not (zone == :exile and face_down?),
-          {eff_base, _} = CardDefinition.effective_base(base, zone, active_face),
-          is_list(eff_base.abilities),
-          zone_kind = Zones.zone_kind(zone),
-          Enum.any?(eff_base.abilities, &static_active_in_zone?(&1, zone_kind)) do
-        oid
-      end
+    off_board_ids = Map.keys(summary.off_board_active_oids)
 
     # D16 single read path: If any active filter-based effect can target off-battlefield
     # objects (e.g. `{:in_zone, :graveyard}` / `:exile`), include all objects in those zones
     # so `evaluate_all/1`, `evaluate_snapshot/1`, and `evaluate_object/2` always agree.
     off_board_filter_ids =
-      if any_off_board_filter_effect?(state) do
+      if any_off_board_filter_effect?(state, summary) do
         Map.keys(state.objects)
       else
         []
       end
 
-    (bf_ids ++
-       stack_ids ++
-       cmd_ids ++ ce_ids ++ off_board_counter_ids ++ off_board_static_ids ++ off_board_filter_ids)
+    (bf_ids ++ stack_ids ++ cmd_ids ++ ce_ids ++ off_board_ids ++ off_board_filter_ids)
     |> Enum.filter(&Map.has_key?(state.objects, &1))
     |> MapSet.new()
   end
 
-  defp any_off_board_filter_effect?(%GameState{} = state) do
-    floating? = Enum.any?(state.continuous_effects, &floating_has_off_board_filter?/1)
-
-    floating? or
-      Enum.any?(state.objects, fn {_oid,
-                                   %GameObject{
-                                     zone: zone,
-                                     face_down?: face_down?,
-                                     active_face: active_face
-                                   } = obj} ->
-        not face_down? and
-          case GameObject.effective_copy_base(obj) do
-            %CardDefinition{} = base ->
-              {eff_base, _} = CardDefinition.effective_base(base, zone, active_face)
-              object_has_off_board_filter?(eff_base, Zones.zone_kind(zone))
-
-            _ ->
-              false
-          end
-      end)
+  defp any_off_board_filter_effect?(%GameState{} = state, summary) do
+    summary.off_board_filter_count > 0 or
+      Enum.any?(state.continuous_effects, &floating_has_off_board_filter?/1)
   end
 
   defp floating_has_off_board_filter?(%ContinuousEffect{unclaimed_next_spell_filter: f})
@@ -279,91 +319,9 @@ defmodule Preme.Layers do
          filter: f,
          modifications: mods
        }) do
-    (is_nil(oids) and filter_can_match_off_board?(f, false)) or
-      mods_grant_off_board_filter?(mods)
+    (is_nil(oids) and CardMeta.filter_can_match_off_board?(f, false)) or
+      CardMeta.mods_grant_off_board_filter?(mods)
   end
-
-  defp object_has_off_board_filter?(%CardDefinition{abilities: abs}, zk) when is_list(abs) do
-    Enum.any?(abs, &static_has_off_board_filter?(&1, zk))
-  end
-
-  defp static_has_off_board_filter?(%{kind: :static, filter: f} = ab, zk) do
-    Characteristics.functions_in_zone?(ab, zk) and
-      (filter_can_match_off_board?(f, true) or
-         mods_grant_off_board_filter?(Map.get(ab, :modifications, [])))
-  end
-
-  defp static_has_off_board_filter?(%{kind: :static_group, statics: subs}, zk)
-       when is_list(subs) do
-    Enum.any?(subs, &static_has_off_board_filter?(&1, zk))
-  end
-
-  defp static_has_off_board_filter?(_, _), do: false
-
-  defp mods_grant_off_board_filter?(mods) when is_list(mods) do
-    Enum.any?(mods, fn
-      {:layer6, {:grant_ability, inner_ab}} -> granted_ability_has_off_board_filter?(inner_ab)
-      _ -> false
-    end)
-  end
-
-  defp mods_grant_off_board_filter?(_), do: false
-
-  defp granted_ability_has_off_board_filter?(%{kind: :static, filter: f} = ab) do
-    filter_can_match_off_board?(f, true) or
-      mods_grant_off_board_filter?(Map.get(ab, :modifications, []))
-  end
-
-  defp granted_ability_has_off_board_filter?(%{kind: :static_group, statics: subs})
-       when is_list(subs) do
-    Enum.any?(subs, &granted_ability_has_off_board_filter?/1)
-  end
-
-  defp granted_ability_has_off_board_filter?(_), do: false
-
-  defp filter_can_match_off_board?(nil, _self_restricted?), do: false
-  defp filter_can_match_off_board?({:player, _}, _self_restricted?), do: false
-
-  defp filter_can_match_off_board?(filter, self_restricted?) do
-    not filter_restricted_to_active_zones?(Match.normalize(filter), self_restricted?)
-  end
-
-  # True when `norm_filter` can only match objects already collected in `active_ids`
-  # (:battlefield, :stack, :command, :attached, or :self when the source is active)
-  # or no objects at all (:player / :opponent).
-  defp filter_restricted_to_active_zones?(pred, _self_restricted?)
-       when pred in [
-              :permanent,
-              :spell,
-              :cast_spell,
-              :cast_from_own_hand,
-              :stack_object,
-              :attached,
-              :attacking,
-              :attacking_or_blocking,
-              :player,
-              :opponent
-            ],
-       do: true
-
-  defp filter_restricted_to_active_zones?({:first_spell_cast_this_turn, _}, _self_restricted?),
-    do: true
-
-  defp filter_restricted_to_active_zones?(:self, true), do: true
-
-  defp filter_restricted_to_active_zones?({:and, preds}, self_restricted?)
-       when is_list(preds) do
-    not List.improper?(preds) and
-      Enum.any?(preds, &filter_restricted_to_active_zones?(&1, self_restricted?))
-  end
-
-  defp filter_restricted_to_active_zones?({:or, preds}, self_restricted?)
-       when is_list(preds) do
-    not List.improper?(preds) and
-      Enum.all?(preds, &filter_restricted_to_active_zones?(&1, self_restricted?))
-  end
-
-  defp filter_restricted_to_active_zones?(_pred, _self_restricted?), do: false
 
   # --- Layer Execution ---
 
@@ -629,9 +587,20 @@ defmodule Preme.Layers do
   end
 
   defp collect_static_effects(state, layer, working, started) do
-    working
-    |> Enum.sort_by(&elem(&1, 0))
-    |> Enum.flat_map(fn {oid, entry} ->
+    effects =
+      Enum.reduce(working, [], fn {oid, entry}, acc ->
+        collect_entry_static_effects(state, layer, started, oid, entry, acc)
+      end)
+
+    case effects do
+      [] -> []
+      [single] -> [single]
+      many -> Enum.sort_by(many, &{&1.source_object_id, &1.ability_index})
+    end
+  end
+
+  defp collect_entry_static_effects(state, layer, started, oid, entry, acc) do
+    if has_candidate_static_ability?(entry.abilities, layer) do
       obj = Map.fetch!(state.objects, oid)
 
       ctx = %{
@@ -643,11 +612,24 @@ defmodule Preme.Layers do
         started: started
       }
 
-      entry.abilities
-      |> Enum.with_index()
-      |> Enum.flat_map(&collect_ability_static_effects(&1, ctx))
-    end)
+      found =
+        entry.abilities
+        |> Enum.with_index()
+        |> Enum.flat_map(&collect_ability_static_effects(&1, ctx))
+
+      if found == [], do: acc, else: Enum.reverse(found, acc)
+    else
+      acc
+    end
   end
+
+  defp has_candidate_static_ability?([], _layer), do: false
+  defp has_candidate_static_ability?([%{kind: :static} | _], _layer), do: true
+  defp has_candidate_static_ability?([%{kind: :static_group} | _], _layer), do: true
+  defp has_candidate_static_ability?([%{kind: :dash} | _], :layer6), do: true
+
+  defp has_candidate_static_ability?([_ | rest], layer),
+    do: has_candidate_static_ability?(rest, layer)
 
   defp collect_ability_static_effects({%{kind: :static} = ab, idx}, ctx) do
     ctx
@@ -1410,14 +1392,35 @@ defmodule Preme.Layers do
   end
 
   defp collect_static_rule_effects(state, working) do
-    working
-    |> Enum.sort_by(&elem(&1, 0))
-    |> Enum.flat_map(fn {oid, entry} ->
-      obj = Map.fetch!(state.objects, oid)
-      zone_kind = Zones.zone_kind(obj.zone)
-      Enum.flat_map(entry.abilities, &ability_rule_effect_entries(&1, oid, entry, zone_kind))
-    end)
+    candidates =
+      Enum.reduce(working, [], fn {oid, entry}, acc ->
+        if has_static_or_group_ability?(entry.abilities), do: [{oid, entry} | acc], else: acc
+      end)
+
+    case candidates do
+      [] ->
+        []
+
+      [{oid, entry}] ->
+        obj = Map.fetch!(state.objects, oid)
+        zone_kind = Zones.zone_kind(obj.zone)
+        Enum.flat_map(entry.abilities, &ability_rule_effect_entries(&1, oid, entry, zone_kind))
+
+      many ->
+        many
+        |> Enum.sort_by(&elem(&1, 0))
+        |> Enum.flat_map(fn {oid, entry} ->
+          obj = Map.fetch!(state.objects, oid)
+          zone_kind = Zones.zone_kind(obj.zone)
+          Enum.flat_map(entry.abilities, &ability_rule_effect_entries(&1, oid, entry, zone_kind))
+        end)
+    end
   end
+
+  defp has_static_or_group_ability?([]), do: false
+  defp has_static_or_group_ability?([%{kind: :static} | _]), do: true
+  defp has_static_or_group_ability?([%{kind: :static_group} | _]), do: true
+  defp has_static_or_group_ability?([_ | rest]), do: has_static_or_group_ability?(rest)
 
   defp ability_rule_effect_entries(%{kind: :static} = ab, oid, entry, zone_kind) do
     build_rule_effect_entry(oid, entry, zone_kind, ab, nil)
@@ -2444,9 +2447,19 @@ defmodule Preme.Layers do
   end
 
   defp collect_static_player_keywords(state, working, started) do
-    working
-    |> Enum.sort_by(&elem(&1, 0))
-    |> Enum.reduce({%{}, MapSet.new()}, fn {oid, entry}, acc ->
+    candidates =
+      Enum.reduce(working, [], fn {oid, entry}, acc ->
+        if has_static_or_group_ability?(entry.abilities), do: [{oid, entry} | acc], else: acc
+      end)
+
+    ordered =
+      case candidates do
+        [] -> []
+        [single] -> [single]
+        many -> Enum.sort_by(many, &elem(&1, 0))
+      end
+
+    Enum.reduce(ordered, {%{}, MapSet.new()}, fn {oid, entry}, acc ->
       obj = Map.fetch!(state.objects, oid)
 
       ctx = %{

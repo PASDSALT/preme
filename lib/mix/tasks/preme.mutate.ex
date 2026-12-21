@@ -102,8 +102,9 @@ defmodule Mix.Tasks.Preme.Mutate do
             do: Mix.raise("#{name} now matches, review before extending the comparison")
 
         {original, "ready"} ->
-          # Two activation branches now share a check alongside the spell check.
-          wanted = if name == "cost-objects-may-repeat", do: 2, else: original
+          # Keep the t07 manifest frozen while checking the exact number
+          # of shared decision sites after extraction.
+          wanted = Map.get(%{"cost-objects-may-repeat" => 2, "trample-off" => 1}, name, original)
 
           if not available or hits != wanted,
             do: Mix.raise("#{name} expected #{wanted} matches in #{file}, found #{hits}")

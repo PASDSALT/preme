@@ -728,8 +728,10 @@ defmodule Preme.Combat do
     end
   end
 
+  defp trample?(chars), do: MapSet.member?(chars.keywords, :trample)
+
   defp build_damage_assignment_spec(state, combat, chars_map, aid, chars, blockers) do
-    trample? = MapSet.member?(chars.keywords, :trample)
+    trample? = trample?(chars)
     attack_target = live_attack_target(state, chars_map, Map.get(combat.attackers, aid))
 
     lethal_map =
@@ -917,7 +919,7 @@ defmodule Preme.Combat do
               %{id => chars.power}
 
             [] when not is_nil(live) ->
-              if not blocked? or MapSet.member?(chars.keywords, :trample),
+              if not blocked? or trample?(chars),
                 do: %{live => chars.power},
                 else: %{}
 

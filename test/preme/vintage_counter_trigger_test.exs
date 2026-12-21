@@ -1,6 +1,6 @@
 defmodule Preme.VintageCounterTriggerTest do
   use ExUnit.Case, async: true
-  alias Preme.{CardDefinition, Engine, EventPipeline, Events, IR.Validator, Triggers}
+  alias Preme.{CardDefinition, Engine, EventPipeline, Events, IR.Eval, IR.Validator, Triggers}
   alias Preme.Test.Branch
 
   defp creature(abilities) do
@@ -166,7 +166,7 @@ defmodule Preme.VintageCounterTriggerTest do
            ] = out.pending_triggers
 
     [trigger] = out.pending_triggers
-    assert {:ok, 2} = Preme.IR.Eval.eval_int_checked(out, {:entry_copy_count, :squad}, trigger)
+    assert {:ok, 2} = Eval.eval_int_checked(out, {:entry_copy_count, :squad}, trigger)
     assert resolve(out) == 3
   end
 

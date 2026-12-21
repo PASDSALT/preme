@@ -15,6 +15,7 @@ defmodule Preme.IR.Eval do
   alias Preme.LKI
   alias Preme.Player
   alias Preme.Predicate
+  alias Preme.Triggers.CounterBatch
   alias Preme.TurnHistory
   alias Preme.Zones
 
@@ -142,7 +143,7 @@ defmodule Preme.IR.Eval do
   def eval_int_checked(_state, :x, ctx, _env), do: {:ok, Map.get(ctx, :x_value) || 0}
 
   def eval_int_checked(_state, {:entry_copy_count, id}, ctx, _env) do
-    event = Preme.Triggers.CounterBatch.origin(ctx.triggering_event)
+    event = CounterBatch.origin(ctx.triggering_event)
     {:ok, Map.get(Events.MoveZone.meta(event, :entry_copy_payments, %{}), id, 0)}
   end
 

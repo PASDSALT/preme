@@ -6,6 +6,8 @@ It is paired with [PREME Oracle](https://github.com/PASDSALT/preme-oracle), an i
 
 > **Note:** PREME is a rules engine library, not a playable game client. It includes no UI, no card art, and no bundled card database. Card support is still a work in progress (all 517 *Foundations* cards and 41.98% of *Vintage* cards compile today).
 
+Card expansion is paused while we [isolate rule decisions and verify their interactions](docs/architecture/local-reasoning.md).
+
 ## Why this exists
 
 *Magic: The Gathering* has one of the largest and most intricate rulebooks of any game: hundreds of pages of numbered rules, tens of thousands of cards that bend or override those rules, and complex interactions between timing, hidden information, continuous effects, and player choices. PREME is part of an experiment in building complex, specification-driven software with AI coding agents—testing what engineering and verification practices actually hold up when a plain-English spec alone is not enough.
@@ -105,7 +107,7 @@ Here is what each step does:
 
 - **`scripts/data.sh`** downloads the [pinned reference inputs](https://github.com/PASDSALT/preme-oracle/blob/e5c82a55b95b406daa27ee3219a59e91c2aa24f7/data/README.md) (~113 MB) from their providers through the oracle importer, expands the oracle scenarios, resolves the local-digest entries in `templates/*.yaml.in`, and regenerates the local card coverage table and compiler manifest—checking both against reviewed SHA-256 digests. If you already have the reference files locally, pass their parent directory instead: `scripts/data.sh /absolute/path/to/inputs` (containing `rules/` and `scryfall/`). Input checksums must match, and provider links can expire over time. Git ignores the downloaded inputs, expanded files and generated baselines in their default locations. Save test logs under `tmp/` or outside the repository. If setup flags a conflicting older snapshot, move it aside before rebuilding.
 - **`scripts/check_oracle.sh`** confirms the pinned `oracle/` submodule is clean and matches `HEAD`.
-- **`mix test`** runs all 259 test files (3,710 checks), including card compilation, automated game simulations, property-based tests, and the [payment planner specification](docs/core/23-batch-b-for-drivers-legal-actions-automatic-payment.md) regression. It uses local inputs only, needs no model or API credentials, and takes several minutes. Test output can include imported card details, so keep logs local.
+- **`mix test`** runs the complete ExUnit suite, including card compilation, automated game simulations, property-based tests, and the [payment planner specification](docs/core/23-batch-b-for-drivers-legal-actions-automatic-payment.md) regression. It uses local inputs only, needs no model or API credentials, and takes several minutes. Test output can include imported card details, so keep logs local.
 - **`mix preme.templates`** validates the locally expanded template grammar, checks template scenario coverage, and prints the *Foundations* coverage report.
 - **`mix preme.oracle`** executes the independent oracle suite against the engine (18,847 default checks: authored scenarios, template scenarios, Tier 2 card checks, and deck checks; pending cases mark known gaps). Pass a path to run a single file, such as `mix preme.oracle oracle/scenarios/core/flying.yaml`. Optional Tier 1 checks validate reviewed cards that rely purely on already-tested templates and require a separate selection file (see the [oracle import guide](https://github.com/PASDSALT/preme-oracle/blob/main/data/IMPORT.md)); set `PREME_TIER1=/path/to/selection` before the first setup to include them.
 
@@ -130,6 +132,12 @@ Here is what each step does:
 
 ## Engineering and regression checks
 
+Run the [bounded rule checks](docs/architecture/local-reasoning.md) with only Elixir installed.
+
+```sh
+elixir scripts/architecture/local_rules.exs
+```
+
 After completing the full setup, you can compare your checkout against the saved release snapshots using Elixir 1.20.4, and Erlang/OTP 29 (the versions used to record them):
 
 ```sh
@@ -137,7 +145,7 @@ scripts/architecture/verify.sh --quick
 scripts/architecture/verify.sh --full
 ```
 
-- `--quick` verifies the pinned inputs, validates all 129 mutation plans and reports which historical mutation targets remain available without running the mutants, and replays 25 focused subsystem comparisons against saved snapshots.
+- `--quick` verifies the pinned inputs, validates the mutation plans and reports which historical mutation targets remain available without running the mutants, and replays 25 focused subsystem comparisons against saved snapshots.
 - `--full` also compares compiler output across the card pool, runs the full ExUnit suite, and compares default oracle results against the release baseline. Use the default oracle selection (without `PREME_TIER1`) for the release comparison.
 
 The [cycle 36 notes](docs/architecture/cycle-36.md) explain the reference version, the branching test helper, and the original three interaction failures. [Cycle 37](docs/architecture/cycle-37.md) fixed the payment rollback case. [Cycle 38](docs/architecture/cycle-38.md) fixed the filtered counter trigger. [Cycle 39](docs/architecture/cycle-39.md) fixed lexical bindings across nested and paused effects. The regular suite now covers all three cases. [Cycle 40](docs/architecture/cycle-40.md) compares detection by older and newer tests and records the interaction failures from independent review. [Cycle 41](docs/architecture/cycle-41.md) addresses partial cancellation with phasing, extra combat and repeated damage. [Cycle 42](docs/architecture/cycle-42.md) checks which players and objects a trigger can refer to through resolution. [Cycle 43](docs/architecture/cycle-43.md) checks event capture, object identity and variable names across effect instructions. [Cycle 44](docs/architecture/cycle-44.md) groups simultaneous damage by source while preserving individual recipient hits. [Cycle 45](docs/architecture/cycle-45.md) compares new and existing tests and records a second blind review.

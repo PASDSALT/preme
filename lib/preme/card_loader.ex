@@ -17,6 +17,12 @@ defmodule Preme.CardLoader do
   alias Preme.Templates.Loader.Library
   alias Preme.Templates.Normalizer
 
+  @single_layouts ["normal", "token", "emblem"]
+  @multi_layouts ["adventure", "modal_dfc", "split"]
+
+  @doc false
+  def supported_layout?(layout), do: layout in @single_layouts or layout in @multi_layouts
+
   @supertypes %{
     "Basic" => :basic,
     "Legendary" => :legendary,
@@ -147,7 +153,7 @@ defmodule Preme.CardLoader do
     base = build_base_card_definition(raw)
 
     defn =
-      if base.layout in ["adventure", "modal_dfc", "split"] do
+      if base.layout in @multi_layouts do
         parse_multiface_card(raw, base, lib)
       else
         parse_single_face_card(raw, base, lib)
@@ -310,7 +316,7 @@ defmodule Preme.CardLoader do
       [raw_f1, raw_f2] when is_map(raw_f1) and is_map(raw_f2) ->
         with {:ok, f1} <- parse_card_face(raw_f1, base.layout, 0, lib),
              {:ok, f2} <- parse_card_face(raw_f2, base.layout, f1.raw_line_count, lib),
-             :ok <- check_multiface_layout_guards(base.layout, f1, f2) do
+             :ok <- check_faces(base.layout, [f1, f2]) do
           all_oracle_text =
             [f1.oracle_text, f2.oracle_text]
             |> Enum.flat_map(&String.split(&1, ~r/\r?\n/, trim: true))
@@ -352,7 +358,8 @@ defmodule Preme.CardLoader do
 
   # CR 721 (Omen) and CR 709.5 (Room) are stored by Scryfall under "adventure" and "split"
   # respectively; explicitly reject them so none compiles as an Adventure or classic split card.
-  defp check_multiface_layout_guards("adventure", _f1, %{subtypes: sts2}) do
+  @doc false
+  def check_faces("adventure", [_, %{subtypes: sts2}]) do
     cond do
       "Omen" in sts2 -> {:unsupported, {:unsupported_layout, :omen}}
       "Adventure" in sts2 -> :ok
@@ -360,13 +367,16 @@ defmodule Preme.CardLoader do
     end
   end
 
-  defp check_multiface_layout_guards("split", %{subtypes: sts1}, %{subtypes: sts2}) do
+  def check_faces("split", [%{subtypes: sts1}, %{subtypes: sts2}]) do
     if "Room" in sts1 or "Room" in sts2,
       do: {:unsupported, {:unsupported_layout, :room}},
       else: :ok
   end
 
-  defp check_multiface_layout_guards(_layout, _f1, _f2), do: :ok
+  def check_faces(layout, faces) when layout in @multi_layouts and length(faces) != 2,
+    do: {:unsupported, {:invalid_multiface_card, layout}}
+
+  def check_faces(_, _), do: :ok
 
   defp parse_card_face(raw_face, layout, line_offset, lib) do
     face_name = Map.get(raw_face, "name") || ""
@@ -567,51 +577,43 @@ defmodule Preme.CardLoader do
   end
 
   defp finalize_compiled_card(populated, abilities) do
-    {populated, abilities} = maybe_fold_station_card(populated, abilities)
+    {card, abilities, issues} = finalize_face(populated, abilities)
 
-    cond do
-      not dynamic_pt_covered?(populated.power, populated.toughness, abilities) ->
-        %{
-          populated
-          | abilities: [],
-            supported?: false,
-            unsupported_reason: :dynamic_pt_without_cda
-        }
-
-      not sacrificed_cost_object_covered?(abilities) ->
-        %{
-          populated
-          | abilities: [],
-            supported?: false,
-            unsupported_reason: :spell_sacrificed_cost_object_without_sacrifice_cost
-        }
-
-      match?({:error, _}, Validator.validate_spell_target_budget(abilities)) ->
-        {:error, reason} = Validator.validate_spell_target_budget(abilities)
-
-        %{
-          populated
-          | abilities: [],
-            supported?: false,
-            unsupported_reason: reason
-        }
-
-      true ->
-        %{populated | abilities: abilities, supported?: true, unsupported_reason: nil}
+    case issues do
+      [] -> %{card | abilities: abilities, supported?: true, unsupported_reason: nil}
+      [reason | _] -> %{card | abilities: [], supported?: false, unsupported_reason: reason}
     end
+  end
+
+  # Keep the loader's first failure and coverage's complete diagnostics in
+  # the same order. Station text changes both printed stats and compiled IR.
+  @doc false
+  def finalize_face(stats, abilities) do
+    {stats, abilities} = maybe_fold_station_card(stats, abilities)
+
+    issues = [
+      unless(dynamic_pt_covered?(stats.power, stats.toughness, abilities),
+        do: :dynamic_pt_without_cda
+      ),
+      unless(sacrificed_cost_object_covered?(abilities),
+        do: :spell_sacrificed_cost_object_without_sacrifice_cost
+      ),
+      case Validator.validate_spell_target_budget(abilities) do
+        :ok -> nil
+        {:error, reason} -> reason
+      end
+    ]
+
+    {stats, abilities, Enum.reject(issues, &is_nil/1)}
   end
 
   @doc false
   @spec maybe_fold_station_abilities([map()], term(), term()) :: [map()]
   def maybe_fold_station_abilities(abilities, power, toughness) when is_list(abilities) do
-    if Enum.any?(abilities, &Map.get(&1, :station?, false)) do
-      station_pt =
-        if is_integer(power) and is_integer(toughness), do: {power, toughness}, else: nil
+    {_, folded} =
+      maybe_fold_station_card(%{power: power, toughness: toughness, station_pt: nil}, abilities)
 
-      fold_station_abilities(abilities, station_pt)
-    else
-      abilities
-    end
+    folded
   end
 
   # CR 722.1–4 / CR 702.184a: On station cards, move printed P/T to `station_pt` (leaving
@@ -819,19 +821,29 @@ defmodule Preme.CardLoader do
   defp resolve_library(%Library{} = lib), do: {:ok, lib}
   defp resolve_library(nil), do: Templates.load()
 
-  defp check_layout(layout) when layout in ["normal", "token", "emblem"], do: :ok
+  defp check_layout(layout) when layout in @single_layouts, do: :ok
   defp check_layout(other), do: {:unsupported, {:unsupported_layout, other}}
 
-  defp check_static_stats(%{power: {:dynamic, s}}) when s not in ["*", "1+*"],
-    do: {:unsupported, {:dynamic_power, s}}
+  defp check_static_stats(stats) do
+    case stat_issues(stats) do
+      [] -> :ok
+      [{_, reason, value} | _] -> {:unsupported, {reason, value}}
+    end
+  end
 
-  defp check_static_stats(%{toughness: {:dynamic, s}}) when s not in ["*", "1+*"],
-    do: {:unsupported, {:dynamic_toughness, s}}
-
-  # CR 306.5a, 310.4a: the printed loyalty or defense is a number of counters.
-  defp check_static_stats(%{loyalty: {:dynamic, s}}), do: {:unsupported, {:dynamic_loyalty, s}}
-  defp check_static_stats(%{defense: {:dynamic, s}}), do: {:unsupported, {:dynamic_defense, s}}
-  defp check_static_stats(_stats), do: :ok
+  # CR 306.5a, 310.4a: loyalty and defense must be numeric.
+  @doc false
+  def stat_issues(stats) do
+    for {field, reason} <- [
+          power: :dynamic_power,
+          toughness: :dynamic_toughness,
+          loyalty: :dynamic_loyalty,
+          defense: :dynamic_defense
+        ],
+        {:dynamic, text} <- [Map.get(stats, field)],
+        field not in [:power, :toughness] or text not in ["*", "1+*"],
+        do: {field, reason, text}
+  end
 
   # CR 208.2a: Each dynamic `*` / `1+*` stat (power and/or toughness) must be defined by a
   # matching Layer 7a CDA (a power-only CDA does not cover `*`/`1+*` toughness).

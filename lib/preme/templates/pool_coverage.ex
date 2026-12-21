@@ -8,7 +8,6 @@ defmodule Preme.Templates.PoolCoverage do
 
   alias Preme.CardLoader
   alias Preme.CardPool
-  alias Preme.IR.Validator
   alias Preme.ManaCost
   alias Preme.Templates.CreatureTypes
   alias Preme.Templates.Fingerprint
@@ -17,7 +16,6 @@ defmodule Preme.Templates.PoolCoverage do
   alias Preme.Templates.Normalizer
 
   @chunk_size 250
-  @supported_layouts ["normal", "token", "emblem", "adventure", "modal_dfc", "split"]
 
   @type blocker :: map()
 
@@ -125,7 +123,7 @@ defmodule Preme.Templates.PoolCoverage do
     faces = extract_faces(raw)
 
     layout_blockers =
-      if layout in @supported_layouts,
+      if CardLoader.supported_layout?(layout),
         do: [],
         else: [%{"kind" => "layout", "layout" => layout}]
 
@@ -349,22 +347,12 @@ defmodule Preme.Templates.PoolCoverage do
 
   # --- Face & Blocker Analysis ---
 
-  defp check_multiface_layout_blockers("adventure", [_, %{subtypes: sts2}]) do
-    if "Omen" in sts2, do: [%{"kind" => "layout", "layout" => "omen"}], else: []
+  defp check_multiface_layout_blockers(layout, faces) do
+    case CardLoader.check_faces(layout, faces) do
+      :ok -> []
+      {:unsupported, {_, reason}} -> [%{"kind" => "layout", "layout" => to_string(reason)}]
+    end
   end
-
-  defp check_multiface_layout_blockers("split", [%{subtypes: sts1}, %{subtypes: sts2}]) do
-    if "Room" in sts1 or "Room" in sts2,
-      do: [%{"kind" => "layout", "layout" => "room"}],
-      else: []
-  end
-
-  defp check_multiface_layout_blockers(layout, faces)
-       when layout in ["adventure", "modal_dfc", "split"] and length(faces) != 2 do
-    [%{"kind" => "layout", "layout" => layout}]
-  end
-
-  defp check_multiface_layout_blockers(_layout, _faces), do: []
 
   defp analyze_face(face, idx, line_offset, oracle_id, card_name, layout, library, keep_compiled?) do
     face_name = Map.get(face, "name") || ""
@@ -377,9 +365,23 @@ defmodule Preme.Templates.PoolCoverage do
     spell_card? = :instant in types or :sorcery in types
 
     mana_blockers = check_face_mana_cost(mana_cost, idx)
-    power = CardLoader.parse_stat(Map.get(face, "power"))
-    toughness = CardLoader.parse_stat(Map.get(face, "toughness"))
-    stat_blockers = check_face_stats(face, idx)
+
+    stats = %{
+      power: CardLoader.parse_stat(face["power"]),
+      toughness: CardLoader.parse_stat(face["toughness"]),
+      loyalty: CardLoader.parse_stat(face["loyalty"]),
+      defense: CardLoader.parse_stat(face["defense"]),
+      station_pt: nil
+    }
+
+    stat_blockers =
+      for {field, _, text} <- CardLoader.stat_issues(stats),
+          do: %{
+            "kind" => "stat",
+            "face_index" => idx,
+            "stat" => Atom.to_string(field),
+            "value" => text
+          }
 
     norm_abilities =
       Normalizer.normalize(oracle_text, %{
@@ -405,17 +407,20 @@ defmodule Preme.Templates.PoolCoverage do
         keep_compiled?
       )
 
-    folded_compiled =
+    {folded_compiled, post_match_blockers} =
       if all_matched? do
-        compiled_list
-        |> CardLoader.maybe_fold_station_abilities(power, toughness)
-        |> CardLoader.offset_ability_lines(line_offset)
-      else
-        compiled_list
-      end
+        {_, folded, issues} = CardLoader.finalize_face(stats, compiled_list)
 
-    post_match_blockers =
-      check_post_match_face_blockers(all_matched?, power, toughness, folded_compiled, idx)
+        blockers =
+          for issue <- issues do
+            kind = if is_tuple(issue), do: elem(issue, 0), else: issue
+            %{"kind" => Atom.to_string(kind), "face_index" => idx}
+          end
+
+        {CardLoader.offset_ability_lines(folded, line_offset), blockers}
+      else
+        {compiled_list, []}
+      end
 
     %{
       abilities: ab_results,
@@ -424,30 +429,6 @@ defmodule Preme.Templates.PoolCoverage do
       raw_line_count: raw_line_count,
       blockers: type_blockers ++ mana_blockers ++ stat_blockers ++ post_match_blockers
     }
-  end
-
-  defp check_post_match_face_blockers(false, _power, _toughness, _compiled, _idx), do: []
-
-  defp check_post_match_face_blockers(true, power, toughness, compiled_list, idx) do
-    cda =
-      if CardLoader.dynamic_pt_covered?(power, toughness, compiled_list),
-        do: [],
-        else: [%{"kind" => "dynamic_pt_without_cda", "face_index" => idx}]
-
-    sac =
-      if CardLoader.sacrificed_cost_object_covered?(compiled_list),
-        do: [],
-        else: [
-          %{"kind" => "spell_sacrificed_cost_object_without_sacrifice_cost", "face_index" => idx}
-        ]
-
-    slots =
-      case Validator.validate_spell_target_budget(compiled_list) do
-        :ok -> []
-        {:error, {kind, _}} -> [%{"kind" => Atom.to_string(kind), "face_index" => idx}]
-      end
-
-    cda ++ sac ++ slots
   end
 
   defp parse_face_types(type_line, layout, face_idx) do
@@ -533,19 +514,6 @@ defmodule Preme.Templates.PoolCoverage do
         "reason" => "non_binary_mana_cost"
       }
     ]
-  end
-
-  # The values that `CardLoader` refuses: only power and toughness may be defined by an ability.
-  defp check_face_stats(face, face_idx) do
-    for {stat, allowed} <- [
-          {"power", ["*", "1+*"]},
-          {"toughness", ["*", "1+*"]},
-          {"loyalty", []},
-          {"defense", []}
-        ],
-        {:dynamic, s} <- [CardLoader.parse_stat(Map.get(face, stat))],
-        s not in allowed,
-        do: %{"kind" => "stat", "face_index" => face_idx, "stat" => stat, "value" => s}
   end
 
   defp match_face_abilities(norm_abilities, library, spell_card?, meta_ctx, keep_compiled?) do

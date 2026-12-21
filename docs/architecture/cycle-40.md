@@ -9,7 +9,8 @@ regression introduced by cycles 37–39 was identified in these probes.
 > [Cycle 41](cycle-41.md) moved the four rollback probes into the
 > regular suite. [Cycle 42](cycle-42.md) moved the three trigger reference
 > probes there too. [Cycle 43](cycle-43.md) moved the VM probes and
-> controls. For the original standalone results use `e893d61`.
+> controls. [Cycle 44](cycle-44.md) resolved the two damage probes.
+> For the original standalone results use `e893d61`.
 
 ## How the review worked
 
@@ -129,7 +130,7 @@ One source damaging two creatures generates two noncombat triggers
 with amounts 2 and 3. Simultaneous combat damage generates one with
 amount 5. Sequential damage generates two as expected.
 
-A [separate follow-up](../../scripts/architecture/review_40/printed_test.exs)
+A [separate follow-up](../../test/preme/vintage_damage_batch_test.exs)
 reproduces the distinction through public actions on both cycles 36 and
 39. Attack with Mourning Thrull while controlling Ingris Stingerquill.
 In a three-player game both opponents lose one, then the controller
@@ -148,9 +149,8 @@ with 12 failed assertions.
 
 ## Reproduce
 
-These probes intentionally fail on the reviewed revision. Keep them
-outside the routine suite until each expectation has been addressed,
-then move the corresponding tests under `test/`.
+Run the historical probes below on `e893d61`. All cases have since
+moved to the routine suite.
 
 ```sh
 mix test --seed 1701 --timeout 240000

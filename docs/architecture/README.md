@@ -107,6 +107,9 @@ independent replies to the same prompt (cancel, invalid empty selection, valid
 selection). It includes continuations, game state, ordered events, projections
 and filtered events for both players. Use the same runtime to compare Erlang
 external term encodings. Never regenerate reference hashes from the candidate.
+[Cycle 44](cycle-44.md) documents the one expected change to recorded
+damage clauses. The verifier applies it to a temporary copy of the
+expected output, leaving the t07 reference intact.
 
 The X payment fixture exercises casting and activation with X at zero, below the
 limit and at the limit. It captures legal actions, both intermediate prompts, the

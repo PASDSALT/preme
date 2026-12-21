@@ -67,3 +67,9 @@ comparisons, the compiler pool and the Oracle digest matched the frozen
 references. Oracle recorded 18,687 passes and 160 pending. The checker
 verified 645 edits across 133 plans. The Vintage export matched cycle
 42 byte for byte, with 13,623 of 32,454 cards compiling.
+
+**Correction from [cycle 44](cycle-44.md).** The standalone printed
+probe failed during fixture setup because the filtered snapshot omitted
+Mourning Thrull. Only the synthetic damage probe reached its assertion
+in this run. The cycle 44 rerun with the printed cards restored confirmed
+the two-trigger result on unmodified cycle 43.

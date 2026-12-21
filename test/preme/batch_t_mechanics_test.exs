@@ -1098,10 +1098,10 @@ defmodule Preme.BatchTMechanicsTest do
       assert restored.turn_history.madness_graveyard_links == %{10 => 20}
     end
 
-    test "Template library version is 0.56.0 with all Batch T keywords registered", %{
+    test "Template library version is 0.57.0 with all Batch T keywords registered", %{
       library: library
     } do
-      assert library.library_version == "0.56.0"
+      assert library.library_version == "0.57.0"
 
       for kw <- ["convoke", "improvise", "delve"] do
         assert Map.has_key?(library.keywords, kw)

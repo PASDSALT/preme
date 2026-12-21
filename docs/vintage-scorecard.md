@@ -48,6 +48,7 @@ card. Mutations are detected / run. A dash means unmeasured.
 | [Devour N](vintage-cycle-20.md) | 7 | 7 | — | 15/15 | Stale prompt on concession, 13 edits escaped the printed tests | Pre-merge | 0 observed |
 | [Conditional activations](vintage-cycle-21.md) | 21 | 21 | 6/6 | — | Separate review outstanding | — | 0 observed |
 | [Combat triggers](vintage-cycle-22.md) | 22 | 22 | 6/6 | — | Separate review outstanding | — | 0 observed |
+| [Battlefield departures](vintage-cycle-23.md) | 30 | 30 | 8/8 | — | Separate review outstanding | — | 0 observed |
 
 | Batch | Targeted gameplay activations | Elapsed engineering time | Maintenance evidence |
 | --- | --- | --- | --- |
@@ -92,6 +93,7 @@ card. Mutations are detected / run. A dash means unmeasured.
 | Devour N | 65 casts, 56 sacrifices and 143 counters in the same games | Same interval | 96 subset cases, three Oracle scenarios and shared games |
 | Conditional activations | 21 activation attempts in nine games, 21 cards exercised in fixtures | — | Four Oracle scenarios, 40 activation tests |
 | Combat triggers | 20 solitary attack triggers and 27 blocking triggers across nine completed games | — | 26 focused tests, four Oracle scenarios |
+| Battlefield departures | 172 departure and 97 entry triggers across ten completed games | — | 33 focused tests, four Oracle scenarios |
 
 Track elapsed work separately from compute duration. For follow-up costs,
 record minutes when available alongside fixtures changed, stale anchors and

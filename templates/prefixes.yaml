@@ -891,3 +891,12 @@ prefixes:
     kind: "triggered"
     pattern: "Whenever a creature you control attacks alone, "
     envelope: {"event": "attacks_alone", "filter": ["predicate", ["and", [["type", "creature"], ["controller", "you"]]]], "kind": "triggered", "source_zones": ["battlefield"]}
+
+  - id: "trigger_self_leaves"
+    kind: "triggered"
+    pattern: "When {SELF} leaves the battlefield, "
+    envelope: {"event": "leaves_battlefield", "filter": "self", "kind": "triggered", "source_zones": ["battlefield"]}
+  - id: "trigger_self_enters_or_leaves"
+    kind: "triggered"
+    pattern: "When {SELF} enters or leaves the battlefield, "
+    envelope: {"event": ["any_of", ["enters_battlefield", "leaves_battlefield"]], "filter": "self", "kind": "triggered", "source_zones": ["battlefield"]}

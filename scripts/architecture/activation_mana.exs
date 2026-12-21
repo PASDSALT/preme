@@ -1,5 +1,8 @@
+Code.require_file("release_projection.exs", __DIR__)
+
 defmodule ActivationMana do
-  alias Preme.{CardDefinition, CardStore, Engine, ManaPool, Projection}
+  alias Preme.{CardDefinition, CardStore, Engine, ManaPool}
+  alias Preme.Architecture.ReleaseProjection, as: Projection
   alias Preme.Oracle.Setup
 
   def run do

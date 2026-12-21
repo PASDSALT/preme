@@ -64,6 +64,12 @@ defmodule Preme.Projection do
   @spec for_player(GameState.t(), Player.id() | :spectator) :: map()
   defdelegate for_player(state, viewer_id), to: View
 
+  @doc "Project each viewer separately with one live characteristics snapshot. passed_priority contains player IDs in turn order."
+  def for_players(state, ids) do
+    snapshot = Preme.Characteristics.snapshot(state)
+    Map.new(ids, &{&1, View.for_player_with_snapshot(state, snapshot, &1)})
+  end
+
   @doc false
   @spec for_player_with_snapshot(GameState.t(), map(), Player.id() | :spectator) :: map()
   defdelegate for_player_with_snapshot(state, snapshot, viewer_id), to: View

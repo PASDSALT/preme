@@ -31,6 +31,12 @@ defmodule Preme.Engine do
   alias Preme.TurnHistory
   alias Preme.Zones
 
+  @doc "Rollout stopping condition outside combat with an empty stack and no pending choice."
+  def quiescent?(%GameState{status: :in_progress, pending_prompt: nil, phase: phase} = s),
+    do: phase != :combat and Zones.ids(s, :stack) == []
+
+  def quiescent?(%GameState{}), do: false
+
   @type action ::
           :pass_priority
           | :concede

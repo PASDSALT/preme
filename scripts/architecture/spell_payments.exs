@@ -1,7 +1,10 @@
+Code.require_file("release_projection.exs", __DIR__)
+
 # Each answer starts from the same payment prompt. Hash the complete response,
 # including event order, saved callbacks, state and both players' projections.
 defmodule SpellPayments do
-  alias Preme.{CardDefinition, CardStore, Engine, ManaPool, Projection, Prompt}
+  alias Preme.{CardDefinition, CardStore, Engine, ManaPool, Prompt}
+  alias Preme.Architecture.ReleaseProjection, as: Projection
   alias Preme.Oracle.Setup
 
   def run(keywords, cost) do

@@ -207,9 +207,17 @@ defmodule Preme.Projection.Events do
         do: ctx_before,
         else: refresh_allowed_oids(ctx_before, extra_oids)
 
-    out = filter_one(ev, ctx_for_filter)
+    out = Enum.map(filter_one(ev, ctx_for_filter), &Map.put(&1, :actor_player_id, actor(&1)))
     {out, advance_ctx_after(ev, ctx_before)}
   end
+
+  defp actor(%{type: :turn_started, active_player_id: id}), do: id
+  defp actor(%{type: :control_changed, to: id}), do: id
+
+  defp actor(%{type: type})
+       when type in [:destroy_permanent, :counter_stack_object, :deal_damage], do: nil
+
+  defp actor(e), do: e[:player_id] || e[:controller_id]
 
   defp advance_ctx_before(%Events.CardsShown{entity_ids: eids, viewers: viewers}, ctx) do
     if viewer_authorized?(ctx.viewer, viewers, ctx.turn_order) do

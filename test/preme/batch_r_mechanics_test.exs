@@ -538,6 +538,7 @@ defmodule Preme.BatchRMechanicsTest do
 
       assert filtered == %{
                type: :explore_completed,
+               actor_player_id: :alice,
                object_id: nil,
                controller_id: :alice,
                was_land?: false

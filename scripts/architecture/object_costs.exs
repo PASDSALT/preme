@@ -1,6 +1,9 @@
+Code.require_file("release_projection.exs", __DIR__)
+
 # Differential fixtures for both activation paths, independent of the full card pool.
 defmodule ObjectCosts do
-  alias Preme.{CardDefinition, CardStore, Engine, Projection, Prompt}
+  alias Preme.{CardDefinition, CardStore, Engine, Prompt}
+  alias Preme.Architecture.ReleaseProjection, as: Projection
   alias Preme.Oracle.Setup
 
   def run do

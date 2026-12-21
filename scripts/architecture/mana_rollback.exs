@@ -1,6 +1,9 @@
+Code.require_file("release_projection.exs", __DIR__)
+
 # Exercise real payment prompts and inspect the rollback tuple before cancelling.
 defmodule ManaRollbackReplay do
-  alias Preme.{CardDefinition, CardStore, CombatState, Engine, Projection, Stack}
+  alias Preme.{CardDefinition, CardStore, CombatState, Engine, Stack}
+  alias Preme.Architecture.ReleaseProjection, as: Projection
   alias Preme.Oracle.Setup
 
   def run do

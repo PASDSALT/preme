@@ -23,7 +23,8 @@ defmodule Preme.Projection.View do
     visible_to_with_rules(state, object_id, Characteristics.rule_effects(state))
   end
 
-  defp visible_to_with_rules(%GameState{} = state, object_id, %RuleEffects{} = rules) do
+  @doc false
+  def visible_to_with_rules(%GameState{} = state, object_id, %RuleEffects{} = rules) do
     case GameState.fetch_object(state, object_id) do
       {:ok, %GameObject{} = obj} -> visible_to_object(state, object_id, obj, rules)
       {:error, _} -> []
@@ -145,13 +146,19 @@ defmodule Preme.Projection.View do
       step: state.step,
       combat: Details.project_combat(state, chars_map),
       players: project_players_for_viewer(state, chars_map, rules, viewer_id),
-      battlefield: project_zone(state, chars_map, rules, :battlefield, false, viewer_id),
+      battlefield:
+        project_zone(state, chars_map, rules, :battlefield, false, viewer_id)
+        |> Enum.map(fn base ->
+          id = base.object_id
+          Preme.Projection.Facts.permanent(base, state.objects[id], chars_map[id])
+        end),
       entering_battlefield: project_entering_battlefield(state, chars_map, rules, viewer_id),
       stack: project_stack_for_viewer(state, chars_map, rules, viewer_id),
       exile: project_zone(state, chars_map, rules, :exile, false, viewer_id),
       command: project_zone(state, chars_map, rules, :command, false, viewer_id),
       pending_prompt: project_prompt(state, chars_map, rules, state.pending_prompt, viewer_id)
     }
+    |> Preme.Projection.Facts.supply()
   end
 
   @doc false
@@ -918,6 +925,7 @@ defmodule Preme.Projection.View do
       cancellable?: cancellable_prompt?(state, prompt),
       source: source
     }
+    |> Preme.Projection.Facts.reveals()
   end
 
   defp project_prompt(
@@ -1217,7 +1225,11 @@ defmodule Preme.Projection.View do
     desc_ctx = %{self_label: self_label, grantor_label: grantor_label}
 
     opts
-    |> Map.put(:library, project_object_ids(state, chars_map, rules, viewer_id, lib_ids))
+    |> Map.put(
+      :library,
+      project_object_ids(state, chars_map, rules, viewer_id, Enum.sort(lib_ids))
+    )
+    |> Map.update(:candidates, [], &Enum.sort/1)
     |> maybe_replace_filter_with_description(desc_ctx)
     |> Map.delete(:source_entity_id)
   end

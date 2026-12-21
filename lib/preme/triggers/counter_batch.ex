@@ -4,7 +4,7 @@ defmodule Preme.Triggers.CounterBatch do
   Keep the original placements in execution order until a watcher selects one.
   Entry counters use the evaluated controller and retain the originating event.
   """
-  alias Preme.Events.AddCounter
+  alias Preme.Events.{AddCounter, RemoveCounter}
 
   @enforce_keys [:object_id, :entries]
   defstruct @enforce_keys
@@ -19,10 +19,18 @@ defmodule Preme.Triggers.CounterBatch do
   def group(events) do
     batches = events |> Enum.filter(&placement?/1) |> Enum.group_by(& &1.object_id)
 
-    if map_size(batches) == 0 do
+    removals =
+      for %RemoveCounter{kind: "time", object_id: id, amount: n} <- events,
+          is_integer(n) and n > 0 and not is_nil(id),
+          do: id
+
+    if map_size(batches) == 0 and removals == [] do
       events
     else
-      Enum.flat_map_reduce(events, batches, &emit/2) |> elem(0)
+      # Only the last removal for an object can see the batch's final zero.
+      # Keep each ordinary removal at its original position with its payload.
+      counts = Enum.frequencies(removals)
+      Enum.flat_map_reduce(events, {batches, counts}, &emit/2) |> elem(0)
     end
   end
 
@@ -31,14 +39,24 @@ defmodule Preme.Triggers.CounterBatch do
 
   defp placement?(_), do: false
 
-  defp emit(event, batches) do
+  defp emit(%RemoveCounter{kind: "time", object_id: id, amount: n} = event, {batches, counts})
+       when is_integer(n) and n > 0 and not is_nil(id) do
+    left = Map.fetch!(counts, id) - 1
+    item = if left == 0, do: event, else: {:earlier_time_removal, event}
+    {[item], {batches, Map.put(counts, id, left)}}
+  end
+
+  defp emit(event, {batches, counts} = acc) do
     if placement?(event) do
       case Map.pop(batches, event.object_id) do
-        {nil, rest} -> {[], rest}
-        {entries, rest} -> {[%__MODULE__{object_id: event.object_id, entries: entries}], rest}
+        {nil, _} ->
+          {[], acc}
+
+        {entries, rest} ->
+          {[%__MODULE__{object_id: event.object_id, entries: entries}], {rest, counts}}
       end
     else
-      {[event], batches}
+      {[event], acc}
     end
   end
 

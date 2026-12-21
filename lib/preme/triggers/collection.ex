@@ -763,6 +763,8 @@ defmodule Preme.Triggers.Collection do
   defp post_triggerable_event?(%Events.Investigate{player_id: pid}) when not is_nil(pid),
     do: true
 
+  defp post_triggerable_event?({:earlier_time_removal, _}), do: true
+
   defp post_triggerable_event?(%Events.RemoveCounter{object_id: oid, kind: "time", amount: amt})
        when not is_nil(oid) and is_integer(amt) and amt > 0,
        do: true
@@ -782,6 +784,13 @@ defmodule Preme.Triggers.Collection do
   defp matcher_in_pass?(matcher, look_back?), do: look_back_matcher?(matcher) == look_back?
 
   defp expand_matchers_for_pass({:any_of, matchers}, look_back?) when is_list(matchers) do
+    # CR 700.4: dying is a subset of leaving. In this disjunction one
+    # zone change for the same subject cannot be two departures (603.2c).
+    matchers =
+      if :leaves_battlefield in matchers,
+        do: Enum.reject(matchers, &(&1 == :dies)),
+        else: matchers
+
     Enum.filter(matchers, &(look_back_matcher?(&1) == look_back?))
   end
 
@@ -1048,10 +1057,17 @@ defmodule Preme.Triggers.Collection do
 
     matcher
     |> expand_matchers_for_pass(look_back?)
-    |> Enum.flat_map(&extract_subjects(&1, event, scan_state))
+    |> Enum.flat_map(&occurrences(&1, event, scan_state))
     |> Enum.flat_map(&match_extracted_subject(&1, ctx))
     |> dedup_counters_put_matches()
   end
+
+  defp occurrences(:last_time_counter_removed, {:earlier_time_removal, _}, _), do: []
+
+  defp occurrences(matcher, {:earlier_time_removal, event}, state),
+    do: extract_subjects(matcher, event, state)
+
+  defp occurrences(matcher, event, state), do: extract_subjects(matcher, event, state)
 
   defp match_extracted_subject(
          {subject_ref,

@@ -115,4 +115,52 @@ defmodule Preme.TriggerSnapshotTest do
              })
     end
   end
+
+  test "CR 603.2c a single death matching two branches still names one event and subject" do
+    for matcher <- [:dies, :leaves_battlefield, {:any_of, [:dies, :leaves_battlefield]}] do
+      {s, _} = EventPipeline.apply_event(initial(ability(matcher), [101]), death(101))
+      assert length(s.pending_triggers) == 1, inspect({matcher, length(s.pending_triggers)})
+    end
+  end
+
+  for {label, event, starting, counts, expected} <- [
+        {"one event removes both", :last_time_counter_removed, 2, [2], 1},
+        {"two removals leave one", :last_time_counter_removed, 3, [1, 1], 0},
+        {"ordinary time triggers count each counter", :time_counter_removed, 2, [1, 1], 2},
+        {"simultaneous split removal only removes the last counter once",
+         :last_time_counter_removed, 2, [1, 1], 1}
+      ] do
+    test "CR 702 time counters " <> label do
+      starting = unquote(starting)
+      state = initial(ability(unquote(event)), [101])
+      state = put_in(state.objects[101].counters, %{"time" => starting})
+
+      removals =
+        for amount <- unquote(counts),
+            do: %Events.RemoveCounter{object_id: 101, kind: "time", amount: amount}
+
+      {s, evs} = EventPipeline.apply_all(state, removals)
+      assert Map.get(s.objects[101].counters, "time", 0) == starting - 2
+      assert length(s.pending_triggers) == unquote(expected)
+
+      if unquote(expected) == 1 do
+        {placed, _} = Triggers.flush_pending(s, evs, {__MODULE__, :done, %{}})
+        assert length(Zones.ids(placed, :stack)) == 1
+      end
+    end
+  end
+
+  test "each departure is distinct even when two alternatives match" do
+    ab = %{
+      ability({:any_of, [:leaves_battlefield, :dies]})
+      | filter: {:predicate, {:type, :creature}}
+    }
+
+    {state, _} = EventPipeline.apply_all(initial(ab, [101, 102]), [death(101), death(102)])
+
+    assert Enum.sort(Enum.map(state.pending_triggers, & &1.triggering_subject)) == [
+             {:object, 101},
+             {:object, 102}
+           ]
+  end
 end

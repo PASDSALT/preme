@@ -1,7 +1,6 @@
 # Engine API roadmap for agents, ML and replay
 
-These are proposed contracts. The [local reasoning roadmap](local-reasoning.md)
-tracks the order of work. Card expansion stays paused.
+PREME now provides the P0 and P1 entry points below. The [local reasoning roadmap](local-reasoning.md) tracks follow-up work. Card expansion stays paused.
 
 A driver may hold a game state and pass it back to PREME. It should be
 able to choose a move, simulate a branch and record what happened without
@@ -9,7 +8,113 @@ reading a field of that state. The same rule owners that accept a move
 should supply the choices. Keep policy, scoring, learning and sampling
 preferences outside those rules.
 
+## Driver guide
+
+Keep a [Session](../../lib/preme/playtest/session.ex) per game, including
+across pauses. Branches can fork the immutable session with the game.
+Use separate sinks or namespace their indices when recording branches.
+
+```elixir
+alias Preme.{Determinize, Projection}
+alias Preme.Playtest.{Attempt, Auto, Session}
+
+session = Session.new(on_attempt: persist_record)
+opts = [card_store: store, smart_pass?: false, max_steps: 900]
+{stop, session} = Auto.advance(state, session, opts)
+```
+
+[Auto](../../lib/preme/playtest/auto.ex) returns one of the following
+values as `stop`. The two-argument form takes options and starts a fresh
+session. Use it for a standalone rollout segment.
+
+* `{:decision_needed, d, state, attempts, events}`
+* `{:finished, state, attempts, events}`
+* `{:stalled, reason, state, attempts, events}`
+* `{:crashed, reason, state, attempts, events}`
+
+Only send the decision, `Projection.for_player(state, d.player_id)` and
+viewer-filtered events to the policy. A driver needing per-transition
+views can set `max_steps: 1`, consume the automatic step and continue on
+`:step_limit`. Payment retries count against the limit as one transition.
+Options include `auto_pay?: false`, `manland_exclude_oid: oid` and
+`cancelled_actions: actions`. Use `Projection.for_players/2` for multiple
+viewers and `Engine.quiescent?/1` for a quiet rollout boundary.
+
+```elixir
+{:decision_needed, d, state, _records, _events} = stop
+action = if d.kind == :prompt, do: {:respond, d.prompt_spec.id, answer}, else: answer
+confirmed = if d.kind == :priority, do: Attempt.confirmed?(action, d.legal_actions, d)
+
+{result, record, session} =
+  Session.run(session, state, d.player_id, action,
+    card_store: store, decision_ref: decision_id, confirmed_legal?: confirmed)
+```
+
+On error keep the same state and the returned session. Submit a substitute
+with `source: :fallback` and the same decision reference. The previous
+rejection supplies `recovery_of` by default. The sink must synchronously
+persist the start and final records for timeout evidence. Keep only final
+records in the completed attempt list. An unmatched start is incomplete.
+Check cancellation indices before accepting search or training examples.
+
+`Runner.play_game/3` uses the same payment, forced-answer, pass and session
+functions while retaining its per-transition audits. It returns structured
+attempts. `Reproducer.save_bundle/4` writes v4 for these, v3 for tuples and
+v2 for completed logs alone. Pass `preme_rev`, `caller_rev`,
+`discovery_source` and `card_store_digest` in the metadata map. The
+playtest script computes the digest once per campaign. Replay verifies a
+supplied digest. Treat ETF bundles as trusted private inputs.
+
+### Observations and decisions
+
+* `Prompt.describe(state, viewer)` returns nil unless the viewer owns the
+  active question. Its [choice specification](../../lib/preme/prompt/choices.ex)
+  uses exact reply values. Subsets take lists, partitions take maps and
+  integer ranges with a nil maximum have no fixed upper bound. Custom
+  questions carry the projected options for context-specific formats such
+  as payment, damage allocation, counter removal, naming and retargeting.
+* For combat, feed the offer, a prefix and an unassigned ID to
+  `Combat.legal_next_assignments/3`. Record `:skip` in the prefix and omit
+  those keys on submission. Block assignments are lists in attacker order.
+  `Combat.repair_partial_plan/2` prefers the proposed assignments and finds
+  a legal completion by backtracking. It makes no minimum-edit guarantee.
+  Both searches can be exponential. Building an offer never enumerates
+  complete plans.
+* Battlefield `keyword_spec` stores plain protection predicates and ward
+  costs with nested `op` and `args` maps. The existing `keywords` field
+  retains display values. [Mana supply](../../lib/preme/projection/facts.ex)
+  counts live tap-only activated sources with recognizable mana outputs.
+  A five-color choice contributes to each color and to `:any`. Triggered
+  bonuses, conditional outputs and spending limits require the planner.
+* [Determinize.sample/4](../../lib/preme/determinize.ex) supports open
+  decklists. Always handle an error, including another seat's private
+  choice, batched private plans, incompatible saved states or a changed
+  observation. Discard the branch on error. Never substitute the true
+  hidden state. Search options use canonical ID order. Scry and surveil
+  preserve known top positions. The sampler uses current engine knowledge
+  and does not reconstruct a player's memory of earlier reveals.
+* `CardStore.fetch_face_abilities/2` prefers an exact name, then a unique
+  face alias. A combined definition with no top-level abilities uses the
+  faces in order. Pass the result to `IR.mechanical_abilities/1` for a
+  lossy feature tree. Digest the original store before extracting features.
+
+### Verification and measurement
+
+The [driver](../../test/preme/driver_api_test.exs), [engine API](../../test/preme/engine_api_test.exs)
+and [legacy replay](../../test/preme/replay_identity_test.exs) tests cover
+the main integration paths. The frozen release comparisons remove only
+the newly added projection fields through a [fixture adapter](../../scripts/architecture/release_projection.exs).
+The Oracle still checks the full public projection.
+
+Run `MIX_ENV=test mix run scripts/architecture/rollout.exs` to compare
+two passes with separate and shared seat projections. The script checks
+equality first and times optional event filtering independently. A caller
+can already avoid filtering when no presentation is needed. This workload
+does not establish a need to suppress engine events.
+
 ## Delivery order
+
+The original design and acceptance targets follow. They also guide downstream adoption and additional coverage.
 
 | Order | Priority | Deliverable | First consumer check |
 | --- | --- | --- | --- |
@@ -25,9 +130,9 @@ preferences outside those rules.
 ### 1. Start with attempted actions
 
 [Attempt](../../lib/preme/playtest/attempt.ex) already executes one operation.
-[Runner](../../lib/preme/playtest/runner.ex) records tuples and checks
+[Runner](../../lib/preme/playtest/runner.ex) records attempts and checks
 confirmed actions. [Reproducer](../../lib/preme/playtest/reproducer.ex)
-reads v2 completed logs and v3 attempts. Extend these paths in small steps.
+reads v2 completed logs, v3 tuples and v4 structured attempts.
 
 1. First, round-trip atom and string seats through game creation, summary
    and replay. Preserve typed IDs in the bundle. Avoid collisions between

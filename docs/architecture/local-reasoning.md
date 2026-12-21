@@ -4,10 +4,9 @@ Card expansion is paused. The immediate priority is to make individual
 rule decisions understandable and verifiable without running a game.
 Keep the independent Oracle and the full engine tests for interactions.
 
-**Next cycle.** Start the [engine API roadmap](engine-api.md) with
-attempt attribution and reproduction. A caller must be able to tell which
-decision ran, which failed and which was undone before using a play trace
-for learning or defect triage.
+**Next cycle.** Isolate object dependencies in rollback. Use the
+[engine API driver guide](engine-api.md#driver-guide) to check retained
+activations and cancellations against live and sampled branches.
 
 ## Start here
 
@@ -275,28 +274,28 @@ bring the total to 480. Separately, the checkpoint comparison against
 That comparison detects behavioral drift. The forward tests establish
 the expected survivors independently for the cases they cover.
 
+## Driver contracts
+
+The [engine API](engine-api.md) now exposes structured attempts, shared
+automatic decisions, viewer facts, prompt and combat offers, sampling,
+store identity, mechanical features and rollout helpers. The engine tests
+compare Runner and the stepper on one seeded game. Downstream drivers
+should verify their own traces before replacing their loops.
+
 ## Remaining work
 
-1. **Recording and reproduction (P0).** First pin atom and string player
-   IDs, rejected attempts, fallback order and v2/v3 replay. Add durable
-   attempt identity, rollback attribution and the card-store digest.
-2. **Viewer and decision contracts (P0).** Expose live public facts,
-   prompt visibility and structured choices. Reuse combat validation
-   for legal completions. Move automatic stepping into one driver and
-   hidden-world sampling behind the projection boundary. See the
-   [delivery order and acceptance tests](engine-api.md#delivery-order).
-3. **Object dependencies in rollback.** Isolate the checks for objects
+1. **Object dependencies in rollback.** Isolate the checks for objects
    created, moved or untapped by an earlier action and counters removed
    by a later cost. Exercise shared changes and restoration order before
    changing the undo representation.
-4. **Casting and activation.** Cover the remaining mode, plan and
+2. **Casting and activation.** Cover the remaining mode, plan and
    additional cost choices in the table. Specify when each locks and
    preserve the original callbacks while moving decisions out of Stack.
-5. **Events and triggers.** Make occurrence grouping, observer identity and
+3. **Events and triggers.** Make occurrence grouping, observer identity and
    pre-event versus post-event facts explicit for simultaneous batches.
-6. **Search and mechanical features (P1).** Add indexed face lookup,
-   name-free features, shared projections and a rollout stopping check.
-   Profile before considering optional presentation shortcuts (P2).
+4. **Driver coverage.** Extend custom prompt formats and sampled multi-seat
+   batches as their rule owners move. Profile real search workloads before
+   considering optional presentation shortcuts.
 
 Before resuming expansion, review evidence from those boundaries together.
 Can a reviewer find one owner per decision? Can the local suite run without

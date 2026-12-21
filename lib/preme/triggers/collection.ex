@@ -946,7 +946,7 @@ defmodule Preme.Triggers.Collection do
           source_zone: source.obj.zone,
           source_name: source.chars.name,
           source_lki: source_lki,
-          x_value: etb_x_value(sub_event, source.oid),
+          x_value: etb_x_value(CounterBatch.origin(sub_event), source.oid),
           prior_chosen_modes: prior_modes,
           triggering_event: sub_event,
           triggering_subject: subj_ref
@@ -1275,7 +1275,7 @@ defmodule Preme.Triggers.Collection do
 
   # CR 603.2c / CR 122.6a: Simultaneous counter placements on one permanent (from
   # entering with multiple kinds or a batch of AddCounter events) fire `:counters_put`
-  # at most once per `{subject_ref, orig_ev}` (including inside `{:any_of, ...}`).
+  # at most once per subject in this group (including inside `{:any_of, ...}`).
   defp dedup_counters_put_matches(matched) do
     {rev, _seen} =
       Enum.reduce(matched, {[], MapSet.new()}, fn

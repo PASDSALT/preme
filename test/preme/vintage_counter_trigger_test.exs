@@ -147,6 +147,8 @@ defmodule Preme.VintageCounterTriggerTest do
 
     enter = %Events.MoveZone{
       object_id: hand_id,
+      x_value: 7,
+      meta: %{entry_copy_payments: %{squad: 2}},
       to: :battlefield,
       controller_id: :a,
       enters_with_counters: %{"charge" => 1, "+1/+1" => 3}
@@ -158,10 +160,13 @@ defmodule Preme.VintageCounterTriggerTest do
     assert [
              %{
                triggering_subject: {:object, ^new_id},
+               x_value: 7,
                triggering_event: %{event: %Events.MoveZone{new_object_id: ^new_id}}
              }
            ] = out.pending_triggers
 
+    [trigger] = out.pending_triggers
+    assert {:ok, 2} = Preme.IR.Eval.eval_int_checked(out, {:entry_copy_count, :squad}, trigger)
     assert resolve(out) == 3
   end
 

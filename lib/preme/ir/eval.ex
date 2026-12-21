@@ -142,7 +142,8 @@ defmodule Preme.IR.Eval do
   def eval_int_checked(_state, :x, ctx, _env), do: {:ok, Map.get(ctx, :x_value) || 0}
 
   def eval_int_checked(_state, {:entry_copy_count, id}, ctx, _env) do
-    {:ok, Map.get(Events.MoveZone.meta(ctx.triggering_event, :entry_copy_payments, %{}), id, 0)}
+    event = Preme.Triggers.CounterBatch.origin(ctx.triggering_event)
+    {:ok, Map.get(Events.MoveZone.meta(event, :entry_copy_payments, %{}), id, 0)}
   end
 
   def eval_int_checked(state, {:neg, inner}, ctx, env) do

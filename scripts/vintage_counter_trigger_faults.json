@@ -3,6 +3,12 @@
   "test": "test/preme/vintage_counter_trigger_test.exs",
   "edits": [
     {
+      "find": "def origin(%Entry{event: event}), do: event",
+      "replace": {
+        "lose_entry_choices": "def origin(%Entry{} = placement), do: placement"
+      }
+    },
+    {
       "find": "        placement\n      end",
       "replace": {
         "first_instead_of_matching": "        hd(batch.entries)\n      end"

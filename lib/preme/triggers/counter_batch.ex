@@ -51,6 +51,10 @@ defmodule Preme.Triggers.CounterBatch do
     {{:object, oid}, %__MODULE__{object_id: oid, entries: entries}}
   end
 
+  # Consumers of spell choices still need the zone change, including X and payments.
+  def origin(%Entry{event: event}), do: event
+  def origin(event), do: event
+
   def select(batch, ability, controller, chars) do
     kind = Map.get(ability, :counter_kind)
     by_you = Map.get(ability, :by_you?)

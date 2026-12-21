@@ -82,5 +82,6 @@ concurrent rebuild. With the build held steady, the separate rerun
 of its test step passed all 3,690 checks with seed 1701. Use one build
 at a time when running the verification script.
 
-The [remaining synthetic probe](../../scripts/architecture/open_interactions_test.exs)
-still gains six life instead of five after an inner integer binding.
+At the end of this cycle, a shadowed integer still produced six life
+instead of five. [Cycle 39](cycle-39.md) moved the reproduction into
+the regular suite after the fix.

@@ -83,6 +83,5 @@ Commit `cb57ecd` records the new hashes. The verifier uses the actual
 count representation. The compiler and Oracle references are unchanged.
 
 Two synthetic probes still failed at the end of this cycle.
-[Cycle 38](cycle-38.md) fixed the filtered counter trigger. The
-[remaining probe](../../scripts/architecture/open_interactions_test.exs)
-checks the lifetime of a shadowed integer binding.
+[Cycle 38](cycle-38.md) fixed the filtered counter trigger.
+[Cycle 39](cycle-39.md) fixed the lifetime of a shadowed binding.

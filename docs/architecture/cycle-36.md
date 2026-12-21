@@ -2,7 +2,7 @@
 
 > The partial rollback cases moved to the regular suite in [cycle 37](cycle-37.md)
 > and the filtered counter case followed in [cycle 38](cycle-38.md).
-> The separate command now exercises only the shadowed binding.
+> [Cycle 39](cycle-39.md) moved the last case into the binding tests.
 
 This engineering cycle freezes the engine at `60c11c4` with Oracle
 `e5c82a5`. No game rules, card templates or Oracle scenarios changed.
@@ -16,13 +16,13 @@ Run from a configured PREME checkout with the reference card data.
 scripts/architecture/verify.sh --quick
 scripts/architecture/verify.sh --full
 mix test test/preme/vintage_branch_test.exs --seed 17
-mix test scripts/architecture/open_interactions_test.exs --seed 17
+mix test test/preme/vintage_{revolt_rollback,counter_trigger,binding_scope}_test.exs --seed 17
 ```
 
-The last command is separate and exits with a failure on the reference.
-On the cycle 36 checkout, three controls pass and three cases fail. An unexpected result in either
-direction deserves investigation. When fixing a defect, move its cases
-into the regular suite and preserve the original witness in Git.
+To see the original three failures and three passing controls, run
+`mix test scripts/architecture/open_interactions_test.exs --seed 17`
+on the cycle 36 checkout. The last command above runs their successors
+on the current engine.
 
 ## Using the branch helper
 

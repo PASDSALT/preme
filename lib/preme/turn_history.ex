@@ -12,6 +12,7 @@ defmodule Preme.TurnHistory do
   alias Preme.Player
 
   @type t :: %__MODULE__{
+          permanent_departures: MapSet.t(Player.id()),
           attack_window_closed?: boolean(),
           players_attacked: MapSet.t(Player.id()),
           creatures_died: non_neg_integer(),
@@ -38,6 +39,7 @@ defmodule Preme.TurnHistory do
         }
 
   defstruct attack_window_closed?: false,
+            permanent_departures: MapSet.new(),
             players_attacked: MapSet.new(),
             creatures_died: 0,
             loyalty_activated_objects: MapSet.new(),
@@ -151,6 +153,8 @@ defmodule Preme.TurnHistory do
         history
       end
 
+    history = record_departure(history, from_zone, lki)
+
     case {from_zone, lki} do
       {:battlefield, %LKI{characteristics: %{types: types}}} when is_list(types) ->
         if :creature in types do
@@ -162,6 +166,15 @@ defmodule Preme.TurnHistory do
       _ ->
         history
     end
+  end
+
+  def record_event(history, %Events.MoveZone{from: :battlefield, to: to, lki_snapshot: lki})
+      when to != :battlefield do
+    record_departure(history, :battlefield, lki)
+  end
+
+  def record_event(history, %Events.CeaseToExist{lki_snapshot: %{zone: :battlefield} = lki}) do
+    record_departure(history, :battlefield, lki)
   end
 
   def record_event(%__MODULE__{} = history, %Events.DealDamage{
@@ -340,6 +353,17 @@ defmodule Preme.TurnHistory do
   def attacked_this_turn?(%__MODULE__{players_attacked: set}, player_id) do
     MapSet.member?(set, player_id)
   end
+
+  # CR 603.6c, 603.10a. Count the last controller, regardless of destination.
+  defp record_departure(history, :battlefield, %LKI{controller_id: controller}) do
+    Map.put(
+      history,
+      :permanent_departures,
+      MapSet.put(Map.get(history, :permanent_departures, MapSet.new()), controller)
+    )
+  end
+
+  defp record_departure(history, _, _), do: history
 
   @doc "Returns `true` if at least one creature died this turn (CR 700.4)."
   @spec creature_died_this_turn?(t()) :: boolean()

@@ -272,6 +272,7 @@ defmodule Preme.IR.Op do
           | {:attacked_this_turn, subject_expr()}
           | {:lost_life_this_turn, subject_expr()}
           | {:any_player_satisfies, :opponent | :any_player, player_cond()}
+          | :permanent_left_under_your_control
           | :creature_died_this_turn
           | :any_opponent_has_no_cards_in_hand
           | :during_your_turn

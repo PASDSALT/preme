@@ -180,6 +180,17 @@ abilities:
       applies_to: "self"
       replace_with: ["enters_with_counters", "$counter", "$count"]
 
+  - id: "self_enters_with_counters_plural_if"
+    kind: "replacement"
+    cr: "614.1c"
+    pattern: "{SELF} enters with {count:plural_number} {counter:counter_kind} counters on it {cond:if_condition}."
+    ir:
+      kind: "replacement"
+      event: "enters_battlefield"
+      applies_to: "self"
+      replace_with: ["enters_with_counters", "$counter", "$count"]
+      condition: "$cond"
+
   - id: "self_enters_with_counter_singular_if"
     kind: "replacement"
     cr: "614.1c"

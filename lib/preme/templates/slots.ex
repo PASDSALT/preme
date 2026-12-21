@@ -3075,6 +3075,12 @@ defmodule Preme.Templates.Slots do
   defp parse_if_condition("if you attacked this turn", _raw),
     do: {:ok, {:attacked_this_turn, :controller}}
 
+  defp parse_if_condition(
+         "if a permanent left the battlefield under your control this turn",
+         _raw
+       ),
+       do: {:ok, :permanent_left_under_your_control}
+
   defp parse_if_condition("if a creature died this turn", _raw),
     do: {:ok, :creature_died_this_turn}
 
@@ -4356,7 +4362,7 @@ defmodule Preme.Templates.Slots do
   end
 
   defp slot_regex_fragment(:if_condition, _subs) do
-    "if (?:you attacked this turn|a creature died this turn|an opponent lost life this turn|it was kicked|it targets a tapped creature|you've gained (?:[a-z]+|[1-9][0-9]*) or more life this turn|there are (?:[a-z]+|[1-9][0-9]*) or more cards in your graveyard|there are (?:[a-z]+|[1-9][0-9]*) or more creatures on the battlefield|creatures you control have total power [1-9][0-9]* or greater|you control (?:[a-z]+|[1-9][0-9]*) or more (?:creatures|lands|artifacts|enchantments|permanents)|you control (?:another|a) creature with power [1-9][0-9]* or greater|you control (?:another|an|a) (?:Time Lord|[A-Z][A-Za-z'’-]*)|" <>
+    "if (?:you attacked this turn|a creature died this turn|a permanent left the battlefield under your control this turn|an opponent lost life this turn|it was kicked|it targets a tapped creature|you've gained (?:[a-z]+|[1-9][0-9]*) or more life this turn|there are (?:[a-z]+|[1-9][0-9]*) or more cards in your graveyard|there are (?:[a-z]+|[1-9][0-9]*) or more creatures on the battlefield|creatures you control have total power [1-9][0-9]* or greater|you control (?:[a-z]+|[1-9][0-9]*) or more (?:creatures|lands|artifacts|enchantments|permanents)|you control (?:another|a) creature with power [1-9][0-9]* or greater|you control (?:another|an|a) (?:Time Lord|[A-Z][A-Za-z'’-]*)|" <>
       hand_or_exile_condition_frag() <> "|" <> existential_player_condition_frag() <> ")"
   end
 
@@ -4575,7 +4581,7 @@ defmodule Preme.Templates.Slots do
   end
 
   defp slot_regex_fragment(:sentence_if_condition, _subs) do
-    "If (?:you attacked this turn|a creature died this turn|an opponent lost life this turn|you've gained (?:[a-z]+|[1-9][0-9]*) or more life this turn|there are (?:[a-z]+|[1-9][0-9]*) or more cards in your graveyard|there are (?:[a-z]+|[1-9][0-9]*) or more creatures on the battlefield|creatures you control have total power (?:[a-z]+|[1-9][0-9]*) or greater|you control (?:[a-z]+|[1-9][0-9]*) or more (?:creatures|lands|artifacts|enchantments|permanents)|you control (?:another|a) creature with power (?:[a-z]+|[1-9][0-9]*) or greater|you control (?:another|an|a) (?:artifact|creature|enchantment|land|planeswalker|permanent|Time Lord|[A-Z][A-Za-z'’-]*)|" <>
+    "If (?:you attacked this turn|a creature died this turn|a permanent left the battlefield under your control this turn|an opponent lost life this turn|you've gained (?:[a-z]+|[1-9][0-9]*) or more life this turn|there are (?:[a-z]+|[1-9][0-9]*) or more cards in your graveyard|there are (?:[a-z]+|[1-9][0-9]*) or more creatures on the battlefield|creatures you control have total power (?:[a-z]+|[1-9][0-9]*) or greater|you control (?:[a-z]+|[1-9][0-9]*) or more (?:creatures|lands|artifacts|enchantments|permanents)|you control (?:another|a) creature with power (?:[a-z]+|[1-9][0-9]*) or greater|you control (?:another|an|a) (?:artifact|creature|enchantment|land|planeswalker|permanent|Time Lord|[A-Z][A-Za-z'’-]*)|" <>
       hand_or_exile_condition_frag() <> ")"
   end
 

@@ -1,0 +1,24 @@
+{
+  "source": "lib/preme/turn_history.ex",
+  "test": "test/preme/vintage_revolt_test.exs",
+  "edits": [
+    {
+      "find": "history = record_departure(history, from_zone, lki)",
+      "replace": {
+        "ignore_deaths": "history = history"
+      }
+    },
+    {
+      "find": "when to != :battlefield do",
+      "replace": {
+        "ignore_bounce": "when to == :exile do"
+      }
+    },
+    {
+      "find": "%LKI{controller_id: controller}) do",
+      "replace": {
+        "wrong_seat": "%LKI{controller_id: _controller}) do controller = :a"
+      }
+    }
+  ]
+}

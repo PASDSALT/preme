@@ -725,6 +725,11 @@ defmodule Preme.IR.Eval do
     end
   end
 
+  def eval_bool_checked(state, :permanent_left_under_your_control, ctx, _env) do
+    controllers = Map.get(state.turn_history, :permanent_departures, MapSet.new())
+    {:ok, MapSet.member?(controllers, ctx.controller_id)}
+  end
+
   def eval_bool_checked(state, :creature_died_this_turn, _ctx, _env) do
     {:ok, TurnHistory.creature_died_this_turn?(state.turn_history)}
   end

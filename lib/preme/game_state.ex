@@ -226,7 +226,7 @@ defmodule Preme.GameState do
         state = Map.put_new(state, :phased_out, %{})
 
         if valid_saved_state?(state),
-          do: {:ok, restore_designations(state)},
+          do: {:ok, state |> restore_designations() |> restore_departures()},
           else: {:error, :invalid_saved_state}
 
       {:preme_game_state, version, _payload} when version != @format_version ->
@@ -240,6 +240,11 @@ defmodule Preme.GameState do
   end
 
   def from_binary(_), do: {:error, :invalid_saved_state}
+
+  # Earlier saves have no record of departures before the save point.
+  defp restore_departures(state) do
+    %{state | turn_history: Map.put_new(state.turn_history, :permanent_departures, MapSet.new())}
+  end
 
   # Earlier v10 saves predate Renown. New permanents in those games
   # could not have earned the designation, even if they had counters.

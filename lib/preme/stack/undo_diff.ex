@@ -414,7 +414,12 @@ defmodule Preme.Stack.UndoDiff do
     :permission_uses
   ]
 
-  @history_sets [:loyalty_activated_objects, :players_attacked, :combat_damage_to_players]
+  @history_sets [
+    :permanent_departures,
+    :loyalty_activated_objects,
+    :players_attacked,
+    :combat_damage_to_players
+  ]
 
   defp diff_turn_history(b_th, a_th) do
     diff = %{

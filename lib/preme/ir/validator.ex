@@ -3401,6 +3401,7 @@ defmodule Preme.IR.Validator do
     validate_player_subject_expr(subj, root, slots, vars)
   end
 
+  def validate_cond_expr(:permanent_left_under_your_control, _root, _slots, _vars), do: :ok
   def validate_cond_expr(:creature_died_this_turn, _root, _slots, _vars), do: :ok
   def validate_cond_expr(:any_opponent_has_no_cards_in_hand, _root, _slots, _vars), do: :ok
 

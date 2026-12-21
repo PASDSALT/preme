@@ -15,6 +15,8 @@ defmodule Preme.Playtest.Attempt do
     })
   end
 
+  def confirmed?(action, legal, stats), do: action in legal and action not in stats.unsure_actions
+
   def run(state, pid, action, opts) do
     result =
       case action do

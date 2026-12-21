@@ -255,8 +255,7 @@ defmodule Preme.Playtest.Runner do
           last_chosen_action: action
       }
 
-      unsure_set = MapSet.new(stats.unsure_actions)
-      confirmed_legal? = not MapSet.member?(unsure_set, action)
+      confirmed_legal? = Attempt.confirmed?(action, legal, stats)
 
       {result, acc} = attempt(acc, state, pid, action)
 

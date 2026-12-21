@@ -29,7 +29,9 @@ defmodule Preme.Playtest.Reproducer do
     deck_names =
       Map.new(decks, fn {pid, cards} -> {pid, Enum.map(cards, & &1.name)} end)
 
-    turn_order = Map.get(extra_meta, :turn_order) || Enum.sort(Map.keys(decks))
+    turn_order =
+      Map.get(result, :turn_order) || Map.get(extra_meta, :turn_order) ||
+        Enum.sort(Map.keys(decks))
 
     bundle = %{
       version: if(Map.has_key?(result, :attempts), do: 3, else: 2),
@@ -165,12 +167,29 @@ defmodule Preme.Playtest.Reproducer do
 
   defp attempts(_), do: {:error, {:incomplete, :attempts}}
 
-  defp finish({%Preme.GameState{}, step}, bundle, target) do
+  defp finish({%Preme.GameState{} = state, step}, bundle, target) do
     cond do
-      step != Map.get(bundle, :steps, step) -> {:error, {:incomplete, step}}
-      bundle.status == :crashed -> {:error, {:incomplete, :crash}}
-      target != nil -> {:error, {:diverged, :missing_finding, target.kind, target.step}}
-      true -> {:clean, step}
+      step != Map.get(bundle, :steps, step) ->
+        {:error, {:incomplete, step}}
+
+      bundle.status == :crashed ->
+        {:error, {:incomplete, :crash}}
+
+      target != nil ->
+        {:error, {:diverged, :missing_finding, target.kind, target.step}}
+
+      bundle.status == :finished and state.status != :finished ->
+        {:error, {:incomplete, :unfinished_game}}
+
+      state.status == :finished and
+          (bundle.status != :finished or state.outcome != bundle.outcome) ->
+        {:error, {:diverged, :outcome, bundle.outcome, state.outcome}}
+
+      Map.get(bundle, :turns, state.turn_number) != state.turn_number ->
+        {:error, {:diverged, :turn, bundle.turns, state.turn_number}}
+
+      true ->
+        {:clean, step}
     end
   end
 
@@ -223,7 +242,7 @@ defmodule Preme.Playtest.Reproducer do
 
   defp confirmed?(state, pid, action) do
     {legal, stats} = Engine.legal_actions_with_stats(state, pid)
-    action in legal and action not in stats.unsure_actions
+    Attempt.confirmed?(action, legal, stats)
   end
 
   defp finding_result(findings, target, index) do

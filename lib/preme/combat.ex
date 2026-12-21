@@ -16,7 +16,7 @@ defmodule Preme.Combat do
   """
 
   alias Preme.Characteristics
-  alias Preme.Combat.Trample
+  alias Preme.Combat.{Combatant, Damage, DamageAssignment}
   alias Preme.CombatState
   alias Preme.EventPipeline
   alias Preme.Events
@@ -270,7 +270,7 @@ defmodule Preme.Combat do
     attackers =
       state.combat.attacker_defenders
       |> Enum.filter(fn {aid, pid} ->
-        pid == def_pid and live_creature?(state, chars_map, aid)
+        pid == def_pid and Combatant.live?(state, chars_map, aid)
       end)
       |> Enum.map(&elem(&1, 0))
       |> Enum.sort()
@@ -362,7 +362,7 @@ defmodule Preme.Combat do
 
     case Map.get(ctx, :role, :attackers) do
       :attackers ->
-        to_assign = attackers_requiring_damage_assignment(state, combat, chars_map)
+        to_assign = Damage.attacker_choices(state, combat, chars_map)
 
         remaining_defenders =
           ctx
@@ -397,7 +397,7 @@ defmodule Preme.Combat do
 
       :blockers ->
         def_pid = prompt.player_id
-        to_assign = blocker_damage_specs_for_defender(state, combat, chars_map, def_pid)
+        to_assign = Damage.blocker_choices(state, combat, chars_map, def_pid)
 
         remaining_defenders =
           ctx
@@ -466,7 +466,7 @@ defmodule Preme.Combat do
     attacking_me =
       combat.attacker_defenders
       |> Enum.filter(fn {aid, pid} ->
-        pid == def_pid and live_creature?(state, chars_map, aid)
+        pid == def_pid and Combatant.live?(state, chars_map, aid)
       end)
       |> Enum.map(&elem(&1, 0))
       |> Enum.sort()
@@ -506,7 +506,7 @@ defmodule Preme.Combat do
     valid_attackers =
       state.combat.attacker_defenders
       |> Enum.filter(fn {aid, pid} ->
-        pid == def_pid and live_creature?(state, chars_map, aid)
+        pid == def_pid and Combatant.live?(state, chars_map, aid)
       end)
       |> Enum.map(&elem(&1, 0))
       |> MapSet.new()
@@ -561,9 +561,9 @@ defmodule Preme.Combat do
   def enter_combat_damage(%GameState{active_player_id: active_pid} = state, prior_events) do
     combat = state.combat || CombatState.new()
     chars_map = Characteristics.all(state)
-    combat = init_damage_step(state, combat, chars_map)
+    combat = Damage.start(state, combat, chars_map)
     state = %{state | combat: combat}
-    to_assign = attackers_requiring_damage_assignment(state, combat, chars_map)
+    to_assign = Damage.attacker_choices(state, combat, chars_map)
     defender_prompts = defenders_requiring_blocker_damage_assignment(state, combat, chars_map)
 
     if map_size(to_assign) == 0 do
@@ -624,7 +624,7 @@ defmodule Preme.Combat do
 
     with %Player{lost?: false} = def_player <- Map.get(state.players, def_pid),
          to_assign when map_size(to_assign) > 0 <-
-           blocker_damage_specs_for_defender(state, combat, chars_map, def_pid) do
+           Damage.blocker_choices(state, combat, chars_map, def_pid) do
       {prompt_id, state} = GameState.allocate_prompt_id(state)
 
       prompt = %Prompt{
@@ -665,138 +665,9 @@ defmodule Preme.Combat do
     state
     |> GameState.apnap_order(include_lost?: false)
     |> Enum.flat_map(fn pid ->
-      specs = blocker_damage_specs_for_defender(state, combat, chars_map, pid)
+      specs = Damage.blocker_choices(state, combat, chars_map, pid)
       if map_size(specs) > 0, do: [{pid, specs}], else: []
     end)
-  end
-
-  defp blocker_damage_specs_for_defender(state, combat, chars_map, def_pid) do
-    combat.blockers
-    |> Enum.sort_by(&elem(&1, 0))
-    |> Enum.reduce(%{}, fn {bid, aids}, acc ->
-      with {:ok, %{controller_id: ^def_pid, power: power}} <-
-             damage_source(bid, state, combat, chars_map),
-           live_aids when length(live_aids) >= 2 <-
-             live_blocked_attackers(state, combat, chars_map, aids) do
-        Map.put(acc, bid, %{
-          power: power,
-          blockers: live_aids,
-          trample?: false,
-          attack_target: nil,
-          lethal: %{}
-        })
-      else
-        _ -> acc
-      end
-    end)
-  end
-
-  # CR 510.4 / CR 702.7b: Determine first-strike step when entering combat damage
-  # for the first time, snapshotting every live attacker/blocker with first strike
-  # or double strike regardless of whether it assigns or deals damage.
-  defp init_damage_step(state, %CombatState{damage_step: :none} = combat, chars_map) do
-    fs_ids = collect_first_strike_combatants(state, combat, chars_map)
-
-    if MapSet.size(fs_ids) > 0 do
-      %{combat | damage_step: :first_strike, had_first_strike_at_start: fs_ids}
-    else
-      %{combat | damage_step: :regular, had_first_strike_at_start: MapSet.new()}
-    end
-  end
-
-  defp init_damage_step(_state, combat, _chars_map), do: combat
-
-  defp attackers_requiring_damage_assignment(state, combat, chars_map) do
-    combat.attackers
-    |> Map.keys()
-    |> Enum.sort()
-    |> Enum.reduce(%{}, fn aid, acc ->
-      case attacker_damage_assignment_spec(state, combat, chars_map, aid) do
-        {:ok, spec} -> Map.put(acc, aid, spec)
-        :none -> acc
-      end
-    end)
-  end
-
-  defp attacker_damage_assignment_spec(state, combat, chars_map, aid) do
-    with {:ok, chars} <- damage_source(aid, state, combat, chars_map),
-         true <- MapSet.member?(combat.blocked_attackers, aid),
-         blockers = live_blockers_for(state, combat, chars_map, aid),
-         true <- blockers != [] do
-      build_damage_assignment_spec(state, combat, chars_map, aid, chars, blockers)
-    else
-      _ -> :none
-    end
-  end
-
-  defp trample?(chars), do: MapSet.member?(chars.keywords, :trample)
-
-  defp build_damage_assignment_spec(state, combat, chars_map, aid, chars, blockers) do
-    trample? = trample?(chars)
-    attack_target = live_attack_target(state, chars_map, Map.get(combat.attackers, aid))
-
-    deathtouch? = MapSet.member?(chars.keywords, :deathtouch)
-
-    lethal_map =
-      Map.new(blockers, fn bid ->
-        {bid,
-         Trample.required(
-           chars_map[bid].toughness,
-           state.objects[bid].damage_marked,
-           [],
-           deathtouch?
-         )}
-      end)
-
-    # With multiple blockers the attacker always has a division choice.
-    # With one, every eligible co-attacker can concentrate its damage there.
-    needs_prompt? =
-      case blockers do
-        [bid] when trample? and not is_nil(attack_target) ->
-          hits =
-            combat.blockers
-            |> Map.get(bid, [])
-            |> Enum.flat_map(&co_attacker_damage_profile(&1, aid, state, combat, chars_map))
-
-          chars.power >
-            Trample.required(
-              chars_map[bid].toughness,
-              state.objects[bid].damage_marked,
-              hits,
-              deathtouch?
-            )
-
-        [_] ->
-          false
-
-        _ ->
-          true
-      end
-
-    if needs_prompt? do
-      {:ok,
-       %{
-         power: chars.power,
-         blockers: blockers,
-         trample?: trample?,
-         attack_target: if(trample?, do: attack_target, else: nil),
-         lethal: lethal_map
-       }}
-    else
-      :none
-    end
-  end
-
-  defp co_attacker_damage_profile(other_aid, aid, _state, _combat, _chars_map)
-       when other_aid == aid,
-       do: []
-
-  defp co_attacker_damage_profile(other_aid, _aid, state, combat, chars_map) do
-    with {:ok, other_chars} <- damage_source(other_aid, state, combat, chars_map) do
-      [{other_chars.power, MapSet.member?(other_chars.keywords, :deathtouch)}]
-    else
-      _ -> []
-    end
   end
 
   @spec handle_assign_combat_damage(GameState.t(), Prompt.t(), term(), map()) :: term()
@@ -807,7 +678,7 @@ defmodule Preme.Combat do
         %{role: :blockers, to_assign: to_assign} = ctx
       )
       when is_map(answer) and not is_struct(answer) do
-    with {:ok, validated} <- validate_damage_assignments(answer, to_assign) do
+    with {:ok, validated} <- DamageAssignment.validate(answer, to_assign) do
       chars_map = Characteristics.all(state)
       next_state = %{state | pending_prompt: nil}
 
@@ -833,7 +704,7 @@ defmodule Preme.Combat do
     combat = state.combat || CombatState.new()
 
     with {:ok, validated} <-
-           validate_attacker_damage_assignments(answer, to_assign, state, combat, chars_map) do
+           Damage.validate_attackers(answer, to_assign, state, combat, chars_map) do
       next_state = %{state | pending_prompt: nil}
 
       prompt_next_blocker_damage_assignment(
@@ -860,127 +731,20 @@ defmodule Preme.Combat do
        ) do
     combat = state.combat || CombatState.new()
 
-    attacker_damage =
-      attacker_combat_damage_events(state, combat, chosen_attacker_assignments, chars_map)
-
-    blocker_damage =
-      blocker_combat_damage_events(state, combat, chosen_blocker_assignments, chars_map)
-
     # CR 510.2: All combat damage is dealt simultaneously; CR 616.1: the affected players
     # may need to order replacement and prevention effects first.
     EventPipeline.apply_all_and_continue(
       state,
-      attacker_damage ++ blocker_damage,
+      Damage.events(
+        state,
+        combat,
+        chosen_attacker_assignments,
+        chosen_blocker_assignments,
+        chars_map
+      ),
       {__MODULE__, :after_combat_damage, %{active_pid: active_pid}},
       prior_events
     )
-  end
-
-  defp attacker_combat_damage_events(state, combat, chosen_assignments, chars_map) do
-    combat.attackers
-    |> Enum.sort_by(&elem(&1, 0))
-    |> Enum.flat_map(fn {aid, target} ->
-      attacker_damage_events(aid, target, state, combat, chosen_assignments, chars_map)
-    end)
-  end
-
-  defp attacker_damage_events(aid, target, state, combat, chosen_assignments, chars_map) do
-    distribution =
-      attacker_distribution(aid, target, state, combat, chosen_assignments, chars_map)
-
-    chosen_damage_events(aid, distribution)
-  end
-
-  # CR 510.1a: a creature can only assign positive power in its damage step.
-  defp damage_source(id, state, combat, chars_map) do
-    with {:ok, %{zone: :battlefield}} <- Map.fetch(state.objects, id),
-         {:ok, chars} <- Map.fetch(chars_map, id),
-         true <- :creature in chars.types,
-         true <- eligible_for_damage_step?(id, chars, combat),
-         true <- is_integer(chars.power) and chars.power > 0 do
-      {:ok, chars}
-    else
-      _ -> :none
-    end
-  end
-
-  # Chosen and forced distributions have identical keys. Only a blocker
-  # has a bare object ID. An attacked planeswalker retains its tagged target.
-  defp attacker_distribution(aid, target, state, combat, chosen, chars_map) do
-    case damage_source(aid, state, combat, chars_map) do
-      :none ->
-        %{}
-
-      {:ok, chars} ->
-        Map.get_lazy(chosen, aid, fn ->
-          live = live_attack_target(state, chars_map, target)
-          blocked? = MapSet.member?(combat.blocked_attackers, aid)
-          blockers = if blocked?, do: live_blockers_for(state, combat, chars_map, aid), else: []
-          # CR 509.1h / 702.19d: losing the last blocker does not unblock an attacker.
-          case blockers do
-            [id] ->
-              %{id => chars.power}
-
-            [] when not is_nil(live) ->
-              if not blocked? or trample?(chars),
-                do: %{live => chars.power},
-                else: %{}
-
-            _ ->
-              %{}
-          end
-        end)
-    end
-  end
-
-  defp chosen_damage_events(aid, distribution) do
-    distribution
-    |> Enum.sort_by(&elem(&1, 0))
-    |> Enum.filter(fn {_rec, amt} -> amt > 0 end)
-    |> Enum.map(fn {rec, amt} ->
-      combat_damage_event(aid, normalize_damage_target(rec), amt)
-    end)
-  end
-
-  defp blocker_combat_damage_events(state, combat, chosen_blocker_assignments, chars_map) do
-    combat.blockers
-    |> Enum.sort_by(&elem(&1, 0))
-    |> Enum.flat_map(fn {bid, aids} ->
-      blocker_damage_events(bid, aids, state, combat, chosen_blocker_assignments, chars_map)
-    end)
-  end
-
-  defp blocker_damage_events(bid, aids, state, combat, chosen_blocker_assignments, chars_map) do
-    with {:ok, %{power: power}} <- damage_source(bid, state, combat, chars_map) do
-      case Map.fetch(chosen_blocker_assignments, bid) do
-        {:ok, distribution} -> chosen_damage_events(bid, distribution)
-        :error -> auto_blocker_damage_events(bid, aids, power, state, combat, chars_map)
-      end
-    else
-      _ -> []
-    end
-  end
-
-  defp auto_blocker_damage_events(bid, aids, power, state, combat, chars_map) do
-    case live_blocked_attackers(state, combat, chars_map, aids) do
-      [aid] -> [combat_damage_event(bid, {:object, aid}, power)]
-      _ -> []
-    end
-  end
-
-  defp live_blocked_attackers(state, combat, chars_map, aids) do
-    Enum.filter(aids, fn aid ->
-      live_creature?(state, chars_map, aid) and Map.has_key?(combat.attackers, aid)
-    end)
-  end
-
-  defp combat_damage_event(source_id, target, amount) do
-    %Events.DealDamage{
-      source_id: source_id,
-      target: target,
-      amount: amount,
-      combat?: true
-    }
   end
 
   @doc false
@@ -1121,22 +885,6 @@ defmodule Preme.Combat do
 
     player_targets ++ pw_targets
   end
-
-  defp live_attack_target(state, _chars_map, {:player, pid} = target) do
-    if match?(%Player{lost?: false}, Map.get(state.players, pid)), do: target, else: nil
-  end
-
-  defp live_attack_target(state, chars_map, {:object, oid} = target) do
-    with {:ok, %{zone: :battlefield}} <- Map.fetch(state.objects, oid),
-         {:ok, chars} <- Map.fetch(chars_map, oid),
-         true <- :planeswalker in chars.types do
-      target
-    else
-      _ -> nil
-    end
-  end
-
-  defp live_attack_target(_state, _chars_map, _target), do: nil
 
   defp legal_blockers(state, def_pid, chars_map, rules) do
     state
@@ -1676,212 +1424,5 @@ defmodule Preme.Combat do
 
   defp blocker_signature(bid, rest, avail_caps) do
     {Map.get(avail_caps, bid), Enum.map(rest, &MapSet.member?(&1.eligible, bid))}
-  end
-
-  # CR 702.19b / CR 510.1e: Validate attacker damage assignments collectively so that a
-  # blocker shared by multiple attackers counts the combined damage (and deathtouch) from
-  # all attackers assigned to it when checking trample lethal thresholds.
-  defp validate_attacker_damage_assignments(answer, to_assign, state, combat, chars_map) do
-    required_aids = MapSet.new(Map.keys(to_assign))
-    given_aids = MapSet.new(Map.keys(answer))
-
-    if given_aids != required_aids do
-      {:error, :damage_assignment_attacker_mismatch}
-    else
-      with {:ok, validated} <- validate_each_damage_totals(answer, to_assign),
-           :ok <-
-             validate_combined_trample_lethal(validated, to_assign, state, combat, chars_map) do
-        {:ok, validated}
-      end
-    end
-  end
-
-  defp validate_damage_assignments(answer, to_assign) do
-    required_aids = MapSet.new(Map.keys(to_assign))
-    given_aids = MapSet.new(Map.keys(answer))
-
-    if given_aids != required_aids do
-      {:error, :damage_assignment_attacker_mismatch}
-    else
-      validate_each_damage_totals(answer, to_assign)
-    end
-  end
-
-  defp validate_each_damage_totals(answer, to_assign) do
-    Enum.reduce_while(to_assign, {:ok, %{}}, fn {aid, spec}, {:ok, acc} ->
-      case validate_attacker_damage_entry(Map.fetch(answer, aid), aid, spec) do
-        {:ok, norm} -> {:cont, {:ok, Map.put(acc, aid, norm)}}
-        {:error, _} = err -> {:halt, err}
-      end
-    end)
-  end
-
-  defp validate_attacker_damage_entry({:ok, dist}, _aid, spec)
-       when is_map(dist) and not is_struct(dist) do
-    validate_single_distribution(dist, spec)
-  end
-
-  defp validate_attacker_damage_entry(_other, aid, _spec) do
-    {:error, {:invalid_damage_distribution, aid}}
-  end
-
-  defp validate_single_distribution(dist, %{power: required_power} = spec) do
-    with {:ok, norm, total} <- collect_damage_distribution(dist, spec),
-         :ok <- validate_damage_total(total, required_power) do
-      {:ok, norm}
-    end
-  end
-
-  defp validate_combined_trample_lethal(validated, to_assign, state, combat, chars_map) do
-    {combined_dmg, dt_blockers} =
-      collect_combined_blocker_damage(validated, state, combat, chars_map)
-
-    Enum.reduce_while(to_assign, :ok, fn {aid, spec}, :ok ->
-      norm = Map.fetch!(validated, aid)
-
-      case check_trample_combined(norm, spec, combined_dmg, dt_blockers, state, chars_map) do
-        :ok -> {:cont, :ok}
-        {:error, _} = err -> {:halt, err}
-      end
-    end)
-  end
-
-  defp collect_combined_blocker_damage(validated, state, combat, chars_map) do
-    Enum.reduce(combat.attackers, {%{}, MapSet.new()}, fn {aid, target}, acc ->
-      dist = attacker_distribution(aid, target, state, combat, validated, chars_map)
-
-      Enum.reduce(dist, acc, fn
-        {bid, amt}, {damage, lethal} when is_integer(bid) and amt > 0 ->
-          lethal =
-            if MapSet.member?(chars_map[aid].keywords, :deathtouch),
-              do: MapSet.put(lethal, bid),
-              else: lethal
-
-          {Map.update(damage, bid, amt, &(&1 + amt)), lethal}
-
-        _, acc ->
-          acc
-      end)
-    end)
-  end
-
-  defp check_trample_combined(
-         norm,
-         %{trample?: true, attack_target: attack_target, blockers: blockers},
-         combined_dmg,
-         dt_blockers,
-         state,
-         chars_map
-       )
-       when not is_nil(attack_target) do
-    if Map.get(norm, attack_target, 0) > 0 do
-      check_blockers_lethal(blockers, combined_dmg, dt_blockers, state, chars_map)
-    else
-      :ok
-    end
-  end
-
-  defp check_trample_combined(_norm, _spec, _combined_dmg, _dt_blockers, _state, _chars_map),
-    do: :ok
-
-  defp check_blockers_lethal(blockers, combined_dmg, dt_blockers, state, chars_map) do
-    case Enum.find(
-           blockers,
-           &blocker_short_of_lethal?(&1, combined_dmg, dt_blockers, state, chars_map)
-         ) do
-      nil -> :ok
-      short_blocker -> {:error, {:trample_less_than_lethal, short_blocker}}
-    end
-  end
-
-  defp blocker_short_of_lethal?(bid, combined_dmg, dt_blockers, state, chars_map) do
-    b_obj = Map.fetch!(state.objects, bid)
-    b_chars = Map.fetch!(chars_map, bid)
-    toughness = if is_integer(b_chars.toughness), do: b_chars.toughness, else: 0
-    remaining = max(toughness - b_obj.damage_marked, 0)
-    dmg = Map.get(combined_dmg, bid, 0)
-    remaining > 0 and not MapSet.member?(dt_blockers, bid) and dmg < remaining
-  end
-
-  defp collect_damage_distribution(dist, %{
-         blockers: blockers,
-         trample?: trample?,
-         attack_target: attack_target
-       }) do
-    allowed_blockers = MapSet.new(blockers)
-
-    Enum.reduce_while(dist, {:ok, %{}, 0}, fn {recipient, amt}, {:ok, acc, total} ->
-      cond do
-        not allowed_damage_recipient?(recipient, allowed_blockers, trample?, attack_target) ->
-          {:halt, {:error, {:illegal_damage_recipient, recipient}}}
-
-        not (is_integer(amt) and amt >= 0) ->
-          {:halt, {:error, {:invalid_damage_amount, amt}}}
-
-        true ->
-          {:cont, {:ok, Map.put(acc, recipient, amt), total + amt}}
-      end
-    end)
-  end
-
-  defp allowed_damage_recipient?(recipient, allowed_blockers, trample?, attack_target) do
-    MapSet.member?(allowed_blockers, recipient) or
-      (trample? and not is_nil(attack_target) and recipient == attack_target)
-  end
-
-  defp validate_damage_total(required_power, required_power), do: :ok
-
-  defp validate_damage_total(total, required_power) do
-    {:error, {:damage_assignment_wrong_total, total, required_power}}
-  end
-
-  defp collect_first_strike_combatants(state, combat, chars_map) do
-    (Map.keys(combat.attackers) ++ Map.keys(combat.blockers))
-    |> Enum.filter(&first_strike_combatant?(state, chars_map, &1))
-    |> MapSet.new()
-  end
-
-  defp first_strike_combatant?(state, chars_map, oid) do
-    with {:ok, %{zone: :battlefield}} <- Map.fetch(state.objects, oid),
-         {:ok, chars} <- Map.fetch(chars_map, oid),
-         true <- :creature in chars.types do
-      MapSet.member?(chars.keywords, :first_strike) or
-        MapSet.member?(chars.keywords, :double_strike)
-    else
-      _ -> false
-    end
-  end
-
-  defp eligible_for_damage_step?(_oid, chars, %CombatState{damage_step: :first_strike}) do
-    MapSet.member?(chars.keywords, :first_strike) or
-      MapSet.member?(chars.keywords, :double_strike)
-  end
-
-  defp eligible_for_damage_step?(oid, chars, %CombatState{
-         damage_step: :regular,
-         had_first_strike_at_start: fs_set
-       }) do
-    not MapSet.member?(fs_set, oid) or MapSet.member?(chars.keywords, :double_strike)
-  end
-
-  defp eligible_for_damage_step?(_oid, _chars, _combat), do: true
-
-  defp normalize_damage_target({:player, _} = t), do: t
-  defp normalize_damage_target({:object, _} = t), do: t
-  defp normalize_damage_target(oid) when is_integer(oid), do: {:object, oid}
-
-  defp live_blockers_for(state, combat, chars_map, aid) do
-    combat.blocked_by
-    |> Map.get(aid, [])
-    |> Enum.filter(&live_creature?(state, chars_map, &1))
-  end
-
-  defp live_creature?(state, chars_map, oid) do
-    with {:ok, %{zone: :battlefield}} <- Map.fetch(state.objects, oid),
-         {:ok, %{types: types}} <- Map.fetch(chars_map, oid) do
-      :creature in types
-    else
-      _ -> false
-    end
   end
 end

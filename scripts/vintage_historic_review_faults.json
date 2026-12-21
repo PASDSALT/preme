@@ -1,0 +1,12 @@
+{
+  "source": "lib/preme/triggers/collection.ex",
+  "test": "test/preme/vintage_historic*_test.exs",
+  "edits": [
+    {
+      "find": "caster_matches?(Map.get(ab, :caster), caster_pid, ctrl)",
+      "replace": {
+        "owner_as_caster": "caster_matches?(Map.get(ab, :caster), caster_pid, Map.get(ctx.scan_state.objects[ctx.source_oid], :owner_id, ctrl))"
+      }
+    }
+  ]
+}

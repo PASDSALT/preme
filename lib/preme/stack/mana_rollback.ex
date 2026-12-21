@@ -366,6 +366,7 @@ defmodule Preme.Stack.ManaRollback do
       Enum.reduce(newest_first, {state, []}, fn
         {entry, true}, {acc, newer} ->
           {diff, newer} = UndoDiff.transfer_damage(entry.undo_diff, newer)
+          {diff, newer} = UndoDiff.transfer_taps(diff, newer)
           {UndoDiff.restore(acc, diff), newer}
 
         {entry, false}, {acc, newer} ->

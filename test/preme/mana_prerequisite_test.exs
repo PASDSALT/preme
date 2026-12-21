@@ -106,4 +106,43 @@ defmodule Preme.ManaPrerequisiteTest do
   test "retaining counter cost still needs placement when ability replaces the counter" do
     check_dependency(:counter, [{:modify_counters, :add, :self, "charge", 1}])
   end
+
+  test "reversing an earlier tap preserves a later retained untap and retap" do
+    all = {:objects_in, :battlefield, {:type, :artifact}}
+    early = obj(11, [{:pay_life, 1}], {:seq, [{:tap, all}, {:add_mana, :R, 1}]})
+    untapper = obj(12, [{:pay_life, 1}], {:seq, [{:untap, :self}, {:add_mana, :U, 1}]})
+    tapper = obj(13, [:tap], {:add_mana, :G, 1})
+    [tap] = tapper.base.abilities
+    both = update_in(untapper.base.abilities, &(&1 ++ [%{tap | id: 2, line: 2}]))
+
+    s =
+      initial(:tap, [])
+      |> put_in([Access.key(:objects), 11], early)
+      |> put_in([Access.key(:objects), 12], both)
+
+    run = fn ids ->
+      state =
+        Enum.reduce(ids, s, fn {id, ability}, state ->
+          assert {:awaiting_input, 1, _, next, _} =
+                   Engine.handle_action(state, 1, {:activate_mana_ability, id, ability})
+
+          next
+        end)
+
+      assert {:ok, result, _} =
+               Engine.handle_action(
+                 state,
+                 1,
+                 {:respond, state.pending_prompt.id, {:cancel, keep: [12]}}
+               )
+
+      result
+    end
+
+    expected = run.([{10, 1}, {12, 1}, {12, 2}])
+    actual = run.([{10, 1}, {11, 1}, {12, 1}, {12, 2}])
+    assert actual.objects[12].tapped?
+    assert actual.objects == expected.objects
+    assert actual.players == expected.players
+  end
 end

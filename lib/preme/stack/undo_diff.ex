@@ -513,6 +513,33 @@ defmodule Preme.Stack.UndoDiff do
     end
   end
 
+  # A later retained write determines the final tap state. Rebase its
+  # undo on the earlier value so a later outer cancellation also works.
+  def transfer_taps(%{object_tapped_changes: []} = diff, newer), do: {diff, newer}
+  def transfer_taps(diff, []), do: {diff, []}
+
+  def transfer_taps(diff, newer) do
+    {entries, remaining} =
+      Enum.map_reduce(newer, diff.object_tapped_changes, fn
+        %{undo_diff: %{object_tapped_changes: changes}} = entry, pending ->
+          {rebased, rest} =
+            Enum.flat_map_reduce(changes, pending, fn {id, _, current} = change, acc ->
+              case List.keytake(acc, id, 0) do
+                nil -> {[change], acc}
+                {{_, ^current, _}, rest} -> {[], rest}
+                {{_, original, _}, rest} -> {[{id, original, current}], rest}
+              end
+            end)
+
+          {put_in(entry.undo_diff.object_tapped_changes, rebased), rest}
+
+        entry, pending ->
+          {entry, pending}
+      end)
+
+    {%{diff | object_tapped_changes: remaining}, entries}
+  end
+
   @doc """
   A damage pair and a deathtouch flag are each recorded on the first hit.
   When reversing that hit, hand its undo to the earliest later retained hit.

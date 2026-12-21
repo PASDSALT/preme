@@ -4,7 +4,7 @@ defmodule Preme.Triggers.CounterBatch do
   Keep the original placements in execution order until a watcher selects one.
   Entry counters use the evaluated controller and retain the originating event.
   """
-  alias Preme.Events.{AddCounter, RemoveCounter}
+  alias Preme.Events.{AddCounter, AddPlayerCounter, RemoveCounter}
 
   @enforce_keys [:object_id, :entries]
   defstruct @enforce_keys
@@ -17,47 +17,62 @@ defmodule Preme.Triggers.CounterBatch do
 
   # Emit each group at its first occurrence without moving unrelated events.
   def group(events) do
-    batches = events |> Enum.filter(&placement?/1) |> Enum.group_by(& &1.object_id)
+    batches =
+      Enum.reduce(events, %{}, fn event, acc ->
+        case group_key(event) do
+          nil -> acc
+          key -> Map.update(acc, key, [event], &[event | &1])
+        end
+      end)
 
-    removals =
-      for %RemoveCounter{kind: "time", object_id: id, amount: n} <- events,
-          is_integer(n) and n > 0 and not is_nil(id),
-          do: id
-
-    if map_size(batches) == 0 and removals == [] do
+    if map_size(batches) == 0 do
       events
     else
-      # Only the last removal for an object can see the batch's final zero.
-      # Keep each ordinary removal at its original position with its payload.
-      counts = Enum.frequencies(removals)
-      Enum.flat_map_reduce(events, {batches, counts}, &emit/2) |> elem(0)
+      Enum.flat_map_reduce(events, batches, &emit/2) |> elem(0)
     end
   end
 
-  defp placement?(%AddCounter{object_id: oid, amount: n}),
-    do: not is_nil(oid) and is_integer(n) and n > 0
+  defp group_key(%AddCounter{object_id: id, amount: n})
+       when not is_nil(id) and is_integer(n) and n > 0,
+       do: {:object, id}
 
-  defp placement?(_), do: false
+  defp group_key(%AddPlayerCounter{player_id: id, kind: kind, amount: n})
+       when not is_nil(id) and is_integer(n) and n > 0,
+       do: {:player, id, kind}
 
-  defp emit(%RemoveCounter{kind: "time", object_id: id, amount: n} = event, {batches, counts})
-       when is_integer(n) and n > 0 and not is_nil(id) do
-    left = Map.fetch!(counts, id) - 1
-    item = if left == 0, do: event, else: {:earlier_time_removal, event}
-    {[item], {batches, Map.put(counts, id, left)}}
+  defp group_key(%RemoveCounter{object_id: id, kind: "time", amount: n})
+       when not is_nil(id) and is_integer(n) and n > 0,
+       do: {:time, id}
+
+  defp group_key(_), do: nil
+
+  defp emit(event, batches) do
+    case group_key(event) do
+      nil ->
+        {[event], batches}
+
+      {:time, _} = key ->
+        # Only the final removal can see the batch's final zero. Preserve
+        # every ordinary removal in place with its original payload.
+        [_ | rest] = Map.fetch!(batches, key)
+        item = if rest == [], do: event, else: {:earlier_time_removal, event}
+        {[item], Map.put(batches, key, rest)}
+
+      key ->
+        case Map.pop(batches, key) do
+          {nil, rest} -> {[], rest}
+          {entries, rest} -> {[placement(key, Enum.reverse(entries))], rest}
+        end
+    end
   end
 
-  defp emit(event, {batches, counts} = acc) do
-    if placement?(event) do
-      case Map.pop(batches, event.object_id) do
-        {nil, _} ->
-          {[], acc}
+  defp placement({:object, id}, entries), do: %__MODULE__{object_id: id, entries: entries}
 
-        {entries, rest} ->
-          {[%__MODULE__{object_id: event.object_id, entries: entries}], {rest, counts}}
-      end
-    else
-      {[event], acc}
-    end
+  defp placement({:player, _, _}, entries) do
+    Enum.reduce(entries, fn event, acc ->
+      by = if event.by_player_id == acc.by_player_id, do: acc.by_player_id
+      %{acc | amount: acc.amount + event.amount, by_player_id: by}
+    end)
   end
 
   def entering(oid, event) do

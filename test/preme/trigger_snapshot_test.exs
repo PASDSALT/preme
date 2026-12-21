@@ -197,4 +197,30 @@ defmodule Preme.TriggerSnapshotTest do
     zones = state.zones |> Map.put(zone, ids) |> Map.update!(:battlefield, &(&1 -- ids))
     Enum.reduce(ids, %{state | zones: zones}, fn id, s -> put_in(s.objects[id].zone, zone) end)
   end
+
+  test "one or more energy is counted once per recipient in a batch only" do
+    ab = Map.merge(ability(:player_counters_added), %{filter: :any, counter_kind: "energy"})
+    s = initial(ab, [101])
+
+    gains =
+      for {pid, n} <- [{1, 1}, {2, 2}, {1, 2}],
+          do: %Events.AddPlayerCounter{
+            player_id: pid,
+            by_player_id: pid,
+            kind: "energy",
+            amount: n
+          }
+
+    {batch, events} = EventPipeline.apply_all(s, gains)
+    assert Enum.filter(events, &is_struct(&1, Events.AddPlayerCounter)) == gains
+
+    assert Enum.sort(
+             for t <- batch.pending_triggers,
+                 do: {t.triggering_subject, t.triggering_event.amount}
+           ) == [{{:player, 1}, 3}, {{:player, 2}, 2}]
+
+    separate = Enum.reduce(gains, s, fn e, acc -> elem(EventPipeline.apply_event(acc, e), 0) end)
+    assert separate.players == batch.players
+    assert length(separate.pending_triggers) == 3
+  end
 end

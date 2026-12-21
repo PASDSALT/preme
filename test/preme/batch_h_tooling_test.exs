@@ -857,14 +857,14 @@ defmodule Preme.BatchHToolingTest do
 
       File.write!(prop, """
       abilities:
-        - id: "static_self_cant_be_blocked_by_artifact_plain"
+        - id: "static_self_cant_be_blocked_by_artifact_enchantment"
           kind: "static"
-          pattern: "{SELF} can't be blocked by artifact creatures."
+          pattern: "{SELF} can't be blocked by artifact enchantment creatures."
           ir:
             kind: "static"
             filter: "self"
             modifications:
-              - ["rule", ["cant_be_blocked_by", ["and", [["type", "artifact"], ["type", "creature"]]]]]
+              - ["rule", ["cant_be_blocked_by", ["and", [["type", "artifact"], ["type", "enchantment"], ["type", "creature"]]]]]
             source_zones: ["battlefield"]
       """)
 
@@ -880,7 +880,7 @@ defmodule Preme.BatchHToolingTest do
             "type_line" => "Creature — Illusion",
             "power" => "1",
             "toughness" => "1",
-            "oracle_text" => "Invisible Walker can't be blocked by artifact creatures."
+            "oracle_text" => "Invisible Walker can't be blocked by artifact enchantment creatures."
           }
         ],
         stats: %{
@@ -905,7 +905,7 @@ defmodule Preme.BatchHToolingTest do
       assert [
                %{
                  card_name: "Invisible Walker",
-                 template_ids: ["static_self_cant_be_blocked_by_artifact_plain"]
+                 template_ids: ["static_self_cant_be_blocked_by_artifact_enchantment"]
                }
              ] =
                res.newly_matched
@@ -913,7 +913,7 @@ defmodule Preme.BatchHToolingTest do
       assert [%{name: "Invisible Walker", kind: :newly_compiling}] = res.newly_compiling
 
       formatted = DryRun.format(res)
-      assert String.contains?(formatted, "static_self_cant_be_blocked_by_artifact_plain")
+      assert String.contains?(formatted, "static_self_cant_be_blocked_by_artifact_enchantment")
       assert String.contains?(formatted, "Invisible Walker")
       assert String.contains?(formatted, ":cant_be_blocked_by")
 
@@ -1082,7 +1082,7 @@ defmodule Preme.BatchHToolingTest do
             "type_line" => "Token Creature — Spirit",
             "power" => "1",
             "toughness" => "1",
-            "lines" => ["This token can't be blocked by artifact creatures."]
+            "lines" => ["This token can't be blocked by artifact enchantment creatures."]
           }
         ]
       }
@@ -1092,14 +1092,14 @@ defmodule Preme.BatchHToolingTest do
 
       File.write!(prop, """
       abilities:
-        - id: "static_self_cant_be_blocked_by_artifact_plain"
+        - id: "static_self_cant_be_blocked_by_artifact_enchantment"
           kind: "static"
-          pattern: "{SELF} can't be blocked by artifact creatures."
+          pattern: "{SELF} can't be blocked by artifact enchantment creatures."
           ir:
             kind: "static"
             filter: "self"
             modifications:
-              - ["rule", ["cant_be_blocked_by", ["and", [["type", "artifact"], ["type", "creature"]]]]]
+              - ["rule", ["cant_be_blocked_by", ["and", [["type", "artifact"], ["type", "enchantment"], ["type", "creature"]]]]]
             source_zones: ["battlefield"]
       """)
 

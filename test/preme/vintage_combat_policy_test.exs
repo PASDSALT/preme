@@ -1,7 +1,7 @@
 defmodule Preme.VintageCombatPolicyTest do
   use ExUnit.Case, async: true
   import Preme.Test.Vintage
-  alias Preme.{Projection, Playtest.Policy.Heuristic}
+  alias Preme.{Engine, Playtest.Policy.Heuristic, Projection, Test.CopyCost}
 
   for {runner, refused, allowed} <- [
         {"Furtive Homunculus", "Hill Giant", "Bear Cub"},
@@ -22,9 +22,16 @@ defmodule Preme.VintageCombatPolicyTest do
     assert answer(s, :b) == %{}
   end
 
+  test "a compulsory block pairs two creatures that cannot block alone" do
+    {s, [a], [x, y]} =
+      combat([entry("Gaea's Protector")], [entry("Ember Beast"), entry("Mogg Flunkies")])
+
+    assert answer(s, :b) == %{x => [a], y => [a]}
+  end
+
   test "an outmatched companion cannot leave the only selected attacker alone" do
     {:ok, s, _} =
-      Preme.Engine.from_setup(%{
+      Engine.from_setup(%{
         turn_order: [:a, :b],
         step: :beginning_of_combat,
         players: %{
@@ -33,7 +40,7 @@ defmodule Preme.VintageCombatPolicyTest do
         }
       })
 
-    s = Preme.Test.CopyCost.passes(s)
+    s = CopyCost.passes(s)
     assert answer(s, :a) == %{}
   end
 

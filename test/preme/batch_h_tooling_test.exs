@@ -880,7 +880,8 @@ defmodule Preme.BatchHToolingTest do
             "type_line" => "Creature — Illusion",
             "power" => "1",
             "toughness" => "1",
-            "oracle_text" => "Invisible Walker can't be blocked by artifact enchantment creatures."
+            "oracle_text" =>
+              "Invisible Walker can't be blocked by artifact enchantment creatures."
           }
         ],
         stats: %{

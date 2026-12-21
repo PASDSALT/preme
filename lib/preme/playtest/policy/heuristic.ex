@@ -539,8 +539,15 @@ defmodule Preme.Playtest.Policy.Heuristic do
         end
       end)
 
+    check_blocking_company(blocks, opts)
+  end
+
+  defp check_blocking_company(blocks, opts) do
+    fallback = Map.get(opts, :compulsory_pair, %{})
+
     case Map.keys(blocks) do
-      [id] -> if id in Map.get(opts, :needs_company, []), do: %{}, else: blocks
+      [] -> fallback
+      [id] -> if id in Map.get(opts, :needs_company, []), do: fallback, else: blocks
       _ -> blocks
     end
   end

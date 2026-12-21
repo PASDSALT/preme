@@ -1024,7 +1024,30 @@ defmodule Preme.Combat do
     options =
       if restricted == %{}, do: options, else: Map.put(options, :eligible_blockers, restricted)
 
-    with_company_options(options, rules.special_rules.cant_block_alone)
+    options
+    |> with_company_options(rules.special_rules.cant_block_alone)
+    |> with_compulsory_pair(chars, state, rules)
+  end
+
+  # A driver declining a solo block may still owe a compulsory block.
+  # Offer a legal pair for a single demand. Multiple demands still need
+  # the whole-declaration check.
+  defp with_compulsory_pair(%{needs_company: _} = opts, chars, state, rules) do
+    with [aid] <- Enum.filter(opts.attackers, &(RuleEffects.must_be_blocked_count(rules, &1) > 0)),
+         false <- exceeds_blocker_limit?(rules, aid, 2),
+         [x, y] <- eligible_pair(opts.candidates, aid, chars, state, rules) do
+      Map.put(opts, :compulsory_pair, %{x => [aid], y => [aid]})
+    else
+      _ -> opts
+    end
+  end
+
+  defp with_compulsory_pair(opts, _, _, _), do: opts
+
+  defp eligible_pair(candidates, aid, chars, state, rules) do
+    candidates
+    |> Stream.filter(&can_legally_block_pair?(&1, aid, chars, state, rules))
+    |> Enum.take(2)
   end
 
   defp with_company_options(options, restricted) do

@@ -4282,6 +4282,7 @@ defmodule Preme.Stack do
          pre_action_state: pre_action_state,
          before_self_state: before_self_state,
          tap_mana_gains: tap_mana_gains,
+         cost_taps: ManaRollback.cost_markers(tap_emitted),
          player_id: player_id,
          object_id: obj.object_id,
          entity_id: obj.entity_id,
@@ -4374,6 +4375,7 @@ defmodule Preme.Stack do
          tap_mana_gains: Map.get(k, :tap_mana_gains, []),
          mana_spend: mana_spend,
          after_cost_pools: after_cost_pools,
+         cost_markers: ManaRollback.cost_markers(emitted_costs, Map.get(k, :cost_taps)),
          deathtouch_hits: ManaRollback.deathtouch_hits(emitted_costs),
          resource_requirements:
            PaymentResources.record(%{}, k.before_self_state, after_costs, emitted_costs),

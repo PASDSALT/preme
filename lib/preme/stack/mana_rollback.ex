@@ -91,6 +91,7 @@ defmodule Preme.Stack.ManaRollback do
     |> Map.put(:resolution_payments, [])
     |> Map.put(:resource_requirements, %{})
     |> Map.put(:deathtouch_hits, [])
+    |> Map.delete(:cost_markers)
     |> Map.delete(:damage_pairs)
   end
 
@@ -127,7 +128,9 @@ defmodule Preme.Stack.ManaRollback do
         not library_or_rng_changed?(before_s, state) and
         not effect_mana_decreased?
 
-    {tapped_oids, removed_counter_keys} = compute_dependency_markers(before_s, state)
+    {tapped_oids, removed_counter_keys} =
+      compute_dependency_markers(before_s, state, Map.get(fin_ctx, :cost_markers))
+
     undo_diff = if reversible?, do: UndoDiff.between(before_s, state), else: nil
 
     %{
@@ -578,10 +581,25 @@ defmodule Preme.Stack.ManaRollback do
       end)
   end
 
-  defp compute_dependency_markers(nil, _after_s), do: {MapSet.new(), MapSet.new()}
+  # Keep the cost boundary even when resolution immediately undoes a tap
+  # or restores a counter. Net changes still capture uses during resolution.
+  def cost_markers(events, initial \\ nil) do
+    Enum.reduce(events, initial || {MapSet.new(), MapSet.new()}, fn
+      %Events.TapPermanent{object_id: id}, {taps, removed} ->
+        {MapSet.put(taps, id), removed}
 
-  defp compute_dependency_markers(before_s, after_s) do
-    Enum.reduce(before_s.objects, {MapSet.new(), MapSet.new()}, fn {oid, b_obj}, acc ->
+      %Events.RemoveCounter{object_id: id, kind: kind, amount: n}, {taps, removed} when n > 0 ->
+        {taps, MapSet.put(removed, {id, kind})}
+
+      _, acc ->
+        acc
+    end)
+  end
+
+  defp compute_dependency_markers(nil, _after_s, initial), do: cost_markers([], initial)
+
+  defp compute_dependency_markers(before_s, after_s, initial) do
+    Enum.reduce(before_s.objects, cost_markers([], initial), fn {oid, b_obj}, acc ->
       case Map.fetch(after_s.objects, oid) do
         {:ok, a_obj} -> accumulate_dependency_markers(oid, b_obj, a_obj, acc)
         :error -> acc

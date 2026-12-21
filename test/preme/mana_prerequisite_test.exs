@@ -1,0 +1,109 @@
+defmodule Preme.ManaPrerequisiteTest do
+  use ExUnit.Case
+  alias Preme.{CardDefinition, GameObject, GameState, Player, Zones, Engine}
+
+  defp obj(id, cost, effect) do
+    ability = %{kind: :activated, id: 1, line: 1, cost: cost, effect: effect}
+    assert :ok = Preme.IR.Validator.validate_ability(ability)
+
+    card = %CardDefinition{
+      oracle_id: "test#{id}",
+      name: "test#{id}",
+      layout: "normal",
+      types: [:artifact],
+      abilities: [ability]
+    }
+
+    %GameObject{
+      object_id: id,
+      entity_id: id,
+      owner_id: 1,
+      controller_id: 1,
+      zone: :battlefield,
+      timestamp: id,
+      base: card,
+      definition_id: card.oracle_id
+    }
+  end
+
+  defp initial(kind, refund) do
+    outer = obj(10, [{:mana, %{generic: 3}}], {:add_mana, :G, 1})
+    artifacts = {:objects_in, :battlefield, {:type, :artifact}}
+
+    {enable, cost} =
+      case kind do
+        :tap ->
+          {{:untap, artifacts}, :tap}
+
+        :counter ->
+          {{:modify_counters, :add, artifacts, "charge", 1},
+           {:remove_counters, :self, "charge", 1}}
+      end
+
+    enabler = obj(11, [{:pay_life, 1}], {:seq, [enable, {:add_mana, :R, 1}]})
+    consumer = %{obj(12, [cost], {:seq, refund ++ [{:add_mana, :U, 1}]}) | tapped?: true}
+    players = Map.new([1, 2], &{&1, %Player{id: &1, name: "P#{&1}"}})
+
+    %GameState{
+      seed: 1,
+      rng: GameState.init_rng(1),
+      players: players,
+      turn_order: [1, 2],
+      active_player_id: 1,
+      priority_player_id: 1,
+      zones: %{Zones.init([1, 2]) | battlefield: [10, 11, 12]},
+      objects: %{10 => outer, 11 => enabler, 12 => consumer}
+    }
+  end
+
+  defp activate(s, id), do: Engine.handle_action(s, 1, {:activate_mana_ability, id, 1})
+
+  defp check_dependency(kind, refund) do
+    {:awaiting_input, 1, _, s, _} = activate(initial(kind, refund), 10)
+    assert {:error, _} = activate(s, 12)
+    {:awaiting_input, 1, _, s, _} = activate(s, 11)
+
+    case kind do
+      :tap -> refute s.objects[12].tapped?
+      :counter -> assert s.objects[12].counters["charge"] == 1
+    end
+
+    {:awaiting_input, 1, p, s, _} = activate(s, 12)
+
+    cancel_with = fn keep ->
+      Engine.handle_action(s, 1, {:respond, p.id, {:cancel, keep: keep}})
+    end
+
+    {:ok, none, _} = cancel_with.([])
+    assert none.objects[12].tapped?
+    assert none.objects[12].counters == %{}
+    assert none.players[1].mana_pool.mana[:R] == 0
+    assert none.players[1].mana_pool.mana[:U] == 0
+    {:ok, all, _} = cancel_with.(:all)
+    assert all.players[1].mana_pool.mana[:R] == 1
+    assert all.players[1].mana_pool.mana[:U] == 1
+    {:ok, final, events} = cancel_with.([12])
+    cancel = Enum.find(events, &match?(%Preme.Events.ActionCancelled{}, &1))
+    assert final.players[1].mana_pool.mana[:U] == 1
+    assert {cancel.reversed_mana_abilities, final.players[1].mana_pool.mana[:R]} == {[], 1}
+    assert final.objects[12] == all.objects[12]
+    assert final.players == all.players
+    assert final.objects == all.objects
+  end
+
+  test "retaining tap cost retains prerequisite untap" do
+    check_dependency(:tap, [])
+  end
+
+  test "retaining tap cost still needs prerequisite untap when ability untaps itself" do
+    check_dependency(:tap, [{:untap, :self}])
+  end
+
+  test "retaining counter cost retains prerequisite placement" do
+    check_dependency(:counter, [])
+  end
+
+  test "retaining counter cost still needs placement when ability replaces the counter" do
+    check_dependency(:counter, [{:modify_counters, :add, :self, "charge", 1}])
+  end
+end

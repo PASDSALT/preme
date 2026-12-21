@@ -54,8 +54,8 @@ defmodule Preme.VintageHurtTest do
     assert [_] = out.zones[{:hand, :b}]
   end
 
-  test "each point creates a Hornet when the amount is requested" do
-    out = hit("Hornet Nest", "Shock", 0) |> passes()
+  test "Saber Ants creates one token per point on acceptance" do
+    out = hit("Saber Ants", "Shock", 0) |> passes() |> reply(true)
     assert length(out.zones.battlefield) == 4
   end
 end

@@ -78,4 +78,21 @@ defmodule Preme.OptionalPayerTest do
                VM.run(state(), {:may, player, put_elem(damage, tuple_size(damage) - 1, 1)}, ctx)
     end
   end
+
+  test "a required graveyard return inside a sequence needs an eligible card" do
+    for min <- [0, 1] do
+      move = {:choose_and_move, :controller, :your_graveyard, :card, :hand, %{min: min}}
+      op = {:may, :controller, {:seq, [move, {:change_life, :gain, :controller, 3}]}}
+      assert :ok = Validator.validate_effect(op)
+
+      case min do
+        0 ->
+          assert {:awaiting_input, :a, _, _, _} = VM.run(state(), op, @ctx)
+
+        1 ->
+          assert {:ok, result, _} = VM.run(state(), op, @ctx)
+          assert result.players.a.life == 20
+      end
+    end
+  end
 end

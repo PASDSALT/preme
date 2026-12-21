@@ -239,11 +239,7 @@ defmodule Preme.Effects.OptionalAction do
     end
   end
 
-  # SCENARIOS.md 2026-12-10: a named-object `:choose_and_move` inside `:may` is guarded like
-  # every other `:may` option — the named object must exist and be movable by an affected
-  # player. A non-named predicate never reaches `bound_legal?/6` through this route (it
-  # collapses to `min: 0` `:choose_objects` in `step/6`), so it keeps the previous unguarded
-  # `true`.
+  # A wrapped move can require cards even when it has no named object.
   defp guard_legal?(
          state,
          {:choose_and_move, subj, from_zone, pred, dest, opts},
@@ -251,8 +247,9 @@ defmodule Preme.Effects.OptionalAction do
          env
        )
        when is_map(opts) do
-    if Predicate.names_single_object?(pred) do
-      eff = Movement.effective_choose_and_move_opts(opts)
+    eff = Movement.effective_choose_and_move_opts(opts)
+
+    if eff.min > 0 or Predicate.names_single_object?(pred) do
       affected = Eval.resolve_live_players_apnap(state, subj, ctx, env)
 
       Enum.any?(affected, fn target_pid ->

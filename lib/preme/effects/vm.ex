@@ -7654,33 +7654,14 @@ defmodule Preme.Effects.VM do
          %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
        ) do
     live_consenting = Enum.filter(consenting, &ExecutionContext.live_player?(state, &1))
-    {bind_players?, orig_subj} = OptionalPayment.unpack_bind_spec(bind_spec)
 
     case live_consenting do
       [] ->
         step(state, rest, ctx, env, events, on_complete)
 
-      [single_pid] ->
-        if not bind_players? and single_pid == Map.get(ctx, :controller_id) and
-             not PlayerBinding.explicit_payer?(inner_op, orig_subj) do
-          step(state, [inner_op | rest], ctx, env, events, on_complete)
-        else
-          bound_op =
-            PlayerBinding.bind(
-              inner_op,
-              {:player_list, [single_pid]},
-              orig_subj,
-              :may
-            )
-
-          step(state, [bound_op | rest], ctx, env, events, on_complete)
-        end
-
-      many ->
-        # CR 101.4 / CR 608.2d: All consenting live players perform the optional action simultaneously.
-        bound_op =
-          PlayerBinding.bind(inner_op, {:player_list, many}, orig_subj, :may)
-
+      players ->
+        # CR 101.4 / CR 608.2d: consenting players act simultaneously.
+        bound_op = OptionalAction.bind_consent(inner_op, players, bind_spec, ctx)
         step(state, [bound_op | rest], ctx, env, events, on_complete)
     end
   end

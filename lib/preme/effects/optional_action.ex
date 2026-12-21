@@ -74,34 +74,51 @@ defmodule Preme.Effects.OptionalAction do
   # another player (e.g. "you may have target player mill two cards") checks that player's zone.
   # Evaluates `:let_int` and `:let_objects` bindings into `env` while unwrapping so guarded
   # inner ops see bound `{:var_int, _}` / `{:var, _}` values at run time.
-  def may_option_legal?(state, pid, {:seq, [first | _]}, bind_spec, ctx, env) do
-    may_option_legal?(state, pid, first, bind_spec, ctx, env)
+  def may_option_legal?(state, pid, op, spec, ctx, env) do
+    bound_legal?(state, bind_consent(op, [pid], spec, ctx), ctx, env)
   end
 
-  def may_option_legal?(state, pid, {:let, _var, producer_op, _body}, bind_spec, ctx, env) do
-    may_option_legal?(state, pid, producer_op, bind_spec, ctx, env)
+  # Resolve the entire operation before inspecting its leading cost. A later
+  # explicit payer can change the meaning of :controller in the first step.
+  def bind_consent(op, [_ | _] = players, spec, ctx) do
+    {bind?, original} = OptionalPayment.unpack_bind_spec(spec)
+
+    if not bind? and players == [Map.get(ctx, :controller_id)] and
+         not PlayerBinding.explicit_payer?(op, original) do
+      op
+    else
+      PlayerBinding.bind(op, {:player_list, players}, original, :may)
+    end
   end
 
-  def may_option_legal?(state, pid, {:let_int, var, expr, body}, bind_spec, ctx, env)
-      when is_atom(var) do
+  defp bound_legal?(state, {:seq, [first | _]}, ctx, env) do
+    bound_legal?(state, first, ctx, env)
+  end
+
+  defp bound_legal?(state, {:let, _var, producer_op, _body}, ctx, env) do
+    bound_legal?(state, producer_op, ctx, env)
+  end
+
+  defp bound_legal?(state, {:let_int, var, expr, body}, ctx, env)
+       when is_atom(var) do
     case Eval.eval_int_checked(state, expr, ctx, env) do
-      {:ok, n} -> may_option_legal?(state, pid, body, bind_spec, ctx, Bindings.bind(env, var, n))
+      {:ok, n} -> bound_legal?(state, body, ctx, Bindings.bind(env, var, n))
       :no_information -> false
     end
   end
 
-  def may_option_legal?(state, pid, {:let_objects, var, subj, body}, bind_spec, ctx, env)
-      when is_atom(var) do
+  defp bound_legal?(state, {:let_objects, var, subj, body}, ctx, env)
+       when is_atom(var) do
     next_env = Bindings.bind_objects(state, ctx, env, var, subj)
-    may_option_legal?(state, pid, body, bind_spec, ctx, next_env)
+    bound_legal?(state, body, ctx, next_env)
   end
 
-  def may_option_legal?(state, pid, {:attach_self, target_subj}, bind_spec, ctx, env) do
-    do_may_option_legal?(state, pid, {:attach, :self, target_subj}, bind_spec, ctx, env)
+  defp bound_legal?(state, {:attach_self, target_subj}, ctx, env) do
+    guard_legal?(state, {:attach, :self, target_subj}, ctx, env)
   end
 
-  def may_option_legal?(state, pid, inner_op, bind_spec, ctx, env) do
-    do_may_option_legal?(state, pid, inner_op, bind_spec, ctx, env)
+  defp bound_legal?(state, inner_op, ctx, env) do
+    guard_legal?(state, inner_op, ctx, env)
   end
 
   defp leading_op({:seq, [first | _]}), do: leading_op(first)
@@ -117,11 +134,11 @@ defmodule Preme.Effects.OptionalAction do
   defp unwrap_may_guarded_op({:attach_self, target_subj}), do: {:attach, :self, target_subj}
   defp unwrap_may_guarded_op(op), do: op
 
-  defp do_may_option_legal?(state, _pid, {:move_counter, _, _, _} = op, _bind, ctx, env) do
+  defp guard_legal?(state, {:move_counter, _, _, _} = op, ctx, env) do
     not is_nil(CounterMove.resolve(state, op, ctx, env))
   end
 
-  defp do_may_option_legal?(state, pid, {:mill, subj, count_expr}, bind_spec, ctx, env) do
+  defp guard_legal?(state, {:mill, subj, count_expr}, ctx, env) do
     case Eval.eval_int_checked(state, count_expr, ctx, env) do
       :no_information ->
         false
@@ -130,14 +147,14 @@ defmodule Preme.Effects.OptionalAction do
         true
 
       {:ok, count} ->
-        affected = resolve_may_affected_players(state, pid, subj, bind_spec, ctx, env)
+        affected = Eval.resolve_live_players_apnap(state, subj, ctx, env)
 
         affected != [] and
           Enum.all?(affected, &(length(Zones.card_ids(state, {:library, &1})) >= count))
     end
   end
 
-  defp do_may_option_legal?(state, pid, {:discard_cards, subj, count_expr}, bind_spec, ctx, env) do
+  defp guard_legal?(state, {:discard_cards, subj, count_expr}, ctx, env) do
     case Eval.eval_int_checked(state, count_expr, ctx, env) do
       :no_information ->
         false
@@ -146,26 +163,24 @@ defmodule Preme.Effects.OptionalAction do
         true
 
       {:ok, count} ->
-        affected = resolve_may_affected_players(state, pid, subj, bind_spec, ctx, env)
+        affected = Eval.resolve_live_players_apnap(state, subj, ctx, env)
 
         affected != [] and
           Enum.all?(affected, &(length(Zones.ids(state, {:hand, &1})) >= count))
     end
   end
 
-  defp do_may_option_legal?(state, pid, {:sacrifice, obj_subj}, bind_spec, ctx, env) do
-    do_may_option_legal?(state, pid, {:sacrifice_by, :controller, obj_subj}, bind_spec, ctx, env)
+  defp guard_legal?(state, {:sacrifice, obj_subj}, ctx, env) do
+    guard_legal?(state, {:sacrifice_by, :controller, obj_subj}, ctx, env)
   end
 
-  defp do_may_option_legal?(
+  defp guard_legal?(
          state,
-         pid,
          {:sacrifice_by, payer, obj_subj},
-         bind_spec,
          ctx,
          env
        ) do
-    affected = resolve_may_affected_players(state, pid, payer, bind_spec, ctx, env)
+    affected = Eval.resolve_live_players_apnap(state, payer, ctx, env)
 
     state
     |> Eval.resolve_objects(obj_subj, ctx, env)
@@ -179,11 +194,9 @@ defmodule Preme.Effects.OptionalAction do
     end)
   end
 
-  defp do_may_option_legal?(
+  defp guard_legal?(
          state,
-         _pid,
          {:modify_counters, :add, :self, _kind, amt_expr},
-         _bind_spec,
          ctx,
          env
        ) do
@@ -193,11 +206,9 @@ defmodule Preme.Effects.OptionalAction do
     end
   end
 
-  defp do_may_option_legal?(
+  defp guard_legal?(
          state,
-         pid,
          {:choose_and_sacrifice, subj, pred, count_expr},
-         bind_spec,
          ctx,
          env
        ) do
@@ -209,7 +220,7 @@ defmodule Preme.Effects.OptionalAction do
         true
 
       {:ok, count} ->
-        affected = resolve_may_affected_players(state, pid, subj, bind_spec, ctx, env)
+        affected = Eval.resolve_live_players_apnap(state, subj, ctx, env)
 
         if Predicate.names_single_object?(pred) do
           Enum.any?(
@@ -230,21 +241,19 @@ defmodule Preme.Effects.OptionalAction do
 
   # SCENARIOS.md 2026-12-10: a named-object `:choose_and_move` inside `:may` is guarded like
   # every other `:may` option — the named object must exist and be movable by an affected
-  # player. A non-named predicate never reaches `may_option_legal?/6` through this route (it
+  # player. A non-named predicate never reaches `bound_legal?/6` through this route (it
   # collapses to `min: 0` `:choose_objects` in `step/6`), so it keeps the previous unguarded
   # `true`.
-  defp do_may_option_legal?(
+  defp guard_legal?(
          state,
-         pid,
          {:choose_and_move, subj, from_zone, pred, dest, opts},
-         bind_spec,
          ctx,
          env
        )
        when is_map(opts) do
     if Predicate.names_single_object?(pred) do
       eff = Movement.effective_choose_and_move_opts(opts)
-      affected = resolve_may_affected_players(state, pid, subj, bind_spec, ctx, env)
+      affected = Eval.resolve_live_players_apnap(state, subj, ctx, env)
 
       Enum.any?(affected, fn target_pid ->
         movable =
@@ -260,11 +269,9 @@ defmodule Preme.Effects.OptionalAction do
     end
   end
 
-  defp do_may_option_legal?(
+  defp guard_legal?(
          state,
-         _pid,
          {:attach, src_subj, target_subj},
-         _bind_spec,
          ctx,
          env
        ) do
@@ -283,11 +290,9 @@ defmodule Preme.Effects.OptionalAction do
     end)
   end
 
-  defp do_may_option_legal?(
+  defp guard_legal?(
          state,
-         _pid,
          {:move_zone, obj_subj, dest, opts},
-         _bind_spec,
          ctx,
          env
        )
@@ -297,38 +302,32 @@ defmodule Preme.Effects.OptionalAction do
     Enum.any?(oids, &may_move_object_legal?(state, &1, dest, eff_opts, ctx))
   end
 
-  defp do_may_option_legal?(state, _pid, {:deal_damage, {:slot, _} = subj, amt}, _bs, ctx, env) do
+  defp guard_legal?(state, {:deal_damage, {:slot, _} = subj, amt}, ctx, env) do
     Eval.resolve_refs(state, subj, ctx, env) != [] and
       may_non_divided_amount_known?(state, amt, ctx, env)
   end
 
-  defp do_may_option_legal?(
+  defp guard_legal?(
          state,
-         _pid,
          {:deal_damage_from, {:slot, _} = src, subj, amt},
-         _bs,
          ctx,
          env
        ) do
     may_deal_damage_from_legal?(state, src, subj, amt, ctx, env)
   end
 
-  defp do_may_option_legal?(
+  defp guard_legal?(
          state,
-         _pid,
          {:deal_damage_from, src, {:slot, _} = subj, amt},
-         _bs,
          ctx,
          env
        ) do
     may_deal_damage_from_legal?(state, src, subj, amt, ctx, env)
   end
 
-  defp do_may_option_legal?(
+  defp guard_legal?(
          state,
-         _pid,
          {:modify_counters, dir, {:slot, _} = subj, _kind, amt},
-         _bs,
          ctx,
          env
        )
@@ -337,23 +336,21 @@ defmodule Preme.Effects.OptionalAction do
       may_non_divided_amount_known?(state, amt, ctx, env)
   end
 
-  defp do_may_option_legal?(state, _pid, {:explore, {:slot, _} = subj, amt}, _bs, ctx, env) do
+  defp guard_legal?(state, {:explore, {:slot, _} = subj, amt}, ctx, env) do
     Eval.resolve_objects(state, subj, ctx, env) != [] and
       may_non_divided_amount_known?(state, amt, ctx, env)
   end
 
-  defp do_may_option_legal?(
+  defp guard_legal?(
          state,
-         _pid,
          {:register_effect, :continuous, %{target: {:slot, _} = subj}},
-         _bs,
          ctx,
          env
        ) do
     Eval.resolve_objects(state, subj, ctx, env) != []
   end
 
-  defp do_may_option_legal?(state, _pid, op, _bs, ctx, env) do
+  defp guard_legal?(state, op, ctx, env) do
     case empty_slot_object_subject(op) do
       {:ok, subj} -> Eval.resolve_objects(state, subj, ctx, env) != []
       :none -> true
@@ -438,21 +435,6 @@ defmodule Preme.Effects.OptionalAction do
   defp may_non_bf_dest_legal?(_state, z, owner, dest, opts) do
     {to_zone, _pos} = Movement.non_bf_zone_dest(dest, owner, opts)
     z != to_zone
-  end
-
-  defp resolve_may_affected_players(state, pid, subj, bind_spec, ctx, env) do
-    {bind_players?, orig_subj} = OptionalPayment.unpack_bind_spec(bind_spec)
-
-    cond do
-      subj == :may_player ->
-        [pid]
-
-      bind_players? and (subj == :controller or (not is_nil(orig_subj) and subj == orig_subj)) ->
-        [pid]
-
-      true ->
-        Eval.resolve_live_players_apnap(state, subj, ctx, env)
-    end
   end
 
   # Preserve the leading tag used by decisions and decline events. Give

@@ -32,6 +32,7 @@ defmodule Preme.Stack do
   alias Preme.RuleEffects
   alias Preme.Stack.ActivationCost
   alias Preme.Stack.Cancellation
+  alias Preme.Stack.CastChoice
   alias Preme.Stack.CastCost
   alias Preme.Stack.CastPlans
   alias Preme.Stack.CostAssignment
@@ -750,48 +751,11 @@ defmodule Preme.Stack do
   def handle_choose_cast_plan(
         %GameState{} = state,
         %Prompt{player_id: player_id},
-        idx,
-        cast_ctx
-      )
-      when is_integer(idx) and idx >= 0 do
-    case Enum.at(cast_ctx.plans, idx) do
-      nil -> {:error, :invalid_cast_plan}
-      plan -> apply_cast_plan(%{state | pending_prompt: nil}, player_id, plan, cast_ctx, [])
-    end
-  end
-
-  def handle_choose_cast_plan(
-        %GameState{} = state,
-        %Prompt{player_id: player_id},
-        {using, idx},
-        cast_ctx
-      )
-      when is_atom(using) and is_integer(idx) and idx >= 0 do
-    case Enum.at(cast_ctx.plans, idx) do
-      %{using: ^using} = plan ->
-        apply_cast_plan(%{state | pending_prompt: nil}, player_id, plan, cast_ctx, [])
-
-      _ ->
-        {:error, :invalid_cast_plan}
-    end
-  end
-
-  def handle_choose_cast_plan(
-        %GameState{} = state,
-        %Prompt{player_id: player_id},
         answer,
         cast_ctx
-      )
-      when is_atom(answer) do
-    case Enum.filter(cast_ctx.plans, &(&1.using == answer)) do
-      [plan] ->
-        apply_cast_plan(%{state | pending_prompt: nil}, player_id, plan, cast_ctx, [])
-
-      [_ | _] ->
-        {:error, :ambiguous_cast_plan}
-
-      [] ->
-        {:error, :invalid_cast_plan}
+      ) do
+    with {:ok, plan} <- CastChoice.plan(cast_ctx.plans, answer) do
+      apply_cast_plan(%{state | pending_prompt: nil}, player_id, plan, cast_ctx, [])
     end
   end
 
@@ -1077,24 +1041,8 @@ defmodule Preme.Stack do
         answer,
         %{cast_ctx: cast_ctx, choices: choices}
       ) do
-    chosen =
-      cond do
-        is_integer(answer) ->
-          Enum.find(choices, &(&1.index == answer))
-
-        is_atom(answer) ->
-          Enum.find(choices, &(&1.id == answer))
-
-        true ->
-          nil
-      end
-
-    case chosen do
-      nil ->
-        {:error, :invalid_additional_cost_choice}
-
-      option ->
-        choose_additional_cost(state, player_id, cast_ctx, option)
+    with {:ok, option} <- CastChoice.additional(choices, answer) do
+      choose_additional_cost(state, player_id, cast_ctx, option)
     end
   end
 

@@ -55,6 +55,35 @@ defmodule Preme.EngineApiTest do
     s
   end
 
+  test "projected cast answers select the same saved plan or filtered additional cost" do
+    plans = [%{using: :normal}, %{using: :normal}]
+    displayed = Enum.with_index(plans, &Map.put(&1, :id, &2))
+    costs = [%{id: :decline, index: 0}, %{id: :pay, index: 2}]
+
+    for {kind, callback, options, saved, decode} <- [
+          {:choose_cast_plan, :handle_choose_cast_plan, %{plans: displayed}, plans,
+           &Preme.Stack.CastChoice.plan/2},
+          {:choose_additional_cost, :handle_choose_additional_cost, %{choices: costs}, costs,
+           &Preme.Stack.CastChoice.additional/2}
+        ] do
+      prompt = %Prompt{
+        id: 1,
+        player_id: :alice,
+        kind: kind,
+        message: "",
+        options: options,
+        continuation: {Preme.Stack, callback, %{}}
+      }
+
+      state = %{game() | pending_prompt: prompt}
+      %{choice_spec: {:one_of, entries}} = Prompt.describe(state, :alice)
+      assert Enum.map(entries, &decode.(saved, &1.value)) == Enum.map(saved, &{:ok, &1})
+
+      assert Enum.map(entries, & &1.value) ==
+               if(kind == :choose_cast_plan, do: [0, 1], else: [0, 2])
+    end
+  end
+
   test "one snapshot, independent seat visibility and quiet positions" do
     s = game([{:ward, [mana: %{generic: 2}]}, {:protection, {:color, :black}}])
     views = Projection.for_players(s, [:alice, :bob, :spectator])

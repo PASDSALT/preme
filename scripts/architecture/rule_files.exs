@@ -12,6 +12,7 @@
   target_spec
   mode_spec
   stack/target_plan
+  stack/cast_choice
   stack/payment_source
   stack/payment_recovery
   stack/rollback_plan

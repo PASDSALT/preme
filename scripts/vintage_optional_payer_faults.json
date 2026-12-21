@@ -1,0 +1,18 @@
+{
+  "source": "lib/preme/effects/optional_action.ex",
+  "test": "test/preme/optional_payer_test.exs",
+  "edits": [
+    {
+      "find": "when tag in [:slot, :player_list] do",
+      "replace": {
+        "lose_guard_on_binding": "when tag == :slot do"
+      }
+    },
+    {
+      "find": "if eff.min > 0 or Predicate.names_single_object?(pred) do",
+      "replace": {
+        "skip_wrapped_move": "if Predicate.names_single_object?(pred) do"
+      }
+    }
+  ]
+}

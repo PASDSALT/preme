@@ -1,0 +1,18 @@
+{
+  "source": "lib/preme/stack/mana_rollback.ex",
+  "test": "test/preme/mana_prerequisite_test.exs",
+  "edits": [
+    {
+      "find": "compute_dependency_markers(before_s, state, Map.get(fin_ctx, :cost_markers))",
+      "replace": {
+        "lose_refunded_cost": "compute_dependency_markers(before_s, state, nil)"
+      }
+    },
+    {
+      "find": "{diff, newer} = UndoDiff.transfer_taps(diff, newer)",
+      "replace": {
+        "overwrite_retained_tap": "{diff, newer} = {diff, newer}"
+      }
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "source": "lib/preme/triggers/collection.ex",
+  "test": "test/preme/trigger_snapshot_test.exs",
+  "edits": [
+    {
+      "find": "if trigger_conditions_met?(scan_state, ab, meta) do",
+      "replace": {
+        "late_condition": "if trigger_conditions_met?(state, ab, meta) do"
+      }
+    },
+    {
+      "find": "seen ++ (occurrences(arm, event, state) -- seen)",
+      "replace": {
+        "count_alternatives": "seen ++ occurrences(arm, event, state)"
+      }
+    },
+    {
+      "find": "if first_time_ok?(ab, payload, subject, scan_state),",
+      "replace": {
+        "ignore_first_cycle": "if is_struct(payload, Events.CardCycled) or first_time_ok?(ab, payload, subject, scan_state),"
+      }
+    }
+  ]
+}

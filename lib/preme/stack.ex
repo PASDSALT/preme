@@ -31,6 +31,7 @@ defmodule Preme.Stack do
   alias Preme.Prompt.StackContext
   alias Preme.RuleEffects
   alias Preme.Stack.ActivationCost
+  alias Preme.Stack.Cancellation
   alias Preme.Stack.CastCost
   alias Preme.Stack.CastPlans
   alias Preme.Stack.CostAssignment
@@ -83,7 +84,7 @@ defmodule Preme.Stack do
     costs = ObjectCostPrompt.interactive(pay.ability.cost, mode)
     remaining = Enum.take(costs, -(length(rest) + 1))
 
-    with {:ok, _, _} <- fetch_post_mana_source(state, pid, pay.source_oid, pay.ability),
+    with {:ok, _, _} <- ActivationCost.fetch_source(state, pid, pay.source_oid, pay.ability),
          :ok <- CostFeasibility.remaining_activation(state, pid, pay, remaining) do
       ObjectCostPrompt.request(state, pid, remaining, pay, mode, {__MODULE__, fun}, [])
     end
@@ -617,7 +618,7 @@ defmodule Preme.Stack do
         :cancel,
         %{cast_ctx: cast_ctx}
       ) do
-    cancel_cast(state, player_id, cast_ctx)
+    Cancellation.cast(state, player_id, cast_ctx)
   end
 
   def handle_cast_choose_modes(
@@ -746,7 +747,7 @@ defmodule Preme.Stack do
         :cancel,
         cast_ctx
       ) do
-    cancel_cast(state, player_id, cast_ctx)
+    Cancellation.cast(state, player_id, cast_ctx)
   end
 
   def handle_choose_cast_plan(
@@ -1043,7 +1044,7 @@ defmodule Preme.Stack do
 
   @doc false
   def handle_choose_squad(state, %{player_id: pid}, :cancel, %{cast_ctx: cast}),
-    do: cancel_cast(state, pid, cast)
+    do: Cancellation.cast(state, pid, cast)
 
   def handle_choose_squad(state, %{player_id: pid}, count, %{cast_ctx: cast, choice: choice})
       when is_integer(count) and count >= 0 do
@@ -1070,7 +1071,7 @@ defmodule Preme.Stack do
         :cancel,
         %{cast_ctx: cast_ctx}
       ) do
-    cancel_cast(state, player_id, cast_ctx)
+    Cancellation.cast(state, player_id, cast_ctx)
   end
 
   def handle_choose_additional_cost(
@@ -1182,7 +1183,7 @@ defmodule Preme.Stack do
         :cancel,
         cast_ctx
       ) do
-    cancel_cast(state, player_id, cast_ctx)
+    Cancellation.cast(state, player_id, cast_ctx)
   end
 
   def handle_choose_kicker(%GameState{} = state, %Prompt{player_id: player_id}, answer, cast_ctx)
@@ -1250,7 +1251,7 @@ defmodule Preme.Stack do
         :cancel,
         cast_ctx
       ) do
-    cancel_cast(state, player_id, cast_ctx)
+    Cancellation.cast(state, player_id, cast_ctx)
   end
 
   def handle_choose_buyback(%GameState{} = state, %Prompt{player_id: player_id}, answer, cast_ctx)
@@ -1350,7 +1351,7 @@ defmodule Preme.Stack do
         :cancel,
         %{cast_ctx: cast_ctx}
       ) do
-    cancel_cast(state, player_id, cast_ctx)
+    Cancellation.cast(state, player_id, cast_ctx)
   end
 
   def handle_cast_choose_x(
@@ -1435,7 +1436,7 @@ defmodule Preme.Stack do
         :cancel,
         %{cast_ctx: cast_ctx}
       ) do
-    cancel_cast(state, player_id, cast_ctx)
+    Cancellation.cast(state, player_id, cast_ctx)
   end
 
   def handle_cast_choose_hybrid(
@@ -1560,7 +1561,7 @@ defmodule Preme.Stack do
         :cancel,
         %{cast_ctx: cast_ctx}
       ) do
-    cancel_cast(state, player_id, cast_ctx)
+    Cancellation.cast(state, player_id, cast_ctx)
   end
 
   def handle_cast_divide_among_targets(
@@ -1584,7 +1585,7 @@ defmodule Preme.Stack do
         :cancel,
         %{cast_ctx: cast_ctx}
       ) do
-    cancel_cast(state, player_id, cast_ctx)
+    Cancellation.cast(state, player_id, cast_ctx)
   end
 
   def handle_cast_choose_targets(
@@ -1680,7 +1681,7 @@ defmodule Preme.Stack do
         :cancel,
         %{cast_ctx: cast_ctx} = ctx
       ) do
-    cancel_cast(state, player_id, cast_ctx,
+    Cancellation.cast(state, player_id, cast_ctx,
       non_reversible?: Map.get(ctx, :non_reversible?, false),
       mana_abilities_activated: Map.get(ctx, :mana_abilities_activated, [])
     )
@@ -2063,7 +2064,7 @@ defmodule Preme.Stack do
         :cancel,
         %{cast_ctx: cast_ctx}
       ) do
-    cancel_cast(state, player_id, cast_ctx)
+    Cancellation.cast(state, player_id, cast_ctx)
   end
 
   def handle_pay_remove_counters(
@@ -2126,7 +2127,7 @@ defmodule Preme.Stack do
         :cancel,
         %{cast_ctx: cast_ctx}
       ) do
-    cancel_cast(state, player_id, cast_ctx)
+    Cancellation.cast(state, player_id, cast_ctx)
   end
 
   def handle_pay_cost_objects(
@@ -2274,7 +2275,7 @@ defmodule Preme.Stack do
 
   @doc false
   def rollback_illegal_cast_discard(state, %{player_id: player_id, cast_ctx: cast_ctx}) do
-    cancel_cast(state, player_id, cast_ctx)
+    Cancellation.cast(state, player_id, cast_ctx)
   end
 
   @doc false
@@ -2301,104 +2302,6 @@ defmodule Preme.Stack do
       nil ->
         Turn.grant_priority_with_sba(state, player_id, all_events)
     end
-  end
-
-  defp cancel_cast(state, player_id, cast_ctx, opts \\ []) do
-    cancel_ctx = %{
-      keep_mana: Map.get(cast_ctx, :keep_mana, []),
-      non_reversible?:
-        Keyword.get(opts, :non_reversible?, Map.get(cast_ctx, :non_reversible?, false)),
-      mana_abilities_activated:
-        Keyword.get(
-          opts,
-          :mana_abilities_activated,
-          Map.get(cast_ctx, :mana_abilities_activated, [])
-        )
-    }
-
-    pre_state = cast_ctx.pre_action_state
-    eid = cast_ctx.entity_id
-
-    case reverse_mana_activations(state, pre_state, cancel_ctx) do
-      {:full_rollback, rolled_back, reversed_public, _kept} ->
-        cancel_ev = build_cancel_event(player_id, eid, reversed_public)
-        PaymentResume.full_rollback(rolled_back, cancel_ev)
-
-      {:partial_rollback, restored_state, reversed_public, _kept} ->
-        cancel_ev = build_cancel_event(player_id, eid, reversed_public)
-
-        # CR 734.1: Undo spell move directly to its origin zone without replacements or triggers,
-        # restoring the exact pre-cast object under its original object_id and zone position.
-        restored_state =
-          restored_state
-          |> UndoDiff.restore_spell(
-            pre_state,
-            cast_ctx.spell_id,
-            Map.get(cast_ctx, :origin_object_id)
-          )
-          |> restore_claimed_next_spell_effects(pre_state, cast_ctx.spell_id)
-
-        finish_partial_cast_cancel(restored_state, pre_state, player_id, cancel_ev)
-    end
-  end
-
-  defp restore_claimed_next_spell_effects(restored_state, pre_state, spell_id) do
-    unclaimed_pre =
-      for eff <- pre_state.continuous_effects,
-          not is_nil(eff.unclaimed_next_spell_filter),
-          into: %{} do
-        {eff.id, eff}
-      end
-
-    if map_size(unclaimed_pre) == 0 do
-      restored_state
-    else
-      target_set = MapSet.new([spell_id])
-
-      updated =
-        Enum.map(
-          restored_state.continuous_effects,
-          &maybe_unclaim_next_spell_effect(&1, unclaimed_pre, target_set)
-        )
-
-      %{restored_state | continuous_effects: updated}
-    end
-  end
-
-  defp maybe_unclaim_next_spell_effect(eff, unclaimed_pre, target_set) do
-    case Map.get(unclaimed_pre, eff.id) do
-      %{unclaimed_next_spell_filter: f, affected_object_ids: a}
-      when is_nil(eff.unclaimed_next_spell_filter) ->
-        if eff.affected_object_ids == target_set do
-          %{eff | unclaimed_next_spell_filter: f, affected_object_ids: a}
-        else
-          eff
-        end
-
-      _ ->
-        eff
-    end
-  end
-
-  defp finish_partial_cast_cancel(restored_state, pre_state, player_id, cancel_ev) do
-    case pre_state.pending_prompt do
-      %Prompt{} = outer ->
-        PaymentResume.resume_after_action(restored_state, outer, pre_state, [cancel_ev])
-
-      nil ->
-        # CR 117.5 / CR 117.3c / CR 734.1: Run SBAs, flush triggers, and clear passed_priority.
-        next_state = %{restored_state | pending_prompt: nil, priority_player_id: nil}
-        Turn.grant_priority_with_sba(next_state, player_id, [cancel_ev])
-    end
-  end
-
-  defp build_cancel_event(player_id, entity_id, reversed_mana_abilities) do
-    %Events.ActionCancelled{
-      player_id: player_id,
-      reason: :cancelled,
-      entity_id: entity_id,
-      reversed_mana_abilities: reversed_mana_abilities
-    }
   end
 
   @doc false
@@ -2620,7 +2523,7 @@ defmodule Preme.Stack do
         :cancel,
         %{act_ctx: act_ctx}
       ) do
-    cancel_ability_activation(state, player_id, act_ctx)
+    Cancellation.activation(state, player_id, act_ctx)
   end
 
   def handle_activate_choose_modes(
@@ -2740,7 +2643,7 @@ defmodule Preme.Stack do
         :cancel,
         %{act_ctx: act_ctx}
       ) do
-    cancel_ability_activation(state, player_id, act_ctx)
+    Cancellation.activation(state, player_id, act_ctx)
   end
 
   def handle_activate_choose_x(
@@ -2791,7 +2694,7 @@ defmodule Preme.Stack do
         :cancel,
         %{act_ctx: act_ctx}
       ) do
-    cancel_ability_activation(state, player_id, act_ctx)
+    Cancellation.activation(state, player_id, act_ctx)
   end
 
   def handle_activate_choose_hybrid(
@@ -2901,7 +2804,7 @@ defmodule Preme.Stack do
         :cancel,
         %{act_ctx: act_ctx}
       ) do
-    cancel_ability_activation(state, player_id, act_ctx)
+    Cancellation.activation(state, player_id, act_ctx)
   end
 
   def handle_activate_divide_among_targets(
@@ -2922,7 +2825,7 @@ defmodule Preme.Stack do
         :cancel,
         %{act_ctx: act_ctx}
       ) do
-    cancel_ability_activation(state, player_id, act_ctx)
+    Cancellation.activation(state, player_id, act_ctx)
   end
 
   def handle_activate_choose_targets(
@@ -2943,7 +2846,7 @@ defmodule Preme.Stack do
         :cancel,
         %{pre_action_state: _pre_state} = ctx
       ) do
-    cancel_ability_activation(state, player_id, ctx)
+    Cancellation.activation(state, player_id, ctx)
   end
 
   def handle_activate_pay_mana(
@@ -2998,7 +2901,7 @@ defmodule Preme.Stack do
     # CR 601.2h / CR 601.6 / PIE finding #12: Re-validate non-mana costs against the
     # post-601.2g board. Only require the source to remain live on battlefield/zone if
     # the cost itself references `:self`; otherwise fall back to LKI (CR 601.6 / CR 113.7a).
-    with {:ok, obj, chars} <- fetch_post_mana_source(state, player_id, src_oid, ability),
+    with {:ok, obj, chars} <- ActivationCost.fetch_source(state, player_id, src_oid, ability),
          :ok <- check_loyalty_limit(state, obj, ability),
          :ok <- check_max_per_turn(state, obj, ability),
          :ok <- ActivationCost.validate(state, player_id, obj, chars, ability) do
@@ -3059,30 +2962,6 @@ defmodule Preme.Stack do
     )
   end
 
-  defp cancel_ability_activation(
-         state,
-         player_id,
-         %{pre_action_state: pre_state, source_entity_id: eid} = ctx
-       ) do
-    case reverse_mana_activations(state, pre_state, ctx) do
-      {:full_rollback, rolled_back, reversed_public, _kept} ->
-        cancel_ev = build_cancel_event(player_id, eid, reversed_public)
-        {:ok, rolled_back, [cancel_ev]}
-
-      {:partial_rollback, restored_state, reversed_public, _kept} ->
-        # CR 734.1 / CR 117.5: Remove undone stack ability directly without running
-        # replacements/triggers, then run SBAs, flush triggers, and clear passed_priority.
-        next_state =
-          restored_state
-          |> Map.put(:pending_prompt, nil)
-          |> Map.put(:priority_player_id, nil)
-          |> undo_remove_stack_ability(ctx.stack_oid)
-
-        cancel_ev = build_cancel_event(player_id, eid, reversed_public)
-        Turn.grant_priority_with_sba(next_state, player_id, [cancel_ev])
-    end
-  end
-
   @doc false
   def handle_activate_pay_cost_objects(
         %GameState{} = state,
@@ -3090,7 +2969,7 @@ defmodule Preme.Stack do
         :cancel,
         %{pay_ctx: pay_ctx}
       ) do
-    cancel_ability_activation(state, player_id, pay_ctx)
+    Cancellation.activation(state, player_id, pay_ctx)
   end
 
   def handle_activate_pay_cost_objects(
@@ -3285,7 +3164,7 @@ defmodule Preme.Stack do
 
   @doc false
   def rollback_illegal_activation_discard(state, %{player_id: player_id, pay_ctx: pay_ctx}) do
-    cancel_ability_activation(state, player_id, pay_ctx)
+    Cancellation.activation(state, player_id, pay_ctx)
   end
 
   defp record_sacrificed_cost_objects(state, _stack_oid, []), do: state
@@ -3427,7 +3306,7 @@ defmodule Preme.Stack do
         :cancel,
         %{mana_ctx: mana_ctx}
       ) do
-    cancel_mana_ability(state, player_id, mana_ctx)
+    Cancellation.mana(state, player_id, mana_ctx)
   end
 
   def handle_mana_ability_choose_x(
@@ -3469,7 +3348,7 @@ defmodule Preme.Stack do
         :cancel,
         %{mana_ctx: mana_ctx}
       ) do
-    cancel_mana_ability(state, player_id, mana_ctx)
+    Cancellation.mana(state, player_id, mana_ctx)
   end
 
   def handle_mana_ability_choose_hybrid(
@@ -3570,7 +3449,7 @@ defmodule Preme.Stack do
 
   defp start_zero_mana_ability_costs(state, player_id, mana_ctx) do
     with {:ok, obj, chars} <-
-           fetch_post_mana_source(state, player_id, mana_ctx.source_oid, mana_ctx.ability),
+           ActivationCost.fetch_source(state, player_id, mana_ctx.source_oid, mana_ctx.ability),
          :ok <- check_max_per_turn(state, obj, mana_ctx.ability),
          :ok <-
            ActivationCost.validate(state, player_id, obj, chars, mana_ctx.ability) do
@@ -3606,7 +3485,7 @@ defmodule Preme.Stack do
         :cancel,
         %{pre_action_state: _pre_state} = ctx
       ) do
-    cancel_mana_ability(state, player_id, ctx)
+    Cancellation.mana(state, player_id, ctx)
   end
 
   def handle_mana_ability_pay_mana(
@@ -3645,7 +3524,7 @@ defmodule Preme.Stack do
            mode: mode
          } = ctx
        ) do
-    with {:ok, obj, chars} <- fetch_post_mana_source(state, player_id, src_oid, ability),
+    with {:ok, obj, chars} <- ActivationCost.fetch_source(state, player_id, src_oid, ability),
          :ok <- check_max_per_turn(state, obj, ability),
          :ok <- ActivationCost.validate(state, player_id, obj, chars, ability) do
       start_mana_ability_object_costs(%{state | pending_prompt: nil}, player_id, %{
@@ -3708,70 +3587,7 @@ defmodule Preme.Stack do
   end
 
   @doc false
-  def cancel_mana_choice(player_id, meta, fin_ctx) do
-    # CR 734.1: the interrupted ability's own costs must always be undone.
-    # The optional reversals concern only the completed activations inside it.
-    {before_costs, nested} = ManaRollback.before_choice(fin_ctx)
-
-    cancel_mana_ability(before_costs || meta.pre_action_state, player_id, %{
-      pre_action_state: meta.pre_action_state,
-      source_entity_id: fin_ctx.entity_id,
-      mode: fin_ctx.mode,
-      keep_mana: Map.get(meta, :keep_mana, []),
-      mana_abilities_activated: nested
-    })
-  end
-
-  defp cancel_mana_ability(
-         state,
-         player_id,
-         %{pre_action_state: pre_state, source_entity_id: eid} = ctx
-       ) do
-    case reverse_mana_activations(state, pre_state, ctx) do
-      {:full_rollback, rolled_back, reversed_public, _kept} ->
-        cancel_ev = build_cancel_event(player_id, eid, reversed_public)
-        PaymentResume.full_rollback(rolled_back, cancel_ev)
-
-      {:partial_rollback, restored_state, reversed_public, kept_newest_first} ->
-        cancel_ev = build_cancel_event(player_id, eid, reversed_public)
-
-        finish_partial_mana_cancel(
-          restored_state,
-          player_id,
-          ctx,
-          kept_newest_first,
-          cancel_ev
-        )
-    end
-  end
-
-  defp finish_partial_mana_cancel(
-         restored_state,
-         player_id,
-         %{mode: :priority},
-         _kept,
-         cancel_ev
-       ) do
-    # CR 117.5 / CR 117.3c / CR 734.1: Run SBAs, flush triggers, and clear passed_priority.
-    next_state = %{restored_state | pending_prompt: nil, priority_player_id: nil}
-    Turn.grant_priority_with_sba(next_state, player_id, [cancel_ev])
-  end
-
-  defp finish_partial_mana_cancel(
-         restored_state,
-         _player_id,
-         %{mode: {:prompt, %Prompt{} = outer_prompt}} = ctx,
-         kept_newest_first,
-         cancel_ev
-       ) do
-    PaymentResume.partial_rollback(
-      restored_state,
-      outer_prompt,
-      kept_newest_first,
-      cancel_ev,
-      ctx
-    )
-  end
+  defdelegate cancel_mana_choice(player_id, meta, fin_ctx), to: Cancellation
 
   @doc false
   def handle_mana_ability_pay_cost_objects(
@@ -3780,7 +3596,7 @@ defmodule Preme.Stack do
         :cancel,
         %{pay_ctx: pay_ctx}
       ) do
-    cancel_mana_ability(state, player_id, pay_ctx)
+    Cancellation.mana(state, player_id, pay_ctx)
   end
 
   def handle_mana_ability_pay_cost_objects(
@@ -3879,7 +3695,7 @@ defmodule Preme.Stack do
 
   @doc false
   def rollback_illegal_mana_ability_discard(state, %{player_id: player_id, pay_ctx: pay_ctx}) do
-    cancel_mana_ability(state, player_id, pay_ctx)
+    Cancellation.mana(state, player_id, pay_ctx)
   end
 
   @doc false
@@ -4901,18 +4717,6 @@ defmodule Preme.Stack do
     end
   end
 
-  defp undo_remove_stack_ability(%GameState{} = state, stack_oid) do
-    case Map.fetch(state.objects, stack_oid) do
-      {:ok, %GameObject{zone: :stack}} ->
-        zones = Map.update!(state.zones, :stack, &List.delete(&1, stack_oid))
-        objects = Map.delete(state.objects, stack_oid)
-        %{state | zones: zones, objects: objects}
-
-      _ ->
-        state
-    end
-  end
-
   defp put_ability_on_stack(state, player_id, source_obj, source_chars, ability) do
     line = Map.get(ability, :line, 1)
     hidden_zone? = not Zones.public?(source_obj.zone)
@@ -5495,49 +5299,10 @@ defmodule Preme.Stack do
 
   @doc false
   def payment_source_available?(state, pid, %{source_oid: id, ability: ability}) do
-    match?({:ok, _, _}, fetch_post_mana_source(state, pid, id, ability))
+    match?({:ok, _, _}, ActivationCost.fetch_source(state, pid, id, ability))
   end
 
   def payment_source_available?(_, _, _), do: true
-
-  defp fetch_post_mana_source(state, player_id, src_oid, ability) do
-    cost = Map.get(ability, :cost, [])
-
-    case {GameState.fetch_object(state, src_oid), Characteristics.get(state, src_oid)} do
-      {{:ok, obj}, {:ok, chars}} ->
-        ensure_post_mana_controller(obj, chars, player_id, cost)
-
-      _ ->
-        fetch_post_mana_lki(state, src_oid, cost)
-    end
-  end
-
-  defp cost_requires_controlled_live_source?(cost) when is_list(cost) do
-    cost
-    |> Enum.reject(
-      &(&1 in [{:exile_from_graveyard, :self}, {:discard, :self}, :reveal_self_from_hand])
-    )
-    |> PaymentConstraints.requires_live_source?()
-  end
-
-  defp ensure_post_mana_controller(obj, chars, player_id, cost) do
-    if cost_requires_controlled_live_source?(cost) do
-      with :ok <- ensure_controller(chars, player_id), do: {:ok, obj, chars}
-    else
-      {:ok, obj, chars}
-    end
-  end
-
-  defp fetch_post_mana_lki(state, src_oid, cost) do
-    if PaymentConstraints.requires_live_source?(cost) do
-      {:error, {:unknown_object, src_oid}}
-    else
-      case Map.get(state.lki, src_oid) do
-        %Preme.LKI{characteristics: chars} = lki -> {:ok, lki, chars}
-        _ -> {:error, {:unknown_object, src_oid}}
-      end
-    end
-  end
 
   defp check_max_per_turn(state, obj, ability) do
     # CR 602.5b: "Activate only once" counts over the object's whole existence (it
@@ -5793,7 +5558,7 @@ defmodule Preme.Stack do
 
   defp start_zero_mana_activation_costs(state, player_id, act_ctx, deferred_triggers, events) do
     with {:ok, obj, chars} <-
-           fetch_post_mana_source(state, player_id, act_ctx.source_oid, act_ctx.ability),
+           ActivationCost.fetch_source(state, player_id, act_ctx.source_oid, act_ctx.ability),
          :ok <- check_loyalty_limit(state, obj, act_ctx.ability),
          :ok <- check_max_per_turn(state, obj, act_ctx.ability),
          :ok <-

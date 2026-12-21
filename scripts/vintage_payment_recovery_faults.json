@@ -1,0 +1,25 @@
+{
+  "source": "lib/preme/stack/payment_recovery.ex",
+  "test": "test/preme/stack/payment_recovery_test.exs",
+  "edits": [
+    {
+      "find": "reachable?.(:now, :payment) and not reachable?.(:before, :commit)",
+      "replace": {
+        "ignore_lost_payment": "reachable?.(:now, :payment)",
+        "reject_prior_shortfall": "false",
+        "ignore_blocked_window": "not reachable?.(:before, :commit)"
+      }
+    },
+    {
+      "find": "not departed? and not irreversible?",
+      "replace": {
+        "restore_departed": "not irreversible?",
+        "erase_irreversible": "not departed?"
+      }
+    },
+    {
+      "find": "keep == :all or entry.object_id in keep",
+      "replace": {"forget_selected_sources": "keep == :all"}
+    }
+  ]
+}

@@ -11,6 +11,7 @@ defmodule Preme.Prompt.Announcement do
   alias Preme.Prompt.PaymentResume
   alias Preme.SpecialActions
   alias Preme.Stack
+  alias Preme.Stack.PaymentRecovery
   alias Preme.Stack.TargetAnnouncement
 
   def announcement?(%Prompt{continuation: {module, _, _}} = prompt)
@@ -38,11 +39,11 @@ defmodule Preme.Prompt.Announcement do
   defp rebuild(state, prompt, mod, fun, ctx),
     do: mod.rebuild_announcement(state, prompt, fun, ctx)
 
-  # Direct callers may open a mana window without enough mana (CR 601.2g).
-  # A pre-existing shortfall is not caused by the departure.
   defp completable?(state, before) do
-    reachable?(state, :commit) or
-      (reachable?(state, :payment) and not reachable?(before, :commit))
+    PaymentRecovery.completable?(fn
+      :now, stage -> reachable?(state, stage)
+      :before, stage -> reachable?(before, stage)
+    end)
   end
 
   defp reachable?(%{pending_prompt: %Prompt{player_id: pid} = prompt} = state, stage),

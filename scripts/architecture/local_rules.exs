@@ -13,6 +13,8 @@ rules = ~w(
   layers/dependency_solver
   division
   stack/target_plan
+  stack/payment_source
+  stack/payment_recovery
   effects/counter_plan
   effects/zone_plan
   effects/damage_plan

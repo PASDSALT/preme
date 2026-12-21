@@ -27,6 +27,7 @@ defmodule Preme.SpecialActions do
   alias Preme.Prompt
   alias Preme.RuleEffects
   alias Preme.Stack
+  alias Preme.Stack.Cancellation
   alias Preme.Stack.CostCandidates
   alias Preme.Stack.CostEvents
   alias Preme.Stack.CostFeasibility
@@ -385,7 +386,7 @@ defmodule Preme.SpecialActions do
         :cancel,
         %{pre_action_state: pre_state, entity_id: eid} = ctx
       ) do
-    cancel_action(state, pre_state, player_id, eid, ctx)
+    Cancellation.special(state, pre_state, player_id, eid, ctx)
   end
 
   def handle_choose_x(
@@ -804,7 +805,7 @@ defmodule Preme.SpecialActions do
         :cancel,
         %{pre_action_state: pre_state, entity_id: eid} = ctx
       ) do
-    cancel_action(state, pre_state, player_id, eid, ctx)
+    Cancellation.special(state, pre_state, player_id, eid, ctx)
   end
 
   def handle_pay_mana(
@@ -989,7 +990,7 @@ defmodule Preme.SpecialActions do
         :cancel,
         %{pre_action_state: pre_state, entity_id: eid} = ctx
       ) do
-    cancel_action(state, pre_state, player_id, eid, ctx)
+    Cancellation.special(state, pre_state, player_id, eid, ctx)
   end
 
   def handle_pay_cost_objects(
@@ -1214,31 +1215,6 @@ defmodule Preme.SpecialActions do
   end
 
   # --- Helpers ---
-
-  defp cancel_action(state, pre_state, player_id, eid, cancel_ctx) do
-    case Stack.reverse_mana_activations(state, pre_state, cancel_ctx) do
-      {:full_rollback, rolled_back, reversed_public, _kept} ->
-        ev = %Events.ActionCancelled{
-          player_id: player_id,
-          reason: :cancelled,
-          entity_id: eid,
-          reversed_mana_abilities: reversed_public
-        }
-
-        {:ok, rolled_back, [ev]}
-
-      {:partial_rollback, restored_state, reversed_public, _kept} ->
-        ev = %Events.ActionCancelled{
-          player_id: player_id,
-          reason: :cancelled,
-          entity_id: eid,
-          reversed_mana_abilities: reversed_public
-        }
-
-        next_state = %{restored_state | pending_prompt: nil, priority_player_id: nil}
-        Turn.grant_priority_with_sba(next_state, player_id, [ev])
-    end
-  end
 
   defp ensure_in_player_hand(%GameObject{zone: {:hand, pid}}, player_id) when pid == player_id,
     do: :ok

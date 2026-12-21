@@ -9,6 +9,7 @@ defmodule Preme.Stack.ManaRollback do
   alias Preme.GameState
   alias Preme.ManaCost
   alias Preme.ManaPool
+  alias Preme.Stack.PaymentRecovery
   alias Preme.Stack.PaymentResources
   alias Preme.Stack.UndoDiff
 
@@ -167,21 +168,18 @@ defmodule Preme.Stack.ManaRollback do
   def reverse(state, pre_state, ctx) do
     activated = Map.get(ctx, :mana_abilities_activated, [])
     keep = Map.get(ctx, :keep_mana, [])
-    retained? = Enum.any?(activated, &retain?(&1, keep))
 
-    # CR 104.3a / 800.4a: a historical snapshot cannot undo another player's
-    # departure. Reverse the action against the live game in that case.
-    if not retained? and not Map.get(ctx, :non_reversible?, false) and
-         not GameState.departure_since?(state, pre_state) do
+    if PaymentRecovery.restore_snapshot?(
+         activated,
+         keep,
+         Map.get(ctx, :non_reversible?, false),
+         GameState.departure_since?(state, pre_state)
+       ) do
       reversed_public = activated |> Enum.reverse() |> Enum.flat_map(&public_reversed_entry/1)
       {:full_rollback, pre_state, reversed_public, []}
     else
       partial_reverse(state, pre_state, Enum.reverse(activated), keep)
     end
-  end
-
-  defp retain?(entry, keep) do
-    not Map.get(entry, :reversible?, true) or keep == :all or entry.object_id in keep
   end
 
   defp partial_reverse(state, pre_state, chron, keep) do
@@ -228,7 +226,7 @@ defmodule Preme.Stack.ManaRollback do
   # A snapshot excludes its entire suffix. Only use it if none of those
   # activations must survive and no player has since left the game.
   defp rollback_base(state, indexed, keep) do
-    case Enum.find(Enum.reverse(indexed), fn {e, _} -> retain?(e, keep) end) do
+    case Enum.find(Enum.reverse(indexed), fn {e, _} -> PaymentRecovery.retain?(e, keep) end) do
       {%{after_state: %GameState{} = saved}, idx} ->
         if GameState.departure_since?(state, saved), do: {state, nil}, else: {saved, idx}
 
@@ -259,7 +257,7 @@ defmodule Preme.Stack.ManaRollback do
     can_undo? = in_suffix? or Map.get(entry, :undo_diff) != nil
 
     cond do
-      retain?(entry, rev_ctx.keep) or not can_undo? ->
+      PaymentRecovery.retain?(entry, rev_ctx.keep) or not can_undo? ->
         kept_indices
 
       in_suffix? ->

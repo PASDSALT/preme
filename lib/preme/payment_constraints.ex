@@ -209,21 +209,7 @@ defmodule Preme.PaymentConstraints do
   end
 
   @spec requires_live_source?([term()]) :: boolean()
-  def requires_live_source?(cost) do
-    Enum.any?(cost, fn
-      :tap -> true
-      {:sacrifice, :self} -> true
-      {:exile, :self} -> true
-      {:exile_from_graveyard, :self} -> true
-      {:discard, :self} -> true
-      :reveal_self_from_hand -> true
-      {:return_to_hand, :self} -> true
-      {:remove_counters, :self, _, _} -> true
-      {:add_counters, :self, _, _} -> true
-      {:loyalty, _} -> true
-      _ -> false
-    end)
-  end
+  def requires_live_source?(cost), do: Preme.Stack.PaymentSource.requirement(cost) != :last_known
 
   @spec conflicts(
           GameState.t(),

@@ -1,0 +1,22 @@
+{
+  "source": "lib/preme/stack/payment_source.ex",
+  "test": "test/preme/stack/payment_source_test.exs",
+  "edits": [
+    {
+      "find": "defp needs(:tap), do: :controlled",
+      "replace": {"tap_after_control_change": "defp needs(:tap), do: :present"}
+    },
+    {
+      "find": "defp needs({:discard, :self}), do: :present",
+      "replace": {"discard_missing_card": "defp needs({:discard, :self}), do: :last_known"}
+    },
+    {
+      "find": "defp needs(:reveal_self_from_hand), do: :present",
+      "replace": {"require_control_in_hand": "defp needs(:reveal_self_from_hand), do: :controlled"}
+    },
+    {
+      "find": ":present -> {:cont, :present}",
+      "replace": {"first_requirement_wins": ":present -> {:halt, :present}"}
+    }
+  ]
+}

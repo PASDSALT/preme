@@ -9,7 +9,26 @@ defmodule Preme.Stack.ActivationCost do
   alias Preme.GameObject
   alias Preme.Stack.CostCandidates
   alias Preme.Stack.CostFeasibility
+  alias Preme.Stack.PaymentSource
   alias Preme.Zones
+
+  @doc "Fetch the source for post-mana costs and for a refreshed payment question."
+  def fetch_source(state, pid, id, ability) do
+    requirement = PaymentSource.requirement(Map.get(ability, :cost, []))
+
+    case {Preme.GameState.fetch_object(state, id), Characteristics.get(state, id)} do
+      {{:ok, obj}, {:ok, chars}} ->
+        if requirement == :controlled and chars.controller_id != pid,
+          do: {:error, :not_controller},
+          else: {:ok, obj, chars}
+
+      _ ->
+        case {requirement, state.lki[id]} do
+          {:last_known, %Preme.LKI{characteristics: chars} = lki} -> {:ok, lki, chars}
+          _ -> {:error, {:unknown_object, id}}
+        end
+    end
+  end
 
   def validate(state, player_id, obj, chars, %{cost: cost} = ability, chars_map \\ nil)
       when is_list(cost) do

@@ -27,9 +27,9 @@
       }
     },
     {
-      "find": "cancel_cast(state, player_id, cast_ctx)\n  end\n\n  def handle_pay_cost_objects(",
+      "find": "Cancellation.cast(state, player_id, cast_ctx)\n  end\n\n  def handle_pay_cost_objects(",
       "replace": {
-        "reject_land_cancel": "if Map.get(cast_ctx, :plan_non_mana, []) == [], do: cancel_cast(state, player_id, cast_ctx), else: {:error, :cannot_cancel_non_reversible}\n  end\n\n  def handle_pay_cost_objects("
+        "reject_land_cancel": "if Map.get(cast_ctx, :plan_non_mana, []) == [], do: Cancellation.cast(state, player_id, cast_ctx), else: {:error, :cannot_cancel_non_reversible}\n  end\n\n  def handle_pay_cost_objects("
       }
     }
   ]

@@ -5,9 +5,8 @@ rule decisions understandable and verifiable without running a game.
 Keep the independent Oracle and the full engine tests for interactions.
 
 **Current checkpoint.** Read the [first measured extractions](decision-review.md).
-Next isolate the facts identifying a trigger observer and the ordering
-of occurrences when several matchers describe one event. Keep the [driver contract](engine-api.md#driver-guide)
-stable while exercising live and sampled branches.
+Trigger observations and occurrence ordering now have local witnesses.
+Next check simultaneous private choices under the [driver contract](engine-api.md#driver-guide).
 
 ## Start here
 
@@ -114,6 +113,8 @@ It covers selected restrictions. Always validate the whole answer.
 | Mode offers | For 140 configurations, enumerate valid answers independently and check availability, validation and printed order. |
 | Cast answers | Check eight three-plan name assignments and all eight subsets of a three-option cost list. |
 | Simultaneous damage | Check 5,832 triples and an empty batch for totals and ordering under both grouping rules. |
+| Trigger observation | Check controller and owner in four passes with stored or missing last known information. |
+| Overlapping alternatives | Check 2,197 triples of match arms against independently numbered subject and payload pairs. |
 | Recorded mana units | Check 144 combinations of requested units and remaining counts. Also vary tags, restrictions and snow status independently. |
 
 These bounds say nothing about whether a trigger took the right snapshot,
@@ -297,12 +298,13 @@ should verify their own traces before replacing their loops.
    comparisons when changing undo storage. Check shared changes and
    restoration order on sampled branches.
 2. **Casting and activation.** Mode availability and answer decoding now
-   have local owners. The driver tests cover a lost target and departures
-   on either side of plan selection. Check invalidated permissions and
-   cancellation when an entire choice becomes impossible.
-3. **Events and triggers.** Damage occurrence grouping now has a local owner.
-   Make observer identity and pre-event versus post-event facts explicit
-   for simultaneous batches.
+   have local owners. The [announcement tests](../../test/preme/announcement_refresh_test.exs)
+   cover departures before and after a plan locks, lost alternatives and
+   cancellation when a required mode becomes impossible. Preserve those
+   checks while moving the remaining cost feasibility decisions.
+3. **Events and triggers.** Use the [observation table](decision-review.md#trigger-observers-and-overlapping-events)
+   for object triggers. Check delayed triggers and simultaneous sacrifice
+   grouping separately before changing the collection loop.
 4. **Driver coverage.** Extend custom prompt formats and sampled multi-seat
    batches as their rule owners move. Profile real search workloads before
    considering optional presentation shortcuts.

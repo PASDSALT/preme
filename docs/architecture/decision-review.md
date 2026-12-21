@@ -20,11 +20,13 @@ can exercise all five minimum-count decisions by changing one predicate.
 Prompt maxima still reflect printed bounds. The validator checks IDs against
 the legal subset. For casting, one name can refer to two plans, while
 additional costs accept the first matching name. The projected indices
-disambiguate both. The [driver witness](../../test/preme/engine_api_test.exs)
+disambiguate both. The [announcement witness](../../test/preme/announcement_refresh_test.exs)
 submits both plans and both surviving costs, rejects the filtered index
 and checks the life paid. A bystander leaves on either side of the plan
 choice. In a separate three-player case, a departing target removes a
-mode without changing the question ID.
+mode without changing the question ID. Losing a required mode cancels
+once. Losing the condition for an alternative plan invalidates all three
+forms of the old reply.
 
 ## Evidence and limits
 
@@ -41,7 +43,7 @@ copies of the four owners, each of these edits caused an assertion failure.
 The rollback comparison covers 48 checkpoints and 224 responses. These
 checks preserve prior behavior. The bounded models make a different claim
 about the rule on small inputs. For two seeds and every subset of two
-mana sources, the driver tests also compare the complete state after
+mana sources, the [driver tests](../../test/preme/engine_api_test.exs) also compare the complete state after
 sampling then cancelling with cancelling then sampling. Neither verifies every possible game.
 
 The first release check caught stale damage fault locations. Three plans
@@ -72,3 +74,62 @@ misses. For the next review, record which files a reviewer had to open
 to locate a decision, which parallel paths they missed and which tests
 caught those omissions. Compare tasks of similar scope before claiming
 a reduction in review time.
+
+## Trigger observers and overlapping events
+
+At `9ea522b` three paths in Collection built their own source metadata.
+[Observer](../../lib/preme/triggers/observer.ex) now supplies identity and
+decides when to capture last known information. Collection still supplies
+the object, characteristics and combat status from the selected board. It
+checks lost players on the live board, including during a look back.
+
+| Observation | Controller | Last known information |
+| --- | --- | --- |
+| Before the event | Effective controller or owner | Stored record, otherwise capture before the event |
+| After the event | Effective controller or owner | Stored record if present |
+| State trigger | Effective controller or owner | None |
+| Deferred targeting | Controller at selection | Capture at selection |
+
+Delayed triggers already carry a controller. This table does not apply to
+them. The [snapshot tests](../../test/preme/trigger_snapshot_test.exs)
+check an object leaving and returning under a different controller. Its
+entity stays the same. Its IDs, controllers and last known information
+differ. Only the returning source queues a trigger if the prior controller
+has lost. The standalone tests cover the four observations with three
+controller cases, plus stored and missing records for each observation.
+
+[Occurrences](../../lib/preme/triggers/occurrences.ex) combines the
+results of matching alternatives. A death can also be a departure. Two
+time counter removals can each contribute an occurrence. The independent
+model numbers repeated matches within each arm and takes the first
+instance of each numbered match. It agrees on all 2,197 triples of arms
+of length zero through two over three subject and payload pairs.
+
+These changes add two runtime edges and 77 library lines relative to
+`8f508b4`. The largest groups remain unchanged. The extra types and routing
+make this a more expensive extraction than mode availability. The practical
+test is whether a future observer change can be reviewed against this
+table and its witnesses without tracing all three collection loops.
+
+## Static tool trial
+
+At `9ea522b`, compile the 25 registered files together outside Mix and
+apply the eight edits above individually to temporary copies. Compare
+each result with the same unmodified files. The following observations
+use Elixir 1.20.4 and OTP 29. These faults were chosen to exercise rules
+and mostly preserve types. This small sample cannot rank tools generally.
+
+| Check | New diagnostic or failure |
+| --- | --- |
+| Plain ExUnit models | All eight edits failed assertions |
+| Elixir compiler | Ignoring retained actions and ignoring combat status each left an unused variable |
+| Credo strict | No new finding. The same three nesting or complexity findings in DamageAssignment and RollbackPlan appeared in every run. |
+| Dialyzer | One new warning for the unreachable false branch when replacing the nonempty test with literal true |
+
+The Dialyzer run used a local table for erts, kernel, stdlib and Elixir.
+It reported three unresolved remote types in TargetSpec in every run
+(GameObject, Player and Predicate). Xref isolation concerns executable
+dependencies. Type references can still need external definitions.
+Repeat with full type information before adopting a type gate. Keep
+compiler warnings and rule witnesses in CI. Use Credo and Dialyzer when
+reviewing complicated flows or changing contracts.

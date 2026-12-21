@@ -107,5 +107,5 @@ guide and changes before reading the rationale. Look for competing owners,
 representation leaks and rules returning to coordinators. Reviewers should
 explain which change they would now find easier or harder.
 
-Evaluate Credo and Dialyzer on actual mistakes at these seams. Defer additional
+See the [static tool trial](decision-review.md#static-tool-trial) on eight seeded mistakes. Defer additional
 boundary libraries until the direction of dependencies has proved useful.

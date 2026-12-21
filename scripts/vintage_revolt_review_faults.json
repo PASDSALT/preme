@@ -1,0 +1,13 @@
+{
+  "source": "lib/preme/turn_history.ex",
+  "test": "test/preme/vintage_revolt*_test.exs",
+  "edits": [
+    {
+      "find": "%LKI{controller_id: controller}) do",
+      "replace": {
+        "credit_owner": "%LKI{owner_id: controller}) do",
+        "omit_tokens": "%LKI{controller_id: controller, kind: kind}) when kind != :token do"
+      }
+    }
+  ]
+}

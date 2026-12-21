@@ -50,6 +50,7 @@ defmodule Preme.Triggers.Collection do
 
     events_to_scan =
       aggregate_add_counters(executed_events) ++
+        damage_received(executed_events) ++
         aggregate_combat_damage(executed_events) ++
         aggregate_sacrifices(executed_events, before_state, initial_pre_cm)
 
@@ -682,6 +683,22 @@ defmodule Preme.Triggers.Collection do
     Enum.reverse(rev)
   end
 
+  # CR 603.2c, 510.2. A simultaneous batch is one hit per recipient,
+  # even if several blockers deal it. Keep outgoing triggers separate.
+  defp damage_received(events) do
+    events
+    |> Enum.reduce(%{}, fn
+      %Events.DealDamage{target: {:object, victim}, amount: amount}, totals
+      when is_integer(amount) and amount > 0 ->
+        Map.update(totals, victim, amount, &(&1 + amount))
+
+      _, totals ->
+        totals
+    end)
+    |> Enum.sort()
+    |> Enum.map(fn {victim, amount} -> %{damage_received_by: victim, amount: amount} end)
+  end
+
   # CR 510.2: Sum simultaneous combat damage per source so "deals combat damage" triggers
   # once per source even when split across multiple blockers and/or a defending player.
   defp aggregate_combat_damage(events) do
@@ -745,6 +762,8 @@ defmodule Preme.Triggers.Collection do
        })
        when is_integer(amt) and amt > 0 and not is_nil(src),
        do: true
+
+  defp post_triggerable_event?(%{damage_received_by: _}), do: true
 
   defp post_triggerable_event?(%{combat_damage_batch: true, source_id: src, amount: amt})
        when is_integer(src) and is_integer(amt) and amt > 0,
@@ -1584,6 +1603,9 @@ defmodule Preme.Triggers.Collection do
     |> Enum.sort()
     |> Enum.map(fn {aid, bid} -> {{:combat_pair, aid, bid}, event} end)
   end
+
+  defp extract_subjects(:is_dealt_damage, %{damage_received_by: id} = event, _state),
+    do: [{{:object, id}, event}]
 
   # CR 510.3a: Deals combat damage to a creature (once per damaged creature).
   defp extract_subjects(

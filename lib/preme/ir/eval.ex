@@ -1630,6 +1630,8 @@ defmodule Preme.IR.Eval do
 
   defp extract_event_object(%Events.DealDamage{source_id: oid}) when is_integer(oid), do: oid
 
+  defp extract_event_object(%{damage_received_by: oid}), do: oid
+
   defp extract_event_object(%{combat_damage_batch: true, source_id: oid}) when is_integer(oid),
     do: oid
 

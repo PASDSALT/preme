@@ -391,6 +391,7 @@ defmodule Preme.Templates.Decoder.Tables do
     "becomes_blocked" => :becomes_blocked,
     "blocks_creature" => :blocks_creature,
     "becomes_blocked_by" => :becomes_blocked_by,
+    "is_dealt_damage" => :is_dealt_damage,
     "deals_combat_damage_to_player" => :deals_combat_damage_to_player,
     "deals_combat_damage_to_creature" => :deals_combat_damage_to_creature,
     "deals_damage" => :deals_damage,

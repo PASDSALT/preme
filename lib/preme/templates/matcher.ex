@@ -92,6 +92,7 @@ defmodule Preme.Templates.Matcher do
     :becomes_blocked,
     :blocks_creature,
     :becomes_blocked_by,
+    :is_dealt_damage,
     :deals_combat_damage_to_player,
     :deals_combat_damage_to_creature,
     :deals_combat_damage,

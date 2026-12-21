@@ -380,6 +380,7 @@ defmodule Preme.IR.Op do
           | {:attacks_with_count, pos_integer()}
           | :deals_damage
           | :activates_nonmana_ability
+          | :is_dealt_damage
           | :deals_combat_damage_to_player
           | :deals_combat_damage_to_creature
           | :deals_combat_damage

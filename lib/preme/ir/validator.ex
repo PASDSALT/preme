@@ -3613,6 +3613,7 @@ defmodule Preme.IR.Validator do
               :becomes_blocked,
               :blocks_creature,
               :becomes_blocked_by,
+              :is_dealt_damage,
               :deals_combat_damage_to_player,
               :deals_combat_damage_to_creature,
               :deals_damage,
@@ -3682,6 +3683,7 @@ defmodule Preme.IR.Validator do
   defp validate_trigger_event_filter_compat(:blocks_creature, {:predicate, _}), do: :ok
   defp validate_trigger_event_filter_compat(:becomes_blocked_by, :self), do: :ok
   defp validate_trigger_event_filter_compat(:becomes_blocked_by, {:predicate, _}), do: :ok
+  defp validate_trigger_event_filter_compat(:is_dealt_damage, :self), do: :ok
   defp validate_trigger_event_filter_compat(:deals_combat_damage_to_player, :self), do: :ok
 
   defp validate_trigger_event_filter_compat(:deals_combat_damage_to_player, {:predicate, _}),

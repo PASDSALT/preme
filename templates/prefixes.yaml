@@ -468,6 +468,15 @@ prefixes:
       filter: "controller"
       source_zones: ["battlefield"]
 
+  - id: "trigger_self_dealt_damage"
+    kind: "triggered"
+    pattern: "Whenever {SELF} is dealt damage, "
+    envelope:
+      kind: "triggered"
+      event: "is_dealt_damage"
+      filter: "self"
+      source_zones: ["battlefield"]
+
   - id: "trigger_self_deals_combat_damage"
     kind: "triggered"
     pattern: "When {SELF} deals combat damage, "

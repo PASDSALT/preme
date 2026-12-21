@@ -37,6 +37,7 @@ defmodule Preme.IR.TriggerReferences do
        when ev in [
               :deals_damage,
               :deals_combat_damage,
+              :is_dealt_damage,
               :deals_combat_damage_to_player,
               :deals_combat_damage_to_creature,
               :deals_noncombat_damage_to_opponent
@@ -62,6 +63,7 @@ defmodule Preme.IR.TriggerReferences do
               :life_lost,
               :deals_damage,
               :deals_combat_damage,
+              :is_dealt_damage,
               :deals_combat_damage_to_player,
               :deals_combat_damage_to_creature,
               :deals_noncombat_damage_to_opponent
@@ -91,6 +93,7 @@ defmodule Preme.IR.TriggerReferences do
               :becomes_blocked,
               :blocks_creature,
               :becomes_blocked_by,
+              :is_dealt_damage,
               :deals_combat_damage_to_player,
               :deals_combat_damage_to_creature,
               :deals_damage,
@@ -128,6 +131,7 @@ defmodule Preme.IR.TriggerReferences do
               :leaves_battlefield,
               :sacrificed,
               :attacks,
+              :is_dealt_damage,
               :deals_combat_damage_to_player,
               :cast_spell,
               :becomes_targeted,

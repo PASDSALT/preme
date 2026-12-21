@@ -1,0 +1,24 @@
+{
+  "source": "lib/preme/triggers/collection.ex",
+  "test": "test/preme/vintage_hurt_test.exs",
+  "edits": [
+    {
+      "find": "when is_integer(amount) and amount > 0 ->\n        Map.update(totals, victim, amount",
+      "replace": {
+        "ignore_small": "when is_integer(amount) and amount > 2 ->\n        Map.update(totals, victim, amount"
+      }
+    },
+    {
+      "find": "%{damage_received_by: victim, amount: amount}",
+      "replace": {
+        "collapse_amount": "%{damage_received_by: victim, amount: min(1, amount)}"
+      }
+    },
+    {
+      "find": "defp extract_subjects(:is_dealt_damage, %{damage_received_by: id} = event, _state),\n    do: [{{:object, id}, event}]",
+      "replace": {
+        "double_trigger": "defp extract_subjects(:is_dealt_damage, %{damage_received_by: id} = event, _state),\n    do: List.duplicate({{:object, id}, event}, 2)"
+      }
+    }
+  ]
+}

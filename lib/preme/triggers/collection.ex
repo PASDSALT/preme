@@ -21,6 +21,7 @@ defmodule Preme.Triggers.Collection do
   alias Preme.Predicate
   alias Preme.TargetSpec
   alias Preme.Triggers.CounterBatch
+  alias Preme.Triggers.DamageBatch
   alias Preme.TurnHistory
   alias Preme.Zones
 
@@ -51,8 +52,7 @@ defmodule Preme.Triggers.Collection do
 
     events_to_scan =
       CounterBatch.group(executed_events) ++
-        damage_received(executed_events) ++
-        damage_by_source(executed_events) ++
+        damage_occurrences(executed_events) ++
         aggregate_sacrifices(executed_events, before_state, initial_pre_cm)
 
     {final_state, rev_events, _pre_cm, _post_cm} =
@@ -626,44 +626,12 @@ defmodule Preme.Triggers.Collection do
     end
   end
 
-  # CR 603.2c, 510.2. A simultaneous batch is one hit per recipient,
-  # even if several blockers deal it. Keep outgoing triggers separate.
-  defp damage_received(events) do
-    events
-    |> Enum.reduce(%{}, fn
-      %Events.DealDamage{target: {:object, victim}, amount: amount}, totals
-      when is_integer(amount) and amount > 0 ->
-        Map.update(totals, victim, amount, &(&1 + amount))
+  defp damage_occurrences(events) do
+    hits =
+      for %Events.DealDamage{} = hit <- events,
+          do: {hit.source_id, hit.target, hit.combat?, hit.amount}
 
-      _, totals ->
-        totals
-    end)
-    |> Enum.sort()
-    |> Enum.map(fn {victim, amount} -> %{damage_received_by: victim, amount: amount} end)
-  end
-
-  # CR 120.4b, 120.9, 603.2c, 700.1. A source dealing damage to
-  # several recipients simultaneously satisfies "deals damage" once.
-  # Recipient-specific triggers still scan the original individual hits.
-  defp damage_by_source(events) do
-    {order, sums} =
-      Enum.reduce(events, {[], %{}}, fn
-        %Events.DealDamage{combat?: combat?, amount: amt, source_id: src}, {ord, acc}
-        when is_integer(amt) and amt > 0 and is_integer(src) ->
-          key = {src, combat?}
-
-          case Map.fetch(acc, key) do
-            {:ok, total} -> {ord, Map.put(acc, key, total + amt)}
-            :error -> {[key | ord], Map.put(acc, key, amt)}
-          end
-
-        _, acc ->
-          acc
-      end)
-
-    for {src, combat?} = key <- Enum.reverse(order) do
-      %{damage_batch: true, combat?: combat?, source_id: src, amount: Map.fetch!(sums, key)}
-    end
+    DamageBatch.occurrences(hits)
   end
 
   defp post_triggerable_event?(%Events.MoveZone{from: from, to: :battlefield, new_object_id: oid})

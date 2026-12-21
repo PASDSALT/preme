@@ -10,7 +10,7 @@ end
 
 ExUnit.start(seed: 1701)
 
-for group <- ~w(combat layers effects stack),
+for group <- ~w(combat layers effects stack triggers),
     path <- Path.wildcard("#{root}/test/preme/#{group}/*_test.exs") do
   Code.require_file(path)
 end

@@ -15,19 +15,39 @@ out=$(mktemp -d)
 echo "Saving comparison to $out"
 scripts/check_oracle.sh
 mix compile --warnings-as-errors
-mix preme.mutate --check
-mix preme.mutations --check-plans
-sha256sum -c "$reference/inputs.sha256"
-test "$(git rev-parse HEAD:oracle)" = "$(cat "$reference/oracle.rev")"
+failed=()
+mix preme.mutate --check || failed+=(oracle-mutations)
+mix preme.mutations --check-plans || failed+=(mutation-plans)
+sha256sum -c "$reference/inputs.sha256" || failed+=(inputs)
+pin=$(git rev-parse HEAD:oracle)
+expected=$(cat "$reference/oracle.rev")
+if [[ $pin != "$expected" ]]; then
+  echo "Oracle pin differs: expected $expected, found $pin" >&2
+  failed+=(oracle-pin)
+fi
+
+check_failures() {
+  if (( ${#failed[@]} )); then
+    echo "Architecture checks failed: ${failed[*]}. See $out" >&2
+    exit 1
+  fi
+}
+
+# A fixture comparison needs matching inputs.
+check_failures
 scripts/architecture/inventory.sh > "$out/inventory.txt"
 
 compare() {
   local script=$1
   local label=${script//_/-}
   shift
-  mix run --no-compile "scripts/architecture/$script.exs" "$@" > "$out/$label.txt"
-  diff -u "$reference/$label.txt" "$out/$label.txt"
-  echo "Matched $label"
+  if ! mix run --no-compile "scripts/architecture/$script.exs" "$@" > "$out/$label.txt"; then
+    failed+=("$label:execution")
+  elif ! diff -u "$reference/$label.txt" "$out/$label.txt"; then
+    failed+=("$label:comparison")
+  else
+    echo "Matched $label"
+  fi
 }
 
 for fixture in revision_e face_down layer_vm oracle_targets departure_choices candidate_boundaries special_costs meaning_reports activation_mana activation_choices nested_payments mana_rollback payment_constraints cost_events activation_costs spell_payments trigger_orders card_orders cost_assignments cost_candidates object_costs x_payments migration library_choices manifest; do
@@ -37,6 +57,8 @@ done
 if [[ $mode == --full ]]; then
   compare compiler_pool
   # Run serially so the oracle does not compete with the latency tests.
-  mix test --no-compile --seed 1701 --timeout 240000 | tee "$out/tests.log"
+  mix test --no-compile --seed 1701 --timeout 240000 | tee "$out/tests.log" || failed+=(tests)
   compare oracle "$out/results.etf"
 fi
+
+check_failures

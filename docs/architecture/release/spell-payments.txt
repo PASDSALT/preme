@@ -1,15 +1,15 @@
-[] %{generic: 3} 3/20 c4279a514acff6cda021745b8209865b406af93c3c48f6475d2bc18ebd486fcb
-[] %{G: 1, generic: 2} 3/20 216fb6e064b3c7170c1608adb6be8e6349eea9515cba482022e7154104feeeb0
-[] %{S: 1, generic: 2} 3/20 aba7f96b56b9aeb22351d20ae370bc157d8776364c37dbf2b7bde1c2cd00ff34
-[:convoke] %{generic: 3} 4/20 8c60f2b8a93ab993c5489cefa824554f8924666c2641d0f6638610e3eddc696c
-[:convoke] %{G: 1, generic: 2} 4/20 1de31f0e2ed2c0cd28b5409d2949a3ce7201ea64d9b2a10ab91b53e01e4ac62f
-[:convoke] %{S: 1, generic: 2} 4/20 013ec80bfd773f5c49e6dfdf72c36c8c6fe3b54d896496187edd0d13bff9ee80
-[:improvise] %{generic: 3} 4/20 5e0be9065168d468011c942338f5de3e89cb5b8d3a7a09392e56d942f5513417
-[:improvise] %{G: 1, generic: 2} 4/20 46d58b17ef4e4f12b8dd1c517e6109f977419c35eaa7c942002856c220d1eb94
-[:improvise] %{S: 1, generic: 2} 4/20 ede85cf451b0b292988824edfc882b5c13d85bea6df8b2ffd77df5e832022da0
-[:delve] %{generic: 3} 4/20 c8d07100f4bfe636c1c1897bb1616b157b48eb219a68a2f2b4a82b65bab0b71d
-[:delve] %{G: 1, generic: 2} 4/20 f51c0c2e2cf3d5abba620b7c7a1ebbccc558dc43860204b5db5eca15a1c8710d
-[:delve] %{S: 1, generic: 2} 4/20 757cb62f38e59423cdd8963aaed27f8c2dd9b845909e167d8760a4663df18c6a
-[:convoke, :improvise, :delve] %{generic: 3} 10/20 4ffb27bfdab8a30be5fc91bd4acb5bcb2d820bcdc5f4e1557eb135e9c4c59adc
-[:convoke, :improvise, :delve] %{G: 1, generic: 2} 10/20 2b299f3a320f8567f3f64e8b8513d55584eb42fa8e921df94142ef629f067685
-[:convoke, :improvise, :delve] %{S: 1, generic: 2} 8/20 9f6b3e274af2cb1310dbf9909f80d722b03703f97cf10b977c184295b97f77a2
+[] %{generic: 3} 3/20 ed505f6fe4a81cd8be448f194ae37bed26abe76e6d28bb2eca5ec19eb1de5769
+[] %{G: 1, generic: 2} 3/20 d33703f205b440ff767e8243e8b90cc93258505333c56007085e937c89dda6d4
+[] %{S: 1, generic: 2} 3/20 7fab2f6cafc8979bf6c77f1a43d04cffea9aad7427300cd66cc2fd51b546be91
+[:convoke] %{generic: 3} 4/20 e32aaaa9e157daa62c5747a83add617b52973d6fe392d261b2ae44454204667d
+[:convoke] %{G: 1, generic: 2} 4/20 3513ac0b25ccf4e4625df53d24dc9af5204644e12fb6ba0296ca268ccbbf229d
+[:convoke] %{S: 1, generic: 2} 4/20 cb1dd65dc69afd8159358debf9d8a81c7b699a7562961ffdeebb93b159b5a290
+[:improvise] %{generic: 3} 4/20 121dd23f5cebfa14b881e003664923fb20ef9b343ca14b1f7da1683a6d351b48
+[:improvise] %{G: 1, generic: 2} 4/20 52b930f4a1da4f68193bf714fe95fd1fb0f4b99fd8853037a7930a61eee15aa9
+[:improvise] %{S: 1, generic: 2} 4/20 3075dd8e5ce3a3d8575436c73a3bb3eb34fff019a9939e7729c8645e22e8035f
+[:delve] %{generic: 3} 4/20 18b26efec5dcea4ef59145cc5f95c2e674dcd7da12ca74d9416241955461c3e8
+[:delve] %{G: 1, generic: 2} 4/20 a330da0fcd48e8a4bc4d18feb1c8a1ab0ae011ac3ee6e33a6b30739dff822d02
+[:delve] %{S: 1, generic: 2} 4/20 400f2205ddb80e446ddfd0628dcb776bc522cf42dbb33456671af37cf3304d60
+[:convoke, :improvise, :delve] %{generic: 3} 10/20 0616574a8a1660dc9873b641faceb8cce8db57771ae369a7cdf057283478d54e
+[:convoke, :improvise, :delve] %{G: 1, generic: 2} 10/20 3991f4cce196e75a2064175934927f24ec95ad5e9348a47364075a56f4f8e605
+[:convoke, :improvise, :delve] %{S: 1, generic: 2} 8/20 42aa8a19dfeb17cf00abc67952f5725a32b2e2d101ccb6ef04938403467ccebb

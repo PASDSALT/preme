@@ -574,6 +574,7 @@ defmodule Preme.IR.Op do
              }}
           | {:cascade, subject_expr()}
           | {:backup_resolve, pos_integer(), subject_expr()}
+          | {:proliferate}
           | {:station_add_charge_counters}
           | {:madness_trigger, non_neg_integer(), non_neg_integer(),
              [cost_element()] | map() | nil}

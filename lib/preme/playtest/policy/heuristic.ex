@@ -256,6 +256,9 @@ defmodule Preme.Playtest.Policy.Heuristic do
             cands |> Enum.take(k) |> Enum.map(&card_id/1)
           end
 
+        :proliferate ->
+          Enum.take(opts.candidates, 1)
+
         :choose_objects ->
           cands = Map.get(opts, :candidates) || Map.get(opts, :cards, [])
           min_n = Map.get(opts, :min, 0)

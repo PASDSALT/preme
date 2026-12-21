@@ -268,6 +268,7 @@ defmodule Preme.Templates.Decoder.Instructions do
   end
 
   def decode_op_ir(["unearth_return", "self"]), do: {:ok, {:unearth_return, :self}}
+  def decode_op_ir(["proliferate"]), do: {:ok, {:proliferate}}
   def decode_op_ir(["station_add_charge_counters"]), do: {:ok, {:station_add_charge_counters}}
 
   def decode_op_ir(["create_token", subj, ["custom", spec_raw, kws_raw], amt]) do

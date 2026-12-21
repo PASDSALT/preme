@@ -3273,6 +3273,24 @@ defmodule Preme.Oracle.StepExecutor do
   defp resolve_prompts(ctx, pid, %Prompt{kind: :pay_optional_cost} = prompt, pool, auto, mode),
     do: answer_pay_optional_cost(ctx, pid, prompt, pool, auto, mode)
 
+  defp resolve_prompts(ctx, pid, %Prompt{kind: :proliferate} = prompt, pool, auto, mode) do
+    answer_choice_prompt(ctx, pid, prompt, pool, auto, mode, %{
+      key: "choose",
+      translate: &translate_proliferate(ctx, &1, prompt.options.candidates),
+      on_none:
+        &answer_choose_objects_default(
+          ctx,
+          pid,
+          prompt,
+          prompt.options.candidates,
+          "choose",
+          &1,
+          auto,
+          mode
+        )
+    })
+  end
+
   defp resolve_prompts(ctx, pid, %Prompt{kind: :choose_objects} = prompt, pool, auto, mode),
     do: answer_choose_objects(ctx, pid, prompt, pool, auto, mode)
 
@@ -5506,6 +5524,19 @@ defmodule Preme.Oracle.StepExecutor do
 
   # SCENARIOS.md `choose`: a label, or `{ match: {...} }` for an unlabeled object (such as
   # a token copy the legend rule keeps); several matches must be interchangeable.
+  defp translate_proliferate(ctx, entries, candidates) when is_list(entries) do
+    players = Map.new(ctx.state.turn_order, &{to_string(&1), &1})
+    {people, cards} = Enum.split_with(entries, &Map.has_key?(players, &1))
+    ids = for {:object, id} <- candidates, do: id
+
+    with {:ok, objects} <-
+           translate_choose_entries(ctx, Projection.omniscient(ctx.state), cards, ids) do
+      {:ok, Enum.map(objects, &{:object, &1}) ++ Enum.map(people, &{:player, players[&1]})}
+    end
+  end
+
+  defp translate_proliferate(_, _, _), do: {:fail, "expected a list of proliferate choices"}
+
   defp translate_choose_entries(ctx, view, entries, candidates) when is_list(entries) do
     Enum.reduce_while(entries, {:ok, []}, fn entry, {:ok, acc} ->
       case translate_choose_entry(ctx, view, entry, candidates -- acc) do

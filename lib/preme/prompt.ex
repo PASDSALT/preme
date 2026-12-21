@@ -25,6 +25,7 @@ defmodule Preme.Prompt do
           | :choose_mana
           | :choose_modes
           | :choose_new_targets
+          | :proliferate
           | :choose_objects
           | :choose_option
           | :choose_pile

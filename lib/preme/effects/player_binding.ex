@@ -149,6 +149,9 @@ defmodule Preme.Effects.PlayerBinding do
 
   defp do_bind_may_players({:unearth_return, :self} = op, _subj, _orig, _rebind_ctrl), do: op
 
+  defp do_bind_may_players({:proliferate} = op, _subj, _orig, _rebind_ctrl),
+    do: op
+
   defp do_bind_may_players({:station_add_charge_counters} = op, _subj, _orig, _rebind_ctrl),
     do: op
 

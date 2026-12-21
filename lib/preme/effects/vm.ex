@@ -652,6 +652,10 @@ defmodule Preme.Effects.VM do
     end
   end
 
+  defp refresh_after_departure(state, prompt, :handle_proliferate, _, _) do
+    %{prompt | options: proliferate_options(state)}
+  end
+
   defp refresh_after_departure(_, prompt, _, _, _), do: prompt
 
   defp resume_departure(_state, _meta, _events, :fallback), do: :fallback
@@ -2076,6 +2080,31 @@ defmodule Preme.Effects.VM do
       end)
 
     apply_and_step(state, backup_events, rest, ctx, env, events, on_complete)
+  end
+
+  # CR 701.34a. The choice occurs during resolution and does not target.
+  defp step(state, [{:proliferate} | rest], ctx, env, events, on_complete) do
+    options = proliferate_options(state)
+    pid = ctx.controller_id
+
+    if options.max == 0 or not ExecutionContext.live_player?(state, pid) do
+      step(state, rest, ctx, env, events, on_complete)
+    else
+      {id, state} = GameState.allocate_prompt_id(state)
+      meta = %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
+
+      prompt = %Prompt{
+        id: id,
+        player_id: pid,
+        kind: :proliferate,
+        message: "Choose any number of permanents and players with counters.",
+        options: options,
+        allow_mana_abilities?: false,
+        continuation: {__MODULE__, :handle_proliferate, meta}
+      }
+
+      await_refreshed(state, prompt, events)
+    end
   end
 
   # CR 702.184a / CR 608.2h / CR 107.1b: Station puts charge counters equal to the tapped
@@ -4459,6 +4488,59 @@ defmodule Preme.Effects.VM do
 
     {:awaiting_input, pid, prompt, %{state | priority_player_id: nil, pending_prompt: prompt},
      info.events}
+  end
+
+  defp proliferate_options(state) do
+    permanents =
+      for id <- state.zones.battlefield, counter_kinds(state.objects[id]) != [], do: {:object, id}
+
+    players =
+      for pid <- state.turn_order,
+          ExecutionContext.live_player?(state, pid),
+          counter_kinds(state.players[pid]) != [],
+          do: {:player, pid}
+
+    candidates = permanents ++ players
+    %{min: 0, max: length(candidates), candidates: candidates}
+  end
+
+  defp counter_kinds(subject) do
+    for({kind, n} <- subject.counters, n > 0, do: kind) |> Enum.sort()
+  end
+
+  def handle_proliferate(state, prompt, chosen, meta) do
+    options = proliferate_options(state)
+
+    if is_list(chosen) and Prompt.valid_selection?(chosen, options.candidates, 0, options.max) do
+      pid = prompt.player_id
+
+      events =
+        Enum.flat_map(chosen, fn
+          {:object, id} ->
+            Enum.map(
+              counter_kinds(state.objects[id]),
+              &build_object_counter_event(:add, id, &1, 1, pid)
+            )
+
+          {:player, id} ->
+            Enum.map(
+              counter_kinds(state.players[id]),
+              &build_player_counter_event(:add, id, &1, 1, pid)
+            )
+        end)
+
+      apply_and_step(
+        %{state | pending_prompt: nil},
+        events,
+        meta.frames,
+        meta.ctx,
+        meta.env,
+        [],
+        meta.on_complete
+      )
+    else
+      {:error, :invalid_proliferate_choice}
+    end
   end
 
   defp build_object_counter_event(:add, oid, kind, amount, by_pid) do

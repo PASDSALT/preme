@@ -1,4 +1,8 @@
 clauses:
+  - id: "proliferate"
+    pattern: "Proliferate."
+    ir: ["proliferate"]
+
   - id: "add_mana_symbols"
     pattern: "Add {mana:mana_symbols}."
     ir: ["add_mana", "$mana", 1]

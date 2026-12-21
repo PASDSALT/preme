@@ -1,0 +1,24 @@
+{
+  "source": "lib/preme/effects/vm.ex",
+  "test": "test/preme/vintage_proliferate_test.exs",
+  "edits": [
+    {
+      "find": "candidates = permanents ++ players",
+      "replace": {
+        "omit_players": "candidates = permanents ++ Enum.take(players, 0)"
+      }
+    },
+    {
+      "find": "&build_object_counter_event(:add, id, &1, 1, pid)",
+      "replace": {
+        "double_objects": "&build_object_counter_event(:add, id, &1, 2, pid)"
+      }
+    },
+    {
+      "find": "counter_kinds(state.objects[id]),",
+      "replace": {
+        "one_kind": "Enum.take(counter_kinds(state.objects[id]), 1),"
+      }
+    }
+  ]
+}

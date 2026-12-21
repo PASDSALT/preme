@@ -2037,6 +2037,7 @@ defmodule Preme.IR.Validator do
   defp do_validate_effect({:become_renowned, :self}, _slots, _vars), do: :ok
   defp do_validate_effect({:unearth_return, :self}, _slots, _vars), do: :ok
 
+  defp do_validate_effect({:proliferate}, _slots, _vars), do: :ok
   defp do_validate_effect({:station_add_charge_counters}, _slots, _vars), do: :ok
 
   defp do_validate_effect({:backup_resolve, n, subj} = eff, slots, vars)

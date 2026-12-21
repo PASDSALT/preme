@@ -68,6 +68,23 @@ interruptible actions, compare the next decision and events as well as
 the immediate state. Use [the branch helper](../../test/support/branch_helper.exs)
 and the [release checks](../../README.md#engineering-and-regression-checks).
 
+### Replay the VM extraction
+
+With the full checkout and the original public commit available locally,
+run the following from the repository root.
+
+```sh
+MIX_ENV=test mix run scripts/architecture/damage_parity.exs
+```
+
+This compares the VM at `f2a9fa7` against the current implementation using
+the same current supporting modules. It checks complete results for three
+active players, 64 target subsets, four amounts and five instructions.
+The 3,840 calls per VM include repeats because division and fight ignore
+the amount. All cases resolve synchronously. For moved targets, run
+`mix preme.mutations tmp/recipient --plan scripts/vintage_damage_recipient_faults.json`.
+This plan now owns the `damage_old_id` edit from the cycle 43 history plan.
+
 ## Remaining work
 
 1. **Combat declarations.** Separate pair eligibility from whole-declaration

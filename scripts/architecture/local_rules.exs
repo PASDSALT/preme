@@ -11,6 +11,8 @@ rules = ~w(
   combat/damage_step
   combat/block_requirements
   layers/dependency_solver
+  effects/division
+  effects/counter_plan
   effects/damage_plan
 )
 

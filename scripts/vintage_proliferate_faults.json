@@ -1,5 +1,5 @@
 {
-  "source": "lib/preme/effects/vm.ex",
+  "source": "lib/preme/effects/counters.ex",
   "test": "test/preme/vintage_proliferate_test.exs",
   "edits": [
     {

@@ -16,6 +16,7 @@ defmodule Preme.Effects.VM do
   alias Preme.DelayedTrigger
   alias Preme.Effects.Bindings
   alias Preme.Effects.Copy
+  alias Preme.Effects.Counters
   alias Preme.Effects.CounterMove
   alias Preme.Effects.Departure
   alias Preme.Effects.ExecutionContext
@@ -656,7 +657,7 @@ defmodule Preme.Effects.VM do
   end
 
   defp refresh_after_departure(state, prompt, :handle_proliferate, _, _) do
-    %{prompt | options: proliferate_options(state)}
+    %{prompt | options: Counters.proliferate_options(state)}
   end
 
   defp refresh_after_departure(_, prompt, _, _, _), do: prompt
@@ -1442,23 +1443,10 @@ defmodule Preme.Effects.VM do
          on_complete
        )
        when is_binary(kind) and is_atom(slot_id) do
-    div_map = get_in(ctx, [:divisions, slot_id]) || %{}
-    by_pid = Map.get(ctx, :controller_id)
-
-    counter_events =
-      state
-      |> Eval.resolve_objects(subj, ctx, env)
-      |> Enum.flat_map(fn oid ->
-        amt = Map.get(div_map, {:object, oid}, 0)
-
-        if is_integer(amt) and amt > 0 do
-          [%Events.AddCounter{object_id: oid, kind: kind, amount: amt, by_player_id: by_pid}]
-        else
-          []
-        end
-      end)
-
-    apply_and_step(state, counter_events, rest, ctx, env, events, on_complete)
+    shares = get_in(ctx, [:divisions, slot_id]) || %{}
+    ids = Eval.resolve_objects(state, subj, ctx, env)
+    batch = Counters.divided(ids, kind, shares, Map.get(ctx, :controller_id))
+    apply_and_step(state, batch, rest, ctx, env, events, on_complete)
   end
 
   defp step(state, [{:become_renowned, :self} | rest], ctx, env, events, on_complete) do
@@ -1483,19 +1471,14 @@ defmodule Preme.Effects.VM do
          on_complete
        )
        when dir in [:add, :remove] and is_binary(kind) do
-    case Eval.eval_int_checked(state, amt_expr, ctx, env) do
-      {:ok, amount} when amount > 0 ->
-        oids = Eval.resolve_objects(state, subj, ctx, env)
-        by_pid = Map.get(ctx, :controller_id)
-
-        counter_events =
-          Enum.map(oids, &build_object_counter_event(dir, &1, kind, amount, by_pid))
-
-        apply_and_step(state, counter_events, rest, ctx, env, events, on_complete)
-
-      _ ->
-        step(state, rest, ctx, env, events, on_complete)
-    end
+    Counters.change(
+      state,
+      {:object, dir, subj, kind, amt_expr},
+      Map.get(ctx, :controller_id),
+      ctx,
+      env
+    )
+    |> continue_effect(state, rest, ctx, env, events, on_complete)
   end
 
   # CR 122.1f: Add or remove player counters (e.g. poison counters) in APNAP order.
@@ -1508,20 +1491,14 @@ defmodule Preme.Effects.VM do
          on_complete
        )
        when dir in [:add, :remove] and is_binary(kind) do
-    case Eval.eval_int_checked(state, amt_expr, ctx, env) do
-      {:ok, amount} when amount > 0 ->
-        by_pid = Map.get(ctx, :controller_id)
-
-        counter_events =
-          state
-          |> Eval.resolve_live_players_apnap(subj, ctx, env)
-          |> Enum.map(&build_player_counter_event(dir, &1, kind, amount, by_pid))
-
-        apply_and_step(state, counter_events, rest, ctx, env, events, on_complete)
-
-      _ ->
-        step(state, rest, ctx, env, events, on_complete)
-    end
+    Counters.change(
+      state,
+      {:player, dir, subj, kind, amt_expr},
+      Map.get(ctx, :controller_id),
+      ctx,
+      env
+    )
+    |> continue_effect(state, rest, ctx, env, events, on_complete)
   end
 
   # CR 111.1–111.4 / CR 111.10: Create tokens (with optional `%{tapped?: boolean()}`).
@@ -1715,50 +1692,17 @@ defmodule Preme.Effects.VM do
 
   # CR 701.10e: Double the number of each kind of counter on resolved permanents.
   defp step(state, [{:double_counters, subj, :each} | rest], ctx, env, events, on_complete) do
-    by_pid = Map.get(ctx, :controller_id)
-
-    add_events =
-      state
-      |> Eval.resolve_objects(subj, ctx, env)
-      |> Enum.flat_map(fn oid ->
-        case Map.fetch(state.objects, oid) do
-          {:ok, %GameObject{counters: counters}} when is_map(counters) ->
-            counters
-            |> Enum.sort_by(&elem(&1, 0))
-            |> Enum.flat_map(fn
-              {kind, current} when is_integer(current) and current > 0 ->
-                [
-                  %Events.AddCounter{
-                    object_id: oid,
-                    kind: kind,
-                    amount: current,
-                    by_player_id: by_pid
-                  }
-                ]
-
-              _ ->
-                []
-            end)
-
-          _ ->
-            []
-        end
-      end)
-
-    apply_and_step(state, add_events, rest, ctx, env, events, on_complete)
+    ids = Eval.resolve_objects(state, subj, ctx, env)
+    batch = Counters.double(state, ids, :each, Map.get(ctx, :controller_id))
+    apply_and_step(state, batch, rest, ctx, env, events, on_complete)
   end
 
   # CR 701.10e: Double the number of a kind of counters by adding as many as already present.
   defp step(state, [{:double_counters, subj, kind} | rest], ctx, env, events, on_complete)
        when is_binary(kind) do
-    by_pid = Map.get(ctx, :controller_id)
-
-    add_events =
-      state
-      |> Eval.resolve_objects(subj, ctx, env)
-      |> Enum.flat_map(&double_counter_events_for_kind(state, &1, kind, by_pid))
-
-    apply_and_step(state, add_events, rest, ctx, env, events, on_complete)
+    ids = Eval.resolve_objects(state, subj, ctx, env)
+    batch = Counters.double(state, ids, kind, Map.get(ctx, :controller_id))
+    apply_and_step(state, batch, rest, ctx, env, events, on_complete)
   end
 
   # CR 701.21a / CR 702.12b / D16: Sacrifice live battlefield permanents controlled by `payer_subj`.
@@ -1830,7 +1774,7 @@ defmodule Preme.Effects.VM do
   defp step(state, [{:move_zone, subj, dest, opts} | rest], ctx, env, events, on_complete)
        when dest in [:hand, :graveyard, :exile, :library] and is_map(opts) do
     from_req = Movement.effective_move_from(subj, opts)
-    counters = eval_enter_counters(state, Map.get(opts, :counters, []), ctx, env)
+    counters = Counters.entering(state, Map.get(opts, :counters, []), ctx, env)
 
     move_events =
       state
@@ -2024,7 +1968,7 @@ defmodule Preme.Effects.VM do
 
   # CR 701.34a. The choice occurs during resolution and does not target.
   defp step(state, [{:proliferate} | rest], ctx, env, events, on_complete) do
-    options = proliferate_options(state)
+    options = Counters.proliferate_options(state)
     pid = ctx.controller_id
 
     if options.max == 0 or not ExecutionContext.live_player?(state, pid) do
@@ -4417,44 +4361,11 @@ defmodule Preme.Effects.VM do
      info.events}
   end
 
-  defp proliferate_options(state) do
-    permanents =
-      for id <- state.zones.battlefield, counter_kinds(state.objects[id]) != [], do: {:object, id}
-
-    players =
-      for pid <- state.turn_order,
-          ExecutionContext.live_player?(state, pid),
-          counter_kinds(state.players[pid]) != [],
-          do: {:player, pid}
-
-    candidates = permanents ++ players
-    %{min: 0, max: length(candidates), candidates: candidates}
-  end
-
-  defp counter_kinds(subject) do
-    for({kind, n} <- subject.counters, n > 0, do: kind) |> Enum.sort()
-  end
-
   def handle_proliferate(state, prompt, chosen, meta) do
-    options = proliferate_options(state)
+    options = Counters.proliferate_options(state)
 
     if is_list(chosen) and Prompt.valid_selection?(chosen, options.candidates, 0, options.max) do
-      pid = prompt.player_id
-
-      events =
-        Enum.flat_map(chosen, fn
-          {:object, id} ->
-            Enum.map(
-              counter_kinds(state.objects[id]),
-              &build_object_counter_event(:add, id, &1, 1, pid)
-            )
-
-          {:player, id} ->
-            Enum.map(
-              counter_kinds(state.players[id]),
-              &build_player_counter_event(:add, id, &1, 1, pid)
-            )
-        end)
+      events = Counters.proliferate(state, chosen, prompt.player_id)
 
       apply_and_step(
         %{state | pending_prompt: nil},
@@ -4470,27 +4381,6 @@ defmodule Preme.Effects.VM do
     end
   end
 
-  defp build_object_counter_event(:add, oid, kind, amount, by_pid) do
-    %Events.AddCounter{object_id: oid, kind: kind, amount: amount, by_player_id: by_pid}
-  end
-
-  defp build_object_counter_event(:remove, oid, kind, amount, _by_pid) do
-    %Events.RemoveCounter{object_id: oid, kind: kind, amount: amount}
-  end
-
-  defp build_player_counter_event(:add, pid, kind, amount, by_pid) do
-    %Events.AddPlayerCounter{
-      player_id: pid,
-      kind: kind,
-      amount: amount,
-      by_player_id: by_pid
-    }
-  end
-
-  defp build_player_counter_event(:remove, pid, kind, amount, _by_pid) do
-    %Events.RemovePlayerCounter{player_id: pid, kind: kind, amount: amount}
-  end
-
   defp create_token_events(pids, token_def, amount, tapped?) do
     Enum.map(pids, fn pid ->
       %Events.CreateToken{
@@ -4500,15 +4390,6 @@ defmodule Preme.Effects.VM do
         enters_tapped?: tapped?
       }
     end)
-  end
-
-  defp double_counter_events_for_kind(state, oid, kind, by_pid) do
-    with {:ok, %GameObject{counters: counters}} <- Map.fetch(state.objects, oid),
-         current when current > 0 <- Map.get(counters, kind, 0) do
-      [%Events.AddCounter{object_id: oid, kind: kind, amount: current, by_player_id: by_pid}]
-    else
-      _ -> []
-    end
   end
 
   defp owner_library_position_item(state, oid, from_req, ctx) do
@@ -8270,17 +8151,6 @@ defmodule Preme.Effects.VM do
     step(state, rest, next_ctx, next_env, caller_events, completion)
   end
 
-  defp eval_enter_counters(state, pairs, ctx, env) when is_list(pairs) do
-    Enum.reduce(pairs, %{}, fn {k, v}, acc ->
-      case Eval.eval_int_checked(state, v, ctx, env) do
-        {:ok, n} when is_integer(n) and n > 0 -> Map.update(acc, k, n, &(&1 + n))
-        _ -> acc
-      end
-    end)
-  end
-
-  defp eval_enter_counters(_state, _pairs, _ctx, _env), do: %{}
-
   @doc "Effective runtime options for `{:create_token, ...}` as used by the VM."
   @spec effective_create_token_opts(map()) :: %{tapped?: boolean()}
   def effective_create_token_opts(opts \\ %{}) when is_map(opts) do
@@ -8430,7 +8300,7 @@ defmodule Preme.Effects.VM do
     eff = effective_move_zone_opts(:battlefield, opts)
 
     entry_spec = %{
-      counters: eval_enter_counters(state, eff.counters, ctx, env),
+      counters: Counters.entering(state, eff.counters, ctx, env),
       tapped?: eff.tapped?,
       from_req: eff.from,
       ctrl_mode: eff.controller,

@@ -1,0 +1,12 @@
+{
+  "source": "lib/preme/effects/counters.ex",
+  "test": "test/preme/vintage_renown*_test.exs",
+  "edits": [
+    {
+      "find": "defp build_object_counter_event(:add, oid, kind, amount, by_pid) do\n    %Events.AddCounter{object_id: oid, kind: kind, amount: amount, by_player_id: by_pid}",
+      "replace": {
+        "ignore_doubling_season": "defp build_object_counter_event(:add, oid, kind, amount, by_pid) do\n    %Events.AddCounter{object_id: oid, kind: kind, amount: amount, by_player_id: by_pid, from_effect?: false}"
+      }
+    }
+  ]
+}

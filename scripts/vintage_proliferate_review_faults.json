@@ -3,18 +3,6 @@
   "test": "test/preme/vintage_{proliferate,proliferate_review}_test.exs",
   "edits": [
     {
-      "find": "counter_kinds(state.players[id]),",
-      "replace": {
-        "one_player_kind": "Enum.take(counter_kinds(state.players[id]), 1),"
-      }
-    },
-    {
-      "find": "&build_object_counter_event(:add, id, &1, 1, pid)",
-      "replace": {
-        "recipient_places": "&build_object_counter_event(:add, id, &1, 1, state.objects[id].controller_id)"
-      }
-    },
-    {
       "find": "meta.frames,\n        meta.ctx,\n        meta.env,\n        [],\n        meta.on_complete\n      )\n    else\n      {:error, :invalid_proliferate_choice}",
       "replace": {
         "lost_replacement_tail": "if(match?({:choose, _, _, _, _}, Preme.Replacements.plan_batch(state, events)), do: [], else: meta.frames),\n        meta.ctx,\n        meta.env,\n        [],\n        meta.on_complete\n      )\n    else\n      {:error, :invalid_proliferate_choice}"

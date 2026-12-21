@@ -11,7 +11,7 @@
   {"name": "first-strike-off", "file": "lib/preme/combat.ex", "old": "if MapSet.size(fs_ids) > 0 do", "new": "if false do", "all": false},
   {"name": "double-strike-once", "file": "lib/preme/combat.ex", "old": "not MapSet.member?(fs_set, oid) or MapSet.member?(chars.keywords, :double_strike)", "new": "not MapSet.member?(fs_set, oid)", "all": false},
   {"name": "trample-off", "file": "lib/preme/combat.ex", "old": "defp trample?(chars), do: MapSet.member?(chars.keywords, :trample)", "new": "defp trample?(_chars), do: false", "all": false},
-  {"name": "deathtouch-lethal-off", "file": "lib/preme/combat.ex", "old": "MapSet.member?(attacker_chars.keywords, :deathtouch) -> 1", "new": "false -> 1", "all": false},
+  {"name": "deathtouch-lethal-off", "file": "lib/preme/combat/trample.ex", "old": "if deathtouch?, do: min(1, remaining), else: remaining", "new": "_ = deathtouch?; remaining", "all": false},
   {"name": "deathtouch-sba-off", "file": "lib/preme/sba.ex", "old": "obj.damaged_by_deathtouch? ->", "new": "false ->", "all": false},
   {"name": "lifelink-off", "file": "lib/preme/event_pipeline.ex", "old": "if MapSet.member?(kws, :lifelink) and not is_nil(beneficiary) and", "new": "if false and not is_nil(beneficiary) and", "all": false},
   {"name": "indestructible-off", "file": "lib/preme/sba.ex", "old": "indestructible? = MapSet.member?(chars.keywords, :indestructible)", "new": "indestructible? = false", "all": false},

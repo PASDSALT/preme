@@ -1169,12 +1169,19 @@ defmodule Preme.BatchTReviewFixesTest do
       end
     end
 
-    defp shared_blocker(toughness) do
+    test "one point of deathtouch cannot trample over a wall with only two ordinary points assigned" do
+      {state, _, _} = shared_blocker(4, 1, [:trample, :deathtouch])
+      assert {:ok, after_damage, events} = Engine.handle_action(state, :bob, :pass_priority)
+      assert after_damage.players.bob.life == state.players.bob.life
+      assert Enum.count(events, &match?(%Preme.Events.DealDamage{}, &1)) == 2
+    end
+
+    defp shared_blocker(toughness, power \\ 2, keywords \\ [:trample]) do
       trample_2_2 =
         synthetic_card("Small Trampler",
-          power: 2,
+          power: power,
           toughness: 2,
-          abilities: [%{id: {:line, 1}, line: 1, kind: :keyword, keywords: [:trample]}]
+          abilities: [%{id: {:line, 1}, line: 1, kind: :keyword, keywords: keywords}]
         )
 
       vanilla_2_2 = synthetic_card("Vanilla", power: 2, toughness: 2)

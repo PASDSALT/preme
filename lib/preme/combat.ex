@@ -16,6 +16,7 @@ defmodule Preme.Combat do
   """
 
   alias Preme.Characteristics
+  alias Preme.Combat.Trample
   alias Preme.CombatState
   alias Preme.EventPipeline
   alias Preme.Events
@@ -734,25 +735,43 @@ defmodule Preme.Combat do
     trample? = trample?(chars)
     attack_target = live_attack_target(state, chars_map, Map.get(combat.attackers, aid))
 
+    deathtouch? = MapSet.member?(chars.keywords, :deathtouch)
+
     lethal_map =
       Map.new(blockers, fn bid ->
-        b_obj = Map.fetch!(state.objects, bid)
-        b_chars = Map.fetch!(chars_map, bid)
-        {bid, lethal_damage_needed(chars, b_obj, b_chars)}
+        {bid,
+         Trample.required(
+           chars_map[bid].toughness,
+           state.objects[bid].damage_marked,
+           [],
+           deathtouch?
+         )}
       end)
 
-    # CR 510.1c / CR 510.1e / CR 702.19b: Prompt iff >= 2 blockers OR trample with >= 1 blocker
-    # where excess over lethal is actually achievable (accounting for co-attackers blocked by
-    # the same multi-blocker, including co-attackers with deathtouch).
-    min_possible_total_lethal =
-      Enum.reduce(blockers, 0, fn bid, acc ->
-        base_lethal = Map.fetch!(lethal_map, bid)
-        acc + min_lethal_after_co_attackers(bid, base_lethal, aid, state, combat, chars_map)
-      end)
-
+    # With multiple blockers the attacker always has a division choice.
+    # With one, every eligible co-attacker can concentrate its damage there.
     needs_prompt? =
-      length(blockers) >= 2 or
-        (trample? and not is_nil(attack_target) and chars.power > min_possible_total_lethal)
+      case blockers do
+        [bid] when trample? and not is_nil(attack_target) ->
+          hits =
+            combat.blockers
+            |> Map.get(bid, [])
+            |> Enum.flat_map(&co_attacker_damage_profile(&1, aid, state, combat, chars_map))
+
+          chars.power >
+            Trample.required(
+              chars_map[bid].toughness,
+              state.objects[bid].damage_marked,
+              hits,
+              deathtouch?
+            )
+
+        [_] ->
+          false
+
+        _ ->
+          true
+      end
 
     if needs_prompt? do
       {:ok,
@@ -765,22 +784,6 @@ defmodule Preme.Combat do
        }}
     else
       :none
-    end
-  end
-
-  defp min_lethal_after_co_attackers(_bid, 0, _aid, _state, _combat, _chars_map), do: 0
-
-  defp min_lethal_after_co_attackers(bid, base_lethal, aid, state, combat, chars_map) do
-    co_attackers =
-      combat.blockers
-      |> Map.get(bid, [])
-      |> Enum.flat_map(&co_attacker_damage_profile(&1, aid, state, combat, chars_map))
-
-    if Enum.any?(co_attackers, fn {_pwr, dt?} -> dt? end) do
-      0
-    else
-      co_power = Enum.reduce(co_attackers, 0, fn {pwr, _dt?}, sum -> sum + pwr end)
-      max(base_lethal - co_power, 0)
     end
   end
 
@@ -1862,18 +1865,6 @@ defmodule Preme.Combat do
   end
 
   defp eligible_for_damage_step?(_oid, _chars, _combat), do: true
-
-  # CR 702.2c / CR 702.19b: Lethal damage needed on a blocker.
-  defp lethal_damage_needed(attacker_chars, blocker_obj, blocker_chars) do
-    toughness = if is_integer(blocker_chars.toughness), do: blocker_chars.toughness, else: 0
-    remaining = max(toughness - blocker_obj.damage_marked, 0)
-
-    cond do
-      remaining == 0 -> 0
-      MapSet.member?(attacker_chars.keywords, :deathtouch) -> 1
-      true -> remaining
-    end
-  end
 
   defp normalize_damage_target({:player, _} = t), do: t
   defp normalize_damage_target({:object, _} = t), do: t

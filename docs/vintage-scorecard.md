@@ -50,6 +50,7 @@ card. Mutations are detected / run. A dash means unmeasured.
 | [Combat triggers](vintage-cycle-22.md) | 22 | 22 | 6/6 | — | Separate review outstanding | — | 0 observed |
 | [Battlefield departures](vintage-cycle-23.md) | 30 | 30 | 8/8 | — | Separate review outstanding | — | 0 observed |
 | [Private library searches](vintage-cycle-24.md) | 11 | 11 | 8/8 | — | Separate review outstanding | — | 0 observed |
+| [Upkeep-only activations](vintage-cycle-25.md) | 18 | 18 | 6/6 | — | Separate review outstanding | — | 0 observed |
 
 | Batch | Targeted gameplay activations | Elapsed engineering time | Maintenance evidence |
 | --- | --- | --- | --- |
@@ -96,6 +97,7 @@ card. Mutations are detected / run. A dash means unmeasured.
 | Combat triggers | 20 solitary attack triggers and 27 blocking triggers across nine completed games | — | 26 focused tests, four Oracle scenarios |
 | Battlefield departures | 172 departure and 97 entry triggers across ten completed games | — | 33 focused tests, four Oracle scenarios |
 | Private library searches | 45 cards found across ten completed games | — | 15 focused tests, four Oracle scenarios |
+| Upkeep-only activations | 134 activations across ten completed games | — | 41 focused tests, four new Oracle scenarios |
 
 Track elapsed work separately from compute duration. For follow-up costs,
 record minutes when available alongside fixtures changed, stale anchors and

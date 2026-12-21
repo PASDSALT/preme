@@ -1,0 +1,17 @@
+{
+  "source": "lib/preme/ir/eval.ex",
+  "test": "test/preme/vintage_upkeep_test.exs",
+  "edits": [
+    {
+      "find": "  def eval_bool_checked(state, :during_your_upkeep, ctx, env) do\n    with {:ok, true} <- eval_bool_checked(state, :during_your_turn, ctx, env) do\n      {:ok, state.step == :upkeep}\n    end\n  end",
+      "replace": {
+        "whole_turn": "  def eval_bool_checked(state, :during_your_upkeep, ctx, env) do\n    with {:ok, true} <- eval_bool_checked(state, :during_your_turn, ctx, env) do\n      {:ok, true}\n    end\n  end",
+        "also_draw": "  def eval_bool_checked(state, :during_your_upkeep, ctx, env) do\n    with {:ok, true} <- eval_bool_checked(state, :during_your_turn, ctx, env) do\n      {:ok, state.step in [:upkeep, :draw]}\n    end\n  end",
+        "also_main": "  def eval_bool_checked(state, :during_your_upkeep, ctx, env) do\n    with {:ok, true} <- eval_bool_checked(state, :during_your_turn, ctx, env) do\n      {:ok, state.step == :upkeep or state.phase == :precombat_main}\n    end\n  end",
+        "battlefield_only": "  def eval_bool_checked(state, :during_your_upkeep, ctx, env) do\n    with {:ok, true} <- eval_bool_checked(state, :during_your_turn, ctx, env) do\n      {:ok, state.step == :upkeep and match?(%{zone: :battlefield}, state.objects[ctx[:source_object_id]])}\n    end\n  end",
+        "owner_check": "  def eval_bool_checked(state, :during_your_upkeep, ctx, env) do\n    with {:ok, true} <- eval_bool_checked(state, :during_your_turn, ctx, env) do\n      {:ok, state.step == :upkeep and match?(%{owner_id: owner} when owner == state.active_player_id, state.objects[ctx[:source_object_id]])}\n    end\n  end",
+        "either_upkeep": "  def eval_bool_checked(state, :during_your_upkeep, ctx, env) do\n    with {:ok, _} <- eval_bool_checked(state, :during_your_turn, ctx, env) do\n      {:ok, state.step == :upkeep}\n    end\n  end"
+      }
+    }
+  ]
+}

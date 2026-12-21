@@ -1107,12 +1107,6 @@ abilities:
     pattern: "Echo—{costs:cost_list}."
     ir: {"condition": "came_under_control_since_last_upkeep", "echo": true, "effect": ["may_pay_cost", "controller", "$costs", {"if_not_paid": ["sacrifice", "self"], "if_paid": null}], "event": ["step_begins", "upkeep"], "filter": "controller", "kind": "triggered", "source_zones": ["battlefield"]}
 
-  - id: "return_self_from_graveyard_during_upkeep"
-    kind: "activated"
-    cr: "602.5"
-    pattern: "{3}{W}{W}: Return {SELF} from your graveyard to your hand. Activate only during your upkeep."
-    ir: {"cost": [["mana", "{3}{W}{W}"]], "effect": ["move_zone", "self", "hand", {"from": "your_graveyard"}], "kind": "activated", "source_zones": ["graveyard"], "activation_condition": "during_your_upkeep"}
-
   - id: "phase_out_self"
     kind: "activated"
     cr: "702.26b"

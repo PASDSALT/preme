@@ -255,4 +255,42 @@ defmodule Preme.VintageRevoltRollbackTest do
       Branch.assert_replay(paid, kept)
     end
   end
+
+  test "all three-Petal orders and retained subsets match the remaining mana and departures" do
+    players = %{
+      a: %{
+        hand: [entry("Shivan Dragon"), free("Greenwheel Liberator")],
+        battlefield: List.duplicate(entry("Lotus Petal"), 3)
+      },
+      b: %{}
+    }
+
+    {:ok, state, _} =
+      Engine.from_setup(%{turn_order: [:a, :b], step: :precombat_main, players: players})
+
+    petals = state.zones.battlefield
+    [dragon, liberator] = state.zones[{:hand, :a}]
+    paying = Branch.act(Branch.start(state), :a, {:cast_spell, dragon})
+
+    for a <- petals, b <- petals -- [a] do
+      [c] = petals -- [a, b]
+
+      paid =
+        Enum.reduce([a, b, c], paying, fn id, branch ->
+          branch |> activate(id) |> Branch.reply(:G)
+        end)
+
+      for keep <- [[], [a], [b], [c], [a, b], [a, c], [b, c], [a, b, c]] do
+        result = Branch.reply(paid, {:cancel, keep: keep})
+        assert result.state.zones.battlefield == petals -- keep
+        assert result.state.players.a.mana_pool.mana[:G] == length(keep)
+        assert TurnHistory.departure_count(result.state.turn_history, :a) == length(keep)
+        out = result |> Branch.act(:a, {:cast_spell, liberator}) |> pass_both()
+        [id] = out.state.zones.battlefield -- petals
+
+        assert Map.get(out.state.objects[id].counters, "+1/+1", 0) ==
+                 if(keep == [], do: 0, else: 2)
+      end
+    end
+  end
 end

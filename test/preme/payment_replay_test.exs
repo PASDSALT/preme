@@ -5,49 +5,13 @@ defmodule Preme.PaymentReplayTest do
   alias Preme.{Engine, Events}
   alias Preme.Test.Payment
 
-  defp activate(state, {oid, color}) do
-    {:awaiting_input, :a, p, payment, _} =
-      Engine.handle_action(state, :a, {:activate_mana_ability, oid, {:line, 1}})
-
-    finish(Engine.handle_action(payment, :a, {:respond, p.id, %{pay: %{color => 1}}}))
-  end
-
-  defp activate(state, oid) when is_integer(oid) do
-    finish(Engine.handle_action(state, :a, {:activate_mana_ability, oid, {:line, 1}}))
-  end
-
-  defp activate(state, :leave), do: finish(Engine.handle_action(state, :b, :concede))
-
-  defp finish(result) do
-    case result do
-      {:ok, next, _} -> next
-      {:awaiting_input, :a, %{kind: :pay_mana}, next, _} -> next
-    end
-  end
+  import Preme.Test.Payment, only: [game: 1, activate: 2]
 
   defp subsets([]), do: [[]]
   defp subsets([h | t]), do: for(rest <- subsets(t), prefix <- [[], [h]], do: prefix ++ rest)
 
   defp orders([]), do: [[]]
   defp orders(ids), do: for(id <- ids, rest <- orders(List.delete(ids, id)), do: [id | rest])
-
-  defp game(sources) do
-    main = Payment.card("Life", [{:mana, %{generic: 4}}], {:change_life, :gain, :controller, 1})
-
-    {:ok, start, _} =
-      Engine.from_setup(%{
-        turn_order: [:a, :b, :c],
-        players: %{a: %{battlefield: [main | sources]}, b: %{}, c: %{}},
-        step: :precombat_main
-      })
-
-    [ability | ids] = start.zones.battlefield
-
-    {:awaiting_input, :a, p, paying, _} =
-      Engine.handle_action(start, :a, {:activate_ability, ability, {:line, 1}})
-
-    {start, ids, p, paying}
-  end
 
   test "keeping a mana filter also keeps every earlier activation needed to pay for it" do
     sources = [

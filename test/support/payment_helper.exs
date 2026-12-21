@@ -90,4 +90,42 @@ defmodule Preme.Test.Payment do
 
     {paying, nested}
   end
+
+  def activate(state, {oid, color}) do
+    {:awaiting_input, :a, p, payment, _} =
+      Engine.handle_action(state, :a, {:activate_mana_ability, oid, {:line, 1}})
+
+    finish(Engine.handle_action(payment, :a, {:respond, p.id, %{pay: %{color => 1}}}))
+  end
+
+  def activate(state, oid) when is_integer(oid) do
+    finish(Engine.handle_action(state, :a, {:activate_mana_ability, oid, {:line, 1}}))
+  end
+
+  def activate(state, :leave), do: finish(Engine.handle_action(state, :b, :concede))
+
+  defp finish(result) do
+    case result do
+      {:ok, next, _} -> next
+      {:awaiting_input, :a, %{kind: :pay_mana}, next, _} -> next
+    end
+  end
+
+  def game(sources) do
+    main = card("Life", [{:mana, %{generic: 4}}], {:change_life, :gain, :controller, 1})
+
+    {:ok, start, _} =
+      Engine.from_setup(%{
+        turn_order: [:a, :b, :c],
+        players: %{a: %{battlefield: [main | sources]}, b: %{}, c: %{}},
+        step: :precombat_main
+      })
+
+    [ability | ids] = start.zones.battlefield
+
+    {:awaiting_input, :a, p, paying, _} =
+      Engine.handle_action(start, :a, {:activate_ability, ability, {:line, 1}})
+
+    {start, ids, p, paying}
+  end
 end

@@ -1,12 +1,20 @@
 {
-  "through_cycle": 29,
+  "through_cycle": 30,
   "batches": [
     {
       "batch": "26-skulk",
       "cycle": 26,
       "frozen": "366ddc1",
       "evidence": "vintage-cycle-26.md",
-      "defects": []
+      "defects": [
+        {
+          "id": "26-skulk-policy",
+          "seen": 30,
+          "first": "game",
+          "result": "unknown",
+          "evidence": "vintage-review-04.md#first-candidate-replay"
+        }
+      ]
     },
     {
       "batch": "27-evasion",
@@ -27,7 +35,15 @@
       "cycle": 29,
       "frozen": "84eac61",
       "evidence": "vintage-cycle-29.md",
-      "defects": []
+      "defects": [
+        {
+          "id": "29-company-policy",
+          "seen": 30,
+          "first": "other",
+          "result": "missed",
+          "evidence": "vintage-review-04.md#first-candidate-replay"
+        }
+      ]
     },
     {
       "batch": "30-before_attackers",

@@ -481,6 +481,22 @@ beside another optional replacement. Count actual threshold crossings in
 game logs. If the normal policy misses the branch, keep those results and
 run a separate targeted policy.
 
+### Combat choices from the [cycles 26–30 review](vintage-review-04.md)
+
+For each new declaration restriction, give the playtest policy the
+player's actual projection. Include an attractive illegal choice, a
+legal alternative and a case with no legal partner. Submit its first
+answer unchanged through the public engine. Include a compulsory
+declaration and refresh the prompt after a player leaves when relevant.
+Keep the direct rules assertions too. A driver can choose illegal moves
+even when the engine rejects them correctly.
+
+Record prompt retries by seat and seed alongside completions and
+invariant findings. Reproduce unexpected retries before counting a game
+as clean. For power comparisons vary both creatures after entry and
+combine upper and lower bounds. For timing restrictions compare the
+same position with an empty stack and with a response pending.
+
 ### Interactions from the [cycles 21–25 review](vintage-review-03.md)
 
 - After paying a cost, check which abilities are legal while the first

@@ -2,9 +2,9 @@
 
 **PREME** (Pat's Really Excellent Magic Engine) is a pure functional *Magic: The Gathering* rules engine written in Elixir. Given a game state and a player's action, it enforces Magic's rules, asks for player decisions when the rules require one, and returns the updated state along with a log of everything that happened.
 
-It is paired with [PREME Oracle](https://github.com/PASDSALT/preme-oracle), an independent test specification of **15,820 game scenarios** and **23 deck-building checks**, pinned here as a read-only Git submodule so the engine and its test suite evolve separately.
+It is paired with [PREME Oracle](https://github.com/PASDSALT/preme-oracle), an independent test specification of **15,831 game scenarios** and **23 deck-building checks**, pinned here as a read-only Git submodule so the engine and its test suite evolve separately.
 
-> **Note:** PREME is a rules engine library, not a playable game client. It includes no UI, no card art, and no bundled card database. Card support is still a work in progress (all 517 *Foundations* cards and 41.40% of *Vintage* cards compile today).
+> **Note:** PREME is a rules engine library, not a playable game client. It includes no UI, no card art, and no bundled card database. Card support is still a work in progress (all 517 *Foundations* cards and 41.57% of *Vintage* cards compile today).
 
 ## Why this exists
 
@@ -60,14 +60,14 @@ When local card data is loaded, `Preme.CardLoader` normalizes each card's text a
 
 PREME targets Magic's broadest classic card pool—the *Vintage* format, covering nearly every regular tournament card ever printed (excluding joke cards and digital-only cards)—starting with the 517-card *Foundations* introductory set as a complete baseline.
 
-On the reference snapshot (November 27, 2026 card and ruling data and November 6, 2026 *Comprehensive Rules*, template library `0.59.0`, pinned oracle `68555d5`):
+On the reference snapshot (November 27, 2026 card and ruling data and November 6, 2026 *Comprehensive Rules*, template library `0.64.0`, pinned oracle `aa77261`):
 
 | Area | Status | Notes |
 | --- | --- | --- |
 | *Foundations* card compilation | 517 / 517 (100%) | Complete introductory set baseline |
-| *Vintage* card compilation | 13,436 / 32,454 (41.40%) | 19,018 cards remain unsupported (unmatched abilities, layouts, or symbols) |
-| [PREME Oracle](https://github.com/PASDSALT/preme-oracle) (default run) | 18,667 passed, 160 pending, 0 failed, 0 blocked | Covers 15,820 gameplay scenarios, 23 deck checks, and 2,984 per-card compilation checks (Tier 2); known gaps are tracked in [oracle_pending.tsv](baselines/oracle_pending.tsv) |
-| Engine test suite (`test/`) | 3,337 checks (221 files) | 3,328 unit, integration, and simulation tests plus 9 property-based tests; 45 files (381 checks) run offline with no card data |
+| *Vintage* card compilation | 13,492 / 32,454 (41.57%) | 18,962 cards remain unsupported (unmatched abilities, layouts, or symbols) |
+| [PREME Oracle](https://github.com/PASDSALT/preme-oracle) (default run) | 18,678 passed, 160 pending, 0 failed, 0 blocked | Covers 15,831 gameplay scenarios, 23 deck checks, and 2,984 per-card compilation checks (Tier 2); known gaps are tracked in [oracle_pending.tsv](baselines/oracle_pending.tsv) |
+| Engine test suite (`test/`) | 3,449 checks (235 files) | 3,440 unit, integration, and simulation tests plus 9 property-based tests; 45 files (381 checks) run offline with no card data |
 
 **Compilation is not the same as behavioral verification.** A compiling card has all of its rules text matched by the template grammar and translated into valid instructions, which does not by itself prove every card interaction is bug-free in gameplay. Behavioral evidence comes from the oracle scenarios, per-mechanic review suites, bounded reference models, mutation tests, and automated games tracked in the [coverage scorecard](docs/vintage-scorecard.md).
 
@@ -103,9 +103,9 @@ mix preme.oracle
 
 Here is what each step does:
 
-- **`scripts/data.sh`** downloads the [pinned reference inputs](https://github.com/PASDSALT/preme-oracle/blob/68555d5f2da65e4c4317501b1303ce1d8f69474c/data/README.md) (~113 MB) from their providers through the oracle importer, expands the oracle scenarios, resolves the local-digest entries in `templates/*.yaml.in`, and regenerates the local card coverage table and compiler manifest—checking both against reviewed SHA-256 digests. If you already have the reference files locally, pass their parent directory instead: `scripts/data.sh /absolute/path/to/inputs` (containing `rules/` and `scryfall/`). Input checksums must match, and provider links can expire over time. Git ignores the downloaded inputs, expanded files and generated baselines in their default locations. Save test logs under `tmp/` or outside the repository. If setup flags a conflicting older snapshot, move it aside before rebuilding.
+- **`scripts/data.sh`** downloads the [pinned reference inputs](https://github.com/PASDSALT/preme-oracle/blob/aa772611ae403b9be74a6aff709af6988bf10598/data/README.md) (~113 MB) from their providers through the oracle importer, expands the oracle scenarios, resolves the local-digest entries in `templates/*.yaml.in`, and regenerates the local card coverage table and compiler manifest—checking both against reviewed SHA-256 digests. If you already have the reference files locally, pass their parent directory instead: `scripts/data.sh /absolute/path/to/inputs` (containing `rules/` and `scryfall/`). Input checksums must match, and provider links can expire over time. Git ignores the downloaded inputs, expanded files and generated baselines in their default locations. Save test logs under `tmp/` or outside the repository. If setup flags a conflicting older snapshot, move it aside before rebuilding.
 - **`scripts/check_oracle.sh`** confirms the pinned `oracle/` submodule is clean and matches `HEAD`.
-- **`mix test`** runs all 221 test files (3,337 checks), including card compilation, automated game simulations, property-based tests, and the [payment planner specification](docs/core/23-batch-b-for-drivers-legal-actions-automatic-payment.md) regression. It uses local inputs only, needs no model or API credentials, and takes several minutes. Test output can include imported card details, so keep logs local.
+- **`mix test`** runs all 235 test files (3,449 checks), including card compilation, automated game simulations, property-based tests, and the [payment planner specification](docs/core/23-batch-b-for-drivers-legal-actions-automatic-payment.md) regression. It uses local inputs only, needs no model or API credentials, and takes several minutes. Test output can include imported card details, so keep logs local.
 - **`mix preme.templates`** validates the locally expanded template grammar, checks template scenario coverage, and prints the *Foundations* coverage report.
 - **`mix preme.oracle`** executes the independent oracle suite against the engine (18,827 default checks: authored scenarios, template scenarios, Tier 2 card checks, and deck checks; pending cases mark known gaps). Pass a path to run a single file, such as `mix preme.oracle oracle/scenarios/core/flying.yaml`. Optional Tier 1 checks validate reviewed cards that rely purely on already-tested templates and require a separate selection file (see the [oracle import guide](https://github.com/PASDSALT/preme-oracle/blob/main/data/IMPORT.md)); set `PREME_TIER1=/path/to/selection` before the first setup to include them.
 
@@ -171,7 +171,7 @@ Keep game logs local. Selecting an optional hosted LLM policy can send game stat
 
 ## Unofficial notice, license, and dependencies
 
-PREME is an unofficial, independent project. Wizards of the Coast and Scryfall do not sponsor or endorse it. *Magic: The Gathering* and associated materials belong to their respective owners. See [PREME Oracle's external inputs guide](https://github.com/PASDSALT/preme-oracle/blob/68555d5f2da65e4c4317501b1303ce1d8f69474c/data/README.md) for the data providers.
+PREME is an unofficial, independent project. Wizards of the Coast and Scryfall do not sponsor or endorse it. *Magic: The Gathering* and associated materials belong to their respective owners. See [PREME Oracle's external inputs guide](https://github.com/PASDSALT/preme-oracle/blob/aa772611ae403b9be74a6aff709af6988bf10598/data/README.md) for the data providers.
 
 The [MIT License](LICENSE) covers PREME's original code, template grammar, tests, and documentation in this repository. It grants no rights to third-party material, including the card text, rulings, and official rules you import locally. Card names and rule numbers identify what the engine and tests cover.
 

@@ -58,6 +58,11 @@ Cycles 1–25 have no comparable prospective rate.
 | [Battlefield departures](vintage-cycle-23.md) | 30 | 30 | 8/8 | 1/1 | Missed lost information on owner concession | Older phasing defect fixed | 0 observed |
 | [Private library searches](vintage-cycle-24.md) | 11 | 11 | 8/8 | 3/3 | Missed two disclosure faults and a missing shuffle log | 0 observed | 0 observed |
 | [Upkeep-only activations](vintage-cycle-25.md) | 18 | 18 | 6/6 | 2/2 | Both extra stack restrictions caught | 0 observed | 0 observed |
+| [Skulk](vintage-cycle-26.md) | 8 | 8 | 3/3 | 2/2 | Blocker's current power | Bot fixed before merge | 0 observed |
+| [Static evasion](vintage-cycle-27.md) | 9 | 9 | 3/3 | 2/2 | Both edits caught | Older bot issue fixed | 0 observed |
+| [Relative power](vintage-cycle-28.md) | 5 | 5 | 3/3 | 2/2 | Stacking with skulk | Same older issue | 0 observed |
+| [Combat companions](vintage-cycle-29.md) | 11 | 11 | 3/3 | 3/3 | All three caught | Bot fixed before merge | 0 observed |
+| [Before attackers](vintage-cycle-30.md) | 23 | 23 | 3/3 | 3/3 | Responding on the stack | 0 observed | 0 observed |
 
 | Batch | Targeted gameplay activations | Elapsed engineering time | Maintenance evidence |
 | --- | --- | --- | --- |
@@ -105,6 +110,11 @@ Cycles 1–25 have no comparable prospective rate.
 | Battlefield departures | 172 departure and 97 entry triggers across ten completed games | — | 33 focused tests, four Oracle scenarios |
 | Private library searches | 45 cards found across ten completed games | — | 15 focused tests, four Oracle scenarios |
 | Upkeep-only activations | 134 activations across ten completed games | — | 41 focused tests, four new Oracle scenarios |
+| Skulk | 209 attacks by three skulk creatures | — | 9 focused tests, two scenarios |
+| Static evasion | 153 attacks by three restricted creatures | — | 9 focused tests, three scenarios |
+| Relative power | 86 attacks by two restricted creatures | — | 6 focused tests, one scenario |
+| Combat companions | 81 attacks by three restricted creatures | — | 25 focused tests, two scenarios |
+| Before attackers | 33 activations by two sources | — | 25 focused tests, three scenarios |
 
 Track elapsed work separately from compute duration. For follow-up costs,
 record minutes when available alongside fixtures changed, stale anchors and
@@ -276,3 +286,9 @@ edits with the release tests and **8/8** with the extra cases in 2df95e6.
 The lifelink edit spans cycles 22 and 23 and counts once under combat.
 A separate multiplayer trace exposed a pre-existing phasing bug. It is
 outside both mutation scores.
+
+The [cycles 26–30 review](vintage-review-04.md) found **9/12** reviewer
+edits with the ordinary files and **12/12** after expansion. Removing
+three overlaps with author edits gives **6/9** and **9/9**. The game
+counts above share a 24-game schedule after the bot fixes. All five
+batches remain provisional in the [real defect register](vintage-detection.json).

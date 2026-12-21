@@ -1141,6 +1141,35 @@ defmodule Preme.BatchTReviewFixesTest do
     end
 
     test "Combat suppresses unnecessary shared-blocker trample prompt when combined power <= toughness (Finding 29)" do
+      {state, _, _} = shared_blocker(10)
+      assert {:ok, _after_dmg, _} = Engine.handle_action(state, :bob, :pass_priority)
+    end
+
+    test "combined damage validation counts the two forced points actually dealt" do
+      {state, trampler, wall} = shared_blocker(3)
+
+      assert {:awaiting_input, :alice, prompt, choice, _} =
+               Engine.handle_action(state, :bob, :pass_priority)
+
+      for assigned <- 0..2 do
+        answer = %{trampler => %{wall => assigned, {:player, :bob} => 2 - assigned}}
+        result = Engine.handle_action(choice, :alice, {:respond, prompt.id, answer})
+
+        if assigned == 0 do
+          assert {:error, {:trample_less_than_lethal, ^wall}} = result
+        else
+          assert {:ok, after_damage, events} = result
+          assert after_damage.players.bob.life == choice.players.bob.life - (2 - assigned)
+
+          assert (for %Preme.Events.DealDamage{target: {:object, ^wall}, amount: n} <- events,
+                      reduce: 0 do
+                    total -> total + n
+                  end) == 2 + assigned
+        end
+      end
+    end
+
+    defp shared_blocker(toughness) do
       trample_2_2 =
         synthetic_card("Small Trampler",
           power: 2,
@@ -1153,7 +1182,7 @@ defmodule Preme.BatchTReviewFixesTest do
       wall_0_10 =
         synthetic_card("Giant Multi Wall",
           power: 0,
-          toughness: 10,
+          toughness: toughness,
           abilities: [
             %{
               id: {:line, 1},
@@ -1198,8 +1227,7 @@ defmodule Preme.BatchTReviewFixesTest do
 
       {:ok, state, _} = Engine.handle_action(state, :alice, :pass_priority)
 
-      # Combined power is 4 <= 10 toughness, so combat damage resolves without prompting Alice!
-      assert {:ok, _after_dmg, _} = Engine.handle_action(state, :bob, :pass_priority)
+      {state, t_oid, w_oid}
     end
 
     test "Finding 31 minor items: split non_mana_name_blocked?, adventure guard, source_zones, prospective until_control_changes, face-down mana_cost nil" do

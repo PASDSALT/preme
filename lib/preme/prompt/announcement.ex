@@ -55,9 +55,20 @@ defmodule Preme.Prompt.Announcement do
     stack_id = action[:spell_id] || action[:stack_oid]
 
     (is_nil(stack_id) or Map.has_key?(state.objects, stack_id)) and
+      payment_source_available?(state, prompt, action) and
       Enum.all?(Map.get(action, :selected_cost_events, []), &live_event?(state, &1)) and
       valid_targets?(state, prompt, action)
   end
+
+  # A pre-existing mana shortage cannot excuse a newly missing tap source.
+  defp payment_source_available?(
+         state,
+         %Prompt{kind: :pay_mana, player_id: pid, continuation: {Stack, _, _}},
+         action
+       ),
+       do: Stack.payment_source_available?(state, pid, action)
+
+  defp payment_source_available?(_, _, _), do: true
 
   # CR 601.2c–e. Recheck earlier slots while choosing targets and divisions.
   # A legal target can subsequently leave during cost payment.

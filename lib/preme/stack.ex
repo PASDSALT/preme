@@ -5815,6 +5815,13 @@ defmodule Preme.Stack do
     end
   end
 
+  @doc false
+  def payment_source_available?(state, pid, %{source_oid: id, ability: ability}) do
+    match?({:ok, _, _}, fetch_post_mana_source(state, pid, id, ability))
+  end
+
+  def payment_source_available?(_, _, _), do: true
+
   defp fetch_post_mana_source(state, player_id, src_oid, ability) do
     cost = Map.get(ability, :cost, [])
 

@@ -145,4 +145,35 @@ defmodule Preme.ManaPrerequisiteTest do
     assert actual.objects == expected.objects
     assert actual.players == expected.players
   end
+
+  for {mode, effect} <- [
+        activate_ability: {:change_life, :gain, :controller, 1},
+        activate_mana_ability: {:add_mana, :G, 1}
+      ] do
+    test "a preexisting mana shortage does not keep a missing tap source alive in #{mode}" do
+      source = obj(10, [:tap, {:mana, %{generic: 2}}], unquote(Macro.escape(effect)))
+      spare = obj(11, [:tap], {:add_mana, :U, 1})
+      ids = [1, 2, 3]
+
+      s = %{
+        initial(:tap, [])
+        | turn_order: ids,
+          players: Map.new(ids, &{&1, %Player{id: &1, name: "P#{&1}"}}),
+          objects: %{10 => %{source | owner_id: 2}, 11 => spare},
+          zones: %{Zones.init(ids) | battlefield: [10, 11]}
+      }
+
+      assert {:awaiting_input, 1, %{kind: :pay_mana}, pay, _} =
+               Engine.handle_action(s, 1, {unquote(mode), 10, 1})
+
+      assert {:awaiting_input, 1, %{kind: :pay_mana}, _, _} =
+               Engine.handle_action(pay, 3, :concede)
+
+      assert {:ok, aborted, events} = Engine.handle_action(pay, 2, :concede)
+      assert Preme.Events.cancelled?(events)
+      refute Map.has_key?(aborted.objects, 10)
+      assert is_nil(aborted.pending_prompt)
+      assert aborted.players[2].lost?
+    end
+  end
 end

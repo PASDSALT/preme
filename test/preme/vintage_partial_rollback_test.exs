@@ -108,16 +108,19 @@ defmodule Preme.VintagePartialRollbackTest do
     attempt([], [])
   end
 
-  defp payment(prior?, abilities \\ []) do
+  defp payment(prior?, opts \\ []) do
     creatures = {:objects_in, :battlefield, {:type, :creature}}
     damage = {:deal_damage_from, creatures, creatures, 1}
     combat = {:add_extra_phase, :combat, :after_current}
     phase = {:phase_out, :self}
     gain = {:change_life, :gain, :controller, 1}
 
+    abilities = Keyword.get(opts, :abilities, [])
+    effects = [damage | Keyword.get(opts, :side_effects, [combat, gain, phase])]
+
     bf = [
-      rock("A", [damage, combat, gain, phase]),
-      rock("B", [damage, combat, gain, phase]),
+      rock("A", effects),
+      rock("B", effects),
       rock("C", [gain]),
       rock("Prior", [damage, combat, phase]),
       card("Dummy", types: [:creature], power: 1, toughness: 8, abilities: abilities),
@@ -195,7 +198,7 @@ defmodule Preme.VintagePartialRollbackTest do
 
   test "reversing the last retained hit also removes deathtouch" do
     ability = %{id: {:line, 2}, line: 2, kind: :keyword, keywords: [:deathtouch]}
-    {paying, [a, b, c], grotto} = payment(false, [ability])
+    {paying, [a, b, c], grotto} = payment(false, abilities: [ability], side_effects: [])
 
     inner =
       paying

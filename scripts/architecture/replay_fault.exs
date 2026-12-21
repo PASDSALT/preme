@@ -5,6 +5,9 @@
     "rollback" -> {"revolt_rollback", "erase_retained_departure"}
     "counter" -> {"counter_trigger", "first_instead_of_matching"}
     "binding" -> {"binding_scope", "leak_inner_value"}
+    "phase" -> {"partial_rollback", "leave_phase_return"}
+    "explore" -> {"trigger_identity", "lose_explorer"}
+    "recipient" -> {"effect_history", "damage_old_id"}
   end
 
 %{source: source, edits: edits} =

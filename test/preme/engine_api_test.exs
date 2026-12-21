@@ -33,7 +33,7 @@ defmodule Preme.EngineApiTest do
     )
   end
 
-  defp game(keys \\ [:menace]) do
+  defp game(keys \\ [:menace], lands \\ 1) do
     cards = [
       card("Land", types: [:land], subtypes: ["Forest"]),
       card("Spell", types: [:artifact], mana_cost: %{generic: 7}, mana_value: 7),
@@ -49,39 +49,138 @@ defmodule Preme.EngineApiTest do
       "filler" => 0
     }
 
-    alice = Map.put(common, "battlefield", ["Attacker", "Land"])
+    alice = Map.put(common, "battlefield", ["Attacker" | List.duplicate("Land", lands)])
     bob = Map.put(common, "battlefield", ["Blocker", "Blocker", "Land"])
     {:ok, s, _} = Setup.build(%{"setup" => %{"alice" => alice, "bob" => bob}}, store)
     s
   end
 
-  test "projected cast answers select the same saved plan or filtered additional cost" do
-    plans = [%{using: :normal}, %{using: :normal}]
-    displayed = Enum.with_index(plans, &Map.put(&1, :id, &2))
-    costs = [%{id: :decline, index: 0}, %{id: :pay, index: 2}]
+  defp announcement(abilities) do
+    spell =
+      card("Choice",
+        types: [:sorcery],
+        mana_cost: %{generic: 0},
+        mana_value: 0,
+        abilities: abilities
+      )
 
-    for {kind, callback, options, saved, decode} <- [
-          {:choose_cast_plan, :handle_choose_cast_plan, %{plans: displayed}, plans,
-           &Preme.Stack.CastChoice.plan/2},
-          {:choose_additional_cost, :handle_choose_additional_cost, %{choices: costs}, costs,
-           &Preme.Stack.CastChoice.additional/2}
-        ] do
-      prompt = %Prompt{
+    {:ok, s, _} =
+      Engine.from_setup(%{
+        turn_order: [:alice, :bob, :carol],
+        active_player_id: :alice,
+        step: :precombat_main,
+        seed: 17,
+        players: %{
+          alice: %{hand: [%{card_def: spell}]},
+          bob: %{},
+          carol: %{battlefield: [%{card_def: creature("Target", [])}]}
+        }
+      })
+
+    [id] = Zones.ids(s, {:hand, :alice})
+    {:awaiting_input, :alice, _, next, _} = Engine.handle_action(s, :alice, {:cast_spell, id})
+    next
+  end
+
+  test "a departure refreshes the pending mode subset with the same question ID" do
+    target = %Preme.TargetSpec{id: :t1, filter: {:and, [:permanent, {:type, :creature}]}}
+
+    modes = [
+      %Preme.ModeSpec{
         id: 1,
-        player_id: :alice,
-        kind: kind,
-        message: "",
-        options: options,
-        continuation: {Preme.Stack, callback, %{}}
-      }
+        label: "Destroy",
+        targets: [target],
+        effect: {:destroy, {:slot, :t1}}
+      },
+      %Preme.ModeSpec{id: 2, label: "Gain", effect: {:change_life, :gain, :controller, 1}}
+    ]
 
-      state = %{game() | pending_prompt: prompt}
-      %{choice_spec: {:one_of, entries}} = Prompt.describe(state, :alice)
-      assert Enum.map(entries, &decode.(saved, &1.value)) == Enum.map(saved, &{:ok, &1})
+    state =
+      announcement([
+        %{
+          kind: :spell,
+          id: {:line, 1},
+          line: 1,
+          targets: [],
+          modes: modes,
+          mode_count: 1,
+          effect: nil
+        }
+      ])
 
-      assert Enum.map(entries, & &1.value) ==
-               if(kind == :choose_cast_plan, do: [0, 1], else: [0, 2])
+    %{id: id, kind: :choose_modes, choice_spec: {:subset, %{candidates: before}}} =
+      Prompt.describe(state, :alice)
+
+    assert Enum.map(before, & &1.value) == [1, 2]
+    assert {:awaiting_input, :alice, _, live, _} = Engine.handle_action(state, :carol, :concede)
+
+    assert %{id: ^id, choice_spec: {:subset, %{candidates: [%{value: 2}]}}} =
+             Prompt.describe(live, :alice)
+
+    assert {:error, :invalid_modes} = Engine.handle_action(live, :alice, {:respond, id, 1})
+    assert {:ok, _, _} = Engine.handle_action(live, :alice, {:respond, id, 2})
+  end
+
+  test "plan positions and sparse cost indices survive departure before or after a plan locks" do
+    alt = %{kind: :alternative_cost, id: {:line, 1}, line: 1, cost: [{:pay_life, 1}]}
+
+    extra = %{
+      kind: :additional_cost,
+      id: {:line, 2},
+      line: 2,
+      choice: [
+        %{id: :first, cost: [{:pay_life, 2}]},
+        %{id: :impossible, cost: [{:sacrifice, {:type, :artifact}, 1}]},
+        %{id: :last, cost: [{:pay_life, 3}]}
+      ]
+    }
+
+    spell = %{
+      kind: :spell,
+      id: {:line, 3},
+      line: 3,
+      targets: [],
+      effect: {:change_life, :gain, :controller, 1}
+    }
+
+    state = announcement([alt, extra, spell])
+
+    %{id: id, kind: :choose_cast_plan, choice_spec: {:one_of, plans}} =
+      Prompt.describe(state, :alice)
+
+    assert Enum.map(plans, & &1.value) == [0, 1]
+
+    for stage <- [:plan, :cost], plan <- plans do
+      before = refresh_at(state, id, stage == :plan)
+
+      assert {:awaiting_input, :alice, _, cost, _} =
+               Engine.handle_action(before, :alice, {:respond, id, plan.value})
+
+      %{id: cost_id, kind: :choose_additional_cost} = Prompt.describe(cost, :alice)
+      live = refresh_at(cost, cost_id, stage == :cost)
+      %{choice_spec: {:one_of, options}} = Prompt.describe(live, :alice)
+      assert Enum.map(options, & &1.value) == [0, 2]
+
+      assert {:error, :invalid_additional_cost_choice} =
+               Engine.handle_action(live, :alice, {:respond, cost_id, 1})
+
+      for option <- options do
+        assert {:ok, paid, _} =
+                 Engine.handle_action(live, :alice, {:respond, cost_id, option.value})
+
+        assert paid.players.alice.life == 20 - plan.value - if(option.value == 0, do: 2, else: 3)
+      end
     end
+  end
+
+  defp refresh_at(state, _, false), do: state
+
+  defp refresh_at(state, id, true) do
+    assert {:awaiting_input, :alice, %{id: ^id}, live, _} =
+             Engine.handle_action(state, :carol, :concede)
+
+    assert Prompt.describe(state, :alice) == Prompt.describe(live, :alice)
+    live
   end
 
   test "one snapshot, independent seat visibility and quiet positions" do
@@ -160,6 +259,47 @@ defmodule Preme.EngineApiTest do
         end
 
       assert {:ok, _, _} = Attempt.run(w, :alice, {:respond, p.id, answer}, [])
+    end
+  end
+
+  test "partial cancellation preserves the sampled world and exactly the retained mana" do
+    s = game([], 2)
+    [spell] = Zones.ids(s, {:hand, :alice})
+
+    [a, b] =
+      for oid <- s.zones.battlefield,
+          s.objects[oid].controller_id == :alice,
+          s.objects[oid].base.name == "Land",
+          do: oid
+
+    {:awaiting_input, :alice, _, paying, _} =
+      Engine.handle_action(s, :alice, {:cast_spell, spell})
+
+    pending =
+      Enum.reduce([a, b], paying, fn oid, state ->
+        {:awaiting_input, :alice, _, next, _} =
+          Engine.handle_action(
+            state,
+            :alice,
+            {:activate_mana_ability, oid, {:intrinsic_mana, "Forest"}}
+          )
+
+        next
+      end)
+
+    id = pending.pending_prompt.id
+
+    for seed <- [7, 42], keep <- [[], [a], [b], [a, b]] do
+      assert {:ok, sampled} = Determinize.sample(pending, :alice, seed)
+      action = {:respond, id, {:cancel, keep: keep}}
+      assert {:ok, live, events} = Engine.handle_action(pending, :alice, action)
+      assert {:ok, branch, ^events} = Engine.handle_action(sampled, :alice, action)
+      assert {:ok, expected} = Determinize.sample(live, :alice, seed)
+      assert branch == expected
+      assert Enum.filter([a, b], &branch.objects[&1].tapped?) == keep
+
+      assert Preme.ManaPool.non_zero_map(branch.players.alice.mana_pool) ==
+               if(keep == [], do: %{}, else: %{G: length(keep)})
     end
   end
 

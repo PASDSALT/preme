@@ -784,13 +784,6 @@ defmodule Preme.Triggers.Collection do
   defp matcher_in_pass?(matcher, look_back?), do: look_back_matcher?(matcher) == look_back?
 
   defp expand_matchers_for_pass({:any_of, matchers}, look_back?) when is_list(matchers) do
-    # CR 700.4: dying is a subset of leaving. In this disjunction one
-    # zone change for the same subject cannot be two departures (603.2c).
-    matchers =
-      if :leaves_battlefield in matchers,
-        do: Enum.reject(matchers, &(&1 == :dies)),
-        else: matchers
-
     Enum.filter(matchers, &(look_back_matcher?(&1) == look_back?))
   end
 
@@ -1057,9 +1050,23 @@ defmodule Preme.Triggers.Collection do
 
     matcher
     |> expand_matchers_for_pass(look_back?)
-    |> Enum.flat_map(&occurrences(&1, event, scan_state))
-    |> Enum.flat_map(&match_extracted_subject(&1, ctx))
-    |> dedup_counters_put_matches()
+    |> matching_occurrences(event, scan_state)
+    |> Enum.flat_map(fn {subject, payload} = match ->
+      if first_time_ok?(ab, payload, subject, scan_state),
+        do: match_extracted_subject(match, ctx),
+        else: []
+    end)
+  end
+
+  # CR 603.2c, 700.4: alternatives can name the same occurrence (e.g.
+  # death and departure). Union across arms while retaining repetitions
+  # within an arm, such as two time counters removed by one event.
+  defp matching_occurrences([one], event, state), do: occurrences(one, event, state)
+
+  defp matching_occurrences(matchers, event, state) do
+    Enum.reduce(matchers, [], fn arm, seen ->
+      seen ++ (occurrences(arm, event, state) -- seen)
+    end)
   end
 
   defp occurrences(:last_time_counter_removed, {:earlier_time_removal, _}, _), do: []
@@ -1076,7 +1083,7 @@ defmodule Preme.Triggers.Collection do
        ) do
     if source_controller_matches?(Map.get(ab, :source_controller), src_ctrl, ctrl) and
          subject_matches_common?(subject_ref, ctx) do
-      [{:other_match, {:object, stack_oid}, sub_ev}]
+      [{{:object, stack_oid}, sub_ev}]
     else
       []
     end
@@ -1089,7 +1096,7 @@ defmodule Preme.Triggers.Collection do
     if other_card_ok?(ab, eid, source_oid, scan_state) and
          subject_matches_common?(subject_ref, ctx) do
       trig_subj = if is_integer(new_oid), do: {:object, new_oid}, else: subject_ref
-      [{:other_match, trig_subj, sub_ev}]
+      [{trig_subj, sub_ev}]
     else
       []
     end
@@ -1105,7 +1112,7 @@ defmodule Preme.Triggers.Collection do
 
     if pid == ctrl and same_card? and
          during_matches?(Map.get(ab, :during), scan_state.active_player_id, ctrl) do
-      [{:other_match, {:object, source_oid}, sub_ev}]
+      [{{:object, source_oid}, sub_ev}]
     else
       []
     end
@@ -1116,10 +1123,9 @@ defmodule Preme.Triggers.Collection do
          %{ab: ab, source_oid: source_oid, scan_state: scan_state} = ctx
        ) do
     if other_card_ok?(ab, eid, source_oid, scan_state) and
-         first_time_ok?(ab, sub_ev, subject_ref, scan_state) and
          subject_matches_common?(subject_ref, ctx) do
       trig_subj = if is_integer(new_oid), do: {:object, new_oid}, else: subject_ref
-      [{:other_match, trig_subj, sub_ev}]
+      [{trig_subj, sub_ev}]
     else
       []
     end
@@ -1131,7 +1137,7 @@ defmodule Preme.Triggers.Collection do
        ) do
     if caster_matches?(Map.get(ab, :caster), caster_pid, ctrl) and
          subject_matches_common?(subject_ref, ctx) do
-      [{:other_match, subject_ref, sub_ev}]
+      [{subject_ref, sub_ev}]
     else
       []
     end
@@ -1143,7 +1149,7 @@ defmodule Preme.Triggers.Collection do
        ) do
     with %{} = placement <- CounterBatch.select(batch, ab, ctrl, chars_map),
          true <- subject_matches_common?(subject_ref, ctx) do
-      [{:counters_put_match, subject_ref, placement}]
+      [{subject_ref, placement}]
     else
       _ -> []
     end
@@ -1178,7 +1184,7 @@ defmodule Preme.Triggers.Collection do
       end
 
     if other_matches? and subject_matches_common?({:object, actor_oid}, ctx) do
-      [{:other_match, {:object, other_oid}, sub_ev}]
+      [{{:object, other_oid}, sub_ev}]
     else
       []
     end
@@ -1190,7 +1196,7 @@ defmodule Preme.Triggers.Collection do
        ) do
     if counter_kind_matches?(Map.get(ab, :counter_kind), kind) and
          subject_matches_common?(subject_ref, ctx) do
-      [{:other_match, subject_ref, sub_ev}]
+      [{subject_ref, sub_ev}]
     else
       []
     end
@@ -1216,7 +1222,7 @@ defmodule Preme.Triggers.Collection do
           matches_lki_filter?(filter, subj_oid, source_oid, ctrl, scan_state)
       end
 
-    if matched?, do: [{:other_match, subject_ref, sub_ev}], else: []
+    if matched?, do: [{subject_ref, sub_ev}], else: []
   end
 
   defp match_extracted_subject(
@@ -1225,7 +1231,7 @@ defmodule Preme.Triggers.Collection do
        ) do
     if sacrificer_matches?(Map.get(ab, :sacrificer), sac_pid, ctrl) and
          Enum.any?(oids, &subject_matches_common?({:object, &1}, ctx)) do
-      [{:other_match, {:player, sac_pid}, first_ev}]
+      [{{:player, sac_pid}, first_ev}]
     else
       []
     end
@@ -1234,10 +1240,9 @@ defmodule Preme.Triggers.Collection do
   defp match_extracted_subject(
          {{:object, old_oid} = subject_ref, %Events.MoveZone{reason: :sacrifice} = sub_ev},
          %{
-           ab: %{sacrificer: sac_req} = ab,
+           ab: %{sacrificer: sac_req},
            ctrl: ctrl,
-           chars_map: chars_map,
-           scan_state: scan_state
+           chars_map: chars_map
          } =
            ctx
        )
@@ -1249,18 +1254,16 @@ defmodule Preme.Triggers.Collection do
       end
 
     if sacrificer_matches?(sac_req, sac_pid, ctrl) and
-         first_time_ok?(ab, sub_ev, subject_ref, scan_state) and
          subject_matches_common?(subject_ref, ctx) do
-      [{:other_match, subject_ref, sub_ev}]
+      [{subject_ref, sub_ev}]
     else
       []
     end
   end
 
-  defp match_extracted_subject({subject_ref, sub_ev}, %{ab: ab, scan_state: scan_state} = ctx) do
-    if first_time_ok?(ab, sub_ev, subject_ref, scan_state) and
-         subject_matches_common?(subject_ref, ctx) do
-      [{:other_match, subject_ref, sub_ev}]
+  defp match_extracted_subject({subject_ref, sub_ev}, ctx) do
+    if subject_matches_common?(subject_ref, ctx) do
+      [{subject_ref, sub_ev}]
     else
       []
     end
@@ -1276,27 +1279,6 @@ defmodule Preme.Triggers.Collection do
        }) do
     during_matches?(Map.get(ab, :during), scan_state.active_player_id, ctrl) and
       matches_filter?(filter, subject_ref, source_oid, ctrl, scan_state, chars_map)
-  end
-
-  # CR 603.2c / CR 122.6a: Simultaneous counter placements on one permanent (from
-  # entering with multiple kinds or a batch of AddCounter events) fire `:counters_put`
-  # at most once per subject in this group (including inside `{:any_of, ...}`).
-  defp dedup_counters_put_matches(matched) do
-    {rev, _seen} =
-      Enum.reduce(matched, {[], MapSet.new()}, fn
-        {:counters_put_match, subj_ref, orig_ev}, {acc, seen} ->
-          # One invocation covers one scanned event, including all any_of arms.
-          if MapSet.member?(seen, subj_ref) do
-            {acc, seen}
-          else
-            {[{subj_ref, orig_ev} | acc], MapSet.put(seen, subj_ref)}
-          end
-
-        {:other_match, subj_ref, sub_ev}, {acc, seen} ->
-          {[{subj_ref, sub_ev} | acc], seen}
-      end)
-
-    Enum.reverse(rev)
   end
 
   defp counter_kind_matches?(nil, _kind), do: true

@@ -163,4 +163,38 @@ defmodule Preme.TriggerSnapshotTest do
              {:object, 102}
            ]
   end
+
+  test "the second draw is still one draw across overlapping alternatives" do
+    ab = %{ability({:any_of, [:draws_card, {:nth_card_drawn, 2}]}) | filter: :controller}
+    s = initial(ab, [101, 102, 103]) |> in_zone([102, 103], {:library, 1})
+
+    Enum.reduce(1..2, s, fn n, state ->
+      {next, _} = EventPipeline.apply_event(state, %Events.DrawCard{player_id: 1})
+      assert length(next.pending_triggers) == n
+      next
+    end)
+  end
+
+  test "the first-cycle limit applies to a card's own trigger" do
+    ab = Map.merge(ability(:cycled), %{source_zones: [:graveyard], first_time_each_turn?: true})
+    s = initial(ab, [101, 102]) |> in_zone([101, 102], {:hand, 1})
+    s = put_in(s.objects[102].base.abilities, [ab])
+
+    Enum.reduce([101, 102], s, fn id, state ->
+      {next, _} =
+        EventPipeline.apply_event(state, %Events.DiscardCard{
+          player_id: 1,
+          object_id: id,
+          reason: :cycling
+        })
+
+      assert length(next.pending_triggers) == 1
+      next
+    end)
+  end
+
+  defp in_zone(state, ids, zone) do
+    zones = state.zones |> Map.put(zone, ids) |> Map.update!(:battlefield, &(&1 -- ids))
+    Enum.reduce(ids, %{state | zones: zones}, fn id, s -> put_in(s.objects[id].zone, zone) end)
+  end
 end

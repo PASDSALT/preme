@@ -57,3 +57,10 @@ Applying just this substitution to cycle 43's recorded clauses and hashing
 with the unchanged slot clauses predicted the new digest. The verifier
 applies this one change to a temporary copy of the expected output.
 The original t07 hashes remain untouched.
+
+The full run passed all 3,776 routine checks and matched the compiler
+pool and Oracle digest. Editing the comparison script during that run
+produced a shell error after Oracle completed. I reran all 25 focused
+comparisons with the saved script, checked the two full-run output files
+directly against their references, and compared the Vintage export to
+cycle 43 byte for byte. All matched with the documented clause change.

@@ -10,6 +10,9 @@ defmodule Preme.IR.Validator do
   zero silent no-ops.
   """
 
+  # Lexical variables have atom names. The delayed scope must never alias one.
+  @tracked_scope {__MODULE__, :tracked}
+
   alias Preme.Characteristics
   alias Preme.IR.TriggerReferences
   alias Preme.ManaPool
@@ -2618,10 +2621,7 @@ defmodule Preme.IR.Validator do
          _slots,
          vars
        ) do
-    int_vars =
-      vars
-      |> Enum.filter(fn {_k, v} -> v == :int end)
-      |> Map.new()
+    int_vars = delayed_int_vars(vars, nil)
 
     validate_delayed_spec(spec, :cast_spell, eff, int_vars)
   end
@@ -2636,13 +2636,7 @@ defmodule Preme.IR.Validator do
     tracked_subj = Map.get(spec, :tracked_subject)
     filter = Map.get(spec, :filter, :any)
 
-    int_vars =
-      vars
-      |> Enum.filter(fn {_k, v} -> v == :int end)
-      |> Map.new()
-      |> then(fn m ->
-        if is_nil(tracked_subj), do: m, else: Map.put(m, :__tracked__, :objects)
-      end)
+    int_vars = delayed_int_vars(vars, tracked_subj)
 
     with :ok <-
            if(is_nil(tracked_subj),
@@ -2704,11 +2698,7 @@ defmodule Preme.IR.Validator do
     step_filter = Map.get(spec, :filter, :any)
     base_refs = trigger_event_refs({:step_begins, :end_step})
 
-    int_vars =
-      vars
-      |> Enum.filter(fn {_k, v} -> v == :int end)
-      |> Map.new()
-      |> Map.put(:__tracked__, :objects)
+    int_vars = delayed_int_vars(vars, :tracked)
 
     with true <-
            step_filter in [nil, :any, :you, :controller, :opponent] ||
@@ -2744,11 +2734,7 @@ defmodule Preme.IR.Validator do
     step_filter = Map.get(spec, :filter, :any)
     base_refs = trigger_event_refs({:step_begins, :end_step})
 
-    int_vars =
-      vars
-      |> Enum.filter(fn {_k, v} -> v == :int end)
-      |> Map.new()
-      |> Map.put(:__tracked__, :objects)
+    int_vars = delayed_int_vars(vars, :tracked)
 
     with :ok <-
            (case Map.fetch(vars, var) do
@@ -3008,11 +2994,7 @@ defmodule Preme.IR.Validator do
 
   def validate_subject_expr({:tracked, idx}, root, _slots, vars)
       when idx == :all or (is_integer(idx) and idx >= 0) do
-    if Map.has_key?(vars, :__tracked__) do
-      :ok
-    else
-      {:error, {:invalid_tracked_subject, {:tracked, idx}, root}}
-    end
+    check_tracked_scope(vars, {:invalid_tracked_subject, {:tracked, idx}, root})
   end
 
   def validate_subject_expr({:linked_exiled, :self}, _root, _slots, _vars), do: :ok
@@ -3135,11 +3117,7 @@ defmodule Preme.IR.Validator do
 
   def validate_object_subject_expr({:tracked, idx}, root, _slots, vars)
       when idx == :all or (is_integer(idx) and idx >= 0) do
-    if Map.has_key?(vars, :__tracked__) do
-      :ok
-    else
-      {:error, {:invalid_tracked_subject, {:tracked, idx}, root}}
-    end
+    check_tracked_scope(vars, {:invalid_tracked_subject, {:tracked, idx}, root})
   end
 
   def validate_object_subject_expr({:exclude_var, inner_subj, {:var, k}}, root, slots, vars)
@@ -3157,9 +3135,6 @@ defmodule Preme.IR.Validator do
 
   def validate_object_subject_expr(other, root, _slots, _vars),
     do: {:error, {:non_object_subject, other, root}}
-
-  defp validate_object_var_ref(:__tracked__, root, _vars),
-    do: {:error, {:unbound_let_var, :__tracked__, root}}
 
   defp validate_object_var_ref(k, root, vars) do
     case Map.fetch(vars, k) do
@@ -3196,10 +3171,7 @@ defmodule Preme.IR.Validator do
 
   defp validate_singular_object_subject_expr({:tracked, idx}, root, _slots, vars)
        when is_integer(idx) and idx >= 0 do
-    case Map.fetch(vars, :__tracked__) do
-      {:ok, :objects} -> :ok
-      _ -> {:error, {:tracked_outside_delayed_trigger, idx, root}}
-    end
+    check_tracked_scope(vars, {:tracked_outside_delayed_trigger, idx, root})
   end
 
   defp validate_singular_object_subject_expr({:var, k}, root, _slots, vars) when is_atom(k),
@@ -4711,9 +4683,13 @@ defmodule Preme.IR.Validator do
     validate_pos_value_expr(amt, eff, slots, vars)
   end
 
+  defp check_tracked_scope(vars, error) do
+    if Map.has_key?(vars, @tracked_scope), do: :ok, else: {:error, error}
+  end
+
   defp delayed_int_vars(vars, tracked_subj) do
     base = vars |> Enum.filter(fn {_k, v} -> v == :int end) |> Map.new()
-    if is_nil(tracked_subj), do: base, else: Map.put(base, :__tracked__, :objects)
+    if is_nil(tracked_subj), do: base, else: Map.put(base, @tracked_scope, :objects)
   end
 
   defp validate_optional_tracked_subject(nil, _eff, _slots, _vars), do: :ok

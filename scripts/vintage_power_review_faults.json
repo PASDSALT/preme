@@ -1,0 +1,13 @@
+{
+  "source": "lib/preme/combat.ex",
+  "test": "test/preme/vintage_{power,power_review}_test.exs",
+  "edits": [
+    {
+      "find": "not RuleEffects.can_block_attacker?(rules, aid, bid, blocker_chars, blocker_ctx, chars_map) ->",
+      "replace": {
+        "base_source_power": "not RuleEffects.can_block_attacker?(rules, aid, bid, blocker_chars, blocker_ctx, put_in(chars_map[aid].power, state.objects[aid].base.power)) ->",
+        "skulk_skips_floor": ":skulk not in attacker_chars.keywords and not RuleEffects.can_block_attacker?(rules, aid, bid, blocker_chars, blocker_ctx, chars_map) ->"
+      }
+    }
+  ]
+}

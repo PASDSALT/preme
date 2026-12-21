@@ -1,0 +1,18 @@
+{
+  "source": "lib/preme/rule_effects.ex",
+  "test": "test/preme/vintage_{evasion,evasion_review}_test.exs",
+  "edits": [
+    {
+      "find": "Predicate.matches_object?(blocker_chars, Predicate.normalize(pred), ctx)",
+      "replace": {
+        "reach_counts_for_flying_only": "Predicate.matches_object?(blocker_chars, Predicate.normalize(pred), ctx) and not (pred == {:not, {:keyword, :flying}} and :reach in blocker_chars.keywords)"
+      }
+    },
+    {
+      "find": "def can_block?(%__MODULE__{cant_block: set}, object_id) do\n    not MapSet.member?(set, object_id)",
+      "replace": {
+        "ignore_dual_defense": "def can_block?(%__MODULE__{cant_block: set, cant_be_blocked_by: evasion}, object_id) do\n    not MapSet.member?(set, object_id) or Map.has_key?(evasion, object_id)"
+      }
+    }
+  ]
+}

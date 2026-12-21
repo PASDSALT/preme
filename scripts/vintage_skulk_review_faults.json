@@ -1,0 +1,13 @@
+{
+  "source": "lib/preme/combat.ex",
+  "test": "test/preme/vintage_{skulk,skulk_review}_test.exs",
+  "edits": [
+    {
+      "find": "with :ok <- check_keyword_evasion(bid, aid, attacker_chars, blocker_chars, blocker_ctx, rules) do",
+      "replace": {
+        "printed_blocker": "with :ok <- check_keyword_evasion(bid, aid, attacker_chars, %{blocker_chars | power: state.objects[bid].base.power}, blocker_ctx, rules) do",
+        "printed_skulk": "printed = Enum.any?(state.objects[aid].base.abilities, &(:skulk in Map.get(&1, :keywords, [])))\n    effective = if printed, do: attacker_chars, else: %{attacker_chars | keywords: MapSet.delete(attacker_chars.keywords, :skulk)}\n    with :ok <- check_keyword_evasion(bid, aid, effective, blocker_chars, blocker_ctx, rules) do"
+      }
+    }
+  ]
+}

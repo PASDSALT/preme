@@ -22,14 +22,7 @@ defmodule Preme.VintageEvasionTest do
         {s, [a], [b]} = combat([entry(name)], [entry(blocker)])
         result = checked_action(s, :b, {:respond, %{b => a}})
 
-        allowed =
-          case group do
-            :artifact -> not artifact
-            :flying -> flying
-            :neither -> false
-          end
-
-        if allowed do
+        if allowed?(group, artifact, flying) do
           assert {:ok, out, _} = result
           assert a in out.combat.blocked_attackers
         else
@@ -46,4 +39,8 @@ defmodule Preme.VintageEvasionTest do
         else: assert(match?({:ok, _, _}, result))
     end
   end
+
+  defp allowed?(:artifact, artifact, _), do: not artifact
+  defp allowed?(:flying, _, flying), do: flying
+  defp allowed?(:neither, _, _), do: false
 end

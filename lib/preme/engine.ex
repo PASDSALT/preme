@@ -1041,6 +1041,11 @@ defmodule Preme.Engine do
       phase: phase,
       step: step,
       combat: if(phase == :combat, do: CombatState.new(), else: nil),
+      turn_history: %TurnHistory{
+        attack_window_closed?:
+          phase in [:postcombat_main, :ending] or
+            (phase == :combat and step != :beginning_of_combat)
+      },
       players: players,
       zones: Zones.init(turn_order),
       predefined_tokens: Map.get(spec, :predefined_tokens, %{})

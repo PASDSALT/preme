@@ -1,0 +1,24 @@
+{
+  "source": "lib/preme/ir/eval.ex",
+  "test": "test/preme/vintage_before_attackers_test.exs",
+  "edits": [
+    {
+      "find": "def eval_bool_checked(state, :before_your_attackers, ctx, env) do",
+      "replace": {
+        "opponent_turn": "def eval_bool_checked(state, :before_your_attackers, ctx, env) do ctx = Map.put(ctx, :controller_id, state.active_player_id)"
+      }
+    },
+    {
+      "find": "state.phase in [:beginning, :precombat_main] or state.step == :beginning_of_combat",
+      "replace": {
+        "main_only": "state.phase == :precombat_main"
+      }
+    },
+    {
+      "find": "early and not Map.get(state.turn_history, :attack_window_closed?, false)",
+      "replace": {
+        "reopen": "early"
+      }
+    }
+  ]
+}

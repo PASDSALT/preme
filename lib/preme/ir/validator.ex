@@ -3372,6 +3372,7 @@ defmodule Preme.IR.Validator do
   def validate_cond_expr(:is_suspended, _root, _slots, _vars), do: :ok
   def validate_cond_expr(:during_your_turn, _root, _slots, _vars), do: :ok
   def validate_cond_expr(:during_your_upkeep, _root, _slots, _vars), do: :ok
+  def validate_cond_expr(:before_your_attackers, _root, _slots, _vars), do: :ok
 
   def validate_cond_expr({:cmp, op, a, b}, root, slots, vars) when op in @cmp_ops do
     with :ok <- validate_value_expr(a, root, slots, vars) do

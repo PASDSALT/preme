@@ -1046,6 +1046,12 @@ defmodule Preme.EventPipeline do
     {%{state | phase: phase, step: :upkeep, players: players}, [ev]}
   end
 
+  defp execute(state, %Events.StepChanged{phase: phase, step: step} = ev, _pre_lki)
+       when step == :declare_attackers or phase == :postcombat_main do
+    history = Map.put(state.turn_history, :attack_window_closed?, true)
+    {%{state | phase: phase, step: step, turn_history: history}, [ev]}
+  end
+
   defp execute(state, %Events.StepChanged{phase: phase, step: step} = ev, _pre_lki) do
     {%{state | phase: phase, step: step}, [ev]}
   end

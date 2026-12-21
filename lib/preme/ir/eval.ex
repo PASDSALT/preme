@@ -756,6 +756,16 @@ defmodule Preme.IR.Eval do
     {:ok, Enum.any?(candidates, &eval_player_cond(state, &1, ctrl, pcond, ctx))}
   end
 
+  # CR 506.8a, d, e, g. Only the first combat matters, including
+  # a declaration of zero attackers. Skipping combat ends the window
+  # as the precombat main phase ends.
+  def eval_bool_checked(state, :before_your_attackers, ctx, env) do
+    with {:ok, true} <- eval_bool_checked(state, :during_your_turn, ctx, env) do
+      early = state.phase in [:beginning, :precombat_main] or state.step == :beginning_of_combat
+      {:ok, early and not Map.get(state.turn_history, :attack_window_closed?, false)}
+    end
+  end
+
   def eval_bool_checked(state, :during_your_upkeep, ctx, env) do
     with {:ok, true} <- eval_bool_checked(state, :during_your_turn, ctx, env) do
       {:ok, state.step == :upkeep}

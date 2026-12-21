@@ -276,6 +276,7 @@ defmodule Preme.IR.Op do
           | :any_opponent_has_no_cards_in_hand
           | :during_your_turn
           | :during_your_upkeep
+          | :before_your_attackers
           | :came_under_control_since_last_upkeep
           | {:exists, subject_expr()}
           | {:matches, subject_expr(), Predicate.t()}

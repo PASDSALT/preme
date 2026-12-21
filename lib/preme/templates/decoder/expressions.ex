@@ -528,6 +528,7 @@ defmodule Preme.Templates.Decoder.Expressions do
           "creature_died_this_turn" -> {:ok, :creature_died_this_turn}
           "during_your_turn" -> {:ok, :during_your_turn}
           "during_your_upkeep" -> {:ok, :during_your_upkeep}
+          "before_your_attackers" -> {:ok, :before_your_attackers}
           "came_under_control_since_last_upkeep" -> {:ok, :came_under_control_since_last_upkeep}
           _ -> {:error, {:invalid_cond_ir, str}}
         end

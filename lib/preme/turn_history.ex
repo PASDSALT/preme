@@ -12,6 +12,7 @@ defmodule Preme.TurnHistory do
   alias Preme.Player
 
   @type t :: %__MODULE__{
+          attack_window_closed?: boolean(),
           players_attacked: MapSet.t(Player.id()),
           creatures_died: non_neg_integer(),
           loyalty_activated_objects: MapSet.t(GameObject.object_id()),
@@ -36,7 +37,8 @@ defmodule Preme.TurnHistory do
           madness_graveyard_links: %{optional(GameObject.object_id()) => GameObject.object_id()}
         }
 
-  defstruct players_attacked: MapSet.new(),
+  defstruct attack_window_closed?: false,
+            players_attacked: MapSet.new(),
             creatures_died: 0,
             loyalty_activated_objects: MapSet.new(),
             ability_activations: %{},

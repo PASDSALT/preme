@@ -584,23 +584,28 @@ defmodule Preme.Stack.ManaRollback do
 
   # Keep the cost boundary even when resolution immediately undoes a tap
   # or restores a counter. Net changes still capture uses during resolution.
-  def cost_markers(events, initial \\ nil) do
-    Enum.reduce(events, initial || {MapSet.new(), MapSet.new()}, fn
-      %Events.TapPermanent{object_id: id}, {taps, removed} ->
-        {MapSet.put(taps, id), removed}
+  # The tap batch may already have been returned to the driver at a
+  # graveyard ordering prompt. The pre-effect state still contains it.
+  def record_costs(fin, after_costs, events) do
+    {taps, removed} = compute_dependency_markers(fin.before_self_state, after_costs, nil)
 
-      %Events.RemoveCounter{object_id: id, kind: kind, amount: n}, {taps, removed} when n > 0 ->
-        {taps, MapSet.put(removed, {id, kind})}
+    keys =
+      for %Events.RemoveCounter{object_id: id, kind: kind, amount: n} <- events,
+          is_integer(n) and n > 0,
+          into: removed,
+          do: {id, kind}
 
-      _, acc ->
-        acc
-    end)
+    if MapSet.size(taps) + MapSet.size(keys) == 0,
+      do: fin,
+      else: Map.put(fin, :cost_markers, {taps, keys})
   end
 
-  defp compute_dependency_markers(nil, _after_s, initial), do: cost_markers([], initial)
+  defp empty_markers, do: {MapSet.new(), MapSet.new()}
+
+  defp compute_dependency_markers(nil, _after_s, initial), do: initial || empty_markers()
 
   defp compute_dependency_markers(before_s, after_s, initial) do
-    Enum.reduce(before_s.objects, cost_markers([], initial), fn {oid, b_obj}, acc ->
+    Enum.reduce(before_s.objects, initial || empty_markers(), fn {oid, b_obj}, acc ->
       case Map.fetch(after_s.objects, oid) do
         {:ok, a_obj} -> accumulate_dependency_markers(oid, b_obj, a_obj, acc)
         :error -> acc

@@ -19,7 +19,7 @@ defmodule Preme.Effects.DamagePlan do
   @doc "CR 601.2d and 608.2b. Lost shares stay lost. Preserve target order."
   @spec divided(integer() | nil, [target()], map()) :: [hit()]
   def divided(source, refs, shares) do
-    for {target, amount} <- Preme.Effects.Division.remaining(refs, shares),
+    for {target, amount} <- Preme.Division.remaining(refs, shares),
         do: {source, target, amount}
   end
 

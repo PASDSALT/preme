@@ -11,7 +11,7 @@ defmodule Preme.Prompt.Announcement do
   alias Preme.Prompt.PaymentResume
   alias Preme.SpecialActions
   alias Preme.Stack
-  alias Preme.Targeting
+  alias Preme.Stack.TargetAnnouncement
 
   def announcement?(%Prompt{continuation: {module, _, _}} = prompt)
       when module in [Stack, SpecialActions, Engine], do: Prompt.cancellable?(prompt)
@@ -57,7 +57,7 @@ defmodule Preme.Prompt.Announcement do
     (is_nil(stack_id) or Map.has_key?(state.objects, stack_id)) and
       payment_source_available?(state, prompt, action) and
       Enum.all?(Map.get(action, :selected_cost_events, []), &live_event?(state, &1)) and
-      valid_targets?(state, prompt, action)
+      TargetAnnouncement.valid_after_departure?(state, prompt, action)
   end
 
   # A pre-existing mana shortage cannot excuse a newly missing tap source.
@@ -69,37 +69,6 @@ defmodule Preme.Prompt.Announcement do
        do: Stack.payment_source_available?(state, pid, action)
 
   defp payment_source_available?(_, _, _), do: true
-
-  # CR 601.2c–e. Recheck earlier slots while choosing targets and divisions.
-  # A legal target can subsequently leave during cost payment.
-  defp valid_targets?(state, %{kind: kind, player_id: pid}, action)
-       when kind in [:choose_targets, :divide_among_targets] do
-    specs = action[:target_specs] || action.ability.targets
-
-    context = %{
-      controller_id: pid,
-      source_object_id: action[:spell_id] || action.source_oid,
-      stack_object_id: action[:spell_id] || action.stack_oid,
-      chosen_targets: %{},
-      x_value: action.x_value
-    }
-
-    Enum.reduce_while(specs, context, fn spec, ctx ->
-      case Map.fetch(action.chosen_targets, spec.id) do
-        :error -> {:halt, ctx}
-        {:ok, refs} -> check_slot(state, spec, refs, ctx)
-      end
-    end) != :illegal
-  end
-
-  defp valid_targets?(_, _, _), do: true
-
-  defp check_slot(state, spec, refs, ctx) do
-    case Targeting.validate_slot_selection(state, spec, refs, ctx) do
-      {:ok, _} -> {:cont, %{ctx | chosen_targets: Map.put(ctx.chosen_targets, spec.id, refs)}}
-      {:error, _} -> {:halt, :illegal}
-    end
-  end
 
   defp live_event?(state, %{object_id: id}), do: Map.has_key?(state.objects, id)
   defp live_event?(_state, _event), do: true

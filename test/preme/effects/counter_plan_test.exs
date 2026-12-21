@@ -1,6 +1,7 @@
 defmodule Preme.Effects.CounterPlanTest do
   use ExUnit.Case, async: true
-  alias Preme.Effects.{CounterPlan, Division}
+  alias Preme.Division
+  alias Preme.Effects.CounterPlan
 
   test "doubling and proliferating use exactly the kinds present before the batch" do
     for a <- 0..4, b <- 0..4, c <- 0..4 do

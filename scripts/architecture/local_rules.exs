@@ -11,7 +11,8 @@ rules = ~w(
   combat/damage_step
   combat/block_requirements
   layers/dependency_solver
-  effects/division
+  division
+  stack/target_plan
   effects/counter_plan
   effects/zone_plan
   effects/damage_plan
@@ -23,7 +24,7 @@ end
 
 ExUnit.start(seed: 1701)
 
-for group <- ~w(combat layers effects),
+for group <- ~w(combat layers effects stack),
     path <- Path.wildcard("#{root}/test/preme/#{group}/*_test.exs") do
   Code.require_file(path)
 end

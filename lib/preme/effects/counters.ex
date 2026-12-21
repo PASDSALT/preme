@@ -4,7 +4,8 @@ defmodule Preme.Effects.Counters do
   retains prompt callbacks and applies the batch through EventPipeline.
   """
   alias Preme.{Events, GameObject, GameState}
-  alias Preme.Effects.{CounterPlan, Division, ExecutionContext}
+  alias Preme.Division
+  alias Preme.Effects.{CounterPlan, ExecutionContext}
   alias Preme.IR.Eval
 
   @typep result :: :skip | {:batch, [Events.event()]}

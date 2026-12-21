@@ -42,6 +42,8 @@ defmodule Preme.Stack do
   alias Preme.Stack.ObjectCostPrompt
   alias Preme.Stack.PaymentResources
   alias Preme.Stack.SpellPayment
+  alias Preme.Stack.TargetAnnouncement
+  alias Preme.Stack.TargetPlan
   alias Preme.Stack.UndoDiff
   alias Preme.Targeting
   alias Preme.TargetSpec
@@ -1470,20 +1472,11 @@ defmodule Preme.Stack do
   # --- CR 601.2c: Spell Target Selection ---
 
   defp start_cast_targets(state, player_id, cast_ctx, events) do
-    target_ctx = %{
-      controller_id: player_id,
-      source_object_id: cast_ctx.spell_id,
-      stack_object_id: cast_ctx.spell_id,
-      chosen_targets: cast_ctx.chosen_targets,
-      x_value: cast_ctx.x_value
-    }
+    target_ctx = TargetPlan.context(player_id, cast_ctx)
 
     # CR 702.33g / CR 601.2d: Slots resolved to {0, 0} (e.g. unkicked {:if_kicked, _, 0}
     # or optional divide: :x with X=0) are omitted as if the spell did not have those targets.
-    active_specs =
-      Enum.reject(cast_ctx.target_specs, fn spec ->
-        Targeting.effective_count_bounds(spec, target_ctx) == {0, 0}
-      end)
+    active_specs = TargetAnnouncement.active_specs(cast_ctx.target_specs, target_ctx)
 
     {cast_ctx, state} =
       if length(active_specs) == length(cast_ctx.target_specs) do
@@ -1527,83 +1520,17 @@ defmodule Preme.Stack do
        else: {:error, :unpayable_cost}
   end
 
-  defp continue_cast_targets(state, player_id, [], cast_ctx, events) do
-    # CR 601.2d: Divide damage/counters among chosen targets for any spec with `divide != nil`.
-    divide_specs =
-      Enum.filter(cast_ctx.target_specs, fn %TargetSpec{divide: d, id: slot_id} ->
-        d != nil and Map.get(cast_ctx.chosen_targets, slot_id, []) != []
-      end)
-
-    continue_cast_divisions(state, player_id, divide_specs, cast_ctx, events)
+  defp continue_cast_targets(state, pid, [], action, events) do
+    continue_cast_divisions(state, pid, TargetPlan.divisions(action), action, events)
   end
 
-  defp continue_cast_targets(
-         state,
-         player_id,
-         [%TargetSpec{} = spec | rest_specs],
-         cast_ctx,
-         events
-       ) do
-    target_ctx = %{
-      controller_id: player_id,
-      source_object_id: cast_ctx.spell_id,
-      stack_object_id: cast_ctx.spell_id,
-      chosen_targets: cast_ctx.chosen_targets,
-      x_value: cast_ctx.x_value
-    }
-
-    chars_map = Characteristics.all(state)
-    legal = Targeting.legal_targets(state, spec, target_ctx, chars_map)
-
-    {min_targets, max_targets} =
-      Targeting.prompt_count_bounds(state, spec, legal, target_ctx, rest_specs, chars_map)
-
-    player = Map.fetch!(state.players, player_id)
-    {prompt_id, state} = GameState.allocate_prompt_id(state)
-
-    prompt = %Prompt{
-      id: prompt_id,
-      player_id: player_id,
-      kind: :choose_targets,
-      message: "#{player.name}: Choose target for #{cast_ctx.spell_name}.",
-      allow_mana_abilities?: false,
-      options: %{
-        source_kind: :spell,
-        spell_id: cast_ctx.spell_id,
-        source_object_id: cast_ctx.spell_id,
-        source_entity_id: cast_ctx.entity_id,
-        source_name: cast_ctx.spell_name,
-        slot_id: spec.id,
-        spec: spec,
-        min_targets: min_targets,
-        max_targets: max_targets,
-        slot_index: length(cast_ctx.target_specs) - length(rest_specs),
-        total_slots: length(cast_ctx.target_specs),
-        remaining_slot_bounds: remaining_slot_bounds(rest_specs),
-        face_slots: Map.get(cast_ctx, :face_slots),
-        legal_targets: legal
-      },
-      continuation:
-        {__MODULE__, :handle_cast_choose_targets,
-         %{
-           cast_ctx: cast_ctx,
-           spec: spec,
-           remaining_specs: rest_specs
-         }}
-    }
-
-    {:awaiting_input, player_id, prompt,
-     %{state | priority_player_id: nil, pending_prompt: prompt}, events}
-  end
+  defp continue_cast_targets(state, pid, specs, action, events),
+    do: TargetAnnouncement.choose(state, pid, specs, action, events)
 
   defp continue_cast_divisions(state, player_id, [], cast_ctx, events) do
     # CR 601.2c / CR 603.2c (PIE finding #13): Snapshot become-targeted triggers now,
     # before CR 601.2g–h payment, to be enqueued at CR 601.2i (or discarded on :cancel).
-    distinct_refs =
-      cast_ctx.chosen_targets
-      |> Map.values()
-      |> List.flatten()
-      |> Enum.uniq()
+    distinct_refs = TargetPlan.recipients(cast_ctx)
 
     deferred_triggers =
       Triggers.collect_becomes_targeted(state, distinct_refs, cast_ctx.spell_id, player_id)
@@ -1616,59 +1543,10 @@ defmodule Preme.Stack do
     )
   end
 
-  defp continue_cast_divisions(
-         state,
-         player_id,
-         [%TargetSpec{} = spec | rest_specs],
-         cast_ctx,
-         events
-       ) do
-    target_ctx = %{
-      controller_id: player_id,
-      source_object_id: cast_ctx.spell_id,
-      stack_object_id: cast_ctx.spell_id,
-      chosen_targets: cast_ctx.chosen_targets,
-      x_value: cast_ctx.x_value
-    }
-
-    chosen_refs = Map.get(cast_ctx.chosen_targets, spec.id, [])
-    total = Targeting.divide_total(spec, target_ctx)
-
-    if chosen_refs == [] or not is_integer(total) or total <= 0 do
-      continue_cast_divisions(state, player_id, rest_specs, cast_ctx, events)
-    else
-      player = Map.fetch!(state.players, player_id)
-      {prompt_id, state} = GameState.allocate_prompt_id(state)
-
-      prompt = %Prompt{
-        id: prompt_id,
-        player_id: player_id,
-        kind: :divide_among_targets,
-        message: "#{player.name}: Divide #{total} among targets for #{cast_ctx.spell_name}.",
-        allow_mana_abilities?: false,
-        options: %{
-          source_kind: :spell,
-          spell_id: cast_ctx.spell_id,
-          source_object_id: cast_ctx.spell_id,
-          source_entity_id: cast_ctx.entity_id,
-          source_name: cast_ctx.spell_name,
-          slot_id: spec.id,
-          total: total,
-          targets: chosen_refs
-        },
-        continuation:
-          {__MODULE__, :handle_cast_divide_among_targets,
-           %{
-             cast_ctx: cast_ctx,
-             spec: spec,
-             total: total,
-             targets: chosen_refs,
-             remaining_specs: rest_specs
-           }}
-      }
-
-      {:awaiting_input, player_id, prompt,
-       %{state | priority_player_id: nil, pending_prompt: prompt}, events}
+  defp continue_cast_divisions(state, pid, [_ | rest] = specs, action, events) do
+    case TargetAnnouncement.divide(state, pid, specs, action, events) do
+      :skip -> continue_cast_divisions(state, pid, rest, action, events)
+      result -> result
     end
   end
 
@@ -1686,29 +1564,13 @@ defmodule Preme.Stack do
   end
 
   def handle_cast_divide_among_targets(
-        %GameState{} = state,
-        %Prompt{player_id: player_id},
+        state,
+        %Prompt{player_id: pid},
         answer,
-        %{
-          cast_ctx: cast_ctx,
-          spec: spec,
-          total: total,
-          targets: chosen_refs,
-          remaining_specs: rest_specs
-        }
+        %{cast_ctx: action} = meta
       ) do
-    with {:ok, validated} <- Targeting.validate_division(chosen_refs, total, answer) do
-      divisions = Map.put(cast_ctx.divisions, spec.id, validated)
-      updated_ctx = %{cast_ctx | divisions: divisions}
-
-      state =
-        state
-        |> Map.put(:pending_prompt, nil)
-        |> update_stack_data(cast_ctx.spell_id, fn sd ->
-          Map.put(sd, :divisions, divisions)
-        end)
-
-      continue_cast_divisions(state, player_id, rest_specs, updated_ctx, [])
+    with {:ok, next, updated} <- accept_divisions(state, action, meta, answer) do
+      continue_cast_divisions(next, pid, meta.remaining_specs, updated, [])
     end
   end
 
@@ -1726,49 +1588,37 @@ defmodule Preme.Stack do
   end
 
   def handle_cast_choose_targets(
-        %GameState{} = state,
-        %Prompt{player_id: player_id},
+        state,
+        %Prompt{player_id: pid},
         answer,
-        %{cast_ctx: cast_ctx, spec: spec, remaining_specs: rest_specs}
+        %{cast_ctx: action} = meta
       ) do
-    target_ctx = %{
-      controller_id: player_id,
-      source_object_id: cast_ctx.spell_id,
-      stack_object_id: cast_ctx.spell_id,
-      chosen_targets: cast_ctx.chosen_targets,
-      x_value: cast_ctx.x_value
-    }
-
-    with {:ok, chosen_refs} <- Targeting.validate_slot_selection(state, spec, answer, target_ctx),
-         chosen_targets = Map.put(cast_ctx.chosen_targets, spec.id, chosen_refs),
-         # CR 601.2c: Reject choices that leave a remaining cross-slot target unsatisfiable.
-         :ok <-
-           ensure_remaining_targets_satisfiable(state, rest_specs, target_ctx, chosen_targets) do
-      updated_ctx = %{cast_ctx | chosen_targets: chosen_targets}
-
-      state =
-        state
-        |> Map.put(:pending_prompt, nil)
-        |> update_stack_data(cast_ctx.spell_id, fn sd ->
-          %{sd | targets: chosen_targets}
-        end)
-
-      continue_cast_targets(state, player_id, rest_specs, updated_ctx, [])
+    with {:ok, next, updated} <- accept_targets(state, pid, action, meta, answer) do
+      continue_cast_targets(next, pid, meta.remaining_specs, updated, [])
     end
   end
 
-  defp ensure_remaining_targets_satisfiable(_state, [], _target_ctx, _chosen_targets), do: :ok
-
-  defp ensure_remaining_targets_satisfiable(state, rest_specs, target_ctx, chosen_targets) do
-    if Targeting.satisfiable?(
-         state,
-         rest_specs,
-         Map.put(target_ctx, :chosen_targets, chosen_targets)
-       ) do
-      :ok
-    else
-      {:error, :no_legal_targets}
+  defp accept_targets(state, pid, action, meta, answer) do
+    with {:ok, chosen} <- TargetAnnouncement.select(state, pid, action, meta, answer) do
+      next = commit_choice(state, action, :targets, chosen)
+      {:ok, next, %{action | chosen_targets: chosen}}
     end
+  end
+
+  defp accept_divisions(state, action, meta, answer) do
+    with {:ok, shares} <- Targeting.validate_division(meta.targets, meta.total, answer) do
+      divisions = Map.put(action.divisions, meta.spec.id, shares)
+      next = commit_choice(state, action, :divisions, divisions)
+      {:ok, next, %{action | divisions: divisions}}
+    end
+  end
+
+  defp commit_choice(state, action, key, value) do
+    update_stack_data(
+      %{state | pending_prompt: nil},
+      action[:spell_id] || action.stack_oid,
+      &Map.put(&1, key, value)
+    )
   end
 
   # --- CR 601.2f–h: Lock Total Cost & Pay Mana + Non-Mana Costs ---
@@ -2979,20 +2829,11 @@ defmodule Preme.Stack do
   end
 
   defp start_activate_targets(state, player_id, act_ctx, target_specs, events) do
-    target_ctx = %{
-      controller_id: player_id,
-      source_object_id: act_ctx.source_oid,
-      stack_object_id: act_ctx.stack_oid,
-      chosen_targets: act_ctx.chosen_targets,
-      x_value: act_ctx.x_value
-    }
+    target_ctx = TargetPlan.context(player_id, act_ctx)
 
     # CR 601.2d / CR 602.2b: Slots resolved to {0, 0} (e.g. optional division with X=0)
     # are omitted as if the ability did not have those targets.
-    active_specs =
-      Enum.reject(target_specs, fn spec ->
-        Targeting.effective_count_bounds(spec, target_ctx) == {0, 0}
-      end)
+    active_specs = TargetAnnouncement.active_specs(target_specs, target_ctx)
 
     {act_ctx, state} =
       if length(active_specs) == length(target_specs) do
@@ -3015,87 +2856,19 @@ defmodule Preme.Stack do
     end
   end
 
-  defp continue_activate_targets(state, player_id, [], act_ctx, events) do
-    # CR 601.2d / CR 602.2b: Divide damage/counters among chosen targets for any spec with `divide != nil`.
-    divide_specs =
-      act_ctx.ability
-      |> Map.get(:targets, [])
-      |> Enum.filter(fn %TargetSpec{divide: d, id: slot_id} ->
-        d != nil and Map.get(act_ctx.chosen_targets, slot_id, []) != []
-      end)
-
-    continue_activate_divisions(state, player_id, divide_specs, act_ctx, events)
+  defp continue_activate_targets(state, pid, [], action, events) do
+    continue_activate_divisions(state, pid, TargetPlan.divisions(action), action, events)
   end
 
-  defp continue_activate_targets(
-         state,
-         player_id,
-         [%TargetSpec{} = spec | rest_specs],
-         act_ctx,
-         events
-       ) do
-    target_ctx = %{
-      controller_id: player_id,
-      source_object_id: act_ctx.source_oid,
-      stack_object_id: act_ctx.stack_oid,
-      chosen_targets: act_ctx.chosen_targets,
-      x_value: act_ctx.x_value
-    }
-
-    chars_map = Characteristics.all(state)
-    legal = Targeting.legal_targets(state, spec, target_ctx, chars_map)
-
-    {min_targets, max_targets} =
-      Targeting.prompt_count_bounds(state, spec, legal, target_ctx, rest_specs, chars_map)
-
-    player = Map.fetch!(state.players, player_id)
-    {prompt_id, state} = GameState.allocate_prompt_id(state)
-
-    prompt = %Prompt{
-      id: prompt_id,
-      player_id: player_id,
-      kind: :choose_targets,
-      message: "#{player.name}: Choose target for #{act_ctx.source_name}'s ability.",
-      allow_mana_abilities?: false,
-      options: %{
-        source_kind: :activated_ability,
-        ability_stack_id: act_ctx.stack_oid,
-        source_object_id: act_ctx.source_oid,
-        source_entity_id: act_ctx.source_entity_id,
-        source_name: act_ctx.source_name,
-        line: Map.get(act_ctx.ability, :line, 1),
-        slot_id: spec.id,
-        spec: spec,
-        min_targets: min_targets,
-        max_targets: max_targets,
-        slot_index: length(Map.get(act_ctx.ability, :targets, [])) - length(rest_specs),
-        total_slots: length(Map.get(act_ctx.ability, :targets, [])),
-        remaining_slot_bounds: remaining_slot_bounds(rest_specs),
-        legal_targets: legal
-      },
-      continuation:
-        {__MODULE__, :handle_activate_choose_targets,
-         %{
-           act_ctx: act_ctx,
-           spec: spec,
-           remaining_specs: rest_specs
-         }}
-    }
-
-    {:awaiting_input, player_id, prompt,
-     %{state | priority_player_id: nil, pending_prompt: prompt}, events}
-  end
+  defp continue_activate_targets(state, pid, specs, action, events),
+    do: TargetAnnouncement.choose(state, pid, specs, action, events)
 
   defp continue_activate_divisions(state, player_id, [], act_ctx, events) do
     mana_cost =
       apply_cycling_cost_reductions_to_cost(state, player_id, act_ctx.ability, act_ctx.mana_cost)
 
     # CR 601.2c / CR 602.2b (PIE finding #13): Snapshot become-targeted triggers now.
-    distinct_refs =
-      act_ctx.chosen_targets
-      |> Map.values()
-      |> List.flatten()
-      |> Enum.uniq()
+    distinct_refs = TargetPlan.recipients(act_ctx)
 
     deferred_triggers =
       Triggers.collect_becomes_targeted(state, distinct_refs, act_ctx.stack_oid, player_id)
@@ -3114,61 +2887,10 @@ defmodule Preme.Stack do
     end
   end
 
-  defp continue_activate_divisions(
-         state,
-         player_id,
-         [%TargetSpec{} = spec | rest_specs],
-         act_ctx,
-         events
-       ) do
-    target_ctx = %{
-      controller_id: player_id,
-      source_object_id: act_ctx.source_oid,
-      stack_object_id: act_ctx.stack_oid,
-      chosen_targets: act_ctx.chosen_targets,
-      x_value: act_ctx.x_value
-    }
-
-    chosen_refs = Map.get(act_ctx.chosen_targets, spec.id, [])
-    total = Targeting.divide_total(spec, target_ctx)
-
-    if chosen_refs == [] or not is_integer(total) or total <= 0 do
-      continue_activate_divisions(state, player_id, rest_specs, act_ctx, events)
-    else
-      player = Map.fetch!(state.players, player_id)
-      {prompt_id, state} = GameState.allocate_prompt_id(state)
-
-      prompt = %Prompt{
-        id: prompt_id,
-        player_id: player_id,
-        kind: :divide_among_targets,
-        message:
-          "#{player.name}: Divide #{total} among targets for #{act_ctx.source_name}'s ability.",
-        allow_mana_abilities?: false,
-        options: %{
-          source_kind: :activated_ability,
-          ability_stack_id: act_ctx.stack_oid,
-          source_object_id: act_ctx.source_oid,
-          source_entity_id: act_ctx.source_entity_id,
-          source_name: act_ctx.source_name,
-          line: Map.get(act_ctx.ability, :line, 1),
-          slot_id: spec.id,
-          total: total,
-          targets: chosen_refs
-        },
-        continuation:
-          {__MODULE__, :handle_activate_divide_among_targets,
-           %{
-             act_ctx: act_ctx,
-             spec: spec,
-             total: total,
-             targets: chosen_refs,
-             remaining_specs: rest_specs
-           }}
-      }
-
-      {:awaiting_input, player_id, prompt,
-       %{state | priority_player_id: nil, pending_prompt: prompt}, events}
+  defp continue_activate_divisions(state, pid, [_ | rest] = specs, action, events) do
+    case TargetAnnouncement.divide(state, pid, specs, action, events) do
+      :skip -> continue_activate_divisions(state, pid, rest, action, events)
+      result -> result
     end
   end
 
@@ -3183,29 +2905,13 @@ defmodule Preme.Stack do
   end
 
   def handle_activate_divide_among_targets(
-        %GameState{} = state,
-        %Prompt{player_id: player_id},
+        state,
+        %Prompt{player_id: pid},
         answer,
-        %{
-          act_ctx: act_ctx,
-          spec: spec,
-          total: total,
-          targets: chosen_refs,
-          remaining_specs: rest_specs
-        }
+        %{act_ctx: action} = meta
       ) do
-    with {:ok, validated} <- Targeting.validate_division(chosen_refs, total, answer) do
-      divisions = Map.put(act_ctx.divisions, spec.id, validated)
-      updated_ctx = %{act_ctx | divisions: divisions}
-
-      state =
-        state
-        |> Map.put(:pending_prompt, nil)
-        |> update_stack_data(act_ctx.stack_oid, fn sd ->
-          Map.put(sd, :divisions, divisions)
-        end)
-
-      continue_activate_divisions(state, player_id, rest_specs, updated_ctx, [])
+    with {:ok, next, updated} <- accept_divisions(state, action, meta, answer) do
+      continue_activate_divisions(next, pid, meta.remaining_specs, updated, [])
     end
   end
 
@@ -3220,34 +2926,13 @@ defmodule Preme.Stack do
   end
 
   def handle_activate_choose_targets(
-        %GameState{} = state,
-        %Prompt{player_id: player_id},
+        state,
+        %Prompt{player_id: pid},
         answer,
-        %{act_ctx: act_ctx, spec: spec, remaining_specs: rest_specs}
+        %{act_ctx: action} = meta
       ) do
-    target_ctx = %{
-      controller_id: player_id,
-      source_object_id: act_ctx.source_oid,
-      stack_object_id: act_ctx.stack_oid,
-      chosen_targets: act_ctx.chosen_targets,
-      x_value: act_ctx.x_value
-    }
-
-    with {:ok, chosen_refs} <- Targeting.validate_slot_selection(state, spec, answer, target_ctx),
-         chosen_targets = Map.put(act_ctx.chosen_targets, spec.id, chosen_refs),
-         # CR 602.2b / CR 601.2c: Reject choices that leave a remaining cross-slot target unsatisfiable.
-         :ok <-
-           ensure_remaining_targets_satisfiable(state, rest_specs, target_ctx, chosen_targets) do
-      updated_ctx = %{act_ctx | chosen_targets: chosen_targets}
-
-      state =
-        state
-        |> Map.put(:pending_prompt, nil)
-        |> update_stack_data(act_ctx.stack_oid, fn sd ->
-          %{sd | targets: chosen_targets}
-        end)
-
-      continue_activate_targets(state, player_id, rest_specs, updated_ctx, [])
+    with {:ok, next, updated} <- accept_targets(state, pid, action, meta, answer) do
+      continue_activate_targets(next, pid, meta.remaining_specs, updated, [])
     end
   end
 
@@ -5611,13 +5296,6 @@ defmodule Preme.Stack do
           {:error, :not_a_mana_ability}
         end
     end
-  end
-
-  defp remaining_slot_bounds(rest_specs) when is_list(rest_specs) do
-    Enum.map(rest_specs, fn %TargetSpec{} = s ->
-      {mn, mx} = TargetSpec.count_bounds(s)
-      %{min: mn, max: mx}
-    end)
   end
 
   @doc false

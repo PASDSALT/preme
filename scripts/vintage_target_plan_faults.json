@@ -1,0 +1,33 @@
+{
+  "source": "lib/preme/stack/target_plan.ex",
+  "test": "test/preme/stack/target_plan_test.exs",
+  "edits": [
+    {
+      "find": "action[:spell_id] || action.source_oid",
+      "replace": {"ability_targets_itself": "action[:spell_id] || action.stack_oid"}
+    },
+    {
+      "find": "[:choose_targets, :divide_among_targets]",
+      "replace": {
+        "lock_before_division": "[:choose_targets]",
+        "unlock_during_payment": "[:choose_targets, :divide_among_targets, :pay_mana]"
+      }
+    },
+    {
+      "find": "Enum.take_while",
+      "replace": {"skip_unanswered_slot": "Enum.filter"}
+    },
+    {
+      "find": "{{spec, refs, prior}",
+      "replace": {"use_future_choices": "{{spec, refs, action.chosen_targets}"}
+    },
+    {
+      "find": "spec.divide != nil and Map.get(action.chosen_targets, spec.id, []) != []",
+      "replace": {"divide_empty_slot": "spec.divide != nil"}
+    },
+    {
+      "find": " |> Enum.uniq()",
+      "replace": {"duplicate_target_triggers": ""}
+    }
+  ]
+}

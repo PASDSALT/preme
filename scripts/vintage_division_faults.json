@@ -1,0 +1,22 @@
+{
+  "source": "lib/preme/division.ex",
+  "test": "test/preme/stack/division_test.exs",
+  "edits": [
+    {
+      "find": "actual_keys != expected_keys",
+      "replace": {"count_only": "MapSet.size(actual_keys) != MapSet.size(expected_keys)"}
+    },
+    {
+      "find": "is_integer(share) and share >= 1",
+      "replace": {"allow_zero": "is_integer(share) and share >= 0", "allow_fractional": "is_number(share) and share >= 1"}
+    },
+    {
+      "find": "Enum.sum(values) != total",
+      "replace": {"allow_unspent": "Enum.sum(values) > total"}
+    },
+    {
+      "find": "Map.get(shares, target)",
+      "replace": {"redistribute": "if(length(targets) == 1, do: Enum.sum(Map.values(shares)), else: Map.get(shares, target))"}
+    }
+  ]
+}

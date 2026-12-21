@@ -2106,35 +2106,7 @@ defmodule Preme.Targeting do
   """
   @spec validate_division([TargetSpec.target_ref()], pos_integer(), term()) ::
           {:ok, %{TargetSpec.target_ref() => pos_integer()}} | {:error, term()}
-  def validate_division(chosen_targets, total, answer)
-      when is_list(chosen_targets) and is_integer(total) and total > 0 and is_map(answer) and
-             not is_struct(answer) do
-    validate_division_map(chosen_targets, total, answer)
-  end
-
-  def validate_division(_chosen_targets, _total, _answer), do: {:error, :invalid_division}
-
-  defp validate_division_map(chosen_targets, total, answer) do
-    expected_keys = MapSet.new(chosen_targets)
-    actual_keys = MapSet.new(Map.keys(answer))
-    values = Map.values(answer)
-
-    cond do
-      actual_keys != expected_keys ->
-        {:error, :division_targets_mismatch}
-
-      not Enum.all?(values, &positive_share?/1) ->
-        {:error, :division_share_must_be_positive}
-
-      Enum.sum(values) != total ->
-        {:error, {:division_sum_mismatch, expected: total, got: Enum.sum(values)}}
-
-      true ->
-        {:ok, answer}
-    end
-  end
-
-  defp positive_share?(share), do: is_integer(share) and share >= 1
+  defdelegate validate_division(chosen_targets, total, answer), to: Preme.Division, as: :validate
 
   @doc """
   CR 115.7f: Extracts the kept positional division shares for `slot_id` in the

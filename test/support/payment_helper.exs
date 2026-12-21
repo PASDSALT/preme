@@ -1,7 +1,7 @@
 defmodule Preme.Test.Payment do
   alias Preme.{Engine, CardDefinition}
 
-  defp card(name, cost, effect) do
+  def card(name, cost, effect) do
     ability = %{
       id: {:line, 1},
       line: 1,
@@ -45,8 +45,45 @@ defmodule Preme.Test.Payment do
         :neither -> s
       end
 
-    {:awaiting_input, :a, _, paying, _} =
-      Engine.handle_action(s, :a, {:activate_ability, id, {:line, 1}})
+    interrupt(s, {:activate_ability, id, {:line, 1}}, m)
+  end
+
+  def from_hand(kind) do
+    mana = card("Mana", [:tap], {:add_mana_choice, [:C, :U], 1})
+
+    hand = %{
+      card_def: %CardDefinition{
+        name: "Artifact",
+        oracle_id: "artifact",
+        layout: "normal",
+        types: [:artifact],
+        mana_cost: %{generic: 1},
+        mana_value: 1,
+        supported?: true,
+        abilities: [%{id: {:line, 1}, line: 1, kind: :foretell, cost: %{U: 1}}]
+      }
+    }
+
+    {:ok, s, _} =
+      Engine.from_setup(%{
+        turn_order: [:a, :b, :c],
+        players: %{a: %{hand: [hand], battlefield: [mana]}, b: %{}, c: %{}},
+        step: :precombat_main
+      })
+
+    [id] = s.zones[{:hand, :a}]
+
+    action =
+      case kind do
+        :spell -> {:cast_spell, id}
+        :foretell -> {:special_action, id, :foretell}
+      end
+
+    interrupt(s, action, hd(s.zones.battlefield))
+  end
+
+  defp interrupt(s, action, m) do
+    {:awaiting_input, :a, _, paying, _} = Engine.handle_action(s, :a, action)
 
     {:awaiting_input, :a, _, nested, _} =
       Engine.handle_action(paying, :a, {:activate_mana_ability, m, {:line, 1}})

@@ -54,4 +54,25 @@ defmodule Preme.PaymentDepartureTest do
       if departing != :mana, do: refute(final.objects[mana].tapped?)
     end
   end
+
+  test "cancelling a spell or foretell after a nested departure reports only reversed mana" do
+    for action <- [:spell, :foretell], keep <- [false, true] do
+      {outer, inner} = Payment.from_hand(action)
+      [mana] = outer.zones.battlefield
+      assert {:awaiting_input, :a, p, resumed, _} = depart(outer, inner, :C)
+      answer = if keep, do: {:cancel, keep: :all}, else: :cancel
+      assert {:ok, done, events} = Engine.handle_action(resumed, :a, {:respond, p.id, answer})
+
+      assert [%Events.ActionCancelled{player_id: :a, reversed_mana_abilities: reversed}] =
+               Enum.filter(events, &is_struct(&1, Events.ActionCancelled))
+
+      assert Enum.map(reversed, & &1.object_id) == if(keep, do: [], else: [mana])
+      assert done.objects[mana].tapped? == keep
+      assert ManaPool.non_zero_map(done.players.a.mana_pool) == if(keep, do: %{C: 1}, else: %{})
+      assert done.players.b.lost?
+      assert done.zones.stack == []
+      assert [id] = done.zones[{:hand, :a}]
+      assert done.objects[id].zone == {:hand, :a}
+    end
+  end
 end

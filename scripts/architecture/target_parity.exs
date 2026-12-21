@@ -2,6 +2,8 @@
 # checkpoints with the compiled checkout, keeping all callback names intact.
 Code.require_file("../../test/support/target_announcement_helper.exs", __DIR__)
 
+Code.require_file("checkpoint_replay.exs", __DIR__)
+
 defmodule TargetReplay do
   alias Preme.Engine
   alias Preme.Test.TargetAnnouncement
@@ -38,53 +40,20 @@ defmodule TargetReplay do
 
   defp answers(%{kind: :pay_mana}), do: []
 
-  def responses(saved) do
-    for {bin, index} <- Enum.with_index(saved), into: %{} do
-      state = :erlang.binary_to_term(bin, [:safe])
-      prompt = state.pending_prompt
+  def actions(%{pending_prompt: prompt}) do
+    actions =
+      for answer <- [:cancel, :invalid | answers(prompt)], do: {:a, {:respond, prompt.id, answer}}
 
-      actions =
-        for answer <- [:cancel, :invalid | answers(prompt)],
-            do: {:a, {:respond, prompt.id, answer}}
-
-      replies =
-        for {pid, action} <- actions ++ [a: :concede, b: :concede, c: :concede] do
-          result = Engine.handle_action(state, pid, action)
-          :crypto.hash(:sha256, :erlang.term_to_binary(result, [:deterministic]))
-        end
-
-      {{index, prompt.kind}, replies}
-    end
+    actions ++ [a: :concede, b: :concede, c: :concede]
   end
 end
 
-revision = "fbfe2ce8690f3060aac028c0c3e544b6a34b7bdd"
-Code.put_compiler_option(:ignore_module_conflict, true)
-
-compiled =
-  for {mod, path} <- [
-        {Preme.Targeting, "targeting"},
-        {Preme.Stack, "stack"},
-        {Preme.Prompt.Announcement, "prompt/announcement"}
-      ] do
-    {^mod, _, _} = current = :code.get_object_code(mod)
-    {source, 0} = System.cmd("git", ["show", revision <> ":lib/preme/" <> path <> ".ex"])
-    [{^mod, _}] = Code.compile_string(source)
-    current
-  end
-
-saved = TargetReplay.checkpoints()
-expected = TargetReplay.responses(saved)
-
-for {mod, beam, path} <- compiled do
-  {:module, ^mod} = :code.load_binary(mod, path, beam)
-end
-
-unless TargetReplay.checkpoints() == saved, do: raise("Announcement checkpoints changed")
-
-for {key, replies} <- TargetReplay.responses(saved), replies != Map.fetch!(expected, key) do
-  raise "Response mismatch at #{inspect(key)}"
-end
-
-count = Enum.sum(Enum.map(Map.values(expected), &length/1))
-IO.puts("Matched #{length(saved)} saved announcements and #{count} responses")
+CheckpointReplay.compare(
+  "fbfe2ce8690f3060aac028c0c3e544b6a34b7bdd",
+  [
+    {Preme.Targeting, "targeting"},
+    {Preme.Stack, "stack"},
+    {Preme.Prompt.Announcement, "prompt/announcement"}
+  ],
+  TargetReplay
+)

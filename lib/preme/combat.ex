@@ -16,7 +16,7 @@ defmodule Preme.Combat do
   """
 
   alias Preme.Characteristics
-  alias Preme.Combat.{Combatant, Damage, DamageAssignment}
+  alias Preme.Combat.{BlockRequirements, Combatant, Damage, DamageAssignment}
   alias Preme.CombatState
   alias Preme.EventPipeline
   alias Preme.Events
@@ -1250,13 +1250,11 @@ defmodule Preme.Combat do
     if req_attackers == [] do
       {:ok, normalized}
     else
-      verify_max_blocking_requirements(
-        normalized,
-        counts_by_attacker,
-        candidates,
-        req_attackers,
-        rules
-      )
+      caps = Map.new(candidates, &{&1, RuleEffects.max_blocks(rules, &1)})
+
+      if BlockRequirements.satisfied?(req_attackers, caps, counts_by_attacker),
+        do: {:ok, normalized},
+        else: {:error, :must_be_blocked_requirement_unmet}
     end
   end
 
@@ -1317,112 +1315,7 @@ defmodule Preme.Combat do
     end
   end
 
-  defp verify_max_blocking_requirements(
-         normalized,
-         counts_by_attacker,
-         candidates,
-         req_attackers,
-         rules
-       ) do
-    actual_weight =
-      Enum.reduce(req_attackers, 0, fn %{aid: aid, weight: w}, acc ->
-        if Map.get(counts_by_attacker, aid, 0) > 0, do: acc + w, else: acc
-      end)
-
-    total_possible = Enum.reduce(req_attackers, 0, &(&1.weight + &2))
-    avail_caps = Map.new(candidates, fn bid -> {bid, RuleEffects.max_blocks(rules, bid)} end)
-
-    cond do
-      actual_weight >= total_possible ->
-        {:ok, normalized}
-
-      actual_weight <
-          max_requirement_weight(order_requirements(req_attackers), avail_caps, 0, actual_weight) ->
-        {:error, :must_be_blocked_requirement_unmet}
-
-      true ->
-        {:ok, normalized}
-    end
-  end
-
-  # Sort highest-weight / tightest attackers first for rapid branch-and-bound pruning.
-  defp order_requirements(req_attackers) do
-    Enum.sort_by(req_attackers, fn r -> {-r.weight, MapSet.size(r.eligible), r.aid} end)
-  end
-
   defp can_legally_block_pair?(bid, aid, chars_map, state, rules) do
     validate_blocker_evasion(bid, aid, chars_map, state, rules) == :ok
-  end
-
-  defp max_requirement_weight([], _avail, current, best), do: max(current, best)
-
-  defp max_requirement_weight([req | rest], avail_caps, current, best) do
-    rem_upper = current + req.weight + Enum.reduce(rest, 0, &(&1.weight + &2))
-
-    if rem_upper <= best do
-      best
-    else
-      best_after_take = best_weight_taking_requirement(req, rest, avail_caps, current, best)
-
-      # Also try skipping this requirement if remaining attackers could still beat best_after_take.
-      max_requirement_weight(rest, avail_caps, current, best_after_take)
-    end
-  end
-
-  defp best_weight_taking_requirement(req, rest, avail_caps, current, best) do
-    elig_list =
-      for {bid, cap} <- avail_caps,
-          cap != 0 and MapSet.member?(req.eligible, bid),
-          do: bid
-
-    if length(elig_list) >= req.min_needed do
-      # Deduplicate blockers with identical capacity & eligibility across remaining attackers.
-      combos = distinct_blocker_choices(elig_list, req.min_needed, rest, avail_caps)
-
-      Enum.reduce(combos, best, fn chosen, acc_best ->
-        next_avail = decrement_blocker_caps(avail_caps, chosen)
-        max_requirement_weight(rest, next_avail, current + req.weight, acc_best)
-      end)
-    else
-      best
-    end
-  end
-
-  defp decrement_blocker_caps(avail_caps, chosen) do
-    Enum.reduce(chosen, avail_caps, fn bid, acc ->
-      Map.update!(acc, bid, &decrement_cap/1)
-    end)
-  end
-
-  defp decrement_cap(:infinity), do: :infinity
-  defp decrement_cap(c), do: c - 1
-
-  defp distinct_blocker_choices(elig_list, 1, rest, avail_caps) do
-    elig_list
-    |> Enum.uniq_by(&blocker_signature(&1, rest, avail_caps))
-    |> Enum.map(&[&1])
-  end
-
-  defp distinct_blocker_choices(elig_list, 2, rest, avail_caps) do
-    # Group blockers by signature; keep at most 2 per signature (enough to form any pair).
-    grouped =
-      elig_list
-      |> Enum.group_by(&blocker_signature(&1, rest, avail_caps))
-      |> Enum.flat_map(fn {_sig, bids} -> Enum.take(bids, 2) end)
-
-    for {b1, i} <- Enum.with_index(grouped),
-        {b2, j} <- Enum.with_index(grouped),
-        i < j do
-      sig1 = blocker_signature(b1, rest, avail_caps)
-      sig2 = blocker_signature(b2, rest, avail_caps)
-      key = if sig1 <= sig2, do: {sig1, sig2}, else: {sig2, sig1}
-      {key, [b1, b2]}
-    end
-    |> Enum.uniq_by(&elem(&1, 0))
-    |> Enum.map(&elem(&1, 1))
-  end
-
-  defp blocker_signature(bid, rest, avail_caps) do
-    {Map.get(avail_caps, bid), Enum.map(rest, &MapSet.member?(&1.eligible, bid))}
   end
 end

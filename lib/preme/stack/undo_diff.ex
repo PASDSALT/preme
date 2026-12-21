@@ -9,6 +9,7 @@ defmodule Preme.Stack.UndoDiff do
   alias Preme.GameState
   alias Preme.Player
   alias Preme.TermIdentity
+  alias Preme.TurnHistory
 
   def between(nil, _after_s), do: nil
 
@@ -399,6 +400,7 @@ defmodule Preme.Stack.UndoDiff do
   # to the same count. Capture and undo only this activation's contribution.
   # madness_graveyard_links maps object IDs to IDs, not counts.
   @history_count_fields [
+    :permanent_departures,
     :ability_activations,
     :ability_resolutions,
     :ability_triggers,
@@ -415,13 +417,15 @@ defmodule Preme.Stack.UndoDiff do
   ]
 
   @history_sets [
-    :permanent_departures,
     :loyalty_activated_objects,
     :players_attacked,
     :combat_damage_to_players
   ]
 
   defp diff_turn_history(b_th, a_th) do
+    b_th = TurnHistory.upgrade_departures(b_th)
+    a_th = TurnHistory.upgrade_departures(a_th)
+
     diff = %{
       sets:
         for(
@@ -837,6 +841,8 @@ defmodule Preme.Stack.UndoDiff do
   end
 
   defp undo_turn_history_diff(th, h_diff) do
+    th = TurnHistory.upgrade_departures(th)
+
     history = %{
       th
       | madness_graveyard_links:
@@ -853,8 +859,14 @@ defmodule Preme.Stack.UndoDiff do
     }
 
     history =
-      Enum.reduce(Map.get(h_diff, :sets, []), history, fn {field, changes}, acc ->
-        Map.update!(acc, field, &restore_set(&1, changes))
+      Enum.reduce(Map.get(h_diff, :sets, []), history, fn
+        # Pre-count activation records stored the first departure as a set addition.
+        {:permanent_departures, {added, _}}, acc ->
+          deltas = Enum.map(added, &{&1, 1})
+          Map.update!(acc, :permanent_departures, &subtract_count_map(&1, deltas))
+
+        {field, changes}, acc ->
+          Map.update!(acc, field, &restore_set(&1, changes))
       end)
 
     Enum.reduce(@history_count_fields, history, fn field, acc ->

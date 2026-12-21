@@ -12,7 +12,7 @@ defmodule Preme.TurnHistory do
   alias Preme.Player
 
   @type t :: %__MODULE__{
-          permanent_departures: MapSet.t(Player.id()),
+          permanent_departures: %{optional(Player.id()) => pos_integer()},
           attack_window_closed?: boolean(),
           players_attacked: MapSet.t(Player.id()),
           creatures_died: non_neg_integer(),
@@ -39,7 +39,7 @@ defmodule Preme.TurnHistory do
         }
 
   defstruct attack_window_closed?: false,
-            permanent_departures: MapSet.new(),
+            permanent_departures: %{},
             players_attacked: MapSet.new(),
             creatures_died: 0,
             loyalty_activated_objects: MapSet.new(),
@@ -354,13 +354,24 @@ defmodule Preme.TurnHistory do
     MapSet.member?(set, player_id)
   end
 
-  # CR 603.6c, 603.10a. Count the last controller, regardless of destination.
+  # Older v10 saves (including snapshots inside payment prompts) record at
+  # most one departure per controller. Older still, the field was absent.
+  @doc false
+  def upgrade_departures(%{permanent_departures: %MapSet{} = controllers} = history),
+    do: %{history | permanent_departures: Map.new(controllers, &{&1, 1})}
+
+  def upgrade_departures(history), do: Map.put_new(history, :permanent_departures, %{})
+
+  @doc "How many permanents have left under this player's control this turn."
+  def departure_count(history, controller),
+    do: Map.get(upgrade_departures(history).permanent_departures, controller, 0)
+
+  # CR 603.6c, 603.10a, 734.1. Each activation must have its own
+  # reversible contribution, even when the condition was already true.
   defp record_departure(history, :battlefield, %LKI{controller_id: controller}) do
-    Map.put(
-      history,
-      :permanent_departures,
-      MapSet.put(Map.get(history, :permanent_departures, MapSet.new()), controller)
-    )
+    history = upgrade_departures(history)
+    counts = Map.update(history.permanent_departures, controller, 1, &(&1 + 1))
+    %{history | permanent_departures: counts}
   end
 
   defp record_departure(history, _, _), do: history

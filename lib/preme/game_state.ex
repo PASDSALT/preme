@@ -241,9 +241,8 @@ defmodule Preme.GameState do
 
   def from_binary(_), do: {:error, :invalid_saved_state}
 
-  # Earlier saves have no record of departures before the save point.
   defp restore_departures(state) do
-    %{state | turn_history: Map.put_new(state.turn_history, :permanent_departures, MapSet.new())}
+    %{state | turn_history: TurnHistory.upgrade_departures(state.turn_history)}
   end
 
   # Earlier v10 saves predate Renown. New permanents in those games

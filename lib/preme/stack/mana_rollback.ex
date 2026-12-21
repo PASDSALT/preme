@@ -350,7 +350,30 @@ defmodule Preme.Stack.ManaRollback do
           {acc, later}
       end)
 
-    restored
+    restore_legacy_departures(restored, newest_first)
+  end
+
+  # Cycle 35 prompts recorded only the first departure per controller.
+  # If that one was reversed, a retained activation's own LKI can still
+  # establish revolt. Never infer it from unrelated objects in the game.
+  defp restore_legacy_departures(state, entries) do
+    retained =
+      for {%{undo_diff: %{history_diff: diff, added_lki: ids}}, false} <- entries,
+          not is_map_key(diff, :permanent_departures),
+          Keyword.has_key?(Map.get(diff, :sets, []), :permanent_departures),
+          id <- ids,
+          %Preme.LKI{zone: :battlefield, controller_id: player} <- [Map.get(state.lki, id)],
+          do: player
+
+    case retained do
+      [] ->
+        state
+
+      players ->
+        history = Preme.TurnHistory.upgrade_departures(state.turn_history)
+        counts = Enum.reduce(players, history.permanent_departures, &Map.put_new(&2, &1, 1))
+        %{state | turn_history: %{history | permanent_departures: counts}}
+    end
   end
 
   defp build_partially_restored_state(rev_ctx, kept_indices) do

@@ -25,7 +25,8 @@ defmodule Preme.Prompt.Choices do
   def trivial_answer(%Prompt{
         kind: :choose_modes,
         options: %{allow_repeat?: true, legal_modes: [only], min: n, max: n}
-      }), do: {:ok, List.duplicate(only, n)}
+      }),
+      do: {:ok, List.duplicate(only, n)}
 
   def trivial_answer(%Prompt{kind: :choose_modes, options: %{allow_repeat?: true}}), do: :none
 

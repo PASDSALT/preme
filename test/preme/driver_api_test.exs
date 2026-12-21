@@ -72,4 +72,24 @@ defmodule Preme.DriverApiTest do
              %{filter: {:name, :redacted}, types: ["Goblin"], counter: "+1/+1"}
            ] = IR.mechanical_abilities(a ++ b)
   end
+
+  test "mode and target structs retain IDs without their names or executable structs" do
+    features = fn name ->
+      target = %Preme.TargetSpec{id: :t1, filter: {:name, name}}
+
+      mode = %Preme.ModeSpec{
+        id: 2,
+        label: name,
+        targets: [target],
+        effect: {:destroy, {:slot, :t1}}
+      }
+
+      IR.mechanical_abilities([%{name: name, id: {:line, 1}, modes: [mode]}])
+    end
+
+    assert features.("A") == features.("Z")
+    assert [%{id: {:line, 1}, modes: [%{id: 2, targets: [%{id: :t1}]} = mode]}] = features.("A")
+    refute is_struct(mode)
+    refute Map.has_key?(mode, :label)
+  end
 end

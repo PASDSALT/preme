@@ -16,6 +16,8 @@ defmodule Preme.IR do
   defp clean(list) when is_list(list), do: Enum.map(list, &clean/1)
   defp clean(%MapSet{} = set), do: MapSet.new(set, &clean/1)
 
+  defp clean(%_{} = struct), do: clean(Map.from_struct(struct))
+
   defp clean(map) when is_map(map) do
     map
     |> Map.drop([:name, :names, :text, :oracle_text, :description, :label, :line, :flavor_text])

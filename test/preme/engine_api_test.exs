@@ -155,11 +155,15 @@ defmodule Preme.EngineApiTest do
   end
 
   test "the shared driver matches Runner on a seeded game" do
-    decks = %{"seat1" => [], "seat2" => []}
-    store = CardStore.new([])
+    land = card("Forest", types: [:land], subtypes: ["Forest"])
+    bear = %{creature("Bear", [:vigilance]) | mana_cost: %{G: 1}, mana_value: 1}
+    deck = List.duplicate(land, 8) ++ List.duplicate(bear, 9)
+    decks = %{"seat1" => deck, "seat2" => deck}
+    store = CardStore.new([land, bear])
     result = Runner.play_game(%{store: store}, decks, seed: 12)
     {:awaiting_input, _, _, s, _} = Attempt.new_game(store, decks, result.turn_order, 12)
     {records, final} = drive(s, Session.new(), result.attempts, [])
+    assert result.auto_pays > 0 and result.auto_passes > 0
     assert final.outcome == result.outcome
     assert records == result.attempts
   end

@@ -1279,6 +1279,10 @@ defmodule Preme.Combat do
       intimidate_unblockable?(attacker_chars, blocker_chars) ->
         {:error, {:cannot_block_intimidate, bid, aid}}
 
+      # CR 702.118b: compare current powers at declaration, including ties.
+      :skulk in attacker_chars.keywords and blocker_chars.power > attacker_chars.power ->
+        {:error, {:cannot_block_skulk, bid, aid}}
+
       shadow_mismatch?(bid, attacker_chars, blocker_chars, rules) ->
         {:error, {:cannot_block_shadow, bid, aid}}
 

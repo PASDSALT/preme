@@ -82,6 +82,7 @@ defmodule Preme.IR.Op do
           | :persist
           | :undying
           | :intimidate
+          | :skulk
           | :unleash
           | :riot
           | :convoke

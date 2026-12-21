@@ -209,6 +209,7 @@ defmodule Preme.IR.Validator do
     :persist,
     :undying,
     :intimidate,
+    :skulk,
     :unleash,
     :riot,
     :convoke,

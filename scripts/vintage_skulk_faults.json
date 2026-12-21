@@ -1,0 +1,24 @@
+{
+  "source": "lib/preme/combat.ex",
+  "test": "test/preme/vintage_skulk_test.exs",
+  "edits": [
+    {
+      "find": "blocker_chars.power > attacker_chars.power",
+      "replace": {
+        "deny_ties": "blocker_chars.power >= attacker_chars.power"
+      }
+    },
+    {
+      "find": ":skulk in attacker_chars.keywords",
+      "replace": {
+        "wrong_creature": ":skulk in blocker_chars.keywords"
+      }
+    },
+    {
+      "find": "blocker_chars.power > attacker_chars.power",
+      "replace": {
+        "use_toughness": "blocker_chars.power > attacker_chars.toughness"
+      }
+    }
+  ]
+}

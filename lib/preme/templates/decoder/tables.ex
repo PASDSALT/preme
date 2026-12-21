@@ -62,6 +62,7 @@ defmodule Preme.Templates.Decoder.Tables do
     "persist" => :persist,
     "undying" => :undying,
     "intimidate" => :intimidate,
+    "skulk" => :skulk,
     "unleash" => :unleash,
     "riot" => :riot,
     "convoke" => :convoke,

@@ -539,6 +539,7 @@ defmodule Preme.Templates.Slots do
     "persist" => :persist,
     "undying" => :undying,
     "intimidate" => :intimidate,
+    "skulk" => :skulk,
     "unleash" => :unleash,
     "riot" => :riot,
     "split second" => :split_second,

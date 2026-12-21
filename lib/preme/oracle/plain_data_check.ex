@@ -106,6 +106,7 @@ defmodule Preme.Oracle.PlainDataCheck do
     "Persist" => :persist,
     "Undying" => :undying,
     "Intimidate" => :intimidate,
+    "Skulk" => :skulk,
     "Unleash" => :unleash,
     "Riot" => :riot,
     "Station" => :station,

@@ -26,7 +26,18 @@ defmodule Preme.Playtest.Policy do
     do: get_in(opts, [:targets_by_attacker, id]) || Map.get(opts, :valid_targets, [])
 
   def default_attacks(ids, opts) do
-    ids = ids ++ Map.get(opts, :required_attackers, [])
+    required = Map.get(opts, :required_attackers, [])
+    ids = with_companion(Enum.uniq(ids ++ required), required, opts)
     for id <- ids, [target | _] <- [attack_targets(opts, id)], into: %{}, do: {id, target}
   end
+
+  defp with_companion([id] = ids, required, opts) do
+    cond do
+      id not in Map.get(opts, :needs_company, []) -> ids
+      id not in required -> []
+      true -> ids ++ Enum.take(opts.candidates -- ids, 1)
+    end
+  end
+
+  defp with_companion(ids, _, _), do: ids
 end

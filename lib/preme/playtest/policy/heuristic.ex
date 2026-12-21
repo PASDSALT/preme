@@ -516,7 +516,10 @@ defmodule Preme.Playtest.Policy.Heuristic do
         atk_flying? = :flying in Map.get(atk, :keywords, [])
 
         eligible =
-          Enum.filter(candidates, fn bid ->
+          opts
+          |> Map.get(:eligible_blockers, %{})
+          |> Map.get(aid, candidates)
+          |> Enum.filter(fn bid ->
             not MapSet.member?(used, bid) and
               can_likely_block?(Map.get(by_id, bid, %{}), atk_flying?)
           end)
@@ -536,7 +539,10 @@ defmodule Preme.Playtest.Policy.Heuristic do
         end
       end)
 
-    blocks
+    case Map.keys(blocks) do
+      [id] -> if id in Map.get(opts, :needs_company, []), do: %{}, else: blocks
+      _ -> blocks
+    end
   end
 
   defp can_likely_block?(blocker, true) do

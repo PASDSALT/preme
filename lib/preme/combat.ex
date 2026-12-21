@@ -281,10 +281,7 @@ defmodule Preme.Combat do
       player_id: def_pid,
       kind: :declare_blockers,
       message: "#{def_player.name}: Declare blockers.",
-      options: %{
-        candidates: candidates,
-        attackers: attackers
-      },
+      options: block_options(candidates, attackers, chars_map, state, rules),
       continuation: {__MODULE__, :handle_declare_blockers, %{def_pid: def_pid, remaining: rest}}
     }
 
@@ -480,10 +477,7 @@ defmodule Preme.Combat do
 
       updated = %{
         prompt
-        | options: %{
-            candidates: candidates,
-            attackers: attacking_me
-          },
+        | options: block_options(candidates, attacking_me, chars_map, state, rules),
           continuation: {__MODULE__, :handle_declare_blockers, %{ctx | remaining: pruned_rest}}
       }
 
@@ -1015,6 +1009,31 @@ defmodule Preme.Combat do
 
   # --- Validation & Queries ---
 
+  # Pairwise eligibility helps drivers choose blockers. The whole
+  # declaration still has to satisfy requirements such as menace.
+  defp block_options(candidates, attackers, chars, state, rules) do
+    restricted =
+      for aid <- attackers,
+          :skulk in chars[aid].keywords or Map.has_key?(rules.cant_be_blocked_by, aid),
+          into: %{} do
+        {aid, Enum.filter(candidates, &can_legally_block_pair?(&1, aid, chars, state, rules))}
+      end
+
+    options = %{candidates: candidates, attackers: attackers}
+
+    options =
+      if restricted == %{}, do: options, else: Map.put(options, :eligible_blockers, restricted)
+
+    with_company_options(options, rules.special_rules.cant_block_alone)
+  end
+
+  defp with_company_options(options, restricted) do
+    case Enum.filter(options.candidates, &(&1 in restricted)) do
+      [] -> options
+      ids -> Map.put(options, :needs_company, ids)
+    end
+  end
+
   defp attack_options(state, active_pid, chars_map, rules) do
     targets = valid_attack_targets(state, active_pid, chars_map)
     candidates = legal_attackers(state, active_pid, chars_map, rules)
@@ -1029,6 +1048,7 @@ defmodule Preme.Combat do
       targets_by_attacker: by_attacker,
       required_attackers: Enum.filter(candidates, &match?({_, true}, choices[&1]))
     }
+    |> with_company_options(rules.special_rules.cant_attack_alone)
   end
 
   # CR 506.5, 508.1c–d. An attack requirement cannot compel an

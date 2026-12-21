@@ -62,4 +62,20 @@ defmodule Preme.OptionalPayerTest do
   test "refusal leaves both the controller's token and opponent life intact" do
     assert opportunity(:controller, :controller, false) == {:refused, 1, 20}
   end
+
+  test "binding the targeted chooser does not bypass a missing damage amount" do
+    ctx = %{controller_id: :a, targets: %{p: [player: :b]}, illegal_targets: %{c: [object: 9]}}
+    player = {:slot, :p}
+    amount = {:object_stat, :power, {:slot, :c}}
+
+    for damage <- [{:deal_damage, player, amount}, {:deal_damage_from, :self, player, amount}] do
+      op = {:may, player, {:seq, [damage, {:change_life, :gain, player, 3}]}}
+      assert {:ok, result, _} = VM.run(state(), op, ctx)
+      assert result.players.b.life == 20
+      assert is_nil(result.pending_prompt)
+
+      assert {:awaiting_input, :b, _, _, _} =
+               VM.run(state(), {:may, player, put_elem(damage, tuple_size(damage) - 1, 1)}, ctx)
+    end
+  end
 end

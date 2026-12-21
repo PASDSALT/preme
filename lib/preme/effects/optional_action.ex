@@ -302,26 +302,16 @@ defmodule Preme.Effects.OptionalAction do
     Enum.any?(oids, &may_move_object_legal?(state, &1, dest, eff_opts, ctx))
   end
 
-  defp guard_legal?(state, {:deal_damage, {:slot, _} = subj, amt}, ctx, env) do
-    Eval.resolve_refs(state, subj, ctx, env) != [] and
-      may_non_divided_amount_known?(state, amt, ctx, env)
+  # Binding the choosing player can turn a target slot into a player list.
+  # Its damage still needs an evaluable amount before offering the choice.
+  defp guard_legal?(state, {:deal_damage, {tag, _} = subj, amt}, ctx, env)
+       when tag in [:slot, :player_list] do
+    may_deal_damage_from_legal?(state, :self, subj, amt, ctx, env)
   end
 
-  defp guard_legal?(
-         state,
-         {:deal_damage_from, {:slot, _} = src, subj, amt},
-         ctx,
-         env
-       ) do
-    may_deal_damage_from_legal?(state, src, subj, amt, ctx, env)
-  end
-
-  defp guard_legal?(
-         state,
-         {:deal_damage_from, src, {:slot, _} = subj, amt},
-         ctx,
-         env
-       ) do
+  defp guard_legal?(state, {:deal_damage_from, src, subj, amt}, ctx, env)
+       when (is_tuple(src) and elem(src, 0) == :slot) or
+              (is_tuple(subj) and elem(subj, 0) in [:slot, :player_list]) do
     may_deal_damage_from_legal?(state, src, subj, amt, ctx, env)
   end
 

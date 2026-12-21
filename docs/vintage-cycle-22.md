@@ -74,7 +74,7 @@ the exact legal action to play the exiled Forest. Suppressing solitary
 triggers also exposed a missing prompt check in the life-loss test. It
 now asserts the prompt kind and target list together so an absent prompt
 produces an assertion failure. The implementation, scenarios, tests and
-mutation plan share an author. Separate review remains outstanding.
+mutation plan share an author. See the subsequent [independent review](vintage-review-03.md).
 
 ## Verification
 

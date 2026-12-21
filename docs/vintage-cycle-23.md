@@ -102,4 +102,4 @@ final edits. They cover destination filters, old and new object identity,
 duplicate triggers, ownership and both branches of the combined trigger.
 
 The implementation, scenarios, tests and mutations share an author.
-Separate review remains outstanding.
+See the subsequent [independent review](vintage-review-03.md).

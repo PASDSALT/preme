@@ -60,7 +60,7 @@ activation parser. It now uses a kicker condition. The resolution fixtures
 needed the predefined token store and the correct damage field.
 
 The implementation, tests, scenarios and mutations share an author.
-Separate meaning and behavior review remains outstanding. This batch
+See the subsequent [independent review](vintage-review-03.md). This batch
 measures a selected group of conditions with existing predicates.
 It does not estimate the yield of all remaining restrictions.
 

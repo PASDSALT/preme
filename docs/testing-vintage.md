@@ -476,6 +476,18 @@ beside another optional replacement. Count actual threshold crossings in
 game logs. If the normal policy misses the branch, keep those results and
 run a separate targeted policy.
 
+### Interactions from the [cycles 21–25 review](vintage-review-03.md)
+
+- After paying a cost, check which abilities are legal while the first
+  ability is still on the stack. Change the condition again before resolution.
+- Separate owner, controller and active player. Remove a source or its
+  owner and check which object supplied the last known information. For
+  phased attachments, continue through untap with and without the host.
+- For private choices, compare projected state and event logs for the
+  chooser, opponents and spectator after each decision. Check that public
+  events such as shuffles remain visible and that old object IDs cannot
+  identify hidden moves. Repeat with duplicate names and a second choice.
+
 ## Separate authorship and scoring
 
 1. The implementer supplies the scope, rules, pinned data and public interface.

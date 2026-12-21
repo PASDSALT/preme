@@ -98,4 +98,4 @@ The full Oracle run passed 18,663 checks with zero failures or blocked
 cases. All 160 pending IDs and reasons matched the previous baseline.
 
 The implementation, tests, scenarios and mutations share an author.
-Separate review remains outstanding.
+See the subsequent [independent review](vintage-review-03.md).

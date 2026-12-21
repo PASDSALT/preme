@@ -272,6 +272,7 @@ defmodule Preme.Templates.Decoder.Tables do
     "attacking_or_blocking" => :attacking_or_blocking,
     "attacking" => :attacking,
     "dealt_damage_by_self_this_turn" => :dealt_damage_by_self_this_turn,
+    "was_dealt_damage" => :was_dealt_damage,
     "put_in_graveyard_this_turn" => :put_in_graveyard_this_turn,
     "face_down" => :face_down,
     "has_adventure" => :has_adventure,

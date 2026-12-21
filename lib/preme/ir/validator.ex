@@ -783,6 +783,8 @@ defmodule Preme.IR.Validator do
 
   defp do_validate_predicate(:dealt_damage_by_self_this_turn, _root, :trigger_filter), do: :ok
 
+  defp do_validate_predicate(:was_dealt_damage, _root, :target_spec), do: :ok
+
   defp do_validate_predicate(:put_in_graveyard_this_turn, _root, mode)
        when mode in [:target_spec, :graveyard_objects],
        do: :ok

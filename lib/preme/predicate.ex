@@ -42,6 +42,7 @@ defmodule Preme.Predicate do
           optional(:triggering_player_id) => Player.id() | nil,
           optional(:counters) => %{optional(String.t()) => pos_integer()},
           optional(:dealt_damage_by_self_this_turn?) => boolean(),
+          optional(:damage_pairs) => MapSet.t(),
           optional(:put_in_graveyard_this_turn?) => boolean(),
           optional(:single_target?) => boolean(),
           optional(:x_value) => non_neg_integer() | nil,
@@ -96,6 +97,7 @@ defmodule Preme.Predicate do
           | :attacking
           | :attacking_or_blocking
           | :dealt_damage_by_self_this_turn
+          | :was_dealt_damage
           | :put_in_graveyard_this_turn
           | :controller_dealt_combat_damage_by_self_this_turn
           | {:in_zone, :battlefield | :graveyard | :your_graveyard | :your_hand | :exile}

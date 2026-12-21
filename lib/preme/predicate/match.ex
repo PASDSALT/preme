@@ -85,6 +85,12 @@ defmodule Preme.Predicate.Match do
     Map.get(ctx, :dealt_damage_by_self_this_turn?, false) == true
   end
 
+  def matches_object?(_chars, :was_dealt_damage, ctx) do
+    Enum.any?(Map.get(ctx, :damage_pairs, []), fn {_source, victim} ->
+      victim == Map.get(ctx, :object_id)
+    end)
+  end
+
   def matches_object?(_chars, :put_in_graveyard_this_turn, ctx) do
     Map.get(ctx, :put_in_graveyard_this_turn?, false) == true
   end

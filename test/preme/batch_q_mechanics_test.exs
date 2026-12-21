@@ -511,7 +511,7 @@ defmodule Preme.BatchQMechanicsTest do
     test "ScenarioGate tracks all Batch Q keywords and templates", %{
       library: lib
     } do
-      assert lib.library_version == "0.65.0"
+      assert lib.library_version == "0.66.0"
       assert "keyword:bushido" in Matcher.parameterized_keyword_ids()
       assert "keyword:soulshift" in Matcher.parameterized_keyword_ids()
 

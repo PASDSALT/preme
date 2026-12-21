@@ -1012,6 +1012,11 @@ defmodule Preme.RulesText do
      %{acc | post: ["dealt damage by #{self_label(ctx, "this source")} this turn" | acc.post]}}
   end
 
+  defp classify_conjunct(:was_dealt_damage, _ctx, %{plural?: plural}, acc) do
+    verb = if plural, do: "were", else: "was"
+    {:ok, %{acc | post: ["that #{verb} dealt damage this turn" | acc.post]}}
+  end
+
   defp classify_conjunct(:put_in_graveyard_this_turn, _ctx, _opts, acc),
     do: {:ok, %{acc | put_in_gy_this_turn?: true}}
 

@@ -715,6 +715,13 @@ qualifiers:
     allow_in_static: true
 
   # --- Batch W: Helper wave 1 ---
+  - id: "subj_qual_was_dealt_damage"
+    pattern: "that was dealt damage this turn"
+    ir: "was_dealt_damage"
+    scope_rule: "shared"
+    allowed_zones: ["battlefield"]
+    allow_in_static: false
+
   - id: "subj_qual_has_adventure"
     pattern: "that has an Adventure"
     ir: "has_adventure"

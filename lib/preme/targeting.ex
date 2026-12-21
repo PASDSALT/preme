@@ -590,6 +590,7 @@ defmodule Preme.Targeting do
       in_combat?: in_combat?(state, oid),
       attacking?: CombatState.attacking?(state.combat, oid),
       single_target?: single_target?(obj),
+      damage_pairs: state.turn_history.damage_dealt_this_turn,
       put_in_graveyard_this_turn?:
         TurnHistory.put_in_graveyard_this_turn?(state.turn_history, oid),
       x_value: Map.get(ctx, :x_value),

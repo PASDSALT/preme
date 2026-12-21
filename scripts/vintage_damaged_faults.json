@@ -1,0 +1,24 @@
+{
+  "source": "lib/preme/predicate/match.ex",
+  "test": "test/preme/vintage_damaged_test.exs",
+  "edits": [
+    {
+      "find": "victim == Map.get(ctx, :object_id)",
+      "replace": {
+        "source_for_victim": "victim != Map.get(ctx, :object_id)"
+      }
+    },
+    {
+      "find": "Enum.any?(Map.get(ctx, :damage_pairs, []),",
+      "replace": {
+        "ignore_history": "Enum.empty?(Map.get(ctx, :damage_pairs, [])) or Enum.any?(Map.get(ctx, :damage_pairs, []),"
+      }
+    },
+    {
+      "find": "victim == Map.get(ctx, :object_id)",
+      "replace": {
+        "any_victim": "is_integer(victim)"
+      }
+    }
+  ]
+}

@@ -11,6 +11,7 @@ defmodule Preme.Effects.Movement do
   alias Preme.Effects.ObjectChoices
   alias Preme.Events
   alias Preme.GameObject
+  alias Preme.IR.Variables
   alias Preme.Zones
 
   def non_bf_zone_dest(:hand, owner_id, _opts), do: {{:hand, owner_id}, :bottom}
@@ -40,35 +41,28 @@ defmodule Preme.Effects.Movement do
 
   defp excluded_entities_from_opts(opts, env, pid) do
     case Map.get(opts, :exclude_from_var) do
-      {:var, var, :controller} ->
-        env
-        |> Map.get(var, [])
-        |> Enum.reduce(MapSet.new(), fn
-          %Events.MoveZone{
-            reason: :sacrifice,
-            entity_id: eid,
-            lki_snapshot: %{characteristics: %{controller_id: ^pid}}
-          },
-          acc
-          when not is_nil(eid) ->
-            MapSet.put(acc, eid)
-
-          _, acc ->
-            acc
-        end)
-
-      {:var, var} ->
-        env
-        |> Map.get(var, [])
-        |> Enum.reduce(MapSet.new(), fn
-          %Events.MoveZone{entity_id: eid}, acc when not is_nil(eid) -> MapSet.put(acc, eid)
-          _, acc -> acc
-        end)
-
-      _ ->
-        MapSet.new()
+      {:var, var, :controller} -> excluded_entities(env, var, {:controller, pid})
+      {:var, var} -> excluded_entities(env, var, :all)
+      _ -> MapSet.new()
     end
   end
+
+  defp excluded_entities(env, var, filter) do
+    for %Events.MoveZone{entity_id: id} = move <- Variables.get(env, var, []),
+        not is_nil(id),
+        exclude_move?(move, filter),
+        into: MapSet.new(),
+        do: id
+  end
+
+  defp exclude_move?(_, :all), do: true
+
+  defp exclude_move?(
+         %{reason: :sacrifice, lki_snapshot: %{characteristics: %{controller_id: pid}}},
+         {:controller, pid}
+       ), do: true
+
+  defp exclude_move?(_, _), do: false
 
   # CR 109.5 / CR 603.3a: `{:move_zone, :self, ..., %{from: :graveyard}}` compiles from
   # "{SELF} from your graveyard", so "your graveyard" is the effect controller's graveyard.

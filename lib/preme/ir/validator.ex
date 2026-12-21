@@ -4469,13 +4469,8 @@ defmodule Preme.IR.Validator do
 
   defp validate_exclude_from_var(nil, _eff, _slots, _vars), do: :ok
 
-  defp validate_exclude_from_var({:var, k, :controller}, eff, _slots, vars) when is_atom(k) do
-    case Map.fetch(vars, k) do
-      {:ok, :events} -> :ok
-      {:ok, other_kind} -> {:error, {:wrong_let_var_kind, k, :events, other_kind, eff}}
-      :error -> {:error, {:unbound_let_var, k, eff}}
-    end
-  end
+  defp validate_exclude_from_var({:var, k, :controller}, eff, slots, vars) when is_atom(k),
+    do: validate_exclude_from_var({:var, k}, eff, slots, vars)
 
   defp validate_exclude_from_var({:var, k}, eff, _slots, vars) when is_atom(k) do
     case Map.fetch(vars, k) do

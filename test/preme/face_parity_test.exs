@@ -69,4 +69,21 @@ defmodule Preme.FaceParityTest do
              "defense"
            ]
   end
+
+  test "a missing or malformed second face cannot inherit the parent Adventure subtype", %{
+    library: lib
+  } do
+    for back <- [nil, %{}, 1, "bad"] do
+      raw = %{
+        "layout" => "adventure",
+        "type_line" => "Instant — Adventure",
+        "card_faces" => [%{"type_line" => "Creature"}, back]
+      }
+
+      refute CardLoader.parse_card(raw, lib).supported?
+      report = PoolCoverage.analyze_card(raw, lib)
+      refute report.compiles?
+      assert Enum.any?(report.blockers, &(&1["kind"] == "layout"))
+    end
+  end
 end

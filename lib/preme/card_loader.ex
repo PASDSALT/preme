@@ -311,9 +311,20 @@ defmodule Preme.CardLoader do
     end
   end
 
-  defp parse_multiface_card(raw, base, lib) do
+  @doc false
+  def face_input(%{"layout" => layout} = raw) when layout in @multi_layouts do
     case Map.get(raw, "card_faces") do
-      [raw_f1, raw_f2] when is_map(raw_f1) and is_map(raw_f2) ->
+      [first, second] when is_map(first) and is_map(second) -> {:multi, [first, second]}
+      _ -> :invalid
+    end
+  end
+
+  def face_input(%{"layout" => layout}) when layout in @single_layouts, do: :single
+  def face_input(_), do: :unsupported
+
+  defp parse_multiface_card(raw, base, lib) do
+    case face_input(raw) do
+      {:multi, [raw_f1, raw_f2]} ->
         with {:ok, f1} <- parse_card_face(raw_f1, base.layout, 0, lib),
              {:ok, f2} <- parse_card_face(raw_f2, base.layout, f1.raw_line_count, lib),
              :ok <- check_faces(base.layout, [f1, f2]) do

@@ -175,38 +175,43 @@ defmodule Preme.Templates.PoolCoverage do
   Extracts face maps from a single-faced or multi-faced Scryfall card record.
   """
   @spec extract_faces(map()) :: [map()]
-  def extract_faces(%{"card_faces" => [_ | _] = faces} = raw) do
+  def extract_faces(raw) when is_map(raw) do
+    case CardLoader.face_input(raw) do
+      {:multi, faces} -> Enum.map(faces, &face_fields/1)
+      :single -> [face_fields(raw)]
+      :invalid -> [face_fields(raw)]
+      :unsupported -> diagnostic_faces(raw)
+    end
+  end
+
+  # Unsupported layouts can still provide useful text for template analysis.
+  defp diagnostic_faces(%{"card_faces" => [_ | _] = faces} = raw) do
     faces
     |> Enum.with_index()
     |> Enum.map(fn {face, idx} ->
-      fallback_mana = if idx == 0, do: Map.get(raw, "mana_cost") || "", else: ""
+      face = if is_map(face), do: face, else: %{}
 
-      %{
-        "name" => Map.get(face, "name") || Map.get(raw, "name") || "",
-        "type_line" => Map.get(face, "type_line") || Map.get(raw, "type_line") || "",
-        "mana_cost" => Map.get(face, "mana_cost") || fallback_mana,
-        "power" => Map.get(face, "power"),
-        "toughness" => Map.get(face, "toughness"),
-        "loyalty" => Map.get(face, "loyalty"),
-        "defense" => Map.get(face, "defense"),
-        "oracle_text" => Map.get(face, "oracle_text") || ""
-      }
+      face
+      |> Map.put("name", face["name"] || raw["name"])
+      |> Map.put("type_line", face["type_line"] || raw["type_line"])
+      |> Map.put("mana_cost", face["mana_cost"] || if(idx == 0, do: raw["mana_cost"]))
+      |> face_fields()
     end)
   end
 
-  def extract_faces(raw) when is_map(raw) do
-    [
-      %{
-        "name" => Map.get(raw, "name") || "",
-        "type_line" => Map.get(raw, "type_line") || "",
-        "mana_cost" => Map.get(raw, "mana_cost") || "",
-        "power" => Map.get(raw, "power"),
-        "toughness" => Map.get(raw, "toughness"),
-        "loyalty" => Map.get(raw, "loyalty"),
-        "defense" => Map.get(raw, "defense"),
-        "oracle_text" => Map.get(raw, "oracle_text") || ""
-      }
-    ]
+  defp diagnostic_faces(raw), do: [face_fields(raw)]
+
+  defp face_fields(raw) do
+    %{
+      "name" => raw["name"] || "",
+      "type_line" => raw["type_line"] || "",
+      "mana_cost" => raw["mana_cost"] || "",
+      "power" => raw["power"],
+      "toughness" => raw["toughness"],
+      "loyalty" => raw["loyalty"],
+      "defense" => raw["defense"],
+      "oracle_text" => raw["oracle_text"] || ""
+    }
   end
 
   @doc "Encodes a single card result as a JSONL object map."

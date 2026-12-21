@@ -14,7 +14,7 @@ reference=docs/architecture/release
 out=$(mktemp -d)
 echo "Saving comparison to $out"
 scripts/check_oracle.sh
-mix compile --warnings-as-errors
+scripts/architecture/check.sh
 failed=()
 mix preme.mutate --check || failed+=(oracle-mutations)
 mix preme.mutations --check-plans || failed+=(mutation-plans)

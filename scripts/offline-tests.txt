@@ -18,6 +18,8 @@ test/preme/cost_assignment_test.exs
 test/preme/cost_candidates_test.exs
 test/preme/cost_events_test.exs
 test/preme/departure_test.exs
+test/preme/driver_api_test.exs
+test/preme/engine_api_test.exs
 test/preme/engine_core_test.exs
 test/preme/engineering_tasks_test.exs
 test/preme/layer_dependency_test.exs
@@ -36,6 +38,7 @@ test/preme/prompt_contract_test.exs
 test/preme/quality_gate_run1_review_fixes_test.exs
 test/preme/quality_gate_run5_review_fixes_test.exs
 test/preme/replacements_plan_test.exs
+test/preme/replay_identity_test.exs
 test/preme/spell_entry_test.exs
 test/preme/spell_payment_test.exs
 test/preme/trigger_collection_test.exs

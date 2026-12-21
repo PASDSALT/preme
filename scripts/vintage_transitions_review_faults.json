@@ -1,0 +1,18 @@
+{
+  "source": "lib/preme/event_pipeline.ex",
+  "test": "test/preme/vintage_{combat_pairs,departures,transitions_review}_test.exs",
+  "edits": [
+    {
+      "find": "if MapSet.member?(kws, :lifelink) and not is_nil(beneficiary) and",
+      "replace": {
+        "ignore_departed_lifelink": "if Map.has_key?(state.objects, src_id) and MapSet.member?(kws, :lifelink) and not is_nil(beneficiary) and"
+      }
+    },
+    {
+      "find": "[%{ev | lki_snapshot: lki_snap}]}\n\n      :error ->",
+      "replace": {
+        "omit_owner_departure_snapshot": "[ev]}\n\n      :error ->"
+      }
+    }
+  ]
+}

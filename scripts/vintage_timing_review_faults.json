@@ -1,0 +1,19 @@
+{
+  "source": "lib/preme/ir/eval.ex",
+  "test": "test/preme/vintage_{activation,activation_resolution,upkeep,timing_review}_test.exs",
+  "edits": [
+    {
+      "find": "{:ok, state.step == :upkeep}",
+      "replace": {
+        "empty_stack_only": "{:ok, state.step == :upkeep and state.zones.stack == []}",
+        "graveyard_requires_empty_stack": "{:ok, state.step == :upkeep and (state.zones.stack == [] or ctx[:source_object_id] in state.zones.battlefield)}"
+      }
+    },
+    {
+      "find": "{:ok, TurnHistory.creature_died_this_turn?(state.turn_history)}",
+      "replace": {
+        "wait_for_stack_to_clear_after_death": "{:ok, state.zones.stack == [] and TurnHistory.creature_died_this_turn?(state.turn_history)}"
+      }
+    }
+  ]
+}

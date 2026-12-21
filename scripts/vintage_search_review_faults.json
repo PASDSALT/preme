@@ -1,0 +1,24 @@
+{
+  "source": "lib/preme/projection/events.ex",
+  "test": "test/preme/vintage_{private_search,search_review}_test.exs",
+  "edits": [
+    {
+      "find": "previous_object_id: prev_oid,\n        new_object_id: new_oid,\n        position: ev.position,",
+      "replace": {
+        "track_search_origin": "previous_object_id: if(ev.reason == :search, do: ev.object_id, else: prev_oid),\n        new_object_id: new_oid,\n        position: ev.position,"
+      }
+    },
+    {
+      "find": "if viewer_authorized?(ctx.viewer, viewers, ctx.turn_order) do\n        Enum.flat_map(eids, &resolve_shown_card_ref(ctx, &1))",
+      "replace": {
+        "show_library_to_spectator": "if viewer_authorized?(ctx.viewer, viewers, ctx.turn_order) or (reason == :search and ctx.viewer == :spectator) do\n        Enum.flat_map(eids, &resolve_shown_card_ref(ctx, &1))"
+      }
+    },
+    {
+      "find": "[%{type: :shuffle_library, player_id: pid}]",
+      "replace": {
+        "drop_shuffle_log": "if is_nil(pid), do: [%{type: :shuffle_library, player_id: pid}], else: []"
+      }
+    }
+  ]
+}

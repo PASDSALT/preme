@@ -4381,7 +4381,8 @@ defmodule Preme.Stack do
          effect_non_reversible?: false,
          nested_non_reversible?: nested_non_rev?,
          mana_abilities_activated: Map.get(k, :mana_abilities_activated, [])
-       }}
+       }
+       |> ManaRollback.record_damage(emitted_costs)}
     )
   end
 

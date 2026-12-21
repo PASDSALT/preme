@@ -1,0 +1,39 @@
+{
+  "source": "lib/preme/stack/undo_diff.ex",
+  "test": "test/preme/vintage_partial_rollback_test.exs",
+  "edits": [
+    {
+      "find": "phased_out: Map.delete(state.phased_out, old_oid)",
+      "replace": {
+        "leave_phase_return": "phased_out: state.phased_out",
+        "clear_all_returns": "phased_out: %{}"
+      }
+    },
+    {
+      "find": "case Map.get(schedule, anchor, []) -- phases do",
+      "replace": {
+        "leave_extra_combat": "case Map.get(schedule, anchor, []) -- (phases -- phases) do",
+        "clear_all_combats": "case phases -- phases do"
+      }
+    },
+    {
+      "find": "MapSet.intersection(pairs, Map.get(entry, :damage_pairs, MapSet.new()))",
+      "replace": {
+        "lose_repeated_hit": "MapSet.new()",
+        "keep_unrelated_hit": "pairs"
+      }
+    },
+    {
+      "find": "&MapSet.union(&1, shared)",
+      "replace": {
+        "forget_outer_damage_undo": "&MapSet.union(&1, MapSet.new())"
+      }
+    },
+    {
+      "find": "&(taken ++ (&1 || []))",
+      "replace": {
+        "forget_outer_deathtouch_undo": "&(&1 || [])"
+      }
+    }
+  ]
+}

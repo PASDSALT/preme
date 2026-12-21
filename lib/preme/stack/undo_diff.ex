@@ -63,6 +63,35 @@ defmodule Preme.Stack.UndoDiff do
       combat_diff: diff_combat_state(before_s.combat, after_s.combat),
       history_diff: diff_turn_history(before_s.turn_history, after_s.turn_history)
     }
+    |> record_extra_phases(before_s, after_s)
+  end
+
+  # Store only additions. Multiple activations can schedule the same combat.
+  defp record_extra_phases(diff, before_s, after_s) do
+    before = before_s.turn_schedule.extra_phases_after
+
+    added =
+      for {anchor, phases} <- after_s.turn_schedule.extra_phases_after,
+          extra = phases -- Map.get(before, anchor, []),
+          extra != [],
+          do: {anchor, extra}
+
+    if added == [], do: diff, else: Map.put(diff, :extra_phases, added)
+  end
+
+  defp undo_extra_phases(state, %{extra_phases: added}) do
+    update_in(state.turn_schedule.extra_phases_after, fn schedule ->
+      Enum.reduce(added, schedule, &remove_phases/2)
+    end)
+  end
+
+  defp undo_extra_phases(state, _diff), do: state
+
+  defp remove_phases({anchor, phases}, schedule) do
+    case Map.get(schedule, anchor, []) -- phases do
+      [] -> Map.delete(schedule, anchor)
+      remaining -> Map.put(schedule, anchor, remaining)
+    end
   end
 
   # Records with their own lifetime (CR 603.7, 610.3) may disappear even
@@ -484,11 +513,49 @@ defmodule Preme.Stack.UndoDiff do
     end
   end
 
+  @doc """
+  A damage pair and a deathtouch flag are each recorded on the first hit.
+  When reversing that hit, hand its undo to the earliest later retained hit.
+  A subsequent outer cancellation can then reverse the surviving hit too.
+  """
+  def transfer_damage(diff, []), do: {diff, []}
+
+  def transfer_damage(diff, newer) do
+    pairs = diff.history_diff.damage_dealt
+    flags = Map.get(diff, :deathtouch_changes, [])
+
+    if MapSet.size(pairs) == 0 and flags == [] do
+      {diff, newer}
+    else
+      {entries, {remaining, changes}} = Enum.map_reduce(newer, {pairs, flags}, &inherit_damage/2)
+      diff = put_in(diff.history_diff.damage_dealt, remaining)
+      {Map.put(diff, :deathtouch_changes, changes), entries}
+    end
+  end
+
+  defp inherit_damage(entry, {pairs, flags}) do
+    shared = MapSet.intersection(pairs, Map.get(entry, :damage_pairs, MapSet.new()))
+    hits = Map.get(entry, :deathtouch_hits, [])
+    {taken, rest} = Enum.split_with(flags, fn {id, previous} -> not previous and id in hits end)
+
+    entry =
+      if entry.undo_diff && (MapSet.size(shared) > 0 or taken != []) do
+        entry
+        |> update_in([:undo_diff, :history_diff, :damage_dealt], &MapSet.union(&1, shared))
+        |> update_in([:undo_diff, :deathtouch_changes], &(taken ++ (&1 || [])))
+      else
+        entry
+      end
+
+    {entry, {MapSet.difference(pairs, shared), rest}}
+  end
+
   def restore(state, diff), do: restore(state, diff, MapSet.new())
   def restore(state, nil, _hits), do: state
 
   def restore(state, diff, retained_hits) do
     state
+    |> undo_extra_phases(diff)
     |> undo_created_objects(diff.created_objects)
     |> undo_moved_objects(diff.moved_objects)
     |> undo_combat_state(Map.get(diff, :combat_diff))
@@ -661,7 +728,15 @@ defmodule Preme.Stack.UndoDiff do
         do: Map.put(state.lki, old_oid, prev_lki),
         else: Map.delete(state.lki, old_oid)
 
-    %{state | zones: zones, objects: objects, lki: lki}
+    # Phasing removes an object from live lookups without changing its ID.
+    # Cancel the scheduled return for the restored object and any attachments.
+    %{
+      state
+      | zones: zones,
+        objects: objects,
+        lki: lki,
+        phased_out: Map.delete(state.phased_out, old_oid)
+    }
   end
 
   defp maybe_delete_from_zone(zones, nil, _oid), do: zones

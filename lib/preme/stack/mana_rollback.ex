@@ -26,6 +26,21 @@ defmodule Preme.Stack.ManaRollback do
     for %Events.DealDamage{target: {:object, id}, deathtouch?: true} <- events, do: id
   end
 
+  # Record even repeated hits. Only the first one appears in a set diff.
+  def record_damage(log, events) do
+    for %Events.DealDamage{source_id: src, target: {:object, target}, amount: amount} <- events,
+        is_integer(src) and is_integer(target) and is_integer(amount) and amount > 0,
+        reduce: log do
+      acc ->
+        Map.update(
+          acc,
+          :damage_pairs,
+          MapSet.new([{src, target}]),
+          &MapSet.put(&1, {src, target})
+        )
+    end
+  end
+
   # A payment during resolution separates gains before the spend from
   # gains after it. Keep those boundaries across VM pauses (CR 608.2g).
   def record_batch(fin, before_players, state, events) do
@@ -38,7 +53,11 @@ defmodule Preme.Stack.ManaRollback do
       )
 
     hits = deathtouch_hits(events) ++ Map.get(fin, :deathtouch_hits, [])
-    fin = Map.merge(fin, %{resource_requirements: requirements, deathtouch_hits: hits})
+
+    fin =
+      Map.merge(fin, %{resource_requirements: requirements, deathtouch_hits: hits})
+      |> record_damage(events)
+
     spends = Enum.filter(events, &match?(%Events.SpendMana{}, &1))
 
     if spends == [] do
@@ -72,6 +91,7 @@ defmodule Preme.Stack.ManaRollback do
     |> Map.put(:resolution_payments, [])
     |> Map.put(:resource_requirements, %{})
     |> Map.put(:deathtouch_hits, [])
+    |> Map.delete(:damage_pairs)
   end
 
   def resume(fin, state, children, irreversible?) do
@@ -86,10 +106,9 @@ defmodule Preme.Stack.ManaRollback do
 
   def before_choice(%{group: group} = fin) do
     own_part? = &(Map.get(&1, :prefix_of) == group)
-    children = Enum.reject(fin.mana_abilities_activated, own_part?)
 
     parts = Enum.map(fin.mana_abilities_activated, &{&1, own_part?.(&1)})
-    state = undo_entries(fin.before_self_state, parts)
+    {state, children} = undo_entries(fin.before_self_state, parts)
     {state, Enum.map(children, &Map.put(&1, :after_state, nil))}
   end
 
@@ -129,6 +148,7 @@ defmodule Preme.Stack.ManaRollback do
       undo_diff: undo_diff,
       after_state: if(reversible?, do: nil, else: state)
     }
+    |> Map.merge(Map.take(fin_ctx, [:damage_pairs]))
   end
 
   defp public_reversed_entry(%{prefix_of: _}), do: []
@@ -189,14 +209,14 @@ defmodule Preme.Stack.ManaRollback do
     {kept_indexed, reversed_indexed} =
       Enum.split_with(indexed, fn {_e, i} -> MapSet.member?(kept_indices, i) end)
 
-    restored =
-      build_partially_restored_state(rev_ctx, kept_indices)
+    {restored, kept} = build_partially_restored_state(rev_ctx, kept_indices)
 
     reversed_public = Enum.flat_map(reversed_indexed, fn {e, _} -> public_reversed_entry(e) end)
 
     kept_newest_first =
       kept_indexed
       |> Enum.reverse()
+      |> Enum.zip_with(kept, fn {_, index}, entry -> {entry, index} end)
       |> refresh_snapshots(reversed_indexed, restored)
 
     {:partial_rollback, restored, reversed_public, kept_newest_first}
@@ -337,20 +357,19 @@ defmodule Preme.Stack.ManaRollback do
     end)
   end
 
-  # Walk backwards so an earlier reversal cannot erase a later retained
-  # deathtouch hit, including one from a child of an interrupted ability.
+  # While undoing newest first, keep the surviving suffix in execution order.
   defp undo_entries(state, newest_first) do
-    {restored, _} =
-      Enum.reduce(newest_first, {state, MapSet.new()}, fn
-        {entry, true}, {acc, hits} ->
-          {UndoDiff.restore(acc, entry.undo_diff, hits), hits}
+    {restored, kept} =
+      Enum.reduce(newest_first, {state, []}, fn
+        {entry, true}, {acc, newer} ->
+          {diff, newer} = UndoDiff.transfer_damage(entry.undo_diff, newer)
+          {UndoDiff.restore(acc, diff), newer}
 
-        {entry, false}, {acc, hits} ->
-          later = Enum.reduce(Map.get(entry, :deathtouch_hits, []), hits, &MapSet.put(&2, &1))
-          {acc, later}
+        {entry, false}, {acc, newer} ->
+          {acc, [entry | newer]}
       end)
 
-    restore_legacy_departures(restored, newest_first)
+    {restore_legacy_departures(restored, newest_first), Enum.reverse(kept)}
   end
 
   # Cycle 35 prompts recorded only the first departure per controller.
@@ -383,7 +402,7 @@ defmodule Preme.Stack.ManaRollback do
           is_nil(rev_ctx.snapshot_idx) or i <= rev_ctx.snapshot_idx,
           do: {entry, not MapSet.member?(kept_indices, i)}
 
-    after_diffs = undo_entries(rev_ctx.base_state, Enum.reverse(prefix))
+    {after_diffs, kept} = undo_entries(rev_ctx.base_state, Enum.reverse(prefix))
 
     restored_pools =
       case replay_kept_mana_pools(rev_ctx.pre_state, rev_ctx.chron, kept_indices) do
@@ -391,7 +410,7 @@ defmodule Preme.Stack.ManaRollback do
         :error -> after_diffs
       end
 
-    %{restored_pools | frozen_library_tops: rev_ctx.pre_state.frozen_library_tops}
+    {%{restored_pools | frozen_library_tops: rev_ctx.pre_state.frozen_library_tops}, kept}
   end
 
   defp install_player_mana_pools(state, final_pools) do

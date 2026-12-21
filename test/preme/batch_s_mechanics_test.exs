@@ -465,7 +465,7 @@ defmodule Preme.BatchSMechanicsTest do
     test "Validator accepts Wave 4 ops and ScenarioGate tracks all Wave 4 keywords", %{
       library: lib
     } do
-      assert lib.library_version == "0.57.0"
+      assert lib.library_version == "0.58.0"
       assert "keyword:toxic" in Matcher.parameterized_keyword_ids()
       assert "keyword:backup" in Matcher.parameterized_keyword_ids()
 

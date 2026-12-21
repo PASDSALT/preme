@@ -1,0 +1,44 @@
+{
+  "source": "lib/preme/effects/library_actions.ex",
+  "test": "test/preme/vintage_private_search_test.exs",
+  "edits": [
+    {
+      "find": "min_n = if eff_opts.allows_zero?, do: 0, else: effective_max",
+      "replace": {
+        "allow_empty": "min_n = if eff_opts.allows_zero?, do: 0, else: 0"
+      }
+    },
+    {
+      "find": "effective_max = min(max_n, length(candidates))",
+      "replace": {
+        "require_one_when_empty": "effective_max = max_n",
+        "allow_two": "effective_max = min(max_n + 1, length(candidates))"
+      }
+    },
+    {
+      "find": "[%Events.CardsShown{entity_ids: eids, viewers: [pid], reason: :search}]",
+      "replace": {
+        "show_all": "[%Events.CardsShown{entity_ids: eids, viewers: [pid | List.delete(state.turn_order, pid)], reason: :search}]"
+      }
+    },
+    {
+      "find": "reveal_library_card_groups(state, Enum.map(live_searches, &elem(&1, 1)), eff.reveal?)",
+      "replace": {
+        "reveal_choice": "reveal_library_card_groups(state, Enum.map(live_searches, &elem(&1, 1)), true)"
+      }
+    },
+    {
+      "find": "shuffle_pids = if eff.shuffle?, do: Enum.map(live_searches, &elem(&1, 0)), else: []",
+      "replace": {
+        "skip_empty_shuffle": "shuffle_pids = if eff.shuffle?, do: Enum.map(Enum.reject(live_searches, fn {_, ids} -> ids == [] end), &elem(&1, 0)), else: []",
+        "shuffle_twice": "shuffle_pids = if eff.shuffle?, do: Enum.flat_map(live_searches, fn {pid, _} -> [pid, pid] end), else: []"
+      }
+    },
+    {
+      "find": "defp build_search_move_event(:hand, pid, oid, _opts, _ctx) do\n    %Events.MoveZone{\n      object_id: oid,\n      to: {:hand, pid},",
+      "replace": {
+        "send_to_graveyard": "defp build_search_move_event(:hand, pid, oid, _opts, _ctx) do\n    %Events.MoveZone{\n      object_id: oid,\n      to: {:graveyard, pid},"
+      }
+    }
+  ]
+}

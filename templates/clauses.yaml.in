@@ -1301,6 +1301,19 @@ clauses:
         reveal: false
         shuffle: true
 
+  - id: "search_library_any_card_to_your_hand"
+    pattern: "Search your library for {count:singular_one} card, put that card into your hand, then shuffle."
+    ir:
+      - "search_library"
+      - "controller"
+      - "any"
+      - max: "$count"
+        up_to: false
+        destination: "hand"
+        tapped: false
+        reveal: false
+        shuffle: true
+
   - id: "search_library_singular_filter_reveal_hand"
     pattern: "Search your library for {filter:search_card_filter}, reveal it, put it into your hand, then shuffle."
     ir:

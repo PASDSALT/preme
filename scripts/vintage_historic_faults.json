@@ -1,0 +1,24 @@
+{
+  "source": "lib/preme/predicate/match.ex",
+  "test": "test/preme/vintage_historic_test.exs",
+  "edits": [
+    {
+      "find": "do: sup in supertypes",
+      "replace": {
+        "no_legendary": "do: sup != :legendary and sup in supertypes"
+      }
+    },
+    {
+      "find": "{:type, t}, _ctx) when is_list(types), do: t in types",
+      "replace": {
+        "no_artifact": "{:type, t}, _ctx) when is_list(types), do: t != :artifact and t in types"
+      }
+    },
+    {
+      "find": "do: st in subtypes",
+      "replace": {
+        "no_saga": "do: st != \"Saga\" and st in subtypes"
+      }
+    }
+  ]
+}

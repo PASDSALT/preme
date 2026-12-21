@@ -576,6 +576,16 @@ prefixes:
     pattern: "Whenever {SELF} becomes untapped, "
     envelope: {"event": "becomes_untapped", "filter": "self", "kind": "triggered", "source_zones": ["battlefield"]}
 
+  - id: "trigger_cast_historic"
+    kind: "triggered"
+    pattern: "Whenever you cast a historic spell, "
+    envelope:
+      kind: "triggered"
+      event: "cast_spell"
+      caster: "you"
+      filter: ["predicate", ["and", ["spell", ["or", [["type", "artifact"], ["supertype", "legendary"], ["subtype", "Saga"]]]]]]
+      source_zones: ["battlefield"]
+
   - id: "trigger_cast_enchantment_spell"
     kind: "triggered"
     pattern: "Whenever {caster:cast_player} an enchantment spell, "

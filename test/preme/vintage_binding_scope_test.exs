@@ -149,4 +149,19 @@ defmodule Preme.VintageBindingScopeTest do
                do: {id, to, dest}
              )
   end
+
+  test "a delayed body captures only free references, including its initializer", %{state: state} do
+    n = {:var_int, :n}
+    body = {:seq, [gain(n), {:let_int, :n, 7, gain(n)}, {:let_int, :n, n, gain(n)}, gain(n)]}
+
+    delayed =
+      {:create_delayed_trigger, %{event: {:step_begins, :end_step}, body: %{effect: body}}}
+
+    assert {:ok, _, events} = run(state, {:let_int, :n, 2, delayed})
+
+    [saved] =
+      for %Events.CreateDelayedTrigger{delayed_trigger: trigger} <- events, do: trigger.effect
+
+    assert deltas(state, saved) == [2, 7, 2, 2]
+  end
 end

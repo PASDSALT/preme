@@ -53,4 +53,32 @@ defmodule Preme.Effects.Bindings do
     parent = if tail == [], do: Map.delete(env, @stack), else: Map.put(env, @stack, tail)
     {captured, record(parent, captured)}
   end
+
+  # A delayed effect runs in a fresh VM. Freeze free integers now, leaving
+  # local references for that VM. The initializer still sees the outer scope.
+  def capture_integers({op, var, init, body}, env) when op in [:let_int, :let, :let_objects] do
+    local = Map.put(env, var, {:var_int, var})
+    {op, var, capture_integers(init, env), capture_integers(body, local)}
+  end
+
+  def capture_integers({:var_int, key}, env) when is_atom(key) do
+    Map.get(env, key, 0)
+  end
+
+  def capture_integers(tuple, env) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> Enum.map(&capture_integers(&1, env))
+    |> List.to_tuple()
+  end
+
+  def capture_integers(list, env) when is_list(list) do
+    Enum.map(list, &capture_integers(&1, env))
+  end
+
+  def capture_integers(map, env) when is_map(map) and not is_struct(map) do
+    Map.new(map, fn {k, v} -> {k, capture_integers(v, env)} end)
+  end
+
+  def capture_integers(other, _env), do: other
 end

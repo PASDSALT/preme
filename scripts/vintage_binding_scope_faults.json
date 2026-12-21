@@ -3,6 +3,18 @@
   "test": "test/preme/vintage_binding_scope_test.exs",
   "edits": [
     {
+      "find": "local = Map.put(env, var, {:var_int, var})",
+      "replace": {
+        "freeze_local_reference": "local = env"
+      }
+    },
+    {
+      "find": "capture_integers(init, env)",
+      "replace": {
+        "shadow_initializer": "capture_integers(init, local)"
+      }
+    },
+    {
       "find": "[body, {:__restore_binding__, var, saved} | rest]",
       "replace": {
         "restore_before_body": "[{:__restore_binding__, var, saved}, body | rest]",

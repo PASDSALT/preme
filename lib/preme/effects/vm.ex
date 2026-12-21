@@ -3160,7 +3160,7 @@ defmodule Preme.Effects.VM do
       step(state, rest, ctx, env, events, on_complete)
     else
       src_oid = Map.get(ctx, :source_object_id)
-      resolved_effect = substitute_var_ints(spec.body.effect, env)
+      resolved_effect = Bindings.capture_integers(spec.body.effect, env)
 
       eff = effective_delayed_trigger_opts(spec)
 
@@ -6421,27 +6421,6 @@ defmodule Preme.Effects.VM do
 
   def handle_choose_attach_host(_state, _prompt, _answer, _meta),
     do: {:error, :invalid_choose_objects}
-
-  defp substitute_var_ints({:var_int, key}, env) when is_atom(key) do
-    Map.get(env, key, 0)
-  end
-
-  defp substitute_var_ints(tuple, env) when is_tuple(tuple) do
-    tuple
-    |> Tuple.to_list()
-    |> Enum.map(&substitute_var_ints(&1, env))
-    |> List.to_tuple()
-  end
-
-  defp substitute_var_ints(list, env) when is_list(list) do
-    Enum.map(list, &substitute_var_ints(&1, env))
-  end
-
-  defp substitute_var_ints(map, env) when is_map(map) and not is_struct(map) do
-    Map.new(map, fn {k, v} -> {k, substitute_var_ints(v, env)} end)
-  end
-
-  defp substitute_var_ints(other, _env), do: other
 
   @doc false
   def handle_may_pay_branch(

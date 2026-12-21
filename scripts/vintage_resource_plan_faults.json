@@ -1,0 +1,21 @@
+{
+  "source": "lib/preme/stack/resource_plan.ex",
+  "test": "test/preme/stack/resource_plan_test.exs",
+  "edits": [
+    {
+      "find": "&max(&1, amount)",
+      "replace": {"last_payment_only": "fn _ -> amount end"}
+    },
+    {
+      "find": "Map.fetch!(current, key) >= need",
+      "replace": {
+        "ignore_refund_cost": "Map.fetch!(current, key) >= min(need, 0)",
+        "require_surplus": "Map.fetch!(current, key) > need"
+      }
+    },
+    {
+      "find": "MapSet.member?(kept, i)",
+      "replace": {"count_reversed": "not MapSet.member?(kept, i)"}
+    }
+  ]
+}

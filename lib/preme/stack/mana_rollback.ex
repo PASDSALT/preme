@@ -7,17 +7,18 @@ defmodule Preme.Stack.ManaRollback do
 
   alias Preme.Events
   alias Preme.GameState
-  alias Preme.ManaCost
-  alias Preme.ManaPool
+  alias Preme.Stack.ManaReplay
   alias Preme.Stack.PaymentRecovery
   alias Preme.Stack.PaymentResources
+  alias Preme.Stack.ResourcePlan
+  alias Preme.Stack.RollbackPlan
   alias Preme.Stack.UndoDiff
 
   def tap_gains(nil, _after_taps), do: []
 
   def tap_gains(before_s, after_taps) do
-    before_pools = Map.new(before_s.players, fn {pid, p} -> {pid, p.mana_pool} end)
-    {gains, _decreased?} = diff_mana_pools_checked(before_pools, after_taps.players)
+    before_pools = ManaReplay.pools(before_s.players)
+    {gains, _decreased?} = ManaReplay.gains(before_pools, after_taps.players)
     gains
   end
 
@@ -64,9 +65,9 @@ defmodule Preme.Stack.ManaRollback do
     if spends == [] do
       fin
     else
-      {gains, decreased?} = diff_mana_pools_checked(fin.after_cost_pools, before_players)
-      pools = Map.new(before_players, fn {pid, player} -> {pid, player.mana_pool} end)
-      {:ok, paid} = apply_spends(pools, spends)
+      {gains, decreased?} = ManaReplay.gains(fin.after_cost_pools, before_players)
+      pools = ManaReplay.pools(before_players)
+      {:ok, paid} = ManaReplay.spend(pools, spends)
 
       fin
       |> Map.update(:resolution_payments, [{gains, spends}], &[{gains, spends} | &1])
@@ -100,7 +101,7 @@ defmodule Preme.Stack.ManaRollback do
     %{
       fin
       | before_self_state: %{state | pending_prompt: nil},
-        after_cost_pools: Map.new(state.players, fn {pid, player} -> {pid, player.mana_pool} end),
+        after_cost_pools: ManaReplay.pools(state.players),
         mana_abilities_activated: children ++ fin.mana_abilities_activated,
         nested_non_reversible?: fin.nested_non_reversible? or irreversible?
     }
@@ -120,7 +121,7 @@ defmodule Preme.Stack.ManaRollback do
     before_s = fin_ctx.before_self_state
 
     {effect_mana_gains, effect_mana_decreased?} =
-      diff_mana_pools_checked(fin_ctx.after_cost_pools, state.players)
+      ManaReplay.gains(fin_ctx.after_cost_pools, state.players)
 
     reversible? =
       not Map.get(fin_ctx, :self_cost_non_reversible?, false) and
@@ -184,7 +185,6 @@ defmodule Preme.Stack.ManaRollback do
 
   defp partial_reverse(state, pre_state, chron, keep) do
     indexed = Enum.with_index(chron)
-    all_indices = MapSet.new(indexed, &elem(&1, 1))
     # A snapshot taken inside a parent includes its unfinished prefix.
     {base_state, snapshot_idx} =
       if Enum.any?(chron, &Map.has_key?(&1, :prefix_of)),
@@ -197,15 +197,18 @@ defmodule Preme.Stack.ManaRollback do
       base_state: base_state,
       snapshot_idx: snapshot_idx,
       restored_by: index_restorations(indexed, snapshot_idx, base_state),
-      keep: keep
+      balances: PaymentResources.balances(pre_state),
+      pools: ManaReplay.pools(pre_state.players)
     }
 
-    # Visit the newest entries first. Removing a later dependency can make
-    # an earlier activation reversible.
     kept_indices =
-      indexed
-      |> Enum.reverse()
-      |> Enum.reduce(all_indices, &try_reverse_activation(&1, &2, rev_ctx))
+      RollbackPlan.retained(indexed, keep, snapshot_idx, fn parts, candidate ->
+        ResourcePlan.payable?(rev_ctx.balances, chron, candidate) and
+          match?({:ok, _}, ManaReplay.replay(rev_ctx.pools, chron, candidate)) and
+          Enum.all?(parts, fn {part, i} ->
+            prefix_entry_independent?(part, i, candidate, rev_ctx)
+          end)
+      end)
 
     {kept_indexed, reversed_indexed} =
       Enum.split_with(indexed, fn {_e, i} -> MapSet.member?(kept_indices, i) end)
@@ -234,57 +237,6 @@ defmodule Preme.Stack.ManaRollback do
         {state, nil}
     end
   end
-
-  # A parent can initially be blocked by an activation inside its own
-  # payment. At each prefix we have already reconsidered the later children.
-  # Retry only a still-retained parent, and always undo the group atomically.
-  defp try_reverse_activation({%{prefix_of: group}, idx}, kept, ctx) do
-    parent =
-      Enum.find(Enum.with_index(ctx.chron), fn {entry, i} ->
-        i > idx and Map.get(entry, :group) == group and not Map.has_key?(entry, :prefix_of)
-      end)
-
-    if parent && MapSet.member?(kept, elem(parent, 1)) do
-      try_reverse_activation(parent, kept, ctx)
-    else
-      kept
-    end
-  end
-
-  defp try_reverse_activation({entry, idx}, kept_indices, rev_ctx) do
-    # The snapshot already excludes later activations. Undo earlier changes individually.
-    in_suffix? = rev_ctx.snapshot_idx != nil and idx > rev_ctx.snapshot_idx
-    can_undo? = in_suffix? or Map.get(entry, :undo_diff) != nil
-
-    cond do
-      PaymentRecovery.retain?(entry, rev_ctx.keep) or not can_undo? ->
-        kept_indices
-
-      in_suffix? ->
-        MapSet.delete(kept_indices, idx)
-
-      true ->
-        try_reverse_parts([{entry, idx} | prefixes(entry, rev_ctx.chron)], kept_indices, rev_ctx)
-    end
-  end
-
-  defp try_reverse_parts(parts, kept, ctx) do
-    candidate = Enum.reduce(parts, kept, fn {_, i}, acc -> MapSet.delete(acc, i) end)
-
-    if PaymentResources.payable?(ctx.pre_state, ctx.chron, candidate) and
-         match?({:ok, _}, replay_kept_mana_pools(ctx.pre_state, ctx.chron, candidate)) and
-         Enum.all?(parts, fn {part, i} -> prefix_entry_independent?(part, i, candidate, ctx) end) do
-      candidate
-    else
-      kept
-    end
-  end
-
-  defp prefixes(%{group: group}, chron) when not is_nil(group) do
-    Enum.filter(Enum.with_index(chron), fn {entry, _} -> Map.get(entry, :prefix_of) == group end)
-  end
-
-  defp prefixes(_entry, _chron), do: []
 
   # Each zone change gives an object a new ID. Index the activation that
   # can bring each old ID back, excluding moves already outside the snapshot.
@@ -407,7 +359,7 @@ defmodule Preme.Stack.ManaRollback do
     {after_diffs, kept} = undo_entries(rev_ctx.base_state, Enum.reverse(prefix))
 
     restored_pools =
-      case replay_kept_mana_pools(rev_ctx.pre_state, rev_ctx.chron, kept_indices) do
+      case ManaReplay.replay(rev_ctx.pools, rev_ctx.chron, kept_indices) do
         {:ok, final_pools} -> install_player_mana_pools(after_diffs, final_pools)
         :error -> after_diffs
       end
@@ -438,138 +390,6 @@ defmodule Preme.Stack.ManaRollback do
     do: Map.put(entry, :after_state, nil)
 
   defp discard_stale_snapshot({entry, _}, _), do: entry
-
-  defp replay_kept_mana_pools(pre_state, chron, kept_indices) do
-    init_pools = Map.new(pre_state.players, fn {pid, p} -> {pid, p.mana_pool} end)
-
-    chron
-    |> Enum.with_index()
-    |> Enum.reduce_while({:ok, init_pools}, fn {entry, idx}, {:ok, pools} ->
-      if MapSet.member?(kept_indices, idx) do
-        apply_entry_mana_to_pools(pools, entry)
-      else
-        {:cont, {:ok, pools}}
-      end
-    end)
-  end
-
-  defp apply_entry_mana_to_pools(pools, entry) do
-    pools = apply_mana_gains_to_pools(pools, Map.get(entry, :tap_mana_gains, []))
-
-    payments = [{[], [Map.get(entry, :mana_spend)]} | Map.get(entry, :resolution_payments, [])]
-
-    result =
-      Enum.reduce_while(payments, {:ok, pools}, fn {gains, spends}, {:ok, acc} ->
-        apply_spends(apply_mana_gains_to_pools(acc, gains), spends) |> continue_replay()
-      end)
-
-    case result do
-      {:ok, paid} ->
-        next = apply_mana_gains_to_pools(paid, Map.get(entry, :effect_mana_gains, []))
-        {:cont, {:ok, next}}
-
-      :error ->
-        {:halt, :error}
-    end
-  end
-
-  defp apply_spends(pools, spends) do
-    Enum.reduce_while(spends, {:ok, pools}, fn spend, {:ok, acc} ->
-      apply_mana_spend_to_pools(acc, spend) |> continue_replay()
-    end)
-  end
-
-  defp continue_replay(:error), do: {:halt, :error}
-  defp continue_replay(result), do: {:cont, result}
-
-  defp apply_mana_gains_to_pools(pools, gains) do
-    Enum.reduce(gains, pools, fn %{player_id: pid, counts: counts, units: added_units}, acc ->
-      Map.update!(acc, pid, &apply_mana_gain_to_pool(&1, counts, added_units))
-    end)
-  end
-
-  defp apply_mana_gain_to_pool(%ManaPool{mana: mana, units: units}, counts, added_units) do
-    next_mana =
-      Enum.reduce(counts, mana, fn {mt, amt}, acc ->
-        Map.update!(acc, mt, &(&1 + amt))
-      end)
-
-    %ManaPool{mana: next_mana, units: units ++ added_units}
-  end
-
-  defp apply_mana_spend_to_pools(pools, nil), do: {:ok, pools}
-
-  defp apply_mana_spend_to_pools(pools, %Events.SpendMana{player_id: pid} = event) do
-    case ManaPool.replay_spend(pools[pid], event.allocation, event.spent_units) do
-      {:ok, next} -> {:ok, Map.put(pools, pid, next)}
-      {:error, _} -> :error
-    end
-  end
-
-  # Saved activations predating exact unit records.
-  defp apply_mana_spend_to_pools(
-         pools,
-         %{
-           player_id: pid,
-           allocation: alloc,
-           prefer_tags: prefer_tags,
-           spend_context: spend_ctx,
-           spent_tags: expected_tags
-         } = spend
-       ) do
-    pool = Map.fetch!(pools, pid)
-    expected_effects = Map.get(spend, :spent_effects, [])
-    prefer_units = Map.get(spend, :prefer_units)
-
-    case ManaPool.spend_tracked_with_effects(
-           pool,
-           alloc,
-           prefer_tags,
-           spend_ctx,
-           prefer_units
-         ) do
-      {:ok, next_pool, actual_tags, actual_effects} ->
-        if Enum.sort(actual_tags) == Enum.sort(expected_tags) and
-             Enum.sort(actual_effects) == Enum.sort(expected_effects) do
-          {:ok, Map.put(pools, pid, next_pool)}
-        else
-          :error
-        end
-
-      {:error, _} ->
-        :error
-    end
-  end
-
-  defp diff_mana_pools_checked(nil, _after_players), do: {[], false}
-
-  defp diff_mana_pools_checked(before_pools, after_players) do
-    Enum.reduce(after_players, {[], false}, fn {pid, after_p}, {gains_acc, dec_acc} ->
-      before_pool = Map.fetch!(before_pools, pid)
-      {counts, count_dec?} = diff_mana_counts(before_pool.mana, after_p.mana_pool.mana)
-      added_units = after_p.mana_pool.units -- before_pool.units
-      removed_units? = before_pool.units -- after_p.mana_pool.units != []
-      next_dec? = dec_acc or count_dec? or removed_units?
-
-      if map_size(counts) > 0 or added_units != [] do
-        {[%{player_id: pid, counts: counts, units: added_units} | gains_acc], next_dec?}
-      else
-        {gains_acc, next_dec?}
-      end
-    end)
-  end
-
-  defp diff_mana_counts(before_mana, after_mana) do
-    Enum.reduce(ManaCost.mana_types(), {%{}, false}, fn mt, {acc, dec?} ->
-      delta = Map.fetch!(after_mana, mt) - Map.fetch!(before_mana, mt)
-
-      cond do
-        delta > 0 -> {Map.put(acc, mt, delta), dec?}
-        delta < 0 -> {acc, true}
-        true -> {acc, dec?}
-      end
-    end)
-  end
 
   defp library_or_rng_changed?(nil, _after_s), do: false
 

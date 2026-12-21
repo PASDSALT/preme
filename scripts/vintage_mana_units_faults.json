@@ -1,0 +1,18 @@
+{
+  "source": "lib/preme/mana_units.ex",
+  "test": "test/preme/stack/mana_units_test.exs",
+  "edits": [
+    {
+      "find": "length(remaining) + length(spent) == length(units)",
+      "replace": {"missing_unit": "length(remaining) <= length(units)"}
+    },
+    {
+      "find": "Map.fetch!(after_counts, type) >= n",
+      "replace": {"borrow_special": "Map.fetch!(after_counts, type) >= n - 1"}
+    },
+    {
+      "find": "remaining = units -- spent",
+      "replace": {"lose_duplicates": "remaining = Enum.reject(units, &(&1 in spent))"}
+    }
+  ]
+}

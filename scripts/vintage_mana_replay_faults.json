@@ -1,0 +1,18 @@
+{
+  "source": "lib/preme/stack/mana_replay.ex",
+  "test": "test/preme/mana_replay_test.exs",
+  "edits": [
+    {
+      "find": "Map.get(entry, :resolution_payments, [])",
+      "replace": {"reverse_payment_order": "Enum.reverse(Map.get(entry, :resolution_payments, []))"}
+    },
+    {
+      "find": "Map.get(entry, :tap_mana_gains, [])",
+      "replace": {"lose_tap_gains": "[]"}
+    },
+    {
+      "find": "Enum.sort(actual_tags) == Enum.sort(expected_tags) and",
+      "replace": {"accept_partial_match": "Enum.sort(actual_tags) == Enum.sort(expected_tags) or"}
+    }
+  ]
+}

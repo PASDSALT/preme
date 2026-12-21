@@ -1,0 +1,22 @@
+{
+  "source": "lib/preme/stack/rollback_plan.ex",
+  "test": "test/preme/stack/rollback_plan_test.exs",
+  "edits": [
+    {
+      "find": "Enum.reduce(Enum.reverse(indexed), all",
+      "replace": {"oldest_first": "Enum.reduce(indexed, all"}
+    },
+    {
+      "find": "i > idx and entry[:group] == group",
+      "replace": {"never_retry": "i < idx and entry[:group] == group"}
+    },
+    {
+      "find": "whole | earlier",
+      "replace": {"detach_prefix": "whole | Enum.take(earlier, 0)"}
+    },
+    {
+      "find": "i > snapshot_idx",
+      "replace": {"undo_snapshot_prefix": "i < snapshot_idx"}
+    }
+  ]
+}

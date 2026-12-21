@@ -896,12 +896,9 @@ defmodule Preme.ManaPool do
   unspent special units, so ordinary mana cannot be replaced by special mana.
   """
   def replay_spend(%__MODULE__{} = pool, allocation, spent_units) do
-    remaining = pool.units -- spent_units
-
-    with true <- length(remaining) + length(spent_units) == length(pool.units),
-         {:ok, totals, _pinned} <- parse_payment_allocation(allocation),
+    with {:ok, totals, _pinned} <- parse_payment_allocation(allocation),
          {:ok, next} <- spend_counts(pool, totals),
-         :ok <- ensure_pool_covers(next.mana, Enum.frequencies_by(remaining, & &1.type)) do
+         {:ok, remaining} <- Preme.ManaUnits.remaining(pool.units, spent_units, next.mana) do
       {:ok, %{next | units: remaining}}
     else
       _ -> {:error, :insufficient_mana}

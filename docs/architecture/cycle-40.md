@@ -8,7 +8,8 @@ regression introduced by cycles 37–39 was identified in these probes.
 
 > [Cycle 41](cycle-41.md) moved the four rollback probes into the
 > regular suite. [Cycle 42](cycle-42.md) moved the three trigger reference
-> probes there too. For the original standalone results use `e893d61`.
+> probes there too. [Cycle 43](cycle-43.md) moved the VM probes and
+> controls. For the original standalone results use `e893d61`.
 
 ## How the review worked
 
@@ -104,7 +105,7 @@ the event cannot supply that value.
 
 ### 3. Effect variables and identity
 
-The [VM cases](../../scripts/architecture/review_40/vm_test.exs) use
+The [VM cases](../../test/preme/vintage_effect_history_test.exs) use
 validated effects and constructed game states. Each has a passing
 control.
 

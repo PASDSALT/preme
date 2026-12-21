@@ -29,6 +29,68 @@ keyword numbers. Confirm the proposed pattern matches each printed form
 before estimating effort. Use `--top 0` to include families with zero
 immediate completions.
 
+### Rank reusable components
+
+Generate the combined JSONL report above on the same revision and template
+library as the planner. Older exports lack the face-level `spell_card` flag.
+The default family ranking still accepts them.
+
+```sh
+mix preme.candidates "$out/pool.jsonl" --structural --top 30
+mix preme.candidates "$out/pool.jsonl" --structural --kind condition --top 10
+mix preme.candidates "$out/pool.jsonl" --structural --json --top 0 > "$out/components.jsonl"
+```
+
+The planner changes one fragment in a copy of each unmatched paragraph
+and asks the matcher for a unique interpretation. Filter with `--kind` to
+compare candidates within one category.
+
+| Kind | Diagnostic change |
+| --- | --- |
+| trigger | Substitute a supported enters trigger, preserving a simple intervening condition |
+| cost | Substitute a tap cost |
+| condition | Remove an intervening if |
+| restriction | Remove a trailing activation limit or condition |
+| subject | Substitute a simpler target or group |
+| effect | Replace one sentence with scry, preserving the remaining sentences |
+| wording | Try a shorter pronoun for a card, creature or permanent reference |
+
+**Estimated cards** must have no layout, symbol or stat blockers. Every
+unmatched paragraph on the card must pass a probe for the same component.
+**Affected cards** include every distinct card where the planner tried
+that component, including failed probes and blocked cards. Rows overlap.
+For example, a search effect and a change to its pronoun can cover the
+same IDs. Never sum estimates across rows.
+
+Template examples come from the substituted paragraph. Predicate slots
+show where the same condition language parses today. Check timing and
+referents before sharing a predicate between contexts. Intervening
+conditions must hold at trigger time and again at resolution. Activation
+conditions are checked when activating. The planner cannot establish
+those behaviors. Simple text boundaries can also miss compound phrases,
+absorb a qualifier or select the wrong object in a quoted ability.
+
+With `--json`, each line gives the mode, component, kind, sorted Oracle
+ID lists (`cards` and `affected`), template IDs and predicate slots. Compare
+ID sets, since the same total can hide different cards.
+
+Once you have a proposal outside the template directory, run
+
+```sh
+mix preme.candidates --proposed "$out/proposed.yaml" --json --top 0
+```
+
+This runs a fresh Vintage dry run against the current library. It refuses
+to report confirmations on failure or changes to previously matched IR.
+Each newly compiling card appears once under the complete set of proposed
+template IDs used in its newly matched lines, including nested and subject
+templates. Joint dependencies stay together. Here `affected` covers cards
+with new matches in that group, including cards with remaining blockers.
+Use `mix preme.dry_run` for detailed diagnostics and IR review. Engine
+changes still require a separate before/after coverage comparison.
+
+### Select and verify a batch
+
 1. Rank missing abilities by whole cards they could complete. Count a card
    once, discount other unmatched lines and layout blockers, and verify
    estimates with the dry run. Also identify a shared engine capability

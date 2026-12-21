@@ -243,6 +243,7 @@ defmodule Preme.Templates.PoolCoverage do
       "line" => ab.line,
       "raw" => ab.raw,
       "normalized" => ab.normalized,
+      "spell_card" => ab.spell_card?,
       "matched" => ab.matched?,
       "stage" => if(ab.stage, do: Atom.to_string(ab.stage), else: nil),
       "template_ids" => ab.template_ids,

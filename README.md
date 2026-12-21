@@ -147,11 +147,14 @@ After setup, rank missing ability families or run a mutation plan with the built
 mkdir -p tmp
 mix preme.coverage --pool vintage --jsonl tmp/pool.jsonl
 mix preme.candidates tmp/pool.jsonl --top 30
+mix preme.candidates tmp/pool.jsonl --structural --kind restriction --top 10
 mix preme.mutations --check-plans
 mix preme.mutations tmp/blockers --plan scripts/vintage_blocker_faults.json
 mix preme.mutate --check
 mix preme.mutate tmp/oracle-report --workers 1 --only flying-off
 ```
+
+Use the [structural planner](docs/testing-vintage.md#rank-reusable-components) to find components shared by different paragraphs. It shows which surrounding templates matched and where a predicate already parses. With a candidate YAML file, `mix preme.candidates --proposed PATH.yaml` runs the Vintage dry run and counts newly compiling cards by template dependency.
 
 Run only trusted plans. Each changes source code in an isolated VM. The [Vintage scorer](lib/mix/tasks/preme.mutations.ex) runs ExUnit against one edit at a time and records the assertions that caught it. The [oracle runner for mutations](lib/mix/tasks/preme.mutate.ex) loads a card store per worker and checks each edit against previously passing cases. It defaults to four workers. Pass a previous report with `--hints` to try known failures first. Avoid simultaneous builds in that checkout. See `mix help preme.mutate` for details.
 

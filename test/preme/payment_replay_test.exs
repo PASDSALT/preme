@@ -105,6 +105,93 @@ defmodule Preme.PaymentReplayTest do
     end
   end
 
+  test "interchangeable mana keeps the earliest sufficient source and never borrows from a later one" do
+    sources = [
+      Payment.card("First", [:tap], {:add_mana, :R, 1}),
+      Payment.card("Second", [:tap], {:add_mana, :R, 1}),
+      Payment.card("Later", [:tap], {:add_mana, :R, 1}),
+      Payment.card("Filter", [:tap, {:mana, %{R: 1}}], {:add_mana, :G, 1})
+    ]
+
+    {start, [a, b, c, filter], p, paying} = game(sources)
+
+    for [first, second, last] <- orders([a, b, c]) do
+      order = [first, second, filter, last]
+      step = fn id, st -> activate(st, if(id == filter, do: {filter, :R}, else: id)) end
+      paid = Enum.reduce(order, paying, step)
+
+      for keep <- subsets(order) do
+        need = filter in keep and second not in keep
+        retained = Enum.filter(order, &(&1 in keep or (need and &1 == first)))
+        expected = Enum.reduce(retained, start, step)
+        check_cancel(paid, p.id, keep, expected, order -- retained)
+      end
+    end
+  end
+
+  test "a spent restricted unit cannot be replaced by an equal amount of ordinary mana" do
+    restricted = {:add_mana, :R, 1, %{only_for: {:forbid_spell, :any}}}
+
+    sources = [
+      Payment.card("Plain", [:tap], {:add_mana, :R, 1}),
+      Payment.card("Restricted", [:tap], restricted),
+      Payment.card("Filter", [:tap, {:mana, %{R: 1}}], {:add_mana, :G, 1})
+    ]
+
+    {start, [plain, special, filter], p, paying} = game(sources)
+
+    for order <- [
+          [plain, special, filter],
+          [special, plain, filter],
+          [plain, filter, special],
+          [special, filter, plain]
+        ] do
+      step = fn id, st -> activate(st, if(id == filter, do: {filter, :R}, else: id)) end
+      paid = Enum.reduce(order, paying, step)
+      spent = if List.last(order) == special, do: plain, else: special
+
+      for keep <- subsets(order) do
+        retained = Enum.filter(order, &(&1 in keep or (filter in keep and &1 == spent)))
+        expected = Enum.reduce(retained, start, step)
+        check_cancel(paid, p.id, keep, expected, order -- retained)
+      end
+    end
+  end
+
+  test "spending and refunding the same resource still needs a producer at the time of payment" do
+    for {resource, gain, cost} <- [
+          {:energy, {:modify_player_counters, :add, :controller, "energy", 1}, {:pay_energy, 1}},
+          {:mana, {:add_mana, :R, 1}, {:mana, %{R: 1}}},
+          {:life, {:change_life, :gain, :controller, 1}, {:pay_life, 21}}
+        ] do
+      refund = if resource == :life, do: {:change_life, :gain, :controller, 21}, else: gain
+      produce = {:seq, [gain, {:add_mana, :C, 1}]}
+      spend = {:seq, [refund, {:add_mana, :G, 1}]}
+
+      sources = [
+        Payment.card("Gain", [:tap], produce),
+        Payment.card("Refund", [:tap, cost], spend),
+        Payment.card("Repeat", [:tap, cost], spend),
+        Payment.card("Late", [:tap], produce)
+      ]
+
+      {start, [input, one, two, _late] = order, p, paying} = game(sources)
+
+      step = fn id, st ->
+        activate(st, if(resource == :mana and id in [one, two], do: {id, :R}, else: id))
+      end
+
+      paid = Enum.reduce(order, paying, step)
+
+      for keep <- subsets(order) do
+        need = one in keep or two in keep
+        retained = Enum.filter(order, &(&1 in keep or (need and &1 == input)))
+        expected = Enum.reduce(retained, start, step)
+        check_cancel(paid, p.id, keep, expected, order -- retained)
+      end
+    end
+  end
+
   defp check_cancel(paid, id, keep, expected, undone) do
     assert {:ok, restored, events} =
              Engine.handle_action(paid, :a, {:respond, id, {:cancel, keep: keep}})

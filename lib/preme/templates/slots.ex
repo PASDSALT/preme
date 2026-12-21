@@ -4777,7 +4777,10 @@ defmodule Preme.Templates.Slots do
     do: ~S"(?:exile it|reveal \{SELF\} and shuffle it into its owner's library)"
 
   defp slot_regex_fragment(:activation_condition, _subs) do
-    "(?:creatures you control have total power (?:[a-z]+|[1-9][0-9]*) or greater" <>
+    "(?:you attacked this turn|a creature died this turn" <>
+      "|there are (?:[a-z]+|[1-9][0-9]*) or more cards in your graveyard" <>
+      "|you control a creature with power [1-9][0-9]* or greater" <>
+      "|creatures you control have total power (?:[a-z]+|[1-9][0-9]*) or greater" <>
       "|you control no (?:creatures|lands|artifacts|enchantments|permanents)" <>
       "|you control (?:[a-z]+|[1-9][0-9]*) or more (?:(?:white|blue|black|red|green) )?(?:creatures|lands|artifacts|enchantments|permanents)" <>
       "|you control an? (?:[A-Za-z'’-]+(?: [A-Za-z'’-]+)?)(?: or an? (?:[A-Za-z'’-]+(?: [A-Za-z'’-]+)?))?" <>
@@ -5498,8 +5501,18 @@ defmodule Preme.Templates.Slots do
   defp merge_time_lord_tokens([h | t]), do: [h | merge_time_lord_tokens(t)]
   defp merge_time_lord_tokens([]), do: []
 
+  # Share the condition expressions with intervening-if triggers. Activated
+  # abilities check them when announced, before payment, never on resolution.
+  defp parse_activation_condition(condition, raw)
+       when condition in ["you attacked this turn", "a creature died this turn"],
+       do: parse_if_condition("if " <> condition, raw)
+
+  defp parse_activation_condition("you control a creature with power " <> _ = text, raw),
+    do: parse_if_creature_power("if " <> text) || {:error, {:invalid_activation_condition, raw}}
+
   defp parse_activation_condition(trimmed, raw) do
-    with :nomatch <- try_ac_control_conditions(trimmed, raw),
+    with nil <- parse_if_graveyard_count("if " <> trimmed),
+         :nomatch <- try_ac_control_conditions(trimmed, raw),
          :nomatch <- try_ac_life_or_self_conditions(trimmed),
          nil <- parse_hand_or_exile_condition(trimmed),
          nil <- parse_existential_player_condition(trimmed) do

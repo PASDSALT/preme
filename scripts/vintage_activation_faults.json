@@ -1,0 +1,27 @@
+{
+  "source": "lib/preme/templates/slots.ex",
+  "test": "test/preme/vintage_activation_test.exs",
+  "edits": [
+    {
+      "find": "with nil <- parse_if_graveyard_count(\"if \" <> trimmed),",
+      "replace": {
+        "early": "with nil <- parse_if_graveyard_count(\"if \" <> String.replace(trimmed, \"seven\", \"six\")),",
+        "late": "with nil <- parse_if_graveyard_count(\"if \" <> String.replace(trimmed, \"seven\", \"eight\")),"
+      }
+    },
+    {
+      "find": "do: parse_if_creature_power(\"if \" <> text) ||",
+      "replace": {
+        "wrong_power": "do: parse_if_creature_power(\"if \" <> String.replace(text, \"4\", \"5\")) ||",
+        "any_creature": "do: parse_if_creature_power(\"if \" <> String.replace(text, \"4\", \"1\")) ||"
+      }
+    },
+    {
+      "find": "do: parse_if_condition(\"if \" <> condition, raw)",
+      "replace": {
+        "attack_for_death": "do: parse_if_condition(\"if you attacked this turn\", raw)",
+        "death_for_attack": "do: parse_if_condition(\"if a creature died this turn\", raw)"
+      }
+    }
+  ]
+}

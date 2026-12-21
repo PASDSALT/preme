@@ -100,9 +100,9 @@ defmodule Preme.Templates.CandidatesTest do
   end
 
   test "predicate hints distinguish grammar contexts", %{lib: lib} do
-    text = "{T}: Draw a card. Activate only if a creature died this turn."
+    text = "{T}: Draw a card. Activate only if it was kicked."
     rows = Candidates.rank(gap("a", [text]), lib)
-    row = find(rows, :restriction, "Activate only if a creature died this turn.")
+    row = find(rows, :restriction, "Activate only if it was kicked.")
     assert row.cards == ["a"]
     assert :if_condition in row.predicates
     refute :activation_condition in row.predicates

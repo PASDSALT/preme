@@ -4,16 +4,16 @@ Card expansion is paused. The immediate priority is to make individual
 rule decisions understandable and verifiable without running a game.
 Keep the independent Oracle and the full engine tests for interactions.
 
-**Next cycle.** Isolate object dependencies in rollback. Use the
-[engine API driver guide](engine-api.md#driver-guide) to check retained
-activations and cancellations against live and sampled branches.
+**Current checkpoint.** Read the [first measured extractions](decision-review.md).
+Next isolate the facts identifying a trigger observer and the ordering
+of occurrences when several matchers describe one event. Keep the [driver contract](engine-api.md#driver-guide)
+stable while exercising live and sampled branches.
 
 ## Start here
 
 Use the [complexity checks and review questions](complexity.md) for each
 extraction. Compare the [initial report](health-587a0b1.md) with later
 checkpoints. Keep the reasoning evidence next to the decision owner.
-
 
 From a clean checkout with Elixir installed, run
 
@@ -24,7 +24,7 @@ elixir scripts/architecture/local_rules.exs
 The script loads the listed source files directly. It needs no Mix build,
 card snapshot, Oracle checkout or application startup. The same ExUnit
 tests run under `mix test`. Keep tests that construct games outside the
-four directories the script loads.
+directories the script loads.
 
 For a rule change, identify which function decides the result, which
 facts it reads, and when those facts were observed. Give the rule a
@@ -52,7 +52,7 @@ implementations.
 | Is this division valid? | [Division](../../lib/preme/division.ex) | Targeting delegates allocation checks. Effects supply surviving references at resolution. Retargeting has separate positional rules in Targeting. |
 | Must an ability source survive payment? | [PaymentSource](../../lib/preme/stack/payment_source.ex) | PaymentConstraints reserves the object. ActivationCost checks its existence and controller again after mana abilities and on departure. |
 | Can payment resume or a snapshot be restored? | [PaymentRecovery](../../lib/preme/stack/payment_recovery.ex) | Announcement supplies reachability checks. ManaRollback tests retained activations. [Cancellation](../../lib/preme/stack/cancellation.ex) restores the announcement and reports the reversal. |
-| Which activations survive a partial rollback? | [RollbackPlan](../../lib/preme/stack/rollback_plan.ex) | ManaRollback checks each candidate against object dependencies, [ResourcePlan](../../lib/preme/stack/resource_plan.ex) for life and energy, and [ManaReplay](../../lib/preme/stack/mana_replay.ex) for mana. |
+| Which activations survive a partial rollback? | [RollbackPlan](../../lib/preme/stack/rollback_plan.ex) | ManaRollback checks each candidate against [ObjectDependencies](../../lib/preme/stack/object_dependencies.ex), [ResourcePlan](../../lib/preme/stack/resource_plan.ex) for life and energy, and [ManaReplay](../../lib/preme/stack/mana_replay.ex) for mana. |
 | Can a recorded payment spend the same units? | [ManaUnits](../../lib/preme/mana_units.ex) | ManaPool subtracts the allocation. ManaUnits matches spent units and verifies that the remaining counts still cover the unspent special units. |
 | Which dependency groups can be applied next? | [DependencySolver.sink_scc_keys/2](../../lib/preme/layers/dependency_solver.ex) | Layers determines graph edges and breaks ties. |
 
@@ -110,6 +110,10 @@ It covers selected restrictions. Always validate the whole answer.
 | Payment recovery | Check six combinations of old and new payment feasibility and 96 combinations of retained activations, reversibility and departure. |
 | Rollback selection | Compare 64 possible dependency graphs of four ordered activations and all 16 keep requests with a separate recursive search for prerequisites. Check interrupted groups and snapshot suffixes separately. |
 | Life and energy | Compare 8,640 combinations of three action histories, initial balances and retained subsets with a running balance after each payment and gain. |
+| Object dependencies | Check 48 restoration histories and 3,200 combinations of production, subsequent use and retention. |
+| Mode offers | For 140 configurations, enumerate valid answers independently and check availability, validation and printed order. |
+| Cast answers | Check eight three-plan name assignments and all eight subsets of a three-option cost list. |
+| Simultaneous damage | Check 5,832 triples and an empty batch for totals and ordering under both grouping rules. |
 | Recorded mana units | Check 144 combinations of requested units and remaining counts. Also vary tags, restrictions and snow status independently. |
 
 These bounds say nothing about whether a trigger took the right snapshot,
@@ -289,15 +293,16 @@ should verify their own traces before replacing their loops.
 
 ## Remaining work
 
-1. **Object dependencies in rollback.** Isolate the checks for objects
-   created, moved or untapped by an earlier action and counters removed
-   by a later cost. Exercise shared changes and restoration order before
-   changing the undo representation.
-2. **Casting and activation.** Cover the remaining mode, plan and
-   additional cost choices in the table. Specify when each locks and
-   preserve the original callbacks while moving decisions out of Stack.
-3. **Events and triggers.** Make occurrence grouping, observer identity and
-   pre-event versus post-event facts explicit for simultaneous batches.
+1. **Rollback.** Keep the bounded dependency models and cancellation
+   comparisons when changing undo storage. Check shared changes and
+   restoration order on sampled branches.
+2. **Casting and activation.** Mode availability and answer decoding now
+   have local owners. The driver tests cover a lost target and departures
+   on either side of plan selection. Check invalidated permissions and
+   cancellation when an entire choice becomes impossible.
+3. **Events and triggers.** Damage occurrence grouping now has a local owner.
+   Make observer identity and pre-event versus post-event facts explicit
+   for simultaneous batches.
 4. **Driver coverage.** Extend custom prompt formats and sampled multi-seat
    batches as their rule owners move. Profile real search workloads before
    considering optional presentation shortcuts.

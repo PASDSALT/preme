@@ -1,13 +1,12 @@
 # Cycle 36 · Comparing branches of the same game
 
-> Update after [cycle 37](cycle-37.md) — the partial rollback cases
-> moved to the regular suite after the fix. The separate command now
-> exercises just the two remaining synthetic failures.
+> The partial rollback cases moved to the regular suite in [cycle 37](cycle-37.md)
+> and the filtered counter case followed in [cycle 38](cycle-38.md).
+> The separate command now exercises only the shadowed binding.
 
 This engineering cycle freezes the engine at `60c11c4` with Oracle
 `e5c82a5`. No game rules, card templates or Oracle scenarios changed.
-The [open cases](../../scripts/architecture/open_interactions_test.exs)
-are executable examples of behavior the reference already gets wrong.
+The original probes document behavior the reference already gets wrong.
 
 ## Reproduce the checks
 
@@ -21,7 +20,7 @@ mix test scripts/architecture/open_interactions_test.exs --seed 17
 ```
 
 The last command is separate and exits with a failure on the reference.
-Three controls pass and three cases fail. An unexpected result in either
+On the cycle 36 checkout, three controls pass and three cases fail. An unexpected result in either
 direction deserves investigation. When fixing a defect, move its cases
 into the regular suite and preserve the original witness in Git.
 
@@ -100,7 +99,7 @@ so the Vintage batch clock remains at 35.
 | Closed 26–30 | 5 | 2 | 0/2 | 0/1 | 1 | 0/2 to 1/2 |
 | Provisional 31–35 | 5 | 3 | 0/3 | 0/2 | 1 | 0/3 to 1/3 |
 
-## Other open cases
+## Other cases on the reference
 
 Both use validated synthetic instructions. Their implicated code
 predates the recent Vintage batches. No affected printed card has

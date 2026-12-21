@@ -8,6 +8,7 @@ defmodule Preme.Stack.ManaRollback do
   alias Preme.Events
   alias Preme.GameState
   alias Preme.Stack.ManaReplay
+  alias Preme.Stack.ObjectDependencies
   alias Preme.Stack.PaymentRecovery
   alias Preme.Stack.PaymentResources
   alias Preme.Stack.ResourcePlan
@@ -196,17 +197,20 @@ defmodule Preme.Stack.ManaRollback do
       pre_state: pre_state,
       base_state: base_state,
       snapshot_idx: snapshot_idx,
-      restored_by: index_restorations(indexed, snapshot_idx, base_state),
       balances: PaymentResources.balances(pre_state),
       pools: ManaReplay.pools(pre_state.players)
     }
+
+    restored_by = index_restorations(indexed, snapshot_idx, base_state)
+    uses = for {entry, i} <- indexed, do: {i, object_uses(entry)}
 
     kept_indices =
       RollbackPlan.retained(indexed, keep, snapshot_idx, fn parts, candidate ->
         ResourcePlan.payable?(rev_ctx.balances, chron, candidate) and
           match?({:ok, _}, ManaReplay.replay(rev_ctx.pools, chron, candidate)) and
           Enum.all?(parts, fn {part, i} ->
-            prefix_entry_independent?(part, i, candidate, rev_ctx)
+            changes = object_changes(part.undo_diff, base_state, restored_by)
+            ObjectDependencies.independent?(changes, i, uses, candidate)
           end)
       end)
 
@@ -249,65 +253,37 @@ defmodule Preme.Stack.ManaRollback do
         do: {move.old_oid, i}
   end
 
-  # A later sacrifice may already be scheduled for reversal. Check the
-  # proposed set here, including any parts of the same interrupted ability.
-  defp available?(oid, idx, kept, ctx) do
-    Map.has_key?(ctx.base_state.objects, oid) or
-      case Map.fetch(ctx.restored_by, oid) do
-        {:ok, i} -> i > idx and not MapSet.member?(kept, i)
-        :error -> false
+  # Read only the affected IDs from the chosen board. The rule never sees
+  # the board, an activation checkpoint or a saved continuation.
+  defp object_changes(diff, base, restored_by) do
+    moved = for %{new_oid: id} <- diff.moved_objects, not is_nil(id), do: id
+    created = for {id, _} <- diff.created_objects, do: id
+
+    introduced =
+      for id <- moved ++ created do
+        status =
+          cond do
+            Map.has_key?(base.objects, id) -> :present
+            Map.has_key?(restored_by, id) -> {:restored_by, restored_by[id]}
+            true -> :missing
+          end
+
+        {id, status}
       end
+
+    %{
+      introduced: introduced,
+      taps: diff.object_tapped_changes,
+      counters: diff.object_counter_deltas
+    }
   end
 
-  defp prefix_entry_independent?(entry, idx, cand_kept, rev_ctx) do
-    later_kept =
-      rev_ctx.chron
-      |> Enum.with_index()
-      |> Enum.flat_map(fn {e, i} ->
-        if i > idx and MapSet.member?(cand_kept, i), do: [e], else: []
-      end)
-
-    diff = entry.undo_diff
-
-    independent? = fn oid ->
-      available?(oid, idx, cand_kept, rev_ctx) and
-        not Enum.any?(later_kept, &uses_object?(&1, oid))
-    end
-
-    Enum.all?(diff.moved_objects, &(is_nil(&1.new_oid) or independent?.(&1.new_oid))) and
-      Enum.all?(diff.created_objects, fn {oid, _zone} -> independent?.(oid) end) and
-      untaps_independent?(diff.object_tapped_changes, later_kept) and
-      added_counters_independent?(diff.object_counter_deltas, later_kept)
-  end
-
-  # A cost may use an object other than the source of the ability.
-  defp uses_object?(entry, oid) do
-    entry.object_id == oid or
-      MapSet.member?(Map.get(entry, :tapped_oids, MapSet.new()), oid) or
-      Enum.any?(Map.get(entry, :removed_counter_keys, []), fn {id, _} -> id == oid end)
-  end
-
-  defp untaps_independent?(tapped_changes, later_kept) do
-    Enum.all?(tapped_changes, fn
-      {oid, true, false} ->
-        not Enum.any?(later_kept, &MapSet.member?(Map.get(&1, :tapped_oids, MapSet.new()), oid))
-
-      _ ->
-        true
-    end)
-  end
-
-  defp added_counters_independent?(counter_deltas, later_kept) do
-    Enum.all?(counter_deltas, fn
-      {oid, kind, delta} when delta > 0 ->
-        not Enum.any?(
-          later_kept,
-          &MapSet.member?(Map.get(&1, :removed_counter_keys, MapSet.new()), {oid, kind})
-        )
-
-      _ ->
-        true
-    end)
+  defp object_uses(entry) do
+    %{
+      source: entry.object_id,
+      tapped: Map.get(entry, :tapped_oids, MapSet.new()),
+      removed: Map.get(entry, :removed_counter_keys, MapSet.new())
+    }
   end
 
   # While undoing newest first, keep the surviving suffix in execution order.

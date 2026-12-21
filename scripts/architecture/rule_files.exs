@@ -13,6 +13,7 @@
   stack/payment_source
   stack/payment_recovery
   stack/rollback_plan
+  stack/object_dependencies
   stack/resource_plan
   mana_units
   effects/counter_plan

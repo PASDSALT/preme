@@ -1,0 +1,18 @@
+{
+  "source": "lib/preme/effects/vm.ex",
+  "test": "test/preme/vintage_delayed_tracking_test.exs",
+  "edits": [
+    {
+      "find": "|> Preme.IR.Variables.get(spec.tracked_var, [])",
+      "replace": {
+        "raw_event_key": "|> Map.get(spec.tracked_var, [])"
+      }
+    },
+    {
+      "find": "Map.has_key?(spec, :tracked_var) ->",
+      "replace": {
+        "skip_bound_nil": "not is_nil(Map.get(spec, :tracked_var)) ->"
+      }
+    }
+  ]
+}

@@ -3153,7 +3153,7 @@ defmodule Preme.Effects.VM do
     tracked_oids = collect_delayed_trigger_tracked_oids(state, spec, ctx, env)
 
     requires_tracking? =
-      Map.get(spec, :tracked_var) != nil or Map.get(spec, :tracked_source) != nil or
+      Map.has_key?(spec, :tracked_var) or Map.get(spec, :tracked_source) != nil or
         Map.get(spec, :tracked_subject) != nil
 
     if not ExecutionContext.live_player?(state, ctrl) or
@@ -4942,7 +4942,6 @@ defmodule Preme.Effects.VM do
   # CR 400.7j / CR 603.7c: Only track objects that moved to a public zone (and, when
   # specified, the expected destination zone such as `:exile` or `:graveyard`).
   defp collect_delayed_trigger_tracked_oids(state, spec, ctx, env) do
-    tracked_var = Map.get(spec, :tracked_var)
     tracked_source = Map.get(spec, :tracked_source)
     tracked_subject = Map.get(spec, :tracked_subject)
     tracked_zone = Map.get(spec, :tracked_zone)
@@ -4954,9 +4953,9 @@ defmodule Preme.Effects.VM do
       not is_nil(tracked_subject) ->
         Eval.resolve_objects(state, tracked_subject, ctx, env)
 
-      is_atom(tracked_var) and not is_nil(tracked_var) ->
+      Map.has_key?(spec, :tracked_var) ->
         env
-        |> Map.get(tracked_var, [])
+        |> Preme.IR.Variables.get(spec.tracked_var, [])
         |> Enum.flat_map(&tracked_env_event_oids(&1, tracked_zone))
 
       true ->

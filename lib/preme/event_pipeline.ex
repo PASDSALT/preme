@@ -1596,8 +1596,17 @@ defmodule Preme.EventPipeline do
             do: CombatState.remove_from_combat(state.combat, oid),
             else: state.combat
 
-        {%{state | zones: zones, objects: objects, lki: lki, combat: combat},
-         [%{ev | lki_snapshot: lki_snap}]}
+        done_ev = %{ev | lki_snapshot: lki_snap}
+        history = TurnHistory.record_event(state.turn_history, done_ev)
+
+        {%{
+           state
+           | zones: zones,
+             objects: objects,
+             lki: lki,
+             combat: combat,
+             turn_history: history
+         }, [done_ev]}
 
       :error ->
         {state, []}

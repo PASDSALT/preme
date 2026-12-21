@@ -131,7 +131,6 @@ defmodule Preme.IR.TriggerReferences do
               :leaves_battlefield,
               :sacrificed,
               :attacks,
-              :is_dealt_damage,
               :deals_combat_damage_to_player,
               :cast_spell,
               :becomes_targeted,

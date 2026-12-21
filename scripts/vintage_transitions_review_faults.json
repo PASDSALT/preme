@@ -9,7 +9,7 @@
       }
     },
     {
-      "find": "[%{ev | lki_snapshot: lki_snap}]}\n\n      :error ->",
+      "find": "[done_ev]}\n\n      :error ->",
       "replace": {
         "omit_owner_departure_snapshot": "[ev]}\n\n      :error ->"
       }

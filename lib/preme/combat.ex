@@ -1303,7 +1303,7 @@ defmodule Preme.Combat do
          rules
        ) do
     cond do
-      not RuleEffects.can_block_attacker?(rules, aid, bid, blocker_chars, blocker_ctx) ->
+      not RuleEffects.can_block_attacker?(rules, aid, bid, blocker_chars, blocker_ctx, chars_map) ->
         {:error, {:cant_be_blocked_by, bid, aid}}
 
       not RuleEffects.blocker_can_block_attacker?(rules, bid, aid, attacker_chars, attacker_ctx) ->

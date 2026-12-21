@@ -229,6 +229,9 @@ defmodule Preme.Templates.Decoder.Expressions do
     end
   end
 
+  def decode_predicate_ir(["stat_cmp", "power", "lt", ["source_stat", "power"]]),
+    do: {:ok, {:stat_cmp, :power, :lt, {:source_stat, :power}}}
+
   def decode_predicate_ir(["stat_cmp", stat_str, op_str, val_raw])
       when is_binary(stat_str) and is_binary(op_str) do
     with {:ok, stat} <- fetch_closed(Tables.object_stat_atoms(), stat_str, :unknown_object_stat),

@@ -1,0 +1,24 @@
+{
+  "source": "lib/preme/rule_effects.ex",
+  "test": "test/preme/vintage_power_test.exs",
+  "edits": [
+    {
+      "find": "get_in(chars_map[src].power)",
+      "replace": {
+        "toughness": "get_in(chars_map[src].toughness)"
+      }
+    },
+    {
+      "find": "get_in(chars_map[src].power)",
+      "replace": {
+        "deny_equal": "get_in(chars_map[src].power) + 1"
+      }
+    },
+    {
+      "find": "get_in(chars_map[src].power)",
+      "replace": {
+        "ignore_bonus": "min(get_in(chars_map[src].power), 2)"
+      }
+    }
+  ]
+}

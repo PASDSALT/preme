@@ -2499,3 +2499,13 @@ abilities:
       modifications:
         - ["rule", "cant_block"]
         - ["rule", ["cant_be_blocked_by", "any"]]
+
+  - id: "static_self_no_weaker_blocker"
+    kind: "static"
+    cr: "509.1b"
+    pattern: "Creatures with power less than {SELF}'s power can't block it."
+    ir:
+      kind: "static"
+      filter: "self"
+      modifications:
+        - ["rule", ["cant_be_blocked_by", ["stat_cmp", "power", "lt", ["source_stat", "power"]]]]

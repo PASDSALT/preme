@@ -1078,6 +1078,13 @@ defmodule Preme.IR.Validator do
        ),
        do: :ok
 
+  defp validate_modification(
+         {:rule, {:cant_be_blocked_by, {:stat_cmp, :power, :lt, {:source_stat, :power}}}},
+         :static,
+         _slots
+       ),
+       do: :ok
+
   defp validate_modification({:rule, {:cant_be_blocked_by, pred}} = mod, _scope, _slots) do
     validate_predicate(pred, mod)
   end

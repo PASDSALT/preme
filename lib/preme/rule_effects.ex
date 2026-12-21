@@ -452,14 +452,22 @@ defmodule Preme.RuleEffects do
   `attacker_id` forbids `blocker_id` (with `blocker_chars` and `blocker_ctx`) from
   blocking it.
   """
-  @spec can_block_attacker?(t(), GameObject.object_id(), GameObject.object_id(), map(), map()) ::
+  @spec can_block_attacker?(
+          t(),
+          GameObject.object_id(),
+          GameObject.object_id(),
+          map(),
+          map(),
+          map()
+        ) ::
           boolean()
   def can_block_attacker?(
         %__MODULE__{cant_be_blocked_by: map},
         attacker_id,
         _blocker_id,
         blocker_chars,
-        blocker_ctx
+        blocker_ctx,
+        chars_map \\ %{}
       ) do
     case Map.get(map, attacker_id) do
       nil ->
@@ -472,6 +480,8 @@ defmodule Preme.RuleEffects do
             |> Map.put(:controller_id, ctrl)
             |> Map.put(:source_object_id, src)
 
+          # Compare against the source after continuous effects, at declaration.
+          ctx = Map.put(ctx, :source_power, get_in(chars_map[src].power))
           Predicate.matches_object?(blocker_chars, Predicate.normalize(pred), ctx)
         end)
     end

@@ -109,3 +109,4 @@ ExUnit.start(
 )
 
 Code.require_file("support/vintage_helper.exs", __DIR__)
+Code.require_file("support/branch.exs", __DIR__)

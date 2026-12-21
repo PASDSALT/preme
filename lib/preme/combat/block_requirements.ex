@@ -1,21 +1,28 @@
 defmodule Preme.Combat.BlockRequirements do
   @moduledoc """
   CR 509.1c. Can a different allocation satisfy more blocking requirements?
-  The caller supplies feasible requirements, pairwise eligibility and blocker
-  capacities after applying restrictions. Each attacker needs one or two
+  The caller supplies pairwise eligibility and capacities. When a blocker
+  cannot block alone, include zero-weight attackers as potential partners.
+  Each attacker needs one or two
   distinct blockers. Extra blockers earn no additional weight.
   """
   @type requirement :: %{
+          optional(:max_one?) => boolean(),
           aid: integer(),
-          weight: pos_integer(),
+          weight: non_neg_integer(),
           min_needed: 1 | 2,
           eligible: MapSet.t(integer())
         }
   @type capacities :: %{optional(integer()) => non_neg_integer() | :infinity}
 
-  @spec satisfied?([requirement()], capacities(), %{optional(integer()) => non_neg_integer()}) ::
-          boolean()
-  def satisfied?(requirements, capacities, counts) do
+  @type counts :: %{optional(integer()) => non_neg_integer()}
+  @spec satisfied?([requirement()], capacities(), counts(), MapSet.t(integer())) :: boolean()
+  @spec satisfied?([requirement()], capacities(), counts()) :: boolean()
+  def satisfied?(groups, capacities, counts, restricted \\ MapSet.new()) do
+    feasible = Enum.reject(groups, &(&1.min_needed == 2 and Map.get(&1, :max_one?, false)))
+    requirements = Enum.filter(feasible, &(&1.weight > 0))
+    company = if MapSet.size(restricted) == 0, do: :free, else: {:initial, restricted, feasible}
+
     score =
       for r <- requirements, Map.get(counts, r.aid, 0) >= r.min_needed, reduce: 0 do
         total -> total + r.weight
@@ -28,23 +35,57 @@ defmodule Preme.Combat.BlockRequirements do
         Enum.sort_by(requirements, &{-&1.weight, MapSet.size(&1.eligible), &1.aid}),
         capacities,
         score,
-        ceiling
+        ceiling,
+        company
       )
   end
 
   # Stop at the first better declaration. The remaining total bounds
   # every branch, including those that skip the current attacker.
-  defp beats?(_, _, score, _) when score < 0, do: true
-  defp beats?(_, _, score, ceiling) when score >= ceiling, do: false
+  defp beats?(_, caps, score, _, company) when score < 0, do: can_finish?(company, caps)
+  defp beats?(_, _, score, ceiling, _) when score >= ceiling, do: false
 
-  defp beats?([req | rest], caps, score, ceiling) do
+  defp beats?([req | rest], caps, score, ceiling, company) do
     remaining = ceiling - req.weight
     eligible = for {id, cap} <- caps, cap != 0 and id in req.eligible, do: id
-    choices = distinct_blocker_choices(eligible, req.min_needed, rest, caps)
+
+    # Until a second blocker joins, even otherwise equivalent blockers
+    # can differ in their ability to join a non-required block.
+    choices =
+      if company != :free and req.min_needed == 1,
+        do: Enum.map(eligible, &[&1]),
+        else: distinct_blocker_choices(eligible, req.min_needed, rest, caps)
 
     Enum.any?(choices, fn chosen ->
-      beats?(rest, decrement_blocker_caps(caps, chosen), score - req.weight, remaining)
-    end) or beats?(rest, caps, score, remaining)
+      next = include_blockers(company, chosen, req.aid)
+      beats?(rest, decrement_blocker_caps(caps, chosen), score - req.weight, remaining, next)
+    end) or beats?(rest, caps, score, remaining, company)
+  end
+
+  defp include_blockers({:initial, restricted, groups}, [id], aid) do
+    if id in restricted, do: {:alone, id, [aid], groups}, else: :free
+  end
+
+  defp include_blockers({:alone, id, blocked, groups}, [id], aid),
+    do: {:alone, id, [aid | blocked], groups}
+
+  defp include_blockers(_, _, _), do: :free
+
+  defp can_finish?(:free, _), do: true
+
+  defp can_finish?({:alone, id, blocked, groups}, caps) do
+    # A legal extension either joins an existing block or opens another.
+    # Menace may require the original blocker to spend a remaining slot.
+    Enum.any?(groups, fn group ->
+      others = Enum.count(group.eligible, &(&1 != id and caps[&1] != 0))
+
+      cond do
+        others == 0 -> false
+        group.aid in blocked -> not Map.get(group, :max_one?, false)
+        others >= group.min_needed -> true
+        true -> id in group.eligible and caps[id] != 0
+      end
+    end)
   end
 
   defp decrement_blocker_caps(avail_caps, chosen) do

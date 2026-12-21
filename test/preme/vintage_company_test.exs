@@ -100,4 +100,20 @@ defmodule Preme.VintageCompanyTest do
     assert {:error, :must_be_blocked_requirement_unmet} = checked_action(s, :b, {:respond, %{}})
     assert {:ok, _, _} = checked_action(s, :b, {:respond, %{x => a, y => b}})
   end
+
+  test "a restricted flyer must reserve one block to join a companion against menace" do
+    flyer = with_rules("Wind Drake", [:must_be_blocked])
+    guard = with_rules("Loyal Pegasus", [{:block_additional, 1}])
+
+    {s, [a, b, menace], [x, y]} =
+      combat([flyer, flyer, entry("Boggart Brute")], [guard, entry("Bear Cub")], 3)
+
+    assert {:error, :must_be_blocked_requirement_unmet} = checked_action(s, :b, {:respond, %{}})
+
+    for id <- [a, b] do
+      assert {:ok, _, _} = checked_action(s, :b, {:respond, %{x => [id, menace], y => menace}})
+    end
+
+    assert {:error, {:cant_block_alone, ^x}} = checked_action(s, :b, {:respond, %{x => [a, b]}})
+  end
 end

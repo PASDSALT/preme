@@ -1245,73 +1245,35 @@ defmodule Preme.Combat do
          rules
        ) do
     req_attackers =
-      collect_blocking_requirements(valid_attackers, candidates, chars_map, state, rules)
+      Enum.filter(valid_attackers, &(RuleEffects.must_be_blocked_count(rules, &1) > 0))
 
     if req_attackers == [] do
       {:ok, normalized}
     else
       caps = Map.new(candidates, &{&1, RuleEffects.max_blocks(rules, &1)})
+      restricted = MapSet.intersection(candidates, rules.special_rules.cant_block_alone)
+      attackers = if MapSet.size(restricted) == 0, do: req_attackers, else: valid_attackers
 
-      if BlockRequirements.satisfied?(req_attackers, caps, counts_by_attacker),
-        do: {:ok, normalized},
-        else: {:error, :must_be_blocked_requirement_unmet}
-    end
-  end
+      groups =
+        for aid <- attackers do
+          eligible =
+            for bid <- candidates,
+                can_legally_block_pair?(bid, aid, chars_map, state, rules),
+                into: MapSet.new(),
+                do: bid
 
-  defp collect_blocking_requirements(valid_attackers, candidates, chars_map, state, rules) do
-    valid_attackers
-    |> MapSet.to_list()
-    |> Enum.sort()
-    |> Enum.flat_map(&blocking_requirement_for(&1, candidates, chars_map, state, rules))
-    |> Enum.filter(&possible_company?(&1, valid_attackers, candidates, chars_map, state, rules))
-  end
-
-  # A mandatory block is feasible with one eligible solo-restricted
-  # blocker only if a different creature can join the declaration.
-  defp possible_company?(req, attackers, candidates, chars, state, rules) do
-    Enum.any?(req.eligible, fn bid ->
-      bid not in rules.special_rules.cant_block_alone or
-        (MapSet.size(req.eligible) >= 2 and not exceeds_blocker_limit?(rules, req.aid, 2)) or
-        Enum.any?(attackers, fn aid ->
-          aid != req.aid and companion_available?(aid, bid, candidates, chars, state, rules)
-        end)
-    end)
-  end
-
-  defp companion_available?(aid, bid, candidates, chars, state, rules) do
-    needed = if :menace in chars[aid].keywords, do: 2, else: 1
-
-    others =
-      Enum.count(candidates, fn id ->
-        id != bid and can_legally_block_pair?(id, aid, chars, state, rules)
-      end)
-
-    extra =
-      RuleEffects.max_blocks(rules, bid) != 1 and
-        can_legally_block_pair?(bid, aid, chars, state, rules)
-
-    others > 0 and not exceeds_blocker_limit?(rules, aid, needed) and (others >= needed or extra)
-  end
-
-  defp blocking_requirement_for(aid, candidates, chars_map, state, rules) do
-    case RuleEffects.must_be_blocked_count(rules, aid) do
-      w when is_integer(w) and w > 0 ->
-        attacker_chars = Map.fetch!(chars_map, aid)
-        min_needed = if MapSet.member?(attacker_chars.keywords, :menace), do: 2, else: 1
-
-        eligible =
-          candidates
-          |> MapSet.to_list()
-          |> Enum.filter(&can_legally_block_pair?(&1, aid, chars_map, state, rules))
-
-        if length(eligible) >= min_needed and not exceeds_blocker_limit?(rules, aid, min_needed) do
-          [%{aid: aid, weight: w, min_needed: min_needed, eligible: MapSet.new(eligible)}]
-        else
-          []
+          %{
+            aid: aid,
+            eligible: eligible,
+            min_needed: if(:menace in chars_map[aid].keywords, do: 2, else: 1),
+            max_one?: RuleEffects.max_one_blocker?(rules, aid),
+            weight: RuleEffects.must_be_blocked_count(rules, aid)
+          }
         end
 
-      _ ->
-        []
+      if BlockRequirements.satisfied?(groups, caps, counts_by_attacker, restricted),
+        do: {:ok, normalized},
+        else: {:error, :must_be_blocked_requirement_unmet}
     end
   end
 

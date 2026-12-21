@@ -13,8 +13,8 @@
       }
     },
     {
-      "find": " and not exceeds_blocker_limit?(rules, aid, min_needed)",
-      "replace": {"ignore_limit_in_search": ""}
+      "find": "max_one?: RuleEffects.max_one_blocker?(rules, aid)",
+      "replace": {"ignore_limit_in_search": "max_one?: false"}
     },
     {
       "find": "validate_blocker_limits(counts_by_attacker, rules)",

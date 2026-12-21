@@ -110,6 +110,8 @@ defmodule Preme.IR.Validator do
   @rule_modifications [
     :cant_attack,
     :cant_block,
+    :cant_attack_alone,
+    :cant_block_alone,
     :must_attack,
     :max_one_blocker,
     :defender_requires_island,

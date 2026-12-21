@@ -328,6 +328,8 @@ defmodule Preme.Templates.Decoder.Tables do
   @rule_mod_atoms %{
     "cant_attack" => :cant_attack,
     "cant_block" => :cant_block,
+    "cant_attack_alone" => :cant_attack_alone,
+    "cant_block_alone" => :cant_block_alone,
     "must_attack" => :must_attack,
     "max_one_blocker" => :max_one_blocker,
     "defender_requires_island" => :defender_requires_island,

@@ -159,6 +159,8 @@ defmodule Preme.IR.Op do
           | {:rule,
              :cant_attack
              | :cant_block
+             | :cant_attack_alone
+             | :cant_block_alone
              | :must_attack
              | {:must_attack_player, term()}
              | :max_one_blocker

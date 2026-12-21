@@ -1607,6 +1607,12 @@ defmodule Preme.Layers do
       {:rule, :cant_block}, acc ->
         %{acc | cant_block: MapSet.union(acc.cant_block, oids)}
 
+      {:rule, :cant_attack_alone}, acc ->
+        update_in(acc.special_rules.cant_attack_alone, &MapSet.union(&1, oids))
+
+      {:rule, :cant_block_alone}, acc ->
+        update_in(acc.special_rules.cant_block_alone, &MapSet.union(&1, oids))
+
       {:rule, :must_attack}, acc ->
         %{acc | must_attack: MapSet.union(acc.must_attack, oids)}
 

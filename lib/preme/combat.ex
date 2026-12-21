@@ -1020,6 +1020,7 @@ defmodule Preme.Combat do
     candidates = legal_attackers(state, active_pid, chars_map, rules)
 
     choices = Map.new(candidates, &{&1, attack_choices(&1, targets, rules, chars_map)})
+    choices = reject_unaccompanied(choices, rules)
     by_attacker = for {id, {[_ | _] = legal, _}} <- choices, into: %{}, do: {id, legal}
 
     %{
@@ -1028,6 +1029,18 @@ defmodule Preme.Combat do
       targets_by_attacker: by_attacker,
       required_attackers: Enum.filter(candidates, &match?({_, true}, choices[&1]))
     }
+  end
+
+  # CR 506.5, 508.1c–d. An attack requirement cannot compel an
+  # impossible solo attack. Count only creatures with a legal destination.
+  defp reject_unaccompanied(choices, rules) do
+    case for({id, {[_ | _], _}} <- choices, do: id) do
+      [id] ->
+        if id in rules.special_rules.cant_attack_alone, do: Map.delete(choices, id), else: choices
+
+      _ ->
+        choices
+    end
   end
 
   # CR 508.1c–d. Restrict the prompt and validate answers with the same
@@ -1116,7 +1129,9 @@ defmodule Preme.Combat do
   end
 
   defp validate_attackers(answer, candidates, valid_targets, rules, chars_map) do
-    with :ok <- validate_each_attacker(answer, candidates, valid_targets, rules, chars_map) do
+    with :ok <- validate_each_attacker(answer, candidates, valid_targets, rules, chars_map),
+         :ok <-
+           validate_company(answer, rules.special_rules.cant_attack_alone, :cant_attack_alone) do
       validate_must_attack_requirements(answer, candidates, valid_targets, rules, chars_map)
     end
   end
@@ -1143,14 +1158,30 @@ defmodule Preme.Combat do
   # "must attack [player] if able" requirement must satisfy it when legal targets exist,
   # obeying all per-target attack restrictions first (CR 508.1d).
   defp validate_must_attack_requirements(answer, candidates, valid_targets, rules, chars_map) do
+    choices =
+      candidates
+      |> Map.new(&{&1, attack_choices(&1, valid_targets, rules, chars_map)})
+      |> reject_unaccompanied(rules)
+
     missing =
       Enum.find(candidates, fn id ->
-        {choices, required?} = attack_choices(id, valid_targets, rules, chars_map)
-        required? and Map.get(answer, id) not in choices
+        case choices[id] do
+          {targets, true} -> Map.get(answer, id) not in targets
+          _ -> false
+        end
       end)
 
     if missing, do: {:error, {:must_attack_requirement_violated, missing}}, else: :ok
   end
+
+  # Count distinct declared creatures across the whole declaration.
+  # A single creature assigned to multiple attackers still blocks alone.
+  defp validate_company(declaration, restricted, reason) when map_size(declaration) == 1 do
+    [id] = Map.keys(declaration)
+    if id in restricted, do: {:error, {reason, id}}, else: :ok
+  end
+
+  defp validate_company(_, _, _), do: :ok
 
   defp normalize_and_validate_blockers(
          answer,
@@ -1162,6 +1193,8 @@ defmodule Preme.Combat do
        ) do
     with {:ok, normalized} <-
            validate_each_blocker(answer, candidates, valid_attackers, chars_map, state, rules),
+         :ok <-
+           validate_company(normalized, rules.special_rules.cant_block_alone, :cant_block_alone),
          counts_by_attacker = count_blockers_by_attacker(normalized),
          :ok <- validate_blocker_limits(counts_by_attacker, rules),
          :ok <- validate_menace_requirements(counts_by_attacker, chars_map) do
@@ -1280,7 +1313,7 @@ defmodule Preme.Combat do
         {:error, {:cannot_block_intimidate, bid, aid}}
 
       # CR 702.118b: compare current powers at declaration, including ties.
-      :skulk in attacker_chars.keywords and blocker_chars.power > attacker_chars.power ->
+      skulk_unblockable?(attacker_chars, blocker_chars) ->
         {:error, {:cannot_block_skulk, bid, aid}}
 
       shadow_mismatch?(bid, attacker_chars, blocker_chars, rules) ->
@@ -1316,6 +1349,9 @@ defmodule Preme.Combat do
         :ok
     end
   end
+
+  defp skulk_unblockable?(attacker_chars, blocker_chars),
+    do: :skulk in attacker_chars.keywords and blocker_chars.power > attacker_chars.power
 
   defp flying_unblockable?(attacker_chars, blocker_chars) do
     MapSet.member?(attacker_chars.keywords, :flying) and
@@ -1456,6 +1492,34 @@ defmodule Preme.Combat do
     |> MapSet.to_list()
     |> Enum.sort()
     |> Enum.flat_map(&blocking_requirement_for(&1, candidates, chars_map, state, rules))
+    |> Enum.filter(&possible_company?(&1, valid_attackers, candidates, chars_map, state, rules))
+  end
+
+  # A mandatory block is feasible with one eligible solo-restricted
+  # blocker only if a different creature can join the declaration.
+  defp possible_company?(req, attackers, candidates, chars, state, rules) do
+    Enum.any?(req.eligible, fn bid ->
+      bid not in rules.special_rules.cant_block_alone or
+        (MapSet.size(req.eligible) >= 2 and not exceeds_blocker_limit?(rules, req.aid, 2)) or
+        Enum.any?(attackers, fn aid ->
+          aid != req.aid and companion_available?(aid, bid, candidates, chars, state, rules)
+        end)
+    end)
+  end
+
+  defp companion_available?(aid, bid, candidates, chars, state, rules) do
+    needed = if :menace in chars[aid].keywords, do: 2, else: 1
+
+    others =
+      Enum.count(candidates, fn id ->
+        id != bid and can_legally_block_pair?(id, aid, chars, state, rules)
+      end)
+
+    extra =
+      RuleEffects.max_blocks(rules, bid) != 1 and
+        can_legally_block_pair?(bid, aid, chars, state, rules)
+
+    others > 0 and not exceeds_blocker_limit?(rules, aid, needed) and (others >= needed or extra)
   end
 
   defp blocking_requirement_for(aid, candidates, chars_map, state, rules) do

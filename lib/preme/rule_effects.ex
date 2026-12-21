@@ -3,6 +3,8 @@ defmodule Preme.RuleEffects.SpecialRules do
   alias Preme.GameObject
 
   @type t :: %__MODULE__{
+          cant_attack_alone: MapSet.t(GameObject.object_id()),
+          cant_block_alone: MapSet.t(GameObject.object_id()),
           max_one_blocker: MapSet.t(GameObject.object_id()),
           extra_blocks: %{optional(GameObject.object_id()) => non_neg_integer() | :infinity},
           morph_cost_increases: [Preme.ManaCost.normalized()],
@@ -18,6 +20,8 @@ defmodule Preme.RuleEffects.SpecialRules do
         }
 
   defstruct extra_blocks: %{},
+            cant_attack_alone: MapSet.new(),
+            cant_block_alone: MapSet.new(),
             max_one_blocker: MapSet.new(),
             morph_cost_increases: [],
             foretell_cost_reductions: %{},

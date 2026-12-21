@@ -2509,3 +2509,24 @@ abilities:
       filter: "self"
       modifications:
         - ["rule", ["cant_be_blocked_by", ["stat_cmp", "power", "lt", ["source_stat", "power"]]]]
+
+  - id: "static_self_no_solo_attack"
+    kind: "static"
+    cr: "508.1c"
+    pattern: "{SELF} can't attack alone."
+    ir:
+      kind: "static"
+      filter: "self"
+      modifications:
+        - ["rule", "cant_attack_alone"]
+
+  - id: "static_self_no_solo_combat"
+    kind: "static"
+    cr: "508.1c"
+    pattern: "{SELF} can't attack or block alone."
+    ir:
+      kind: "static"
+      filter: "self"
+      modifications:
+        - ["rule", "cant_attack_alone"]
+        - ["rule", "cant_block_alone"]

@@ -29,10 +29,13 @@ implementations.
 
 | Question | Decision owner | Information outside the decision |
 | --- | --- | --- |
+| Which attacks can be declared? | [AttackDeclaration](../../lib/preme/combat/attack_declaration.ex) | [Attacks](../../lib/preme/combat/attacks.ex) reads the board and builds fresh target lists. Use the plan for both the prompt and validation. |
+| Can one creature block another? | [BlockPair](../../lib/preme/combat/block_pair.ex) | Check protection first, then [Evasion](../../lib/preme/combat/evasion.ex), then continuous restrictions and landwalk. |
+| Does the declaration satisfy group restrictions? | [Blocks](../../lib/preme/combat/blocks.ex) | Check eligible creatures, assignment shape, pair restrictions, [company](../../lib/preme/combat/company.ex), limits and menace before scoring requirements. |
 | Which creatures assign in this step? | [DamageStep](../../lib/preme/combat/damage_step.ex) | [Damage](../../lib/preme/combat/damage.ex) snapshots first and double strike before filtering for positive power. |
 | How much more damage would be lethal? | [Trample.required/4](../../lib/preme/combat/trample.ex) | The caller supplies toughness, marked damage, other hits and the next source's deathtouch. |
 | Should the player divide damage? Is the answer legal? | [DamageAssignment](../../lib/preme/combat/damage_assignment.ex) | Damage supplies possible support when offering a choice and actual distributions, including forced hits, when validating it. Combat owns prompt IDs and callbacks. |
-| Could another block satisfy more requirements? | [BlockRequirements.satisfied?/3](../../lib/preme/combat/block_requirements.ex) | Combat checks pair eligibility, company restrictions, limits and the proposed declaration first. The search receives weights, minimum group sizes, capacities and eligible IDs. |
+| Could another block satisfy more requirements? | [BlockRequirements.satisfied?/3](../../lib/preme/combat/block_requirements.ex) | Blocks supplies the proposed counts, weights, group sizes, eligible IDs and capacities. Include optional attackers when a blocker needs company. |
 | Who deals noncombat damage to whom, and in what order? | [DamagePlan](../../lib/preme/effects/damage_plan.ex) | [NoncombatDamage](../../lib/preme/effects/noncombat_damage.ex) resolves expressions and live references. VM distinguishes skipping an instruction from completing a batch, even an empty one. |
 | Which dependency groups can be applied next? | [DependencySolver.sink_scc_keys/2](../../lib/preme/layers/dependency_solver.ex) | Layers determines graph edges and breaks ties. |
 
@@ -50,12 +53,34 @@ checks that combat advances without this prompt. The [local tests](../../test/pr
 compare the offer and the accepted answers with enumerated divisions.
 They also check an attacked planeswalker separately from a blocking creature.
 
+### Why blocking restrictions must apply to the search
+
+Two flying attackers each have to be blocked if possible. A third attacker
+has menace. The only flying blocker can block twice but cannot block alone.
+The second blocker can block only the creature with menace. The best legal
+declaration puts both blockers on the menace attacker and the flyer on
+one of the two mandatory attackers. Either choice is legal.
+
+Checking the two requirements independently let the same spare block
+supply company twice. That made both legal declarations fail. The
+[regression](../../test/preme/vintage_company_test.exs) exercises both
+choices through the engine. The search now carries the identity of a lone
+restricted blocker and its assignments until a second blocker joins.
+Before accepting a higher score it checks whether any legal companion
+can still join, including against an optional attacker.
+
+A prompt's `eligible_blockers` field remains a partial hint for drivers.
+It covers selected restrictions. Always validate the whole answer.
+
 ## What the small tests establish
 
 | Model | Bound and independent check |
 | --- | --- |
 | Lethal damage | 11,200 combinations of toughness, marked damage, two supporting hits and three deathtouch flags. Enumerate the first sufficient extra hit. |
 | Single blocker | 1,600 combinations of positive power, toughness, marks, supporting damage and deathtouch. Enumerate every split between blocker and defender. |
+| Attacks | 9,216 two-creature configurations. Score all choices across two players, a planeswalker and declining to attack. Compare every answer and the offered targets with the best legal attacks. |
+| Evasion | 98,304 combinations of attacking and blocking keywords, shadow exceptions, power, colors and artifact status. Check the first rejection reason. |
+| Company | 4,096 boards with two weighted demands and optional menace, plus 36 cases varying mandatory menace and a one-blocker limit. Compare complete declarations by blocker against the solver's search by attacker. |
 | Mandatory blocks | 4,096 two-attacker, two-blocker inputs. Enumerate legal subsets for each attacker and compare the maximum weight against the optimized search for each submitted declaration. |
 | Strike timing | All 16 transitions between the four combinations of first and double strike. |
 | Layer dependencies | All 4,096 directed graphs on four labeled vertices without self-edges. Check reachability in both directions independently of the production graph algorithm. |
@@ -67,6 +92,21 @@ prerequisites. Pair local tests with observable engine outcomes. For
 interruptible actions, compare the next decision and events as well as
 the immediate state. Use [the branch helper](../../test/support/branch_helper.exs)
 and the [release checks](../../README.md#engineering-and-regression-checks).
+
+### Replay the combat extraction
+
+Run the comparison in a fresh process from a checkout containing
+`1a0a6c4`. It replaces the coordinator in that process only.
+
+```sh
+MIX_ENV=test mix run scripts/architecture/declaration_parity.exs
+```
+
+The 480 boards each exercise two prompts, 12 attack replies and 28 block
+replies. Compare the complete return values, including rejected answers,
+continuations, game states and events. The historical coordinator already
+includes the company correction and uses the same current solver. Use
+the independent model and public regression above to test that correction.
 
 ### Replay the VM extraction
 
@@ -87,23 +127,19 @@ This plan now owns the `damage_old_id` edit from the cycle 43 history plan.
 
 ## Remaining work
 
-1. **Combat declarations.** Separate pair eligibility from whole-declaration
-   constraints. Check the composition of menace, company restrictions,
-   blocking limits and multiple mandatory attacks against enumeration.
-   The weighted solver alone cannot establish that its inputs are feasible.
-2. **Effect execution.** Use the damage example to separate counter changes
+1. **Effect execution.** Use the damage example to separate counter changes
    and zone movement from VM control flow. Preserve the distinction between
    original divided targets and references that follow a moved object.
    Verify lexical event capture across a replacement prompt.
-3. **Casting and activation.** Enumerate transitions for announcement,
+2. **Casting and activation.** Enumerate transitions for announcement,
    payment, interruption, departure and cancellation. Specify when each
    decision locks and when it must be refreshed. Keep saved callbacks
    compatible while moving decisions out of Stack.
-4. **Partial rollback.** Compare retained activations against replay on
+3. **Partial rollback.** Compare retained activations against replay on
    small histories with refunds and repeated changes. Record prerequisites
    at the time of payment. Check dependency closure before changing the
    representation of undo information.
-5. **Events and triggers.** Make occurrence grouping, observer identity and
+4. **Events and triggers.** Make occurrence grouping, observer identity and
    pre-event versus post-event facts explicit for simultaneous batches.
 
 Before resuming expansion, review evidence from those boundaries together.

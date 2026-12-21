@@ -2,8 +2,19 @@
 # dependencies on game setup, card data and engine services visible.
 root = Path.expand("../..", __DIR__)
 
-for rule <-
-      ~w(combat/company combat/attack_declaration combat/evasion combat/trample combat/damage_assignment combat/damage_step combat/block_requirements layers/dependency_solver effects/damage_plan) do
+rules = ~w(
+  combat/company
+  combat/attack_declaration
+  combat/evasion
+  combat/trample
+  combat/damage_assignment
+  combat/damage_step
+  combat/block_requirements
+  layers/dependency_solver
+  effects/damage_plan
+)
+
+for rule <- rules do
   Code.require_file("lib/preme/#{rule}.ex", root)
 end
 

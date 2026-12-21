@@ -8,7 +8,8 @@ For comparison commands and frozen inputs see [the experiment](README.md).
 | --- | --- | --- |
 | Submit a game action | `Engine` | `LegalActions` enumerates options. `Stack` coordinates casts and activations. Keep saved prompt callbacks callable under their original names. |
 | Assign combat damage | `Combat.Damage` | `DamageStep` checks strike timing. `DamageAssignment` checks choices and calls `Trample` for lethal damage. `Combat` owns the prompts. |
-| Check mandatory blocks | `Combat.BlockRequirements` | Combat supplies eligibility and capacities. The solver checks whether another declaration could satisfy greater weight. |
+| Declare attackers | `Combat.Attacks` | `AttackDeclaration` uses the same legal targets, obligations and company restrictions for prompts and answers. Combat commits enlist payments and taps. |
+| Declare blockers | `Combat.Blocks` | `BlockPair` checks protection, keyword evasion and continuous restrictions. `Company` counts distinct creatures across the declaration. `BlockRequirements` checks whether another legal declaration could satisfy greater weight. |
 | Resolve noncombat damage | `Effects.NoncombatDamage` | `Effects.DamagePlan` orders hits. VM runs the resulting batch through the event pipeline. |
 | Check how to cast | `Stack.CastPlans` | Look up permissions and routes here. Follow `Stack.CastCost` and `Stack.SpellPayment` for payment. |
 | Select cost objects | `Stack.CostFeasibility` | `CostDemands` and `CostCandidates` under `Stack` describe requirements and options. `Stack.CostAssignment` checks combinations. `Stack.CostEvents` builds events. |

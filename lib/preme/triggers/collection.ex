@@ -52,7 +52,7 @@ defmodule Preme.Triggers.Collection do
     events_to_scan =
       CounterBatch.group(executed_events) ++
         damage_received(executed_events) ++
-        aggregate_combat_damage(executed_events) ++
+        damage_by_source(executed_events) ++
         aggregate_sacrifices(executed_events, before_state, initial_pre_cm)
 
     {final_state, rev_events, _pre_cm, _post_cm} =
@@ -651,26 +651,28 @@ defmodule Preme.Triggers.Collection do
     |> Enum.map(fn {victim, amount} -> %{damage_received_by: victim, amount: amount} end)
   end
 
-  # CR 510.2: Sum simultaneous combat damage per source so "deals combat damage" triggers
-  # once per source even when split across multiple blockers and/or a defending player.
-  defp aggregate_combat_damage(events) do
+  # CR 120.4b, 120.9, 603.2c, 700.1. A source dealing damage to
+  # several recipients simultaneously satisfies "deals damage" once.
+  # Recipient-specific triggers still scan the original individual hits.
+  defp damage_by_source(events) do
     {order, sums} =
       Enum.reduce(events, {[], %{}}, fn
-        %Events.DealDamage{combat?: true, amount: amt, source_id: src}, {ord, acc}
+        %Events.DealDamage{combat?: combat?, amount: amt, source_id: src}, {ord, acc}
         when is_integer(amt) and amt > 0 and is_integer(src) ->
-          if Map.has_key?(acc, src) do
-            {ord, Map.update!(acc, src, &(&1 + amt))}
-          else
-            {ord ++ [src], Map.put(acc, src, amt)}
+          key = {src, combat?}
+
+          case Map.fetch(acc, key) do
+            {:ok, total} -> {ord, Map.put(acc, key, total + amt)}
+            :error -> {[key | ord], Map.put(acc, key, amt)}
           end
 
         _, acc ->
           acc
       end)
 
-    Enum.map(order, fn src ->
-      %{combat_damage_batch: true, source_id: src, amount: Map.fetch!(sums, src)}
-    end)
+    for {src, combat?} = key <- Enum.reverse(order) do
+      %{damage_batch: true, combat?: combat?, source_id: src, amount: Map.fetch!(sums, key)}
+    end
   end
 
   defp post_triggerable_event?(%Events.MoveZone{from: from, to: :battlefield, new_object_id: oid})
@@ -679,10 +681,6 @@ defmodule Preme.Triggers.Collection do
 
   defp post_triggerable_event?(%Events.ActivateAbility{stack_object_id: oid})
        when is_integer(oid),
-       do: true
-
-  defp post_triggerable_event?(%Events.DealDamage{combat?: false, source_id: src, amount: amt})
-       when is_integer(src) and is_integer(amt) and amt > 0,
        do: true
 
   defp post_triggerable_event?(%Events.CreateToken{object_ids: [_ | _]}), do: true
@@ -717,7 +715,7 @@ defmodule Preme.Triggers.Collection do
 
   defp post_triggerable_event?(%{damage_received_by: _}), do: true
 
-  defp post_triggerable_event?(%{combat_damage_batch: true, source_id: src, amount: amt})
+  defp post_triggerable_event?(%{damage_batch: true, source_id: src, amount: amt})
        when is_integer(src) and is_integer(amt) and amt > 0,
        do: true
 
@@ -1599,27 +1597,15 @@ defmodule Preme.Triggers.Collection do
     [{{:player, pid}, event}]
   end
 
-  defp extract_subjects(:deals_damage, %{combat_damage_batch: true} = event, state),
-    do: extract_subjects(:deals_combat_damage, event, state)
+  defp extract_subjects(:deals_damage, %{damage_batch: true, source_id: src} = event, _state),
+    do: [{{:object, src}, event}]
 
-  defp extract_subjects(
-         :deals_damage,
-         %Events.DealDamage{combat?: false, source_id: src, amount: amt} = event,
-         _scan_state
-       )
-       when is_integer(src) and is_integer(amt) and amt > 0 do
-    [{{:object, src}, event}]
-  end
-
-  # CR 510.2: Deals combat damage (aggregated once per source per combat damage step).
   defp extract_subjects(
          :deals_combat_damage,
-         %{combat_damage_batch: true, source_id: src} = event,
-         _scan_state
-       )
-       when is_integer(src) do
-    [{{:object, src}, event}]
-  end
+         %{damage_batch: true, combat?: true, source_id: src} = event,
+         _state
+       ),
+       do: [{{:object, src}, event}]
 
   # CR 701.21a: Permanent becomes tapped (only when transitioning untapped -> tapped).
   defp extract_subjects(

@@ -1,0 +1,33 @@
+{
+  "source": "lib/preme/triggers/collection.ex",
+  "test": "test/preme/vintage_damage_batch_test.exs",
+  "edits": [
+    {
+      "find": "Map.put(acc, key, total + amt)",
+      "replace": {
+        "first_only": "Map.put(acc, key, total)",
+        "last_only": "Map.put(acc, key, amt)",
+        "duplicate_hit": "Map.put(acc, key, total + 2 * amt)"
+      }
+    },
+    {
+      "find": "key = {src, combat?}",
+      "replace": {
+        "combine_sources": "key = {1, combat?}",
+        "noncombat_as_combat": "key = {src, true}"
+      }
+    },
+    {
+      "find": "damage_by_source(executed_events) ++",
+      "replace": {
+        "per_hit": "Enum.flat_map(executed_events, &damage_by_source([&1])) ++"
+      }
+    },
+    {
+      "find": "%{damage_batch: true, combat?: true, source_id: src} = event",
+      "replace": {
+        "ignore_combat_filter": "%{damage_batch: true, source_id: src} = event"
+      }
+    }
+  ]
+}

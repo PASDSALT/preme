@@ -67,7 +67,7 @@ On the reference snapshot (November 27, 2026 card and ruling data and November 6
 | *Foundations* card compilation | 517 / 517 (100%) | Complete introductory set baseline |
 | *Vintage* card compilation | 13,436 / 32,454 (41.40%) | 19,018 cards remain unsupported (unmatched abilities, layouts, or symbols) |
 | [PREME Oracle](https://github.com/PASDSALT/preme-oracle) (default run) | 18,667 passed, 160 pending, 0 failed, 0 blocked | Covers 15,820 gameplay scenarios, 23 deck checks, and 2,984 per-card compilation checks (Tier 2); known gaps are tracked in [oracle_pending.tsv](baselines/oracle_pending.tsv) |
-| Engine test suite (`test/`) | 3,334 checks (221 files) | 3,325 unit, integration, and simulation tests plus 9 property-based tests; 45 files (378 checks) run offline with no card data |
+| Engine test suite (`test/`) | 3,337 checks (221 files) | 3,328 unit, integration, and simulation tests plus 9 property-based tests; 45 files (381 checks) run offline with no card data |
 
 **Compilation is not the same as behavioral verification.** A compiling card has all of its rules text matched by the template grammar and translated into valid instructions, which does not by itself prove every card interaction is bug-free in gameplay. Behavioral evidence comes from the oracle scenarios, per-mechanic review suites, bounded reference models, mutation tests, and automated games tracked in the [coverage scorecard](docs/vintage-scorecard.md).
 
@@ -86,7 +86,7 @@ mix deps.get --check-locked
 scripts/test_offline.sh
 ```
 
-This copies the engine and 45 offline test files into a temporary directory and runs 378 checks against the standalone portion of the template grammar (the rules that do not depend on local card files). It needs no card database, rulebook, or oracle checkout. You can also run the `iex -S mix` example above without downloading any card data.
+This copies the engine and 45 offline test files into a temporary directory and runs 381 checks against the standalone portion of the template grammar (the rules that do not depend on local card files). It needs no card database, rulebook, or oracle checkout. You can also run the `iex -S mix` example above without downloading any card data.
 
 ### Full setup (with your own local rules and card data)
 
@@ -105,7 +105,7 @@ Here is what each step does:
 
 - **`scripts/data.sh`** downloads the [pinned reference inputs](https://github.com/PASDSALT/preme-oracle/blob/68555d5f2da65e4c4317501b1303ce1d8f69474c/data/README.md) (~113 MB) from their providers through the oracle importer, expands the oracle scenarios, resolves the local-digest entries in `templates/*.yaml.in`, and regenerates the local card coverage table and compiler manifest—checking both against reviewed SHA-256 digests. If you already have the reference files locally, pass their parent directory instead: `scripts/data.sh /absolute/path/to/inputs` (containing `rules/` and `scryfall/`). Input checksums must match, and provider links can expire over time. Git ignores the downloaded inputs, expanded files and generated baselines in their default locations. Save test logs under `tmp/` or outside the repository. If setup flags a conflicting older snapshot, move it aside before rebuilding.
 - **`scripts/check_oracle.sh`** confirms the pinned `oracle/` submodule is clean and matches `HEAD`.
-- **`mix test`** runs all 221 test files (3,334 checks), including card compilation, automated game simulations, property-based tests, and the [payment planner specification](docs/core/23-batch-b-for-drivers-legal-actions-automatic-payment.md) regression. It uses local inputs only, needs no model or API credentials, and takes several minutes. Test output can include imported card details, so keep logs local.
+- **`mix test`** runs all 221 test files (3,337 checks), including card compilation, automated game simulations, property-based tests, and the [payment planner specification](docs/core/23-batch-b-for-drivers-legal-actions-automatic-payment.md) regression. It uses local inputs only, needs no model or API credentials, and takes several minutes. Test output can include imported card details, so keep logs local.
 - **`mix preme.templates`** validates the locally expanded template grammar, checks template scenario coverage, and prints the *Foundations* coverage report.
 - **`mix preme.oracle`** executes the independent oracle suite against the engine (18,827 default checks: authored scenarios, template scenarios, Tier 2 card checks, and deck checks; pending cases mark known gaps). Pass a path to run a single file, such as `mix preme.oracle oracle/scenarios/core/flying.yaml`. Optional Tier 1 checks validate reviewed cards that rely purely on already-tested templates and require a separate selection file (see the [oracle import guide](https://github.com/PASDSALT/preme-oracle/blob/main/data/IMPORT.md)); set `PREME_TIER1=/path/to/selection` before the first setup to include them.
 
@@ -123,7 +123,8 @@ Here is what each step does:
 
 - [Core engine design](docs/CORE.md) — index of the 42 design chapters under `docs/core/`.
 - [Template grammar and IR](docs/TEMPLATES.md) — how rules text is normalized, matched, and compiled into executable operations.
-- [Coverage scorecard](docs/vintage-scorecard.md) — summary and links for the 20 Vintage card-expansion cycles.
+- [Coverage scorecard](docs/vintage-scorecard.md) — summary and links for the Vintage card-expansion cycles.
+- [Real defect detection](docs/vintage-detection.md) — how `mix preme.detection` tracks routine test catches and later discoveries separately from injected faults.
 - [Testing standard](docs/testing-vintage.md) — how each batch is verified through independent review, mutation testing, reference models, and gameplay checks.
 - [Architecture study](docs/architecture/README.md) — refactoring measurements comparing internal engine revisions.
 

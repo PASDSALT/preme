@@ -5,6 +5,13 @@ forward newly discovered escapes. Counts of exercised cards require a public
 witness for the changed behavior. They make no claim about the rest of the
 card. Mutations are detected / run. A dash means unmeasured.
 
+Starting with cycle 26, record first candidates and confirmed real
+defects in the [register](vintage-detection.json) under the
+[measurement protocol](vintage-detection.md). Run `mix preme.detection`
+and include its two rows in the release notes. Keep batches with zero
+findings. Attribute later discoveries to the originating batch.
+Cycles 1–25 have no comparable prospective rate.
+
 | Batch | New cards | Exercised | Author mutations | Separate author | Review gaps | Escaped defects | Prior regressions |
 | --- | ---: | ---: | ---: | ---: | --- | ---: | ---: |
 | [Draw](vintage-draw.md) | 21 | 21 | 6/6 | — | 2 closed | — | 0 observed |

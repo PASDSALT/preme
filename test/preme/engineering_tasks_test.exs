@@ -1,7 +1,7 @@
 defmodule Preme.EngineeringTasksTest do
   use ExUnit.Case, async: true
   import ExUnit.CaptureIO
-  alias Mix.Tasks.Preme.{Candidates, Mutate, Mutations}
+  alias Mix.Tasks.Preme.{Candidates, Detection, Mutate, Mutations}
 
   @moduletag :tmp_dir
 
@@ -117,5 +117,66 @@ defmodule Preme.EngineeringTasksTest do
     assert report.("timeout", "hint") == [
              "x: TIMEOUT in the hint run, caught (the engine does not finish)"
            ]
+  end
+
+  defp register(issues) do
+    batches =
+      for cycle <- 26..31 do
+        %{
+          "cycle" => cycle,
+          "batch" => "batch-#{cycle}",
+          "frozen" => "123abcd",
+          "evidence" => "cycle report",
+          "defects" => if(cycle == 26, do: issues, else: [])
+        }
+      end
+
+    %{"through_cycle" => 31, "batches" => batches}
+  end
+
+  defp defect(id, first, result, seen \\ 26) do
+    %{"id" => id, "first" => first, "result" => result, "seen" => seen, "evidence" => "trace"}
+  end
+
+  test "count root causes once and distinguish first detection from frozen replay" do
+    report =
+      register([
+        defect("a", "suite", "caught"),
+        defect("b", "review", "caught"),
+        defect("c", "later", "missed", 31),
+        defect("d", "game", "unknown")
+      ])
+      |> Detection.report()
+      |> IO.iodata_to_binary()
+
+    assert report =~
+             "Completed | batches 1 | known defects 4 | suite first 1/4 | frozen suite 2/3 | unknown 1 | including unknowns 2/4 to 3/4"
+
+    assert report =~
+             "Provisional | batches 5 | known defects 0 | suite first unmeasured | frozen suite unmeasured"
+  end
+
+  test "validate the register without accepting mutants, duplicates or unsupported catches" do
+    issue = defect("a", "review", "missed")
+
+    for invalid <- [
+          [issue, issue],
+          [defect("a", "mutation", "caught")],
+          [defect("a", "suite", "missed")],
+          [defect("a", "later", "missed", 32)],
+          [Map.delete(issue, "evidence")]
+        ] do
+      assert_raise Mix.Error, fn -> Detection.report(register(invalid)) end
+    end
+
+    assert_raise Mix.Error, ~r/Missing cycle/, fn ->
+      Detection.report(%{"through_cycle" => 26, "batches" => []})
+    end
+  end
+
+  test "a register with no prospective batches gives no detection rate", %{tmp_dir: dir} do
+    path = Path.join(dir, "register.json")
+    File.write!(path, JSON.encode!(%{"through_cycle" => 25, "batches" => []}))
+    assert capture_io(fn -> Detection.run([path]) end) =~ "frozen suite unmeasured"
   end
 end

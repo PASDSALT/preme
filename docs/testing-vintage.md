@@ -100,8 +100,10 @@ changes still require a separate before/after coverage comparison.
    reusable mechanics, 3–5 small wording extensions or one subsystem
    change. Keep each batch independently testable. Update the measured
    baseline only after comparing old and new fingerprints.
-3. Implement and check each batch, then exercise interactions across
-   batches and with older cards. Save the first results before review.
+3. From cycle 26, follow the [real defect protocol](vintage-detection.md).
+   Register each first complete candidate before running planned tests.
+   Preserve its revision and results, including failures. Exercise
+   interactions across batches and with older cards.
 4. Have independent reviewers evaluate meaning and behavior as described
    below. Run their faults against the frozen suite first. Retain failures,
    add minimal regressions and score the same edits again.
@@ -118,7 +120,10 @@ and compare engine speed, test duration, maintenance effort and defects
 found after merge with previous cycles. Preserve the seeded draw. If
 it skips a mechanic, add the first card from that mechanic in the same
 seeded order and report the supplement separately. Record the sample,
-seeds and observation window even when no issue is found.
+seeds and observation window even when no issue is found. Report completed
+and provisional first-candidate results separately. Compare them with
+the [held-out sample](vintage-detection.md#calibrating-injected-faults)
+when enough prior evidence exists.
 
 ## Choose a tier before assigning work
 
@@ -563,6 +568,11 @@ never chooses the needed action. Keep the broader nightly campaign below.
 - Keep failed drafts, shrink counterexamples and triage them as engine error, bad fixture, incorrect expectation or unresolved. Add a permanent public regression for confirmed defects. Do not silently weaken a failing scenario.
 
 ## Release decision
+
+From cycle 26 update the [register](vintage-detection.json), run
+`mix preme.detection` and reconcile it with the scorecard. Record every
+confirmed root cause once. Preserve unknowns and excluded cases with
+their reasons. A high mutation score cannot clear a real defect.
 
 Block on confirmed regressions, unexplained baseline losses, incorrect semantics, unresolved critical failures or a missing required behavioral witness. Record owner and disposition for other gaps. Report elapsed engineering time separately from compute and review, plus verified cards, escaped defects and regressions. A bounded pass applies only to the tested families.
 

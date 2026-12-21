@@ -1,0 +1,24 @@
+{
+  "source": "lib/preme/rule_effects.ex",
+  "test": "test/preme/vintage_evasion_test.exs",
+  "edits": [
+    {
+      "find": "Predicate.matches_object?(blocker_chars, Predicate.normalize(pred), ctx)",
+      "replace": {
+        "artifact_exempt": ":artifact not in blocker_chars.types and Predicate.matches_object?(blocker_chars, Predicate.normalize(pred), ctx)"
+      }
+    },
+    {
+      "find": "Predicate.matches_object?(blocker_chars, Predicate.normalize(pred), ctx)",
+      "replace": {
+        "reach_as_flying": ":reach not in blocker_chars.keywords and Predicate.matches_object?(blocker_chars, Predicate.normalize(pred), ctx)"
+      }
+    },
+    {
+      "find": "def can_block?(%__MODULE__{cant_block: set}, object_id) do",
+      "replace": {
+        "allow_blocking": "def can_block?(%__MODULE__{cant_block: _}, object_id) do set = MapSet.new()"
+      }
+    }
+  ]
+}

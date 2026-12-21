@@ -2468,3 +2468,34 @@ abilities:
     ir:
       kind: "keyword"
       keywords: [["devour", "$n"]]
+
+  - id: "static_self_no_artifact_blocker"
+    kind: "static"
+    cr: "509.1b"
+    pattern: "{SELF} can't be blocked by artifact creatures."
+    ir:
+      kind: "static"
+      filter: "self"
+      modifications:
+        - ["rule", ["cant_be_blocked_by", ["type", "artifact"]]]
+
+  - id: "static_self_flying_blockers_only"
+    kind: "static"
+    cr: "509.1b"
+    pattern: "{SELF} can't be blocked except by creatures with flying."
+    ir:
+      kind: "static"
+      filter: "self"
+      modifications:
+        - ["rule", ["cant_be_blocked_by", ["not", ["keyword", "flying"]]]]
+
+  - id: "static_self_neither_blocks_nor_blocked"
+    kind: "static"
+    cr: "509.1b"
+    pattern: "{SELF} can't block and can't be blocked."
+    ir:
+      kind: "static"
+      filter: "self"
+      modifications:
+        - ["rule", "cant_block"]
+        - ["rule", ["cant_be_blocked_by", "any"]]

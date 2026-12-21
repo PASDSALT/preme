@@ -80,6 +80,7 @@ defmodule Preme.Effects.VM do
 
   defdelegate may_action_tag(op), to: OptionalAction
   defdelegate effective_may_guard(op), to: OptionalAction
+  defdelegate effective_may_guard(subj, op), to: OptionalAction
   defdelegate effective_move_zone_opts(dest, opts), to: Movement
   defdelegate effective_choose_and_move_opts(opts), to: Movement
 

@@ -85,6 +85,10 @@ defmodule Preme.OptionalPayerTest do
       op = {:may, :controller, {:seq, [move, {:change_life, :gain, :controller, 3}]}}
       assert :ok = Validator.validate_effect(op)
 
+      assert :unguarded = VM.effective_may_guard(:controller, move)
+      guard = VM.effective_may_guard(:controller, elem(op, 2))
+      assert match?({:guarded, _}, guard) == (min == 1)
+
       case min do
         0 ->
           assert {:awaiting_input, :a, _, _, _} = VM.run(state(), op, @ctx)

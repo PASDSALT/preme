@@ -522,8 +522,8 @@ defmodule Preme.Templates.RuntimeSemantics do
     emit_op_note(:add_mana_choice, [], defaults)
   end
 
-  defp inspect_op_defaults({:may, _subj, inner}) do
-    case VM.effective_may_guard(inner) do
+  defp inspect_op_defaults({:may, subj, inner}) do
+    case VM.effective_may_guard(subj, inner) do
       {:guarded, desc} -> emit_op_note(:may, [desc], [])
       :unguarded -> []
     end

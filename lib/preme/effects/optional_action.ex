@@ -14,17 +14,32 @@ defmodule Preme.Effects.OptionalAction do
   alias Preme.Predicate
   alias Preme.Zones
 
-  # CR 608.2d: the `:may` wrapper already supplies the single optional decision, so a named
-  # `:choose_and_move` inside it must not offer a second `may`. The scope matches the parity
-  # helpers (`unwrap_may_guarded_op/1`, `may_option_legal?/6`, `may_action_tag/1`,
-  # `do_effective_may_guard/1`) and `PlayerBinding.bind/4`: a direct child whose subject resolves
-  # to this `:may` player (`subj`, `:may_player`, or `:controller` when `PlayerBinding.bind/4`
-  # rebinds `:controller`), or one unwrapped through `:seq`/`:let` (producer)/`:let_objects`/
-  # `:let_int`. Raises `min` to at least 1 (`max(min, 1)`) so default `min: 0` does not emit a
-  # second `:confirm_may`, while preserving any declared `min > 1` for `may_option_legal?/6`.
+  # The offer, its visible tag and named move preparation must all
+  # inspect the same operation. Keep its parents innermost first.
+  defp leading({:seq, [first | _]} = op, path), do: leading(first, [op | path])
+  defp leading({:let, _, producer, _} = op, path), do: leading(producer, [op | path])
+
+  defp leading({tag, _, _, body} = op, path) when tag in [:let_objects, :let_int],
+    do: leading(body, [op | path])
+
+  defp leading(op, path), do: {op, path}
+
+  defp replace_child({:seq, [_ | rest]}, child), do: {:seq, [child | rest]}
+  defp replace_child({:let, _, _, _} = op, child), do: put_elem(op, 2, child)
+  defp replace_child(op, child), do: put_elem(op, 3, child)
+
+  # CR 608.2d: the named move already has a yes/no decision. Preserve
+  # explicit minima above one and avoid a second optional prompt.
   def maybe_force_may_named_move_min(subj, inner_op) do
-    rebind_ctrl? = not PlayerBinding.explicit_payer?(inner_op, subj)
-    do_force_may_named_move_min(subj, inner_op, rebind_ctrl?)
+    case leading(inner_op, []) do
+      {{:choose_and_move, _, _, _, _, opts} = move, path} when is_map(opts) ->
+        rebind? = not PlayerBinding.explicit_payer?(inner_op, subj)
+        updated = do_force_may_named_move_min(subj, move, rebind?)
+        Enum.reduce(path, updated, &replace_child/2)
+
+      _ ->
+        inner_op
+    end
   end
 
   defp do_force_may_named_move_min(
@@ -49,24 +64,6 @@ defmodule Preme.Effects.OptionalAction do
     end
   end
 
-  defp do_force_may_named_move_min(subj, {:seq, [first | rest_ops]}, rebind_ctrl?) do
-    {:seq, [do_force_may_named_move_min(subj, first, rebind_ctrl?) | rest_ops]}
-  end
-
-  defp do_force_may_named_move_min(subj, {:let, var, producer_op, body_op}, rebind_ctrl?) do
-    {:let, var, do_force_may_named_move_min(subj, producer_op, rebind_ctrl?), body_op}
-  end
-
-  defp do_force_may_named_move_min(subj, {:let_objects, var, obj_subj, body_op}, rebind_ctrl?) do
-    {:let_objects, var, obj_subj, do_force_may_named_move_min(subj, body_op, rebind_ctrl?)}
-  end
-
-  defp do_force_may_named_move_min(subj, {:let_int, var, value_expr, body_op}, rebind_ctrl?) do
-    {:let_int, var, value_expr, do_force_may_named_move_min(subj, body_op, rebind_ctrl?)}
-  end
-
-  defp do_force_may_named_move_min(_subj, op, _rebind_ctrl?), do: op
-
   # CR 608.2d & CR 701.17b: A player can't choose an illegal or impossible optional action
   # (exempting drawing from an empty library per CR 121.3 and searching per CR 701.23a).
   # Resolves the actual affected player(s) from `subj`, applying `bind_spec` rebinding rules
@@ -75,7 +72,12 @@ defmodule Preme.Effects.OptionalAction do
   # Evaluates `:let_int` and `:let_objects` bindings into `env` while unwrapping so guarded
   # inner ops see bound `{:var_int, _}` / `{:var, _}` values at run time.
   def may_option_legal?(state, pid, op, spec, ctx, env) do
-    bound_legal?(state, bind_consent(op, [pid], spec, ctx), ctx, env)
+    {first, path} = leading(bind_consent(op, [pid], spec, ctx), [])
+
+    case bind_path(Enum.reverse(path), state, ctx, env) do
+      :no_information -> false
+      vars -> guard_legal?(state, first, ctx, vars)
+    end
   end
 
   # Resolve the entire operation before inspecting its leading cost. A later
@@ -91,48 +93,28 @@ defmodule Preme.Effects.OptionalAction do
     end
   end
 
-  defp bound_legal?(state, {:seq, [first | _]}, ctx, env) do
-    bound_legal?(state, first, ctx, env)
+  defp bind_path(path, state, ctx, env) do
+    Enum.reduce_while(path, env, fn
+      {:let_int, var, expr, _}, vars ->
+        case Eval.eval_int_checked(state, expr, ctx, vars) do
+          {:ok, n} -> {:cont, Bindings.bind(vars, var, n)}
+          :no_information -> {:halt, :no_information}
+        end
+
+      {:let_objects, var, subj, _}, vars ->
+        {:cont, Bindings.bind_objects(state, ctx, vars, var, subj)}
+
+      _, vars ->
+        {:cont, vars}
+    end)
   end
-
-  defp bound_legal?(state, {:let, _var, producer_op, _body}, ctx, env) do
-    bound_legal?(state, producer_op, ctx, env)
-  end
-
-  defp bound_legal?(state, {:let_int, var, expr, body}, ctx, env)
-       when is_atom(var) do
-    case Eval.eval_int_checked(state, expr, ctx, env) do
-      {:ok, n} -> bound_legal?(state, body, ctx, Bindings.bind(env, var, n))
-      :no_information -> false
-    end
-  end
-
-  defp bound_legal?(state, {:let_objects, var, subj, body}, ctx, env)
-       when is_atom(var) do
-    next_env = Bindings.bind_objects(state, ctx, env, var, subj)
-    bound_legal?(state, body, ctx, next_env)
-  end
-
-  defp bound_legal?(state, {:attach_self, target_subj}, ctx, env) do
-    guard_legal?(state, {:attach, :self, target_subj}, ctx, env)
-  end
-
-  defp bound_legal?(state, inner_op, ctx, env) do
-    guard_legal?(state, inner_op, ctx, env)
-  end
-
-  defp leading_op({:seq, [first | _]}), do: leading_op(first)
-
-  defp leading_op({:let, _var, producer_op, _body}),
-    do: leading_op(producer_op)
-
-  defp leading_op({:let_objects, _var, _subj, body}), do: leading_op(body)
-  defp leading_op({:let_int, _var, _expr, body}), do: leading_op(body)
-  defp leading_op(op), do: op
 
   defp unwrap_may_guarded_op({:sacrifice_by, _payer, obj_subj}), do: {:sacrifice, obj_subj}
   defp unwrap_may_guarded_op({:attach_self, target_subj}), do: {:attach, :self, target_subj}
   defp unwrap_may_guarded_op(op), do: op
+
+  defp guard_legal?(state, {:attach_self, target}, ctx, env),
+    do: guard_legal?(state, {:attach, :self, target}, ctx, env)
 
   defp guard_legal?(state, {:move_counter, _, _, _} = op, ctx, env) do
     not is_nil(CounterMove.resolve(state, op, ctx, env))
@@ -446,7 +428,10 @@ defmodule Preme.Effects.OptionalAction do
 
   @doc false
   @spec may_action_tag(term()) :: atom()
-  def may_action_tag(op), do: action_tag(leading_op(op))
+  def may_action_tag(op) do
+    {first, _} = leading(op, [])
+    action_tag(first)
+  end
 
   defp action_tag({:change_life, :gain, _, _}), do: :gain_life
   defp action_tag({:change_life, :lose, _, _}), do: :lose_life
@@ -473,8 +458,19 @@ defmodule Preme.Effects.OptionalAction do
   unwrapping as runtime execution so documentation and meaning dumps cannot drift.
   """
   @spec effective_may_guard(term()) :: {:guarded, String.t()} | :unguarded
-  def effective_may_guard(inner_op),
-    do: inner_op |> leading_op() |> unwrap_may_guarded_op() |> do_effective_may_guard()
+  def effective_may_guard({:choose_and_move, subj, _, _, _, _} = op),
+    do: effective_may_guard(subj, op)
+
+  def effective_may_guard(op), do: effective_may_guard(nil, op)
+
+  def effective_may_guard(subj, {:choose_and_move, subj, _, pred, _, _} = move) do
+    if Predicate.names_single_object?(pred), do: do_effective_may_guard(move), else: :unguarded
+  end
+
+  def effective_may_guard(_, op) do
+    {first, _} = leading(op, [])
+    first |> unwrap_may_guarded_op() |> do_effective_may_guard()
+  end
 
   defp do_effective_may_guard({:move_counter, _, _, _}) do
     {:guarded, "CR 122.5 / CR 608.2d: require distinct live permanents and an available counter"}
@@ -500,16 +496,19 @@ defmodule Preme.Effects.OptionalAction do
      "CR 608.2d: guarded by `may_option_legal?` — requires at least N matching controlled battlefield permanents to sacrifice (auto-declines without prompting if fewer)"}
   end
 
-  # Only a named-object `:choose_and_move` inside `:may` reaches `may_option_legal?/6`;
-  # a non-named predicate still collapses to `min: 0` `:choose_objects` in `step/6` and is
-  # never guarded, so this clause reports `:unguarded` for it (finding 2).
   defp do_effective_may_guard({:choose_and_move, _subj, _from_zone, pred, _dest, opts})
        when is_map(opts) do
-    if Predicate.names_single_object?(pred) do
-      {:guarded,
-       "CR 608.2d: guarded by `may_option_legal?` — requires the named object to exist and be movable (auto-declines without prompting if not)"}
-    else
-      :unguarded
+    cond do
+      Predicate.names_single_object?(pred) ->
+        {:guarded,
+         "CR 608.2d: guarded by `may_option_legal?` — requires the named object to exist and be movable (auto-declines without prompting if not)"}
+
+      Movement.effective_choose_and_move_opts(opts).min > 0 ->
+        {:guarded,
+         "CR 608.2d requires enough movable cards for the mandatory part of this optional action."}
+
+      true ->
+        :unguarded
     end
   end
 

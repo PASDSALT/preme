@@ -200,6 +200,15 @@ defmodule Preme.VintageRevoltRollbackTest do
       branch = Branch.reply(Branch.start(loaded), {:cancel, keep: [retained]})
       assert counters(branch, ids) == 2
     end
+
+    # Only the new land activation survives. Neither legacy sacrifice counts.
+    kept_land =
+      loaded
+      |> Branch.start()
+      |> activate(ids.grotto)
+      |> Branch.reply({:cancel, keep: [ids.grotto]})
+
+    assert counters(kept_land, ids) == 0
   end
 
   defp old_entry(entry, added) do

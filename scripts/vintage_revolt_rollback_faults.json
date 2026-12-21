@@ -1,0 +1,24 @@
+{
+  "source": "lib/preme/stack/undo_diff.ex",
+  "test": "test/preme/vintage_revolt_rollback_test.exs",
+  "edits": [
+    {
+      "find": "@history_count_fields [\n    :permanent_departures,",
+      "replace": {
+        "omit_departure_undo": "@history_count_fields ["
+      }
+    },
+    {
+      "find": "case Map.get(h_diff, field, []) do",
+      "replace": {
+        "erase_retained_departure": "case Map.get(h_diff, field, []) do\n        [_ | _] when field == :permanent_departures -> %{acc | permanent_departures: %{}}"
+      }
+    },
+    {
+      "find": "deltas = Enum.map(added, &{&1, 1})",
+      "replace": {
+        "ignore_old_payment": "deltas = Enum.map(added, &{&1, 0})"
+      }
+    }
+  ]
+}

@@ -40,9 +40,18 @@ defmodule Preme.VintageBranchTest do
     cancelled = Branch.reply(paid, :cancel)
     Branch.assert_same(cancelled, start, & &1)
     Branch.assert_replay(nested, cancelled)
-    [step | _] = paid.steps
+    [step | prior] = paid.steps
     assert {:respond, id, :G} = step.action
     assert id == nested.state.pending_prompt.id
+
+    # A later cancellation restores the same game, so checking only the end
+    # state would miss either of these corruptions of the intermediate step.
+    [cancel | _] = cancelled.steps
+
+    for changed <- [%{step | events: []}, %{step | after: nested.state}] do
+      corrupted = %{cancelled | steps: [cancel, changed | prior]}
+      assert_raise ExUnit.AssertionError, fn -> Branch.assert_replay(nested, corrupted) end
+    end
 
     for viewer <- [:a, :b, :spectator] do
       assert [%{type: :add_mana, player_id: :a, mana_type: :G, amount: 1}] =

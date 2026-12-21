@@ -32,3 +32,10 @@ A retrospective reviewer then found a different removal path. When
 the owner of a borrowed creature conceded, the engine removed the
 creature without recording a departure. See the [reproduction and
 repair](vintage-review-05.md#retrospective-findings) in af7f0f9.
+
+### Post-merge observation
+
+A [partial rollback failure](architecture/cycle-36.md#partial-rollback)
+also reproduced on the frozen engine. The first full run passed, so
+this adds one missed cause. The review's original counts remain the
+record of what was known at integration.

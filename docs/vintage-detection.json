@@ -100,6 +100,13 @@
           "first": "review",
           "result": "missed",
           "evidence": "vintage-review-05.md#retrospective-findings"
+        },
+        {
+          "id": "35-revolt-retained-payment",
+          "seen": 35,
+          "first": "later",
+          "result": "missed",
+          "evidence": "architecture/cycle-36.md#partial-rollback"
         }
       ]
     }

@@ -67,7 +67,7 @@ Cycles 1–25 have no comparable prospective rate.
 | [Damaged targets](vintage-cycle-32.md) | 18 | 18 | 3/3 | 2/2 | Damage history and object identity | 0 observed | 0 observed |
 | [Damage received](vintage-cycle-33.md) | 30 | 30 | 3/3 after fixture repair | 2/2 isolated | Multiple sources, missing player | Validator fixed before merge | 0 observed |
 | [Historic casts](vintage-cycle-34.md) | 12 | 12 | 3/3 | 2/2 | Owner vs caster | 0 observed | 0 observed |
-| [Revolt](vintage-cycle-35.md) | 22 | 22 | 3/3 | 2/2 | Last controller, tokens and concession | Departure fixed before merge | 0 observed |
+| [Revolt](vintage-cycle-35.md) | 22 | 22 | 3/3 | 2/2 | Last controller, tokens and concession | Concession fixed before merge, [partial rollback](architecture/cycle-36.md#partial-rollback) found later | 0 observed |
 
 | Batch | Targeted gameplay activations | Elapsed engineering time | Maintenance evidence |
 | --- | --- | --- | --- |

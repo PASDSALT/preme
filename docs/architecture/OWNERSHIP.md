@@ -22,3 +22,8 @@ Before moving a function, search for its saved callbacks, clause recording
 and mutation strings. Run `mix preme.mutate --check` to find
 displaced targets and `scripts/architecture/verify.sh --quick` to replay
 the focused comparisons. A matching digest covers the exercised inputs only.
+
+For a public action that can pause, resume or be cancelled, see
+[cycle 36](cycle-36.md) and the [branch helper](../../test/support/branch_helper.exs).
+Keep saved prompt IDs and compare the next observable result as well
+as the state immediately after the choice.

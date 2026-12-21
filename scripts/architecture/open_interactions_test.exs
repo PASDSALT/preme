@@ -98,15 +98,16 @@ defmodule Preme.OpenInteractionsTest do
       for {k, n} <- [{"charge", 1}, {"+1/+1", 3}],
           do: %Preme.Events.AddCounter{object_id: oid, amount: n, kind: k, by_player_id: :a}
 
-    for events <- [evs, Enum.reverse(evs)] do
+    for events <- [Enum.reverse(evs), evs] do
       {out, _} = Preme.EventPipeline.apply_all(s, events)
       assert [trigger] = out.pending_triggers
       assert %{kind: "+1/+1", amount: 3} = trigger.triggering_event
     end
   end
 
-  defp observation(s) do
+  defp observation(s, ids) do
     %{
+      next_counters: counters(Branch.start(s), ids),
       battlefield: s.zones.battlefield,
       mana: s.players.a.mana_pool,
       hand: s.zones[{:hand, :a}],
@@ -148,9 +149,8 @@ defmodule Preme.OpenInteractionsTest do
         |> Branch.reply(:R)
         |> Branch.reply(cancel)
 
-      Branch.assert_same(both, single, &observation/1)
       assert counters(single, ids) == 2
-      assert counters(both, ids) == 2
+      Branch.assert_same(both, single, &observation(&1, ids))
     end
   end
 end

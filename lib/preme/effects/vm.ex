@@ -1213,7 +1213,7 @@ defmodule Preme.Effects.VM do
         )
 
       {next_state, emitted} = EventPipeline.apply_all(state, add_events)
-      step(next_state, rest, ctx, env, events ++ emitted, on_complete)
+      step_after_emission(next_state, emitted, rest, ctx, env, events, on_complete)
     else
       _ -> step(state, rest, ctx, env, events, on_complete)
     end
@@ -1241,7 +1241,7 @@ defmodule Preme.Effects.VM do
         build_add_mana_events(state, pid, src, pairs, restriction, on_spend_eff, persist?)
 
       {next_state, emitted} = EventPipeline.apply_all(state, add_events)
-      step(next_state, rest, ctx, env, events ++ emitted, on_complete)
+      step_after_emission(next_state, emitted, rest, ctx, env, events, on_complete)
     else
       _ -> step(state, rest, ctx, env, events, on_complete)
     end
@@ -2893,7 +2893,7 @@ defmodule Preme.Effects.VM do
         {next_state, emitted} =
           EventPipeline.apply_event(state, %Events.RegisterContinuousEffect{effect: effect})
 
-        step(next_state, rest, ctx, env, events ++ emitted, on_complete)
+        step_after_emission(next_state, emitted, rest, ctx, env, events, on_complete)
     end
   end
 
@@ -2960,7 +2960,7 @@ defmodule Preme.Effects.VM do
         {next_state, emitted} =
           EventPipeline.apply_event(state, %Events.RegisterContinuousEffect{effect: effect})
 
-        step(next_state, rest, ctx, env, events ++ emitted, on_complete)
+        step_after_emission(next_state, emitted, rest, ctx, env, events, on_complete)
     end
   end
 
@@ -2976,6 +2976,7 @@ defmodule Preme.Effects.VM do
       {state, exile_evs, exiled_oids, hit_oid} =
         exile_until_cascade_hit(state, pid, spell_mv, [], [])
 
+      {ctx, env} = ExecutionContext.after_batch(ctx, env, events, exile_evs)
       bottom_frame = {:cascade_bottom_rest, pid, exiled_oids}
 
       case hit_oid do
@@ -3024,7 +3025,7 @@ defmodule Preme.Effects.VM do
       # public MoveZone stream never discloses the secret random bottom order.
       {state, move_evs, by_owner} = cascade_move_exiled_to_library_bottom(state, still_exiled)
       {state, bottom_evs} = cascade_shuffle_bottom_groups(state, by_owner)
-      step(state, rest, ctx, env, events ++ move_evs ++ bottom_evs, on_complete)
+      step_after_emission(state, move_evs ++ bottom_evs, rest, ctx, env, events, on_complete)
     end
   end
 
@@ -3092,7 +3093,7 @@ defmodule Preme.Effects.VM do
         {next_state, emitted} =
           EventPipeline.apply_event(state, %Events.RegisterReplacementEffect{effect: effect})
 
-        step(next_state, rest, ctx, env, events ++ emitted, on_complete)
+        step_after_emission(next_state, emitted, rest, ctx, env, events, on_complete)
     end
   end
 
@@ -3113,7 +3114,7 @@ defmodule Preme.Effects.VM do
         {st2, acc ++ em}
       end)
 
-    step(next_state, rest, ctx, env, events ++ emitted, on_complete)
+    step_after_emission(next_state, emitted, rest, ctx, env, events, on_complete)
   end
 
   # CR 603.7g: Sacrifice each resolved permanent by its current controller (even after control changes).
@@ -3191,7 +3192,7 @@ defmodule Preme.Effects.VM do
       {next_state, emitted} =
         EventPipeline.apply_event(state, %Events.CreateDelayedTrigger{delayed_trigger: dt})
 
-      step(next_state, rest, ctx, env, events ++ emitted, on_complete)
+      step_after_emission(next_state, emitted, rest, ctx, env, events, on_complete)
     end
   end
 
@@ -3250,7 +3251,7 @@ defmodule Preme.Effects.VM do
           end)
 
         {next_state, emitted} = EventPipeline.apply_all(state, batch)
-        step(next_state, rest, ctx, env, events ++ emitted, on_complete)
+        step_after_emission(next_state, emitted, rest, ctx, env, events, on_complete)
 
       _ ->
         step(state, rest, ctx, env, events, on_complete)
@@ -4276,7 +4277,7 @@ defmodule Preme.Effects.VM do
       {next_state, queued_ev} =
         queue_reflexive_trigger_entry(state, body, Map.get(ctx, :x_value), ctx)
 
-      step(next_state, rest, ctx, env, events ++ [queued_ev], on_complete)
+      step_after_emission(next_state, [queued_ev], rest, ctx, env, events, on_complete)
     else
       step(state, rest, ctx, env, events, on_complete)
     end
@@ -4315,7 +4316,7 @@ defmodule Preme.Effects.VM do
           {next_s, acc_evs ++ [q_ev]}
         end)
 
-      step(after_trigs, rest, ctx, env, events ++ queued_evs, on_complete)
+      step_after_emission(after_trigs, queued_evs, rest, ctx, env, events, on_complete)
     else
       step(state, rest, ctx, env, events, on_complete)
     end
@@ -4807,7 +4808,7 @@ defmodule Preme.Effects.VM do
 
   defp apply_reg_events_and_step(state, evs, rest, ctx, env, events, on_complete) do
     {next_state, emitted} = EventPipeline.apply_all(state, evs)
-    step(next_state, rest, ctx, env, events ++ emitted, on_complete)
+    step_after_emission(next_state, emitted, rest, ctx, env, events, on_complete)
   end
 
   defp build_prevention_shield_events(
@@ -4874,7 +4875,7 @@ defmodule Preme.Effects.VM do
 
     if amt > 0 do
       state
-      |> Eval.resolve_refs(subj, ctx, env)
+      |> Eval.resolve_recipients(subj, ctx, env)
       |> Enum.flat_map(&build_recipient_shield_event(state, &1, duration, combat, amt, ctx))
     else
       []
@@ -7777,7 +7778,7 @@ defmodule Preme.Effects.VM do
   end
 
   defp noncombat_damage_events(state, src_id, subj, amount, ctx, env) do
-    refs = Eval.resolve_refs(state, subj, ctx, env)
+    refs = Eval.resolve_recipients(state, subj, ctx, env)
     chars_map = Characteristics.all(state)
     player_set = for {:player, pid} <- refs, into: MapSet.new(), do: pid
 
@@ -7988,6 +7989,13 @@ defmodule Preme.Effects.VM do
 
   def handle_owner_library_position(_state, _prompt, _answer, _meta),
     do: {:error, :invalid_option_choice}
+
+  # Synchronous producers have already applied their events. Record the
+  # new batch once, keeping earlier caller events out of lexical captures.
+  defp step_after_emission(state, emitted, rest, ctx, env, events, on_complete) do
+    {ctx, env} = ExecutionContext.after_batch(ctx, env, events, emitted)
+    step(state, rest, ctx, env, events ++ emitted, on_complete)
+  end
 
   # CR 616.1: Applies a batch through the pausable pipeline, isolating the batch's
   # own emitted events for any active lexical `:let` binding (even across pauses).

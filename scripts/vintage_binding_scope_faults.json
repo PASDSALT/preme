@@ -3,7 +3,7 @@
   "test": "test/preme/vintage_binding_scope_test.exs",
   "edits": [
     {
-      "find": "local = Map.put(env, var, {:var_int, var})",
+      "find": "local = Map.put(env, Variables.key(var), {:var_int, var})",
       "replace": {
         "freeze_local_reference": "local = env"
       }

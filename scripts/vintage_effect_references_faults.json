@@ -1,0 +1,18 @@
+{
+  "source": "lib/preme/ir/eval.ex",
+  "test": "test/preme/vintage_effect_history_test.exs",
+  "edits": [
+    {
+      "find": "MapSet.new(&follow_effect_zone_moves_or_self(state, &1, env))",
+      "replace": {
+        "exclude_old_id": "MapSet.new()"
+      }
+    },
+    {
+      "find": "case Variables.get(env, key) do\n      list when is_list(list) ->",
+      "replace": {
+        "read_raw_object": "case Map.get(env, key) do\n      list when is_list(list) ->"
+      }
+    }
+  ]
+}

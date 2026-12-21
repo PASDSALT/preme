@@ -1,0 +1,38 @@
+{
+  "source": "lib/preme/effects/vm.ex",
+  "test": "test/preme/vintage_effect_history_test.exs",
+  "edits": [
+    {
+      "find": "ExecutionContext.after_batch(ctx, env, events, exile_evs)",
+      "replace": {
+        "lose_cascade_exile": "{ctx, env}"
+      }
+    },
+    {
+      "find": "step_after_emission(state, move_evs ++ bottom_evs, rest, ctx, env, events, on_complete)",
+      "replace": {
+        "lose_bottom": "step(state, rest, ctx, env, events ++ move_evs ++ bottom_evs, on_complete)"
+      }
+    },
+    {
+      "find": "ExecutionContext.after_batch(ctx, env, events, emitted)",
+      "replace": {
+        "capture_prior": "ExecutionContext.after_batch(ctx, env, events, events ++ emitted)",
+        "duplicate_batch": "ExecutionContext.after_batch(ctx, env, events, emitted ++ emitted)",
+        "omit_sync_batch": "{ctx, env}"
+      }
+    },
+    {
+      "find": "refs = Eval.resolve_recipients(state, subj, ctx, env)",
+      "replace": {
+        "damage_old_id": "refs = Eval.resolve_refs(state, subj, ctx, env)"
+      }
+    },
+    {
+      "find": "|> Eval.resolve_recipients(subj, ctx, env)",
+      "replace": {
+        "shield_old_id": "|> Eval.resolve_refs(subj, ctx, env)"
+      }
+    }
+  ]
+}

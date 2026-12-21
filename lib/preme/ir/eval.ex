@@ -12,6 +12,7 @@ defmodule Preme.IR.Eval do
   alias Preme.GameState
   alias Preme.IR.Op
   alias Preme.IR.TriggerAmounts
+  alias Preme.IR.Variables
   alias Preme.LKI
   alias Preme.Player
   alias Preme.Predicate
@@ -44,6 +45,21 @@ defmodule Preme.IR.Eval do
       {:object, oid} -> Map.has_key?(state.objects, oid)
       {:player, pid} -> match?(%Player{lost?: false}, Map.get(state.players, pid))
     end)
+  end
+
+  @doc """
+  Resolve recipients of an effect, following the same moves as resolve_objects/4
+  while retaining player references. Raw refs remain available for LKI and
+  division maps keyed by the originally chosen targets.
+  """
+  def resolve_recipients(state, expr, ctx, env) do
+    state
+    |> resolve_refs(expr, ctx, env)
+    |> Enum.flat_map(fn
+      {:player, _} = player -> [player]
+      ref -> for oid <- resolve_live_or_moved_object(state, ref, env), do: {:object, oid}
+    end)
+    |> Enum.uniq()
   end
 
   @doc "Resolves `expr` into a list of live object IDs (CR 400.7 / CR 400.7j / CR 608.2h)."
@@ -265,7 +281,7 @@ defmodule Preme.IR.Eval do
   # pre-destruction LKI matches `pred` (indestructible permanents emit no DestroyPermanent).
   def eval_int_checked(state, {:count_destroyed, {:var, key}, pred}, ctx, env)
       when is_atom(key) do
-    evs = Map.get(env, key, [])
+    evs = Variables.get(env, key, [])
 
     count =
       if is_list(evs) do
@@ -285,7 +301,7 @@ defmodule Preme.IR.Eval do
 
   def eval_int_checked(state, {:count_moved, {:var, key}, pred, dest}, ctx, env)
       when is_atom(key) do
-    evs = Map.get(env, key, [])
+    evs = Variables.get(env, key, [])
 
     count =
       if is_list(evs) do
@@ -310,7 +326,7 @@ defmodule Preme.IR.Eval do
   end
 
   def eval_int_checked(_state, {:sum_life_lost, {:var, key}}, _ctx, env) when is_atom(key) do
-    evs = Map.get(env, key, [])
+    evs = Variables.get(env, key, [])
 
     total =
       if is_list(evs) do
@@ -329,7 +345,7 @@ defmodule Preme.IR.Eval do
   end
 
   def eval_int_checked(_state, {:sum_excess_damage, {:var, key}}, _ctx, env) when is_atom(key) do
-    evs = Map.get(env, key, [])
+    evs = Variables.get(env, key, [])
 
     total =
       if is_list(evs) do
@@ -351,7 +367,7 @@ defmodule Preme.IR.Eval do
   # then clamp a negative final result to 0 per CR 107.1b.
   def eval_int_checked(state, {:sum_moved_stat, {:var, key}, stat}, _ctx, env)
       when is_atom(key) and stat in [:power, :toughness] do
-    evs = Map.get(env, key, [])
+    evs = Variables.get(env, key, [])
 
     total =
       if is_list(evs) do
@@ -447,7 +463,7 @@ defmodule Preme.IR.Eval do
   end
 
   def eval_int_checked(_state, {:var_int, key}, _ctx, env) when is_atom(key) do
-    case Map.get(env, key) do
+    case Variables.get(env, key) do
       n when is_integer(n) -> {:ok, n}
       _ -> {:ok, 0}
     end
@@ -840,7 +856,7 @@ defmodule Preme.IR.Eval do
   # for "If it's a Zombie card").
   def eval_bool_checked(state, {:moved_matches?, {:var, key}, pred, when_tag}, ctx, env)
       when is_atom(key) and when_tag in [:before, :after] do
-    evs = Map.get(env, key, [])
+    evs = Variables.get(env, key, [])
 
     matched? =
       if is_list(evs) do
@@ -869,7 +885,7 @@ defmodule Preme.IR.Eval do
     if illegal_target_slot?(player_subj, ctx, env) do
       :no_information
     else
-      evs = Map.get(env, key, [])
+      evs = Variables.get(env, key, [])
       pids = MapSet.new(resolve_players(state, player_subj, ctx, env))
       sacrificed? = is_list(evs) and Enum.any?(evs, &sacrifice_event_by_player?(state, &1, pids))
       {:ok, sacrificed?}
@@ -1207,7 +1223,7 @@ defmodule Preme.IR.Eval do
   defp do_resolve_refs(state, {:exclude_var, inner_subj, {:var, key}}, ctx, env)
        when is_atom(key) do
     excluded_oids =
-      case Map.get(env, key) do
+      case Variables.get(env, key) do
         evs when is_list(evs) ->
           Enum.flat_map(evs, fn
             %Events.CreateToken{object_ids: oids} -> oids
@@ -1216,7 +1232,7 @@ defmodule Preme.IR.Eval do
             {:object, oid} when is_integer(oid) -> [oid]
             _ -> []
           end)
-          |> MapSet.new()
+          |> MapSet.new(&follow_effect_zone_moves_or_self(state, &1, env))
 
         _ ->
           MapSet.new()
@@ -1225,13 +1241,16 @@ defmodule Preme.IR.Eval do
     state
     |> do_resolve_refs(inner_subj, ctx, env)
     |> Enum.reject(fn
-      {:object, oid} -> MapSet.member?(excluded_oids, oid)
-      _ -> false
+      {:object, oid} ->
+        MapSet.member?(excluded_oids, follow_effect_zone_moves_or_self(state, oid, env))
+
+      _ ->
+        false
     end)
   end
 
   defp do_resolve_refs(_state, {:created_tokens, {:var, key}}, _ctx, env) when is_atom(key) do
-    case Map.get(env, key) do
+    case Variables.get(env, key) do
       evs when is_list(evs) ->
         Enum.flat_map(evs, fn
           %Events.CreateToken{object_ids: oids} when is_list(oids) ->
@@ -1282,7 +1301,7 @@ defmodule Preme.IR.Eval do
   end
 
   defp do_resolve_refs(_state, {:var, key}, _ctx, env) when is_atom(key) do
-    case Map.get(env, key) do
+    case Variables.get(env, key) do
       list when is_list(list) ->
         Enum.flat_map(list, fn
           {:object, oid} when is_integer(oid) -> [{:object, oid}]

@@ -4,11 +4,13 @@ defmodule Preme.Effects.Bindings do
   belong to the scope. Batch history and public zone moves outlive the body.
   """
   alias Preme.IR.Eval
+  alias Preme.IR.Variables
 
   @illegal :"$illegal_vars"
   @stack :"$let_stack"
 
   def frames(env, var, body, rest) do
+    var = Variables.key(var)
     saved = Map.take(env, [var, @illegal])
     [body, {:__restore_binding__, var, saved} | rest]
   end
@@ -19,7 +21,7 @@ defmodule Preme.Effects.Bindings do
 
   def bind(env, var, value) do
     env
-    |> Map.put(var, value)
+    |> Map.put(Variables.key(var), value)
     |> clear_illegal(var)
   end
 
@@ -33,7 +35,7 @@ defmodule Preme.Effects.Bindings do
 
     if Eval.illegal_target_subject?(subject, ctx, env) do
       env
-      |> Map.put(var, refs)
+      |> Map.put(Variables.key(var), refs)
       |> Map.update(@illegal, MapSet.new([var]), &MapSet.put(&1, var))
     else
       bind(env, var, refs)
@@ -57,12 +59,12 @@ defmodule Preme.Effects.Bindings do
   # A delayed effect runs in a fresh VM. Freeze free integers now, leaving
   # local references for that VM. The initializer still sees the outer scope.
   def capture_integers({op, var, init, body}, env) when op in [:let_int, :let, :let_objects] do
-    local = Map.put(env, var, {:var_int, var})
+    local = Map.put(env, Variables.key(var), {:var_int, var})
     {op, var, capture_integers(init, env), capture_integers(body, local)}
   end
 
   def capture_integers({:var_int, key}, env) when is_atom(key) do
-    Map.get(env, key, 0)
+    Variables.get(env, key, 0)
   end
 
   def capture_integers(tuple, env) when is_tuple(tuple) do

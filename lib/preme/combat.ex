@@ -16,15 +16,13 @@ defmodule Preme.Combat do
   """
 
   alias Preme.Characteristics
-  alias Preme.Combat.{BlockRequirements, Combatant, Damage, DamageAssignment}
+  alias Preme.Combat.{AttackDeclaration, Attacks, Blocks, Damage, DamageAssignment}
   alias Preme.CombatState
   alias Preme.EventPipeline
   alias Preme.Events
   alias Preme.GameState
   alias Preme.Player
-  alias Preme.Predicate
   alias Preme.Prompt
-  alias Preme.RuleEffects
   alias Preme.Turn
   alias Preme.Zones
 
@@ -46,7 +44,7 @@ defmodule Preme.Combat do
         player_id: active_pid,
         kind: :declare_attackers,
         message: "#{active_player.name}: Declare attackers.",
-        options: attack_options(state, active_pid, chars_map, rules),
+        options: Attacks.prepare(state, active_pid, chars_map, rules).options,
         continuation: {__MODULE__, :handle_declare_attackers, %{}}
       }
 
@@ -64,10 +62,9 @@ defmodule Preme.Combat do
       )
       when is_map(answer) and not is_struct(answer) do
     %{chars: chars_map, rules: rules} = Characteristics.snapshot(state)
-    candidates = MapSet.new(legal_attackers(state, active_pid, chars_map, rules))
-    valid_targets = MapSet.new(valid_attack_targets(state, active_pid, chars_map))
+    plan = Attacks.prepare(state, active_pid, chars_map, rules)
 
-    with :ok <- validate_attackers(answer, candidates, valid_targets, rules, chars_map) do
+    with :ok <- AttackDeclaration.validate(plan, answer) do
       # CR 508.1g. Gather all choices before committing any taps or
       # triggering events. A creature with vigilance is still attacking.
       instances =
@@ -264,17 +261,7 @@ defmodule Preme.Combat do
   end
 
   defp prompt_live_defender(state, def_pid, def_player, rest, prior_events) do
-    %{chars: chars_map, rules: rules} = Characteristics.snapshot(state)
-    candidates = legal_blockers(state, def_pid, chars_map, rules)
-
-    attackers =
-      state.combat.attacker_defenders
-      |> Enum.filter(fn {aid, pid} ->
-        pid == def_pid and Combatant.live?(state, chars_map, aid)
-      end)
-      |> Enum.map(&elem(&1, 0))
-      |> Enum.sort()
-
+    options = Blocks.options(state, def_pid, Characteristics.snapshot(state))
     {prompt_id, state} = GameState.allocate_prompt_id(state)
 
     prompt = %Prompt{
@@ -282,7 +269,7 @@ defmodule Preme.Combat do
       player_id: def_pid,
       kind: :declare_blockers,
       message: "#{def_player.name}: Declare blockers.",
-      options: block_options(candidates, attackers, chars_map, state, rules),
+      options: options,
       continuation: {__MODULE__, :handle_declare_blockers, %{def_pid: def_pid, remaining: rest}}
     }
 
@@ -446,7 +433,7 @@ defmodule Preme.Combat do
         events
       ) do
     %{chars: chars_map, rules: rules} = Characteristics.snapshot(state)
-    updated = %{prompt | options: attack_options(state, active_pid, chars_map, rules)}
+    updated = %{prompt | options: Attacks.prepare(state, active_pid, chars_map, rules).options}
 
     {:awaiting_input, prompt.player_id, updated,
      %{state | priority_player_id: nil, pending_prompt: updated}, events}
@@ -460,25 +447,14 @@ defmodule Preme.Combat do
         events
       ) do
     pruned_rest = List.delete(rest, departed_pid)
-    combat = state.combat || CombatState.new()
-    %{chars: chars_map, rules: rules} = Characteristics.snapshot(state)
+    options = Blocks.options(state, def_pid, Characteristics.snapshot(state))
 
-    attacking_me =
-      combat.attacker_defenders
-      |> Enum.filter(fn {aid, pid} ->
-        pid == def_pid and Combatant.live?(state, chars_map, aid)
-      end)
-      |> Enum.map(&elem(&1, 0))
-      |> Enum.sort()
-
-    if attacking_me == [] do
+    if options.attackers == [] do
       prompt_next_defender(%{state | pending_prompt: nil}, pruned_rest, events)
     else
-      candidates = legal_blockers(state, def_pid, chars_map, rules)
-
       updated = %{
         prompt
-        | options: block_options(candidates, attacking_me, chars_map, state, rules),
+        | options: options,
           continuation: {__MODULE__, :handle_declare_blockers, %{ctx | remaining: pruned_rest}}
       }
 
@@ -500,26 +476,8 @@ defmodule Preme.Combat do
         %{def_pid: def_pid, remaining: rest}
       )
       when is_map(answer) and not is_struct(answer) do
-    %{chars: chars_map, rules: rules} = Characteristics.snapshot(state)
-    candidates = MapSet.new(legal_blockers(state, def_pid, chars_map, rules))
-
-    valid_attackers =
-      state.combat.attacker_defenders
-      |> Enum.filter(fn {aid, pid} ->
-        pid == def_pid and Combatant.live?(state, chars_map, aid)
-      end)
-      |> Enum.map(&elem(&1, 0))
-      |> MapSet.new()
-
     with {:ok, normalized} <-
-           normalize_and_validate_blockers(
-             answer,
-             candidates,
-             valid_attackers,
-             chars_map,
-             state,
-             rules
-           ) do
+           Blocks.validate(state, def_pid, Characteristics.snapshot(state), answer) do
       next_combat = record_blocker_assignments(state.combat, normalized)
       next_state = %{state | combat: next_combat, pending_prompt: nil}
       block_ev = %Events.DeclareBlockers{player_id: def_pid, blockers: normalized}
@@ -753,531 +711,6 @@ defmodule Preme.Combat do
     Turn.grant_priority_with_sba(state, active_pid, events)
   end
 
-  # --- Validation & Queries ---
-
-  # Pairwise eligibility helps drivers choose blockers. The whole
-  # declaration still has to satisfy requirements such as menace.
-  defp block_options(candidates, attackers, chars, state, rules) do
-    restricted =
-      for aid <- attackers,
-          :skulk in chars[aid].keywords or Map.has_key?(rules.cant_be_blocked_by, aid),
-          into: %{} do
-        {aid, Enum.filter(candidates, &can_legally_block_pair?(&1, aid, chars, state, rules))}
-      end
-
-    options = %{candidates: candidates, attackers: attackers}
-
-    options =
-      if restricted == %{}, do: options, else: Map.put(options, :eligible_blockers, restricted)
-
-    options
-    |> with_company_options(rules.special_rules.cant_block_alone)
-    |> with_compulsory_pair(chars, state, rules)
-  end
-
-  # A driver declining a solo block may still owe a compulsory block.
-  # Offer a legal pair for a single demand. Multiple demands still need
-  # the whole-declaration check.
-  defp with_compulsory_pair(%{needs_company: _} = opts, chars, state, rules) do
-    with [aid] <- Enum.filter(opts.attackers, &(RuleEffects.must_be_blocked_count(rules, &1) > 0)),
-         false <- exceeds_blocker_limit?(rules, aid, 2),
-         [x, y] <- eligible_pair(opts.candidates, aid, chars, state, rules) do
-      Map.put(opts, :compulsory_pair, %{x => [aid], y => [aid]})
-    else
-      _ -> opts
-    end
-  end
-
-  defp with_compulsory_pair(opts, _, _, _), do: opts
-
-  defp eligible_pair(candidates, aid, chars, state, rules) do
-    candidates
-    |> Stream.filter(&can_legally_block_pair?(&1, aid, chars, state, rules))
-    |> Enum.take(2)
-  end
-
-  defp with_company_options(options, restricted) do
-    case Enum.filter(options.candidates, &(&1 in restricted)) do
-      [] -> options
-      ids -> Map.put(options, :needs_company, ids)
-    end
-  end
-
-  defp attack_options(state, active_pid, chars_map, rules) do
-    targets = valid_attack_targets(state, active_pid, chars_map)
-    candidates = legal_attackers(state, active_pid, chars_map, rules)
-
-    choices = Map.new(candidates, &{&1, attack_choices(&1, targets, rules, chars_map)})
-    choices = reject_unaccompanied(choices, rules)
-    by_attacker = for {id, {[_ | _] = legal, _}} <- choices, into: %{}, do: {id, legal}
-
-    %{
-      candidates: Enum.filter(candidates, &Map.has_key?(by_attacker, &1)),
-      valid_targets: targets,
-      targets_by_attacker: by_attacker,
-      required_attackers: Enum.filter(candidates, &match?({_, true}, choices[&1]))
-    }
-    |> with_company_options(rules.special_rules.cant_attack_alone)
-  end
-
-  # CR 506.5, 508.1c–d. An attack requirement cannot compel an
-  # impossible solo attack. Count only creatures with a legal destination.
-  defp reject_unaccompanied(choices, rules) do
-    case for({id, {[_ | _], _}} <- choices, do: id) do
-      [id] ->
-        if id in rules.special_rules.cant_attack_alone, do: Map.delete(choices, id), else: choices
-
-      _ ->
-        choices
-    end
-  end
-
-  # CR 508.1c–d. Restrict the prompt and validate answers with the same
-  # choices. A required opponent only takes precedence if attackable.
-  defp attack_choices(id, targets, rules, chars_map) do
-    legal = Enum.filter(targets, &RuleEffects.can_attack_target?(rules, id, &1, chars_map))
-    required = RuleEffects.must_attack_players(rules, id)
-
-    case for({:player, pid} = target <- legal, MapSet.member?(required, pid), do: target) do
-      [] -> {legal, legal != [] and RuleEffects.must_attack?(rules, id)}
-      specific -> {specific, true}
-    end
-  end
-
-  defp legal_attackers(state, active_pid, chars_map, rules) do
-    state
-    |> Zones.ids(:battlefield)
-    |> Enum.filter(fn oid ->
-      obj = Map.fetch!(state.objects, oid)
-      chars = Map.fetch!(chars_map, oid)
-
-      chars.controller_id == active_pid and
-        :creature in chars.types and
-        not obj.tapped? and
-        not Characteristics.summoning_sick_for?(obj, chars) and
-        not MapSet.member?(chars.keywords, :defender) and
-        RuleEffects.can_attack?(rules, oid)
-    end)
-    |> Enum.sort()
-  end
-
-  # CR 506.3 / CR 508.1b: Opponents and planeswalkers controlled by opponents.
   @doc false
-  def valid_attack_targets(state, active_pid, chars_map) do
-    opponents =
-      state
-      |> GameState.active_players()
-      |> Enum.reject(&(&1 == active_pid))
-
-    opponent_set = MapSet.new(opponents)
-
-    player_targets = Enum.map(opponents, &{:player, &1})
-
-    pw_targets =
-      state
-      |> Zones.ids(:battlefield)
-      |> Enum.filter(fn oid ->
-        chars = Map.fetch!(chars_map, oid)
-        :planeswalker in chars.types and MapSet.member?(opponent_set, chars.controller_id)
-      end)
-      |> Enum.sort()
-      |> Enum.map(&{:object, &1})
-
-    player_targets ++ pw_targets
-  end
-
-  defp legal_blockers(state, def_pid, chars_map, rules) do
-    state
-    |> Zones.ids(:battlefield)
-    |> Enum.filter(fn oid ->
-      obj = Map.fetch!(state.objects, oid)
-      chars = Map.fetch!(chars_map, oid)
-
-      chars.controller_id == def_pid and
-        :creature in chars.types and
-        not obj.tapped? and
-        RuleEffects.can_block?(rules, oid)
-    end)
-    |> Enum.sort()
-  end
-
-  defp validate_attackers(answer, candidates, valid_targets, rules, chars_map) do
-    with :ok <- validate_each_attacker(answer, candidates, valid_targets, rules, chars_map),
-         :ok <-
-           validate_company(answer, rules.special_rules.cant_attack_alone, :cant_attack_alone) do
-      validate_must_attack_requirements(answer, candidates, valid_targets, rules, chars_map)
-    end
-  end
-
-  defp validate_each_attacker(answer, candidates, valid_targets, rules, chars_map) do
-    Enum.reduce_while(answer, :ok, fn {aid, target}, :ok ->
-      cond do
-        not MapSet.member?(candidates, aid) ->
-          {:halt, {:error, {:illegal_attacker, aid}}}
-
-        not MapSet.member?(valid_targets, target) ->
-          {:halt, {:error, {:illegal_attack_target, aid, target}}}
-
-        not RuleEffects.can_attack_target?(rules, aid, target, chars_map) ->
-          {:halt, {:error, {:illegal_attack_target, aid, target}}}
-
-        true ->
-          {:cont, :ok}
-      end
-    end)
-  end
-
-  # CR 508.1c–d / CR 702.141a: Every legal attacker with a "must attack if able" or
-  # "must attack [player] if able" requirement must satisfy it when legal targets exist,
-  # obeying all per-target attack restrictions first (CR 508.1d).
-  defp validate_must_attack_requirements(answer, candidates, valid_targets, rules, chars_map) do
-    choices =
-      candidates
-      |> Map.new(&{&1, attack_choices(&1, valid_targets, rules, chars_map)})
-      |> reject_unaccompanied(rules)
-
-    missing =
-      Enum.find(candidates, fn id ->
-        case choices[id] do
-          {targets, true} -> Map.get(answer, id) not in targets
-          _ -> false
-        end
-      end)
-
-    if missing, do: {:error, {:must_attack_requirement_violated, missing}}, else: :ok
-  end
-
-  # Count distinct declared creatures across the whole declaration.
-  # A single creature assigned to multiple attackers still blocks alone.
-  defp validate_company(declaration, restricted, reason) when map_size(declaration) == 1 do
-    [id] = Map.keys(declaration)
-    if id in restricted, do: {:error, {reason, id}}, else: :ok
-  end
-
-  defp validate_company(_, _, _), do: :ok
-
-  defp normalize_and_validate_blockers(
-         answer,
-         candidates,
-         valid_attackers,
-         chars_map,
-         state,
-         rules
-       ) do
-    with {:ok, normalized} <-
-           validate_each_blocker(answer, candidates, valid_attackers, chars_map, state, rules),
-         :ok <-
-           validate_company(normalized, rules.special_rules.cant_block_alone, :cant_block_alone),
-         counts_by_attacker = count_blockers_by_attacker(normalized),
-         :ok <- validate_blocker_limits(counts_by_attacker, rules),
-         :ok <- validate_menace_requirements(counts_by_attacker, chars_map) do
-      check_must_be_blocked_requirements(
-        normalized,
-        counts_by_attacker,
-        candidates,
-        valid_attackers,
-        chars_map,
-        state,
-        rules
-      )
-    end
-  end
-
-  defp validate_each_blocker(answer, candidates, valid_attackers, chars_map, state, rules) do
-    Enum.reduce_while(answer, {:ok, %{}}, fn {bid, target_spec}, {:ok, acc} ->
-      case validate_single_blocker(
-             bid,
-             target_spec,
-             candidates,
-             valid_attackers,
-             chars_map,
-             state,
-             rules
-           ) do
-        {:ok, aids} -> {:cont, {:ok, Map.put(acc, bid, aids)}}
-        {:error, _} = err -> {:halt, err}
-      end
-    end)
-  end
-
-  defp validate_single_blocker(
-         bid,
-         target_spec,
-         candidates,
-         valid_attackers,
-         chars_map,
-         state,
-         rules
-       ) do
-    aids = normalize_blocker_targets(target_spec)
-    max_cap = RuleEffects.max_blocks(rules, bid)
-
-    cond do
-      not MapSet.member?(candidates, bid) ->
-        {:error, {:illegal_blocker, bid}}
-
-      invalid_blocker_assignment_shape?(aids, max_cap) ->
-        {:error, {:illegal_block_assignment, bid, target_spec}}
-
-      not Enum.all?(aids, &MapSet.member?(valid_attackers, &1)) ->
-        {:error, {:illegal_blocked_attacker, bid, aids}}
-
-      true ->
-        validate_blocker_evasion_all(bid, aids, chars_map, state, rules)
-    end
-  end
-
-  defp invalid_blocker_assignment_shape?(:invalid, _max_cap), do: true
-  defp invalid_blocker_assignment_shape?([], _max_cap), do: true
-
-  defp invalid_blocker_assignment_shape?(aids, max_cap) do
-    length(Enum.uniq(aids)) != length(aids) or
-      (max_cap != :infinity and length(aids) > max_cap)
-  end
-
-  defp validate_blocker_evasion_all(bid, aids, chars_map, state, rules) do
-    Enum.reduce_while(aids, {:ok, aids}, fn aid, acc ->
-      case validate_blocker_evasion(bid, aid, chars_map, state, rules) do
-        :ok -> {:cont, acc}
-        {:error, _} = err -> {:halt, err}
-      end
-    end)
-  end
-
-  defp normalize_blocker_targets(list) when is_list(list) do
-    if List.improper?(list), do: :invalid, else: list
-  end
-
-  defp normalize_blocker_targets(single) when is_integer(single), do: [single]
-  defp normalize_blocker_targets(_other), do: :invalid
-
-  # CR 702.9b / CR 702.16f / CR 702.17b / CR 702.28b / CR 702.36b / CR 509.1b:
-  # Protection, flying, fear, shadow, landwalk, and continuous evasion/blocker restrictions.
-  defp validate_blocker_evasion(bid, aid, chars_map, state, rules) do
-    blocker_chars = Map.fetch!(chars_map, bid)
-    attacker_chars = Map.fetch!(chars_map, aid)
-    blocker_ctx = Predicate.context_for_object(Map.fetch!(state.objects, bid), %{})
-    attacker_ctx = Predicate.context_for_object(Map.fetch!(state.objects, aid), %{})
-
-    with :ok <- check_keyword_evasion(bid, aid, attacker_chars, blocker_chars, blocker_ctx, rules) do
-      check_rule_and_landwalk_evasion(
-        {bid, aid},
-        {attacker_chars, blocker_chars},
-        {attacker_ctx, blocker_ctx},
-        chars_map,
-        state,
-        rules
-      )
-    end
-  end
-
-  defp check_keyword_evasion(bid, aid, attacker_chars, blocker_chars, blocker_ctx, rules) do
-    cond do
-      Characteristics.protected_from?(attacker_chars.keywords, blocker_chars, blocker_ctx, nil) ->
-        {:error, {:blocked_by_protection, bid, aid}}
-
-      flying_unblockable?(attacker_chars, blocker_chars) ->
-        {:error, {:cannot_block_flying, bid, aid}}
-
-      fear_unblockable?(attacker_chars, blocker_chars) ->
-        {:error, {:cannot_block_fear, bid, aid}}
-
-      intimidate_unblockable?(attacker_chars, blocker_chars) ->
-        {:error, {:cannot_block_intimidate, bid, aid}}
-
-      # CR 702.118b: compare current powers at declaration, including ties.
-      skulk_unblockable?(attacker_chars, blocker_chars) ->
-        {:error, {:cannot_block_skulk, bid, aid}}
-
-      shadow_mismatch?(bid, attacker_chars, blocker_chars, rules) ->
-        {:error, {:cannot_block_shadow, bid, aid}}
-
-      horsemanship_unblockable?(attacker_chars, blocker_chars) ->
-        {:error, {:cannot_block_horsemanship, bid, aid}}
-
-      true ->
-        :ok
-    end
-  end
-
-  defp check_rule_and_landwalk_evasion(
-         {bid, aid},
-         {attacker_chars, blocker_chars},
-         {attacker_ctx, blocker_ctx},
-         chars_map,
-         state,
-         rules
-       ) do
-    cond do
-      not RuleEffects.can_block_attacker?(rules, aid, bid, blocker_chars, blocker_ctx, chars_map) ->
-        {:error, {:cant_be_blocked_by, bid, aid}}
-
-      not RuleEffects.blocker_can_block_attacker?(rules, bid, aid, attacker_chars, attacker_ctx) ->
-        {:error, {:blocker_restricted, bid, aid}}
-
-      landwalk_unblockable?(aid, attacker_chars, blocker_chars, chars_map, state, rules) ->
-        {:error, {:blocked_by_landwalk, bid, aid}}
-
-      true ->
-        :ok
-    end
-  end
-
-  defp skulk_unblockable?(attacker_chars, blocker_chars),
-    do: :skulk in attacker_chars.keywords and blocker_chars.power > attacker_chars.power
-
-  defp flying_unblockable?(attacker_chars, blocker_chars) do
-    MapSet.member?(attacker_chars.keywords, :flying) and
-      not MapSet.member?(blocker_chars.keywords, :flying) and
-      not MapSet.member?(blocker_chars.keywords, :reach)
-  end
-
-  # CR 702.31b: One-way evasion — an attacker with horsemanship can only be blocked by a
-  # creature with horsemanship; a creature with horsemanship can block any creature.
-  defp horsemanship_unblockable?(attacker_chars, blocker_chars) do
-    MapSet.member?(attacker_chars.keywords, :horsemanship) and
-      not MapSet.member?(blocker_chars.keywords, :horsemanship)
-  end
-
-  defp fear_unblockable?(attacker_chars, blocker_chars) do
-    MapSet.member?(attacker_chars.keywords, :fear) and
-      :artifact not in blocker_chars.types and
-      :black not in blocker_chars.colors
-  end
-
-  # CR 702.13b / CR 105.4: A creature with intimidate can't be blocked except by artifact
-  # creatures and/or creatures that share a color with it (colorless shares no color).
-  defp intimidate_unblockable?(attacker_chars, blocker_chars) do
-    MapSet.member?(attacker_chars.keywords, :intimidate) and
-      :artifact not in blocker_chars.types and
-      not Enum.any?(attacker_chars.colors, &(&1 in blocker_chars.colors))
-  end
-
-  # CR 702.28b / CR 609.4: A creature with shadow can block or be blocked only by
-  # creatures with shadow, modified by "as though it had shadow" or "as though they
-  # didn't have shadow" exceptions.
-  defp shadow_mismatch?(bid, attacker_chars, blocker_chars, rules) do
-    attacker_shadow? =
-      MapSet.member?(attacker_chars.keywords, :shadow) and
-        not RuleEffects.can_block_shadow_ignore?(rules, bid)
-
-    blocker_shadow? =
-      MapSet.member?(blocker_chars.keywords, :shadow) or
-        (attacker_shadow? and RuleEffects.can_block_shadow_as_shadow?(rules, bid))
-
-    attacker_shadow? != blocker_shadow?
-  end
-
-  # CR 702.14c: A creature with landwalk can't be blocked as long as the defending player
-  # controls at least one land matching that landwalk quality (unless ignored by a rule effect).
-  defp landwalk_unblockable?(aid, attacker_chars, blocker_chars, chars_map, state, rules) do
-    active_walks =
-      Enum.filter(Characteristics.landwalk_keywords(), fn kw ->
-        MapSet.member?(attacker_chars.keywords, kw) and
-          not RuleEffects.landwalk_ignored?(rules, kw)
-      end)
-
-    if active_walks == [] do
-      false
-    else
-      def_pid = defending_player_for_attacker(state.combat, aid, blocker_chars.controller_id)
-      defending_controls_matching_land?(state, chars_map, def_pid, active_walks)
-    end
-  end
-
-  defp defending_player_for_attacker(%CombatState{attacker_defenders: defs}, aid, fallback),
-    do: Map.get(defs, aid, fallback)
-
-  defp defending_player_for_attacker(_combat, _aid, fallback), do: fallback
-
-  defp defending_controls_matching_land?(state, chars_map, def_pid, active_walks) do
-    Enum.any?(Zones.ids(state, :battlefield), fn oid ->
-      case Map.get(chars_map, oid) do
-        %Characteristics{controller_id: ^def_pid} = land_chars ->
-          Enum.any?(active_walks, &Characteristics.matches_landwalk?(land_chars, &1))
-
-        _ ->
-          false
-      end
-    end)
-  end
-
-  defp count_blockers_by_attacker(normalized) do
-    Enum.reduce(normalized, %{}, fn {_bid, aids}, acc ->
-      Enum.reduce(aids, acc, fn aid, inner -> Map.update(inner, aid, 1, &(&1 + 1)) end)
-    end)
-  end
-
-  # CR 509.1b counts creatures assigned to each attacker across the whole declaration.
-  defp validate_blocker_limits(counts, rules) do
-    case Enum.find(counts, fn {id, count} -> exceeds_blocker_limit?(rules, id, count) end) do
-      nil -> :ok
-      {id, _} -> {:error, {:too_many_blockers, id}}
-    end
-  end
-
-  defp exceeds_blocker_limit?(rules, id, count),
-    do: count > 1 and RuleEffects.max_one_blocker?(rules, id)
-
-  # CR 702.111b: Menace attacker cannot be blocked by exactly one creature.
-  defp validate_menace_requirements(counts_by_attacker, chars_map) do
-    menace_violation =
-      Enum.find(counts_by_attacker, fn {aid, count} ->
-        attacker_chars = Map.fetch!(chars_map, aid)
-        MapSet.member?(attacker_chars.keywords, :menace) and count == 1
-      end)
-
-    case menace_violation do
-      nil -> :ok
-      {aid, 1} -> {:error, {:menace_requires_two_blockers, aid}}
-    end
-  end
-
-  # CR 509.1c: Declaration of blockers must maximize the total number of obeyed
-  # blocking requirements without violating any restrictions (including menace).
-  defp check_must_be_blocked_requirements(
-         normalized,
-         counts_by_attacker,
-         candidates,
-         valid_attackers,
-         chars_map,
-         state,
-         rules
-       ) do
-    req_attackers =
-      Enum.filter(valid_attackers, &(RuleEffects.must_be_blocked_count(rules, &1) > 0))
-
-    if req_attackers == [] do
-      {:ok, normalized}
-    else
-      caps = Map.new(candidates, &{&1, RuleEffects.max_blocks(rules, &1)})
-      restricted = MapSet.intersection(candidates, rules.special_rules.cant_block_alone)
-      attackers = if MapSet.size(restricted) == 0, do: req_attackers, else: valid_attackers
-
-      groups =
-        for aid <- attackers do
-          eligible =
-            for bid <- candidates,
-                can_legally_block_pair?(bid, aid, chars_map, state, rules),
-                into: MapSet.new(),
-                do: bid
-
-          %{
-            aid: aid,
-            eligible: eligible,
-            min_needed: if(:menace in chars_map[aid].keywords, do: 2, else: 1),
-            max_one?: RuleEffects.max_one_blocker?(rules, aid),
-            weight: RuleEffects.must_be_blocked_count(rules, aid)
-          }
-        end
-
-      if BlockRequirements.satisfied?(groups, caps, counts_by_attacker, restricted),
-        do: {:ok, normalized},
-        else: {:error, :must_be_blocked_requirement_unmet}
-    end
-  end
-
-  defp can_legally_block_pair?(bid, aid, chars_map, state, rules) do
-    validate_blocker_evasion(bid, aid, chars_map, state, rules) == :ok
-  end
+  defdelegate valid_attack_targets(state, active_pid, chars_map), to: Attacks
 end

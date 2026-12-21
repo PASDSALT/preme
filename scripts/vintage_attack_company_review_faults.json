@@ -1,0 +1,12 @@
+{
+  "source": "lib/preme/combat/attack_declaration.ex",
+  "test": "test/preme/vintage_{company,company_review}_test.exs",
+  "edits": [
+    {
+      "find": "Company.validate(answer, restricted, :cant_attack_alone)",
+      "replace": {
+        "count_eligible_attackers": "Company.validate(Map.new(Map.keys(allowed), &{&1, true}), restricted, :cant_attack_alone)"
+      }
+    }
+  ]
+}

@@ -1,5 +1,5 @@
 {
-  "source": "lib/preme/combat.ex",
+  "source": "lib/preme/combat/evasion.ex",
   "test": "test/preme/vintage_skulk_test.exs",
   "edits": [
     {

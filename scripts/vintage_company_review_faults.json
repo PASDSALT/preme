@@ -1,23 +1,17 @@
 {
-  "source": "lib/preme/combat.ex",
+  "source": "lib/preme/combat/blocks.ex",
   "test": "test/preme/vintage_{company,company_review}_test.exs",
   "edits": [
     {
-      "find": "validate_company(answer, rules.special_rules.cant_attack_alone, :cant_attack_alone)",
+      "find": "Company.validate(normalized, rules.special_rules.cant_block_alone, :cant_block_alone)",
       "replace": {
-        "count_eligible_attackers": "validate_company(Map.new(candidates, &{&1, true}), rules.special_rules.cant_attack_alone, :cant_attack_alone)"
+        "require_same_attacker": "Enum.reduce_while(valid_attackers, :ok, fn id, :ok -> case Company.validate(Map.filter(normalized, fn {_, aids} -> id in aids end), rules.special_rules.cant_block_alone, :cant_block_alone) do :ok -> {:cont, :ok}; err -> {:halt, err} end end)"
       }
     },
     {
-      "find": "validate_company(normalized, rules.special_rules.cant_block_alone, :cant_block_alone)",
+      "find": "Company.validate(normalized, rules.special_rules.cant_block_alone, :cant_block_alone)",
       "replace": {
-        "require_same_attacker": "Enum.reduce_while(valid_attackers, :ok, fn id, :ok -> case validate_company(Map.filter(normalized, fn {_, aids} -> id in aids end), rules.special_rules.cant_block_alone, :cant_block_alone) do :ok -> {:cont, :ok}; err -> {:halt, err} end end)"
-      }
-    },
-    {
-      "find": "validate_company(normalized, rules.special_rules.cant_block_alone, :cant_block_alone)",
-      "replace": {
-        "extend_attack_restriction": "validate_company(normalized, MapSet.union(rules.special_rules.cant_block_alone, rules.special_rules.cant_attack_alone), :cant_block_alone)"
+        "extend_attack_restriction": "Company.validate(normalized, MapSet.union(rules.special_rules.cant_block_alone, rules.special_rules.cant_attack_alone), :cant_block_alone)"
       }
     }
   ]

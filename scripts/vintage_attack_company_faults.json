@@ -1,0 +1,18 @@
+{
+  "source": "lib/preme/combat/attack_declaration.ex",
+  "test": "test/preme/vintage_company_test.exs",
+  "edits": [
+    {
+      "find": "Company.validate(answer, restricted, :cant_attack_alone)",
+      "replace": {
+        "ignore_attack": "Company.validate(answer, MapSet.new(), :cant_attack_alone)"
+      }
+    },
+    {
+      "find": "if id in restricted",
+      "replace": {
+        "ignore_prompt": "if false and id in restricted"
+      }
+    }
+  ]
+}

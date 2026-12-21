@@ -1,5 +1,5 @@
 {
-  "source": "lib/preme/combat.ex",
+  "source": "lib/preme/combat/block_pair.ex",
   "test": "test/preme/vintage_{power,power_review}_test.exs",
   "edits": [
     {

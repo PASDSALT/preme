@@ -1,5 +1,5 @@
 {
-  "source": "lib/preme/combat.ex",
+  "source": "lib/preme/combat/blocks.ex",
   "test": "test/preme/vintage_blocker_limit_test.exs",
   "edits": [
     {

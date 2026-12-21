@@ -3,7 +3,7 @@
 root = Path.expand("../..", __DIR__)
 
 for rule <-
-      ~w(combat/trample combat/damage_assignment combat/damage_step combat/block_requirements layers/dependency_solver effects/damage_plan) do
+      ~w(combat/company combat/attack_declaration combat/evasion combat/trample combat/damage_assignment combat/damage_step combat/block_requirements layers/dependency_solver effects/damage_plan) do
   Code.require_file("lib/preme/#{rule}.ex", root)
 end
 

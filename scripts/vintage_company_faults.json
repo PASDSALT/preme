@@ -1,23 +1,11 @@
 {
-  "source": "lib/preme/combat.ex",
+  "source": "lib/preme/combat/blocks.ex",
   "test": "test/preme/vintage_company_test.exs",
   "edits": [
     {
-      "find": "validate_company(answer, rules.special_rules.cant_attack_alone, :cant_attack_alone)",
+      "find": "Company.validate(normalized, rules.special_rules.cant_block_alone, :cant_block_alone)",
       "replace": {
-        "ignore_attack": "validate_company(answer, MapSet.new(), :cant_attack_alone)"
-      }
-    },
-    {
-      "find": "validate_company(normalized, rules.special_rules.cant_block_alone, :cant_block_alone)",
-      "replace": {
-        "ignore_block": "validate_company(normalized, MapSet.new(), :cant_block_alone)"
-      }
-    },
-    {
-      "find": "if id in rules.special_rules.cant_attack_alone",
-      "replace": {
-        "ignore_prompt": "if false and id in rules.special_rules.cant_attack_alone"
+        "ignore_block": "Company.validate(normalized, MapSet.new(), :cant_block_alone)"
       }
     }
   ]

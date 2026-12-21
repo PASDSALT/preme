@@ -1,0 +1,48 @@
+defmodule Preme.Playtest.Attempt do
+  @moduledoc """
+  Execute one recorded operation identically in live play and replay.
+  Rejected attempts and crashes do not advance the completed-step count.
+  """
+  alias Preme.{Engine, PaymentPlanner}
+
+  def new_game(store, decks, turn_order, seed) do
+    Engine.new_game(%{
+      turn_order: turn_order,
+      decks: decks,
+      seed: seed,
+      player_names: Map.new(turn_order, &{&1, &1 |> Atom.to_string() |> String.upcase()}),
+      predefined_tokens: Preme.CardStore.predefined_tokens(store)
+    })
+  end
+
+  def run(state, pid, action, opts) do
+    result =
+      case action do
+        :auto_pay_mana ->
+          PaymentPlanner.auto_pay(state, pid, sources: :auto)
+
+        mode when mode in [:auto_pay_all_sources, :auto_pay_optional] ->
+          PaymentPlanner.auto_pay(state, pid, sources: :all_sources)
+
+        _ ->
+          Engine.handle_action(state, pid, action, opts)
+      end
+
+    case result do
+      {:awaiting_input, _, _, next, events} -> {:ok, next, events}
+      other -> other
+    end
+  rescue
+    ex -> {:crash, ex, __STACKTRACE__}
+  end
+
+  def outcome({:ok, _, _}), do: :ok
+  def outcome({:error, reason}), do: {:error, reason}
+  def outcome({:crash, e, _}), do: {:crash, inspect(e.__struct__), Exception.message(e)}
+
+  def crash_kind(action)
+      when action in [:auto_pay_mana, :auto_pay_all_sources, :auto_pay_optional],
+      do: :payment_planner_crash
+
+  def crash_kind(_), do: :engine_crash
+end

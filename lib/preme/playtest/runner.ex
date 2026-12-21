@@ -9,7 +9,7 @@ defmodule Preme.Playtest.Runner do
   alias Preme.Engine
   alias Preme.Events
   alias Preme.GameState
-  alias Preme.PaymentPlanner
+  alias Preme.Playtest.Attempt
   alias Preme.Playtest.Invariants
   alias Preme.Playtest.Policy
   alias Preme.Playtest.Policy.GeminiDecision
@@ -39,6 +39,7 @@ defmodule Preme.Playtest.Runner do
           audit_flags: [map()],
           transcript: [String.t()],
           action_log: [{term(), term()}],
+          attempts: [tuple()],
           policy_stats: map(),
           wall_ms: non_neg_integer(),
           deck_meta: map()
@@ -76,17 +77,6 @@ defmodule Preme.Playtest.Runner do
 
     store = deck_ctx.store
     engine_opts = [card_store: store]
-
-    player_names =
-      Map.new(turn_order, fn pid -> {pid, pid |> Atom.to_string() |> String.upcase()} end)
-
-    spec = %{
-      turn_order: turn_order,
-      decks: decks_by_player,
-      seed: seed,
-      player_names: player_names,
-      predefined_tokens: CardStore.predefined_tokens(store)
-    }
 
     acc = %{
       seed: seed,
@@ -126,6 +116,7 @@ defmodule Preme.Playtest.Runner do
       audit_flags: [],
       transcript: [],
       action_log: [],
+      attempts: [],
       recent_events_by_player: Map.new(turn_order, &{&1, []}),
       last_turn_number: 0,
       last_turn_snapshot_text: nil,
@@ -136,7 +127,7 @@ defmodule Preme.Playtest.Runner do
       t0: t0
     }
 
-    case Engine.new_game(spec) do
+    case Attempt.new_game(store, decks_by_player, turn_order, seed) do
       {:awaiting_input, _pid, _prompt, state, events} ->
         acc = record_step_events(acc, nil, state, events, nil, nil)
         loop(state, acc)
@@ -267,7 +258,9 @@ defmodule Preme.Playtest.Runner do
       unsure_set = MapSet.new(stats.unsure_actions)
       confirmed_legal? = not MapSet.member?(unsure_set, action)
 
-      case apply_engine_action(state, pid, action, acc.engine_opts) do
+      {result, acc} = attempt(acc, state, pid, action)
+
+      case result do
         {:ok, next_state, events} ->
           acc =
             if confirmed_legal? and Events.cancelled?(events) do
@@ -282,11 +275,6 @@ defmodule Preme.Playtest.Runner do
               acc
             end
 
-          acc = maybe_record_cast(acc, action, proj)
-          acc = post_transition(acc, state, next_state, events, pid, action, proj)
-          loop(next_state, acc)
-
-        {:awaiting_input, _next_pid, _next_prompt, next_state, events} ->
           acc = maybe_record_cast(acc, action, proj)
           acc = post_transition(acc, state, next_state, events, pid, action, proj)
           loop(next_state, acc)
@@ -312,21 +300,7 @@ defmodule Preme.Playtest.Runner do
           end
 
         {:crash, ex, stack} ->
-          acc =
-            add_finding(
-              acc,
-              :engine_crash,
-              state,
-              "Engine.handle_action crashed on #{inspect(action)}: #{Exception.message(ex)}",
-              %{
-                player: pid,
-                action: action,
-                exception: inspect(ex.__struct__),
-                stack: Exception.format_stacktrace(Enum.take(stack, 6))
-              }
-            )
-
-          finalize(state, :crashed, {:engine_crash, ex}, acc)
+          crashed(acc, state, pid, action, ex, stack)
       end
     end
   end
@@ -334,42 +308,22 @@ defmodule Preme.Playtest.Runner do
   # --- Payment & Prompt Handling ---
 
   defp handle_pay_mana(state, %Prompt{id: prompt_id, player_id: pid} = prompt, acc) do
-    auto_res =
-      try do
-        case PaymentPlanner.auto_pay(state, pid, sources: :auto) do
-          {:error, _} ->
-            case PaymentPlanner.auto_pay(state, pid, sources: :all_sources) do
-              {:ok, ns, evs} -> {:ok_all, ns, evs}
-              {:awaiting_input, np, npr, ns, evs} -> {:awaiting_all, np, npr, ns, evs}
-              other -> other
-            end
+    {first, acc} = attempt(acc, state, pid, :auto_pay_mana)
 
-          other ->
-            other
-        end
-      rescue
-        e -> {:planner_crash, e, __STACKTRACE__}
+    {action, result, acc} =
+      case first do
+        {:error, _} ->
+          {retry, acc} = attempt(acc, state, pid, :auto_pay_all_sources)
+          {:auto_pay_all_sources, retry, acc}
+
+        other ->
+          {:auto_pay_mana, other, acc}
       end
 
-    case auto_res do
+    case result do
       {:ok, next_state, events} ->
         acc = %{acc | auto_pays: acc.auto_pays + 1}
-        acc = post_transition(acc, state, next_state, events, pid, :auto_pay_mana, nil)
-        loop(next_state, acc)
-
-      {:awaiting_input, _np, _npr, next_state, events} ->
-        acc = %{acc | auto_pays: acc.auto_pays + 1}
-        acc = post_transition(acc, state, next_state, events, pid, :auto_pay_mana, nil)
-        loop(next_state, acc)
-
-      {:ok_all, next_state, events} ->
-        acc = %{acc | auto_pays: acc.auto_pays + 1}
-        acc = post_transition(acc, state, next_state, events, pid, :auto_pay_all_sources, nil)
-        loop(next_state, acc)
-
-      {:awaiting_all, _np, _npr, next_state, events} ->
-        acc = %{acc | auto_pays: acc.auto_pays + 1}
-        acc = post_transition(acc, state, next_state, events, pid, :auto_pay_all_sources, nil)
+        acc = post_transition(acc, state, next_state, events, pid, action, nil)
         loop(next_state, acc)
 
       {:error, _reason} ->
@@ -389,20 +343,8 @@ defmodule Preme.Playtest.Runner do
           finalize(state, :stalled, :unpayable_noncancellable_mana, acc)
         end
 
-      {:planner_crash, e, trace} ->
-        stack = Exception.format_stacktrace(Enum.take(trace, 10))
-        acc = %{acc | action_log: [{pid, :auto_pay_mana} | acc.action_log]}
-
-        acc =
-          add_finding(
-            acc,
-            :payment_planner_crash,
-            state,
-            "PaymentPlanner.auto_pay crashed: #{Exception.message(e)}",
-            %{exception: inspect(e.__struct__), stack: stack}
-          )
-
-        finalize(state, :crashed, {:payment_planner_crash, e}, acc)
+      {:crash, ex, stack} ->
+        crashed(acc, state, pid, action, ex, stack)
     end
   end
 
@@ -425,13 +367,10 @@ defmodule Preme.Playtest.Runner do
 
     # Special case: :pay_optional_cost with true -> try PaymentPlanner.auto_pay if mana cost > 0
     if prompt.kind == :pay_optional_cost and answer == true do
-      case PaymentPlanner.auto_pay(state, pid, sources: :all_sources) do
-        {:ok, next_state, events} ->
-          acc = %{acc | auto_pays: acc.auto_pays + 1}
-          acc = post_transition(acc, state, next_state, events, pid, :auto_pay_optional, proj)
-          loop(next_state, acc)
+      {result, acc} = attempt(acc, state, pid, :auto_pay_optional)
 
-        {:awaiting_input, _np, _npr, next_state, events} ->
+      case result do
+        {:ok, next_state, events} ->
           acc = %{acc | auto_pays: acc.auto_pays + 1}
           acc = post_transition(acc, state, next_state, events, pid, :auto_pay_optional, proj)
           loop(next_state, acc)
@@ -439,6 +378,9 @@ defmodule Preme.Playtest.Runner do
         {:error, _} ->
           # Fall back to declining optional cost (or sending true if non-mana only)
           try_prompt_answers(state, prompt, proj, [true, false], acc)
+
+        {:crash, ex, stack} ->
+          crashed(acc, state, pid, :auto_pay_optional, ex, stack)
       end
     else
       fallback_candidates = build_fallback_answers(proj, proj_prompt, answer, acc)
@@ -502,13 +444,10 @@ defmodule Preme.Playtest.Runner do
         do: %{acc | last_chosen_action: {:prompt_answer, prompt_id, ans}},
         else: acc
 
-    case apply_engine_action(state, pid, action, acc.engine_opts) do
-      {:ok, next_state, events} ->
-        acc = if tries > 0, do: %{acc | prompt_retries: acc.prompt_retries + 1}, else: acc
-        acc = post_transition(acc, state, next_state, events, pid, action, proj)
-        loop(next_state, acc)
+    {result, acc} = attempt(acc, state, pid, action)
 
-      {:awaiting_input, _np, _npr, next_state, events} ->
+    case result do
+      {:ok, next_state, events} ->
         acc = if tries > 0, do: %{acc | prompt_retries: acc.prompt_retries + 1}, else: acc
         acc = post_transition(acc, state, next_state, events, pid, action, proj)
         loop(next_state, acc)
@@ -517,21 +456,7 @@ defmodule Preme.Playtest.Runner do
         do_try_prompt_answers(state, prompt_id, pid, prompt, proj, rest, acc, tries + 1)
 
       {:crash, ex, stack} ->
-        acc =
-          add_finding(
-            acc,
-            :engine_crash,
-            state,
-            "Engine crashed answering prompt #{prompt.kind} with #{inspect(ans)}: #{Exception.message(ex)}",
-            %{
-              prompt_kind: prompt.kind,
-              answer: ans,
-              exception: inspect(ex.__struct__),
-              stack: Exception.format_stacktrace(Enum.take(stack, 6))
-            }
-          )
-
-        finalize(state, :crashed, {:engine_crash, ex}, acc)
+        crashed(acc, state, pid, action, ex, stack)
     end
   end
 
@@ -597,13 +522,10 @@ defmodule Preme.Playtest.Runner do
   defp submit_step(state, pid, action, acc, opts \\ []) do
     auto_pass? = Keyword.get(opts, :auto_pass?, false)
 
-    case apply_engine_action(state, pid, action, acc.engine_opts) do
-      {:ok, next_state, events} ->
-        acc = if auto_pass?, do: %{acc | auto_passes: acc.auto_passes + 1}, else: acc
-        acc = post_transition(acc, state, next_state, events, pid, action, nil)
-        loop(next_state, acc)
+    {result, acc} = attempt(acc, state, pid, action)
 
-      {:awaiting_input, _np, _npr, next_state, events} ->
+    case result do
+      {:ok, next_state, events} ->
         acc = if auto_pass?, do: %{acc | auto_passes: acc.auto_passes + 1}, else: acc
         acc = post_transition(acc, state, next_state, events, pid, action, nil)
         loop(next_state, acc)
@@ -612,27 +534,30 @@ defmodule Preme.Playtest.Runner do
         finalize(state, :stalled, {:step_error, action, reason}, acc)
 
       {:crash, ex, stack} ->
-        acc =
-          add_finding(
-            acc,
-            :engine_crash,
-            state,
-            "Engine crashed on #{inspect(action)}: #{Exception.message(ex)}",
-            %{
-              action: action,
-              exception: inspect(ex.__struct__),
-              stack: Exception.format_stacktrace(Enum.take(stack, 6))
-            }
-          )
-
-        finalize(state, :crashed, {:engine_crash, ex}, acc)
+        crashed(acc, state, pid, action, ex, stack)
     end
   end
 
-  defp apply_engine_action(state, pid, action, engine_opts) do
-    Engine.handle_action(state, pid, action, engine_opts)
-  rescue
-    e -> {:crash, e, __STACKTRACE__}
+  defp attempt(acc, state, pid, action) do
+    result = Attempt.run(state, pid, action, acc.engine_opts)
+    entry = {acc.steps, pid, action, Attempt.outcome(result)}
+    {result, %{acc | attempts: [entry | acc.attempts]}}
+  end
+
+  defp crashed(acc, state, pid, action, ex, stack) do
+    kind = Attempt.crash_kind(action)
+
+    meta = %{
+      player: pid,
+      action: action,
+      exception: inspect(ex.__struct__),
+      stack: Exception.format_stacktrace(Enum.take(stack, 10))
+    }
+
+    acc =
+      add_finding(acc, kind, state, "Crash on #{inspect(action)}: #{Exception.message(ex)}", meta)
+
+    finalize(state, :crashed, {kind, ex}, acc)
   end
 
   defp should_auto_pass?(legal) do
@@ -1147,6 +1072,7 @@ defmodule Preme.Playtest.Runner do
       audit_stats: audit_stats,
       transcript: Enum.reverse(acc.transcript),
       action_log: Enum.reverse(acc.action_log),
+      attempts: Enum.reverse(acc.attempts),
       policy_stats: p_stats,
       player_stats: player_stats,
       wall_ms: System.monotonic_time(:millisecond) - acc.t0,

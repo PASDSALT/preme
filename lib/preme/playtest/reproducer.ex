@@ -7,7 +7,8 @@ defmodule Preme.Playtest.Reproducer do
 
   alias Preme.CardStore
   alias Preme.Engine
-  alias Preme.PaymentPlanner
+  alias Preme.Events
+  alias Preme.Playtest.Attempt
   alias Preme.Playtest.Invariants
 
   @spec save_bundle(Path.t(), map(), map(), map()) :: Path.t()
@@ -31,7 +32,8 @@ defmodule Preme.Playtest.Reproducer do
     turn_order = Map.get(extra_meta, :turn_order) || Enum.sort(Map.keys(decks))
 
     bundle = %{
-      version: 2,
+      version: if(Map.has_key?(result, :attempts), do: 3, else: 2),
+      attempts: Map.get(result, :attempts),
       seed: result.seed,
       turn_order: turn_order,
       deck_names: deck_names,
@@ -86,7 +88,8 @@ defmodule Preme.Playtest.Reproducer do
   @doc """
   Deterministically replays a saved `.etf` bundle directly against `Preme.Engine`
   and `Preme.PaymentPlanner` with zero model calls, returning `:reproduced` if an
-  error/crash/finding triggers again or `:clean` if it passes cleanly.
+  original finding recurs at the recorded position. Incomplete and divergent
+  histories are errors. Version 2 has only the completed action log.
   """
   @spec verify_bundle(Path.t(), CardStore.t()) ::
           {:reproduced, term()} | {:clean, non_neg_integer()} | {:error, term()}
@@ -103,31 +106,20 @@ defmodule Preme.Playtest.Reproducer do
       end)
 
     with {:ok, decks} <- resolved do
-      player_names =
-        Map.new(turn_order, fn pid -> {pid, pid |> Atom.to_string() |> String.upcase()} end)
+      target = List.first(Map.get(bundle, :findings, []))
+      opts = [card_store: store]
 
-      spec = %{
-        turn_order: turn_order,
-        decks: decks,
-        seed: bundle.seed,
-        player_names: player_names,
-        predefined_tokens: CardStore.predefined_tokens(store)
-      }
-
-      needs_shadow_legal? =
-        Enum.any?(Map.get(bundle, :findings, []), fn f ->
-          f.kind |> Atom.to_string() |> String.starts_with?("shadow_")
-        end)
-
-      case Engine.new_game(spec) do
+      case Attempt.new_game(store, decks, turn_order, bundle.seed) do
         {:awaiting_input, _, _, state, _} ->
-          replay_actions(state, bundle.action_log, [card_store: store], 0, needs_shadow_legal?)
+          replay(state, bundle, target, opts)
 
         {:ok, state, _} ->
-          replay_actions(state, bundle.action_log, [card_store: store], 0, needs_shadow_legal?)
+          replay(state, bundle, target, opts)
 
         {:error, reason} ->
-          {:reproduced, {:new_game_error, reason}}
+          if bundle.outcome == {:new_game_error, reason},
+            do: {:reproduced, bundle.outcome},
+            else: {:error, {:diverged, :new_game, reason}}
       end
     end
   end
@@ -145,75 +137,114 @@ defmodule Preme.Playtest.Reproducer do
     end
   end
 
-  defp replay_actions(_state, [], _opts, step, _shadow?), do: {:clean, step}
-
-  defp replay_actions(state, [{pid, action} | rest], engine_opts, step, shadow?) do
-    next_step = step + 1
-
-    shadow_findings =
-      if shadow? and state.status == :in_progress and is_nil(state.pending_prompt) and
-           state.priority_player_id == pid do
-        {legal, stats} = Engine.legal_actions_with_stats(state, pid)
-
-        Invariants.check_shadow_legal_actions(
-          state,
-          pid,
-          legal,
-          stats.unsure_actions,
-          step,
-          engine_opts
-        )
-      else
-        []
-      end
-
-    if shadow_findings != [] do
-      {:reproduced, {:shadow_legal_invariants, step, shadow_findings}}
-    else
-      res =
-        try do
-          case action do
-            :auto_pay_mana ->
-              PaymentPlanner.auto_pay(state, pid, sources: :auto)
-
-            :auto_pay_all_sources ->
-              PaymentPlanner.auto_pay(state, pid, sources: :all_sources)
-
-            :auto_pay_optional ->
-              PaymentPlanner.auto_pay(state, pid, sources: :all_sources)
-
-            _ ->
-              Engine.handle_action(state, pid, action, engine_opts)
-          end
-        rescue
-          e -> {:crash, next_step, pid, action, e, Exception.format_stacktrace(__STACKTRACE__)}
+  defp replay(state, bundle, target, opts) do
+    with {:ok, attempts} <- attempts(bundle) do
+      attempts
+      |> Enum.with_index(1)
+      |> Enum.reduce_while({state, 0}, fn {{before, pid, action, expected}, index},
+                                          {current, step} ->
+        if before != step do
+          {:halt, {:error, {:incomplete, index, step}}}
+        else
+          check_attempt(current, step, pid, action, expected, index, target, opts)
         end
+      end)
+      |> finish(bundle, target)
+    end
+  end
 
-      case res do
-        {:ok, next_state, events} ->
-          case Invariants.check_transition(state, next_state, events, next_step,
-                 probe_rollback?: true,
-                 engine_opts: engine_opts
-               ) do
-            [] -> replay_actions(next_state, rest, engine_opts, next_step, shadow?)
-            findings -> {:reproduced, {:invariants, next_step, findings}}
+  defp attempts(%{version: 3, attempts: log, action_log: actions}) when is_list(log) do
+    if for({_, pid, action, :ok} <- log, do: {pid, action}) == actions,
+      do: {:ok, log},
+      else: {:error, {:incomplete, :action_log}}
+  end
+
+  defp attempts(%{version: 2, action_log: log}) do
+    {:ok, Enum.with_index(log, fn {pid, action}, step -> {step, pid, action, :ok} end)}
+  end
+
+  defp attempts(_), do: {:error, {:incomplete, :attempts}}
+
+  defp finish({%Preme.GameState{}, step}, bundle, target) do
+    cond do
+      step != Map.get(bundle, :steps, step) -> {:error, {:incomplete, step}}
+      bundle.status == :crashed -> {:error, {:incomplete, :crash}}
+      target != nil -> {:error, {:diverged, :missing_finding, target.kind, target.step}}
+      true -> {:clean, step}
+    end
+  end
+
+  defp finish(result, _, _), do: result
+
+  defp check_attempt(state, step, pid, action, expected, index, target, opts) do
+    shadow = shadow_findings(state, step, pid, target, opts)
+
+    if shadow != [] do
+      finding_result(shadow, target, index)
+    else
+      result = Attempt.run(state, pid, action, opts)
+      actual = Attempt.outcome(result)
+      same_action? = match?(%{step: ^step, meta: %{player: ^pid, action: ^action}}, target)
+
+      cond do
+        actual != expected ->
+          {:halt, {:error, {:diverged, index, expected, actual}}}
+
+        match?({:crash, _, _}, actual) ->
+          if same_action? and target.kind == Attempt.crash_kind(action) and
+               target.meta.exception == elem(actual, 1),
+             do: {:halt, {:reproduced, {target.kind, index, step, pid, action, actual}}},
+             else: {:halt, {:error, {:diverged, index, actual}}}
+
+        match?({:error, _}, actual) ->
+          if same_action? and target.kind == :confirmed_legal_action_rejected and
+               target.meta.reason == elem(actual, 1) and confirmed?(state, pid, action),
+             do: {:halt, {:reproduced, {target.kind, index, step, pid, action}}},
+             else: {:cont, {state, step}}
+
+        true ->
+          {:ok, next, events} = result
+
+          if same_action? and target.kind == :confirmed_legal_action_cancelled and
+               Events.cancelled?(events) and confirmed?(state, pid, action) do
+            {:halt, {:reproduced, {target.kind, index, step, pid, action}}}
+          else
+            case Invariants.check_transition(state, next, events, step + 1,
+                   probe_rollback?: true,
+                   engine_opts: opts
+                 ) do
+              [] -> {:cont, {next, step + 1}}
+              findings -> finding_result(findings, target, index)
+            end
           end
-
-        {:awaiting_input, _, _, next_state, events} ->
-          case Invariants.check_transition(state, next_state, events, next_step,
-                 probe_rollback?: true,
-                 engine_opts: engine_opts
-               ) do
-            [] -> replay_actions(next_state, rest, engine_opts, next_step, shadow?)
-            findings -> {:reproduced, {:invariants, next_step, findings}}
-          end
-
-        {:error, reason} ->
-          {:reproduced, {:engine_error, next_step, pid, action, reason}}
-
-        {:crash, s, p, a, e, st} ->
-          {:reproduced, {:crash, s, p, a, Exception.message(e), st}}
       end
     end
   end
+
+  defp confirmed?(state, pid, action) do
+    {legal, stats} = Engine.legal_actions_with_stats(state, pid)
+    action in legal and action not in stats.unsure_actions
+  end
+
+  defp finding_result(findings, target, index) do
+    if target &&
+         Enum.any?(
+           findings,
+           &(&1.kind == target.kind and &1.step == target.step and &1.meta == target.meta)
+         ),
+       do: {:halt, {:reproduced, {target.kind, index, target.step, findings}}},
+       else: {:halt, {:error, {:diverged, index, findings}}}
+  end
+
+  defp shadow_findings(state, step, pid, %{step: step, kind: kind}, opts) do
+    if String.starts_with?(Atom.to_string(kind), "shadow_") and state.status == :in_progress and
+         is_nil(state.pending_prompt) and state.priority_player_id == pid do
+      {legal, stats} = Engine.legal_actions_with_stats(state, pid)
+      Invariants.check_shadow_legal_actions(state, pid, legal, stats.unsure_actions, step, opts)
+    else
+      []
+    end
+  end
+
+  defp shadow_findings(_, _, _, _, _), do: []
 end

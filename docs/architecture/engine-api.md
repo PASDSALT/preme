@@ -1,0 +1,177 @@
+# Engine API roadmap for agents, ML and replay
+
+These are proposed contracts. The [local reasoning roadmap](local-reasoning.md)
+tracks the order of work. Card expansion stays paused.
+
+A driver may hold a game state and pass it back to PREME. It should be
+able to choose a move, simulate a branch and record what happened without
+reading a field of that state. The same rule owners that accept a move
+should supply the choices. Keep policy, scoring, learning and sampling
+preferences outside those rules.
+
+## Delivery order
+
+| Order | Priority | Deliverable | First consumer check |
+| --- | --- | --- | --- |
+| 1 | P0 | Attempt identity, durable failure evidence and exact reproduction | A recorder can distinguish a rejected proposal, its fallback and a later rollback without aligning logs after play. |
+| 2 | P0 | Viewer facts and prompt visibility | A policy can discard its sickness tracker, printed mana walker and per-prompt reveal switches. |
+| 3 | P0 | Prompt descriptors and legal combat completions | A decoder can submit decisions without reconstructing rules or guessing reply formats. |
+| 4 | P0 | Shared automatic advancement | Runner, recorders, rollouts and matches pause at the same decisions under the same options. |
+| 5 | P0 | Seeded sampling from a viewer's information | Search and recording use one sampler. This can begin after step 2 establishes visibility. |
+| 6 | P1 | Card identity, face lookup and mechanical IR | Datasets can pin the compiled store and extract mechanics without parsing prose. Pull the digest forward into step 1. |
+| 7 | P1 | Shared projections and rollout stopping | Search can obtain seat views and stop at a quiet position without inspecting game state. |
+| 8 | P2 | Optional reduction in presentation work | Only pursue after measuring end-to-end rollout cost and proving transition parity. |
+
+### 1. Start with attempted actions
+
+[Attempt](../../lib/preme/playtest/attempt.ex) already executes one operation.
+[Runner](../../lib/preme/playtest/runner.ex) records tuples and checks
+confirmed actions. [Reproducer](../../lib/preme/playtest/reproducer.ex)
+reads v2 completed logs and v3 attempts. Extend these paths in small steps.
+
+1. First, round-trip atom and string seats through game creation, summary
+   and replay. Preserve typed IDs in the bundle. Avoid collisions between
+   seats with the same display string. Retain v2 and v3 readers and fixtures.
+2. Introduce a structured attempt alongside the completed action log.
+   Record a monotonic attempt index, steps before and after, seat, exact
+   command, prompt ID and kind, source, caller's opaque `decision_ref`,
+   `recovery_of`, confirmation status and outcome. Distinguish policy,
+   fallback, automatic pass, payment, prompt answer and cancellation.
+   Errors and crashes consume an index but no completed step.
+3. Use an `on_attempt` sink owned by the private driver. Emit a start
+   before entering the engine or planner, then the outcome under the same index.
+   Flush a failure before trying recovery. Kill a worker mid-call and
+   verify the recorded prefix ends in an incomplete attempt. Never infer
+   success or a particular crash from a missing outcome.
+4. Attribute cancellation to the root attempt and the exact rolled-back
+   indices. Use the engine's retained activations. A nested cancellation
+   may preserve mana, a concession or the enclosing payment. Test a cast
+   through modes, targets and failed payment. A cancelled root cannot
+   become a successful search leaf. Training can exclude substituted and
+   undone decisions without discarding a retained action.
+5. Carry engine and caller revisions, discovery source and the compiled
+   store digest in bundle metadata. Detect a mismatched store on replay.
+   Expose `Reproducer.classify_finding/1`. Version incompatible additions. Preserve incomplete and divergent
+   outcomes when evidence is missing or differs.
+
+**Acceptance.** Force an invalid prompt answer and a successful fallback,
+then a confirmed priority rejection and a fallback pass. Verify order,
+links, player, command, failure kind, attempt index and completed step.
+Use `Engine.legal_actions_with_stats/2` before priority choices. Keep
+uncertain actions distinct from confirmed ones. Test classification of
+engine and planner crashes, invariant failures and confirmed rejection or
+cancellation separately from invalid policy replies. An uncertain rejection
+alone establishes neither a policy error nor an engine defect.
+
+### 2. Define what each viewer knows
+
+Use [Projection.View](../../lib/preme/projection/view.ex) for visibility
+and live characteristics. The internal projection already computes
+summoning sickness. The player view already projects passed priority in
+turn order. Test that list as player IDs, including departures.
+
+- Expose public `summoning_sick?`, `repeatable_mana_colors` and per-player
+  `mana_supply`. Count lands, untapped lands, available repeatable sources
+  and source counts for W, U, B, R, G, C and flexible colors. Exclude
+  one-shot, sacrifice and mana-spending abilities. State how flexible
+  sources are counted. Color counts can overlap and do not prove a
+  payment is legal. Use the payment planner for that question.
+- Add structured protection predicates and ward costs alongside display
+  strings. Normalize event `actor_player_id` where the event identifies
+  one, leaving it nil when no actor can be inferred.
+- Give the viewer a single `pending_prompt.revealed_cards` collection for
+  newly visible cards. Share visibility with the sampler. Preserve known
+  order for an ordered look and withhold hidden order for library search.
+
+**Acceptance.** Check haste, changed control, animation, ability loss and
+land-type overrides on the next view. Vary unrevealed identities and order
+while holding public facts and viewer knowledge fixed. Compare complete
+views, including prompt choices, event redaction and mana summaries for
+each seat and spectators. A raw prompt, continuation, internal object or
+private attempt log must never be part of a policy observation.
+
+### 3. Make prompt offers authoritative
+
+Add a viewer-safe `Prompt.describe/2` through the projection boundary.
+Preserve callback names and saved contexts. Expose ID, owner, stage
+(pregame, announcement, payment, resolution, combat or state-based action),
+cancellation and mana permissions, projected source, any forced answer,
+and a tagged choice description. Use one-of, bounded subset with ordering
+and repetition, partition, boolean, integer range, combat or an explicitly
+documented custom form. Each entry carries its exact reply value, role,
+public object, player or ability reference and applicable cost. Offer
+private values only to the seat allowed to answer. Test every supported
+kind through `Engine.handle_action`, including restored prompts, changes
+of owner, nested payments and bystander departure.
+
+[Attacks](../../lib/preme/combat/attacks.ex) and
+[Blocks](../../lib/preme/combat/blocks.ex) should derive offers and
+validation from the same predicates. Include target and blocker matrices,
+requirements, capacities, minimum blockers, company and group constraints.
+A pair can be eligible without forming a complete legal declaration.
+For `Combat.legal_next_assignments/3`, compare every prefix on small
+boards with **all valid completions**. Cover flight and reach, shadow,
+fear, intimidate, horsemanship, protection predicates, landwalk, menace,
+extra blocks and static restrictions. If `Combat.repair_partial_plan/2` is offered,
+make it explicit, validate the result and record the substitution.
+
+### 4. Advance to the next decision
+
+Extract `Playtest.Auto.advance/2` from Runner after the attempt and prompt
+contracts exist. Return decision needed, finished, stalled or crashed,
+with opaque state and ordered attempts and events for the trusted driver.
+Expose only projected facts and legal or uncertain actions to the policy.
+Keep automatic payment, source exclusions, cancellation tracking and
+smart passing configurable. Reuse the planner's ordinary then all-source
+paths. Cancel only when permitted. Cover forced passes, empty combat,
+opening hands and forced replies. A stalled driver must return control.
+
+**Acceptance.** Replay one seeded game through Runner and the shared
+stepper with matching options. Compare each decision, attempt, emitted
+event, cancellation and final state. Migrate each downstream loop against
+this trace before deleting its copy. Keep smart passes distinct from
+forced moves.
+
+### 5. Sample worlds without revealing hidden order
+
+`Determinize.sample/4` takes opaque state, viewer, seed and options.
+Start with open decklists. Canonicalize each player's unpinned hand and
+library together before sampling. Use independent seeded randomness for
+the sample and its future play. Preserve zone counts, visible identities,
+known positions, frozen tops, prompt reveals and face-down visibility.
+A known card in a search need not have a known library position. Reject
+unsupported contexts explicitly until sampling and subsequent replies
+are safe, including references in pending choices and saved rollback
+states. Reserve belief-weighted or caller-supplied pools for later.
+
+**Acceptance.** Require identical viewer projections before and after
+sampling. For a fixed seed, permuting the unknown cards or exchanging
+them between hidden hand and library must produce the same sampled
+world. Also verify variation across seeds where alternatives exist.
+Exercise priority, combat, scry, surveil, library and opponent-hand
+choices, morph and foretell. Resume choices, draw and cancel in sampled
+branches to detect references back to the original hidden arrangement.
+
+### 6. Identify the compiled store and expose mechanics
+
+Define `CardStore.snapshot_digest/1` over a deterministic, versioned
+ordering of compiled definitions including oracle IDs, faces, abilities
+and support flags. Use SHA-256 over the canonical encoding. Verify insertion-order independence and sensitivity
+to changed mechanics. Index combined and individual face names for
+`fetch_face_abilities/2`, including split cards, Adventures and modal
+double-faced cards. Test both faces and define ambiguity handling.
+
+`IR.mechanical_abilities/1` should return a separate feature representation.
+Remove prose and name-specific values, preserve structural IDs, subtype
+and counter strings, and normalize equivalent opcode forms. A rename
+must leave these features unchanged. Keep executable IR intact.
+
+### 7–8. Support search and measure it
+
+Implement `Projection.for_players/2` with one characteristics snapshot
+and the existing per-viewer projector. Require exact equality with separate
+calls for each viewer. Define `Engine.quiescent?/1` for rollout stopping
+as in progress, no pending prompt, empty stack and outside combat.
+Test each condition separately. Measure throughput and layer evaluations
+on fixed workloads before considering any fast path. Skipping presentation
+work must preserve state, prompt IDs, rule events, replay and randomness.

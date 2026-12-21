@@ -7,6 +7,7 @@ It is paired with [PREME Oracle](https://github.com/PASDSALT/preme-oracle), an i
 > **Note:** PREME is a rules engine library, not a playable game client. It includes no UI, no card art, and no bundled card database. Card support is still a work in progress (all 517 *Foundations* cards and 41.98% of *Vintage* cards compile today).
 
 Card expansion is paused while we [isolate rule decisions and verify their interactions](docs/architecture/local-reasoning.md).
+The [engine API roadmap](docs/architecture/engine-api.md) covers recording, agent decisions and hidden-information-safe search.
 
 ## Why this exists
 

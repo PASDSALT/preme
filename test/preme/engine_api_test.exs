@@ -1,0 +1,400 @@
+defmodule Preme.EngineApiTest do
+  use ExUnit.Case, async: true
+
+  alias Preme.{
+    CardDefinition,
+    CardStore,
+    Combat,
+    CombatState,
+    Determinize,
+    Engine,
+    Projection,
+    Prompt,
+    Zones
+  }
+
+  alias Preme.Playtest.{Auto, Session, Attempt, Runner, Reproducer}
+  alias Preme.Effects.VM
+  alias Preme.Oracle.Setup
+
+  defp card(name, attrs) do
+    struct!(
+      CardDefinition,
+      [oracle_id: name, name: name, layout: "normal", supported?: true] ++ attrs
+    )
+  end
+
+  defp creature(name, keys) do
+    card(name,
+      types: [:creature],
+      power: 2,
+      toughness: 2,
+      abilities: [%{kind: :keyword, keywords: keys, id: {:line, 1}, line: 1}]
+    )
+  end
+
+  defp game(keys \\ [:menace]) do
+    cards = [
+      card("Land", types: [:land], subtypes: ["Forest"]),
+      card("Spell", types: [:artifact], mana_cost: %{generic: 7}, mana_value: 7),
+      creature("Attacker", keys),
+      creature("Blocker", [:reach])
+    ]
+
+    store = CardStore.new(cards)
+
+    common = %{
+      "library" => ~w(Land Spell Attacker Blocker Land Spell),
+      "hand" => ["Spell"],
+      "filler" => 0
+    }
+
+    alice = Map.put(common, "battlefield", ["Attacker", "Land"])
+    bob = Map.put(common, "battlefield", ["Blocker", "Blocker", "Land"])
+    {:ok, s, _} = Setup.build(%{"setup" => %{"alice" => alice, "bob" => bob}}, store)
+    s
+  end
+
+  test "one snapshot, independent seat visibility and quiet positions" do
+    s = game([{:ward, [mana: %{generic: 2}]}, {:protection, {:color, :black}}])
+    views = Projection.for_players(s, [:alice, :bob, :spectator])
+
+    for {id, v} <- views do
+      assert v == Projection.for_player(s, id)
+      assert %{total_lands: 1, untapped_sources: 1, G: 1} = v.players.alice.mana_supply
+      assert Enum.any?(v.battlefield, &(&1.repeatable_mana_colors == [:G]))
+      assert Enum.any?(v.battlefield, &(length(&1.keyword_spec) == 2))
+    end
+
+    assert Engine.quiescent?(s)
+    refute Engine.quiescent?(%{s | status: :finished})
+    refute Engine.quiescent?(%{s | phase: :combat})
+    refute Engine.quiescent?(put_in(s.zones[:stack], [1]))
+    refute Engine.quiescent?(%{s | pending_prompt: %{}})
+  end
+
+  test "hidden hand/library permutation disappears, visible hands and zone counts stay fixed" do
+    s = game()
+    [h] = Zones.ids(s, {:hand, :bob})
+    [l | rest] = Zones.ids(s, {:library, :bob})
+
+    swapped =
+      s
+      |> put_in([Access.key(:zones), {:hand, :bob}], [l])
+      |> put_in([Access.key(:zones), {:library, :bob}], Enum.reverse([h | rest]))
+      |> put_in([Access.key(:objects), l, Access.key(:zone)], {:hand, :bob})
+      |> put_in([Access.key(:objects), h, Access.key(:zone)], {:library, :bob})
+
+    assert Projection.for_player(s, :alice) == Projection.for_player(swapped, :alice)
+    assert {:ok, w} = Determinize.sample(s, :alice, 17)
+    assert {:ok, ^w} = Determinize.sample(swapped, :alice, 17)
+    assert {:ok, w2} = Determinize.sample(s, :alice, 18)
+    refute w.zones == w2.zones
+    assert Projection.for_player(w, :alice) == Projection.for_player(s, :alice)
+
+    for {zone, ids} <- w.zones do
+      assert length(ids) == length(s.zones[zone])
+      for id <- ids, do: assert(w.objects[id].zone == zone)
+    end
+  end
+
+  test "private library prompts remain answerable in the sampled world" do
+    for op <- [
+          {:scry, :controller, 2},
+          {:surveil, :controller, 2},
+          {:look_top_and_pick, :controller, 2, :card,
+           %{max: 1, destination: :hand, reveal?: false, rest_destination: :graveyard}},
+          {:search_library, :controller, :card,
+           %{
+             max: 1,
+             up_to?: false,
+             destination: :hand,
+             tapped?: false,
+             reveal?: false,
+             shuffle?: true
+           }}
+        ] do
+      {:awaiting_input, :alice, p, s, _} =
+        VM.run(game(), op, %{controller_id: :alice, source_object_id: nil})
+
+      assert nil == Prompt.describe(s, :bob)
+      assert {:ok, w} = Determinize.sample(s, :alice, 11)
+      assert Projection.for_player(w, :alice) == Projection.for_player(s, :alice)
+      spec = Prompt.describe(w, :alice)
+      refute Map.has_key?(spec, :continuation)
+      assert spec.revealed_cards != []
+
+      answer =
+        case spec.choice_spec do
+          {:partition, %{items: xs, buckets: [:top, key]}} -> %{key => [], top: xs}
+          {:subset, %{candidates: [first | _]}} -> [first.value]
+        end
+
+      assert {:ok, _, _} = Attempt.run(w, :alice, {:respond, p.id, answer}, [])
+    end
+  end
+
+  test "automatic payment records both failures, then rolls back the sampled cast" do
+    s = game()
+    [oid] = Zones.ids(s, {:hand, :alice})
+    action = {:cast_spell, oid}
+    {{:ok, pending, _}, r, t} = Session.run(Session.new(), s, :alice, action, decision_ref: :cast)
+    assert r.attempt_index == 1
+    assert {:ok, w} = Determinize.sample(pending, :alice, 55)
+    assert {:ok, expected} = Determinize.sample(s, :alice, 55)
+
+    assert {{:stalled, :step_limit, restored, [first, retry, cancel], _}, _} =
+             Auto.advance(w, t, max_steps: 1)
+
+    assert first.outcome == {:error, :insufficient_mana}
+    assert retry.recovery_of == 2
+    assert cancel.recovery_of == 3
+    assert cancel.outcome == {:cancelled, %{root_attempt: 1, rolled_back_attempts: [1]}}
+    assert restored.zones == expected.zones
+    assert restored.rng == expected.rng
+  end
+
+  test "the shared driver matches Runner on a seeded game" do
+    decks = %{"seat1" => [], "seat2" => []}
+    store = CardStore.new([])
+    result = Runner.play_game(%{store: store}, decks, seed: 12)
+    {:awaiting_input, _, _, s, _} = Attempt.new_game(store, decks, result.turn_order, 12)
+    {records, final} = drive(s, Session.new(), result.attempts, [])
+    assert final.outcome == result.outcome
+    assert records == result.attempts
+  end
+
+  defp drive(s, t, expected, acc) do
+    case Auto.advance(s, t, []) do
+      {{:finished, final, rs, _}, _} ->
+        {acc ++ rs, final}
+
+      {{:decision_needed, d, state, rs, _}, session} ->
+        record = Enum.at(expected, session.index)
+        assert d.player_id == record.player_id
+
+        {{:ok, next, _}, r, t} =
+          Session.run(session, state, d.player_id, record.action,
+            decision_ref: record.decision_ref,
+            confirmed_legal?: record.confirmed_legal?
+          )
+
+        drive(next, t, expected, acc ++ rs ++ [r])
+    end
+  end
+
+  test "attempt failures stay linked without consuming steps" do
+    s = game()
+
+    {:awaiting_input, pid, p, s, _} =
+      Combat.enter_declare_attackers(%{s | phase: :combat, step: :declare_attackers}, [])
+
+    {{:error, _}, r, t} =
+      Session.run(Session.new(), s, pid, {:respond, p.id, :bad}, decision_ref: 18)
+
+    {{:ok, _, _}, f, _} =
+      Session.run(t, s, pid, {:respond, p.id, %{}}, decision_ref: 18, source: :fallback)
+
+    assert f.recovery_of == r.attempt_index
+    assert f.step_before == r.step_after and r.step_after == 0
+    assert Reproducer.classify_finding(r) == :policy_mistake
+    assert Reproducer.classify_finding(%{r | prompt_id: nil, confirmed_legal?: false}) == :unknown
+
+    assert Reproducer.classify_finding(%{r | prompt_id: nil, confirmed_legal?: true}) ==
+             :engine_defect
+  end
+
+  test "block prefixes admit exactly the engine's legal completions" do
+    for keys <- [
+          [:menace],
+          [:flying],
+          [:shadow],
+          [:horsemanship],
+          [:intimidate],
+          [:fear],
+          [:forestwalk],
+          [{:protection, {:type, :creature}}]
+        ] do
+      s = game(keys)
+
+      a =
+        Enum.find(Projection.for_player(s, :alice).battlefield, &(&1.name == "Attacker")).object_id
+
+      c = %CombatState{
+        attacker_defenders: %{a => :bob},
+        attackers: %{a => {:player, :bob}},
+        attackers_declared?: true
+      }
+
+      {:awaiting_input, :bob, p, s, _} =
+        Combat.enter_declare_blockers(
+          %{s | combat: c, phase: :combat, step: :declare_blockers},
+          []
+        )
+
+      assert {:ok, _} = Determinize.sample(s, :bob, 1)
+      %{choice_spec: {:combat_assign, o}} = Prompt.describe(s, :bob)
+      [x, y] = o.candidates
+      values = [:skip, [a]]
+
+      valid =
+        for u <- values,
+            v <- values,
+            plan = Map.reject(%{x => u, y => v}, fn {_, w} -> w == :skip end),
+            match?({:ok, _, _}, Attempt.run(s, :bob, {:respond, p.id, plan}, [])),
+            do: {u, v}
+
+      assert Combat.legal_next_assignments(o, %{}, x) == Enum.uniq(Enum.map(valid, &elem(&1, 0)))
+
+      for u <- values do
+        assert Combat.legal_next_assignments(o, %{x => u}, y) == for({^u, v} <- valid, do: v)
+      end
+
+      repaired = Combat.repair_partial_plan(o, %{x => [a]})
+      assert {:ok, _, _} = Attempt.run(s, :bob, {:respond, p.id, repaired}, [])
+    end
+  end
+
+  test "mode and target choices roll back with their own root and no planner failures" do
+    s = game()
+    [id] = Zones.ids(s, {:hand, :alice})
+    target = %Preme.TargetSpec{id: :t1, filter: {:and, [:permanent, {:type, :creature}]}}
+
+    modes =
+      for i <- 1..2,
+          do: %Preme.ModeSpec{
+            id: i,
+            label: "Pick",
+            targets: [target],
+            effect: {:destroy, {:slot, :t1}}
+          }
+
+    ab = %{
+      kind: :spell,
+      line: 1,
+      id: {:line, 1},
+      modes: modes,
+      mode_count: 1,
+      targets: [],
+      effect: nil
+    }
+
+    spell = %{s.objects[id].base | types: [:sorcery], abilities: [ab]}
+    s = put_in(s.objects[id].base, spell)
+    {{:ok, s, _}, _, t} = Session.run(Session.new(), s, :alice, {:cast_spell, id})
+
+    {s, t} =
+      Enum.reduce([:choose_modes, :choose_targets], {s, t}, fn kind, {s, t} ->
+        %{
+          kind: ^kind,
+          stage: :announcement,
+          id: p,
+          choice_spec: {:subset, %{candidates: [x | _]}}
+        } = Prompt.describe(s, :alice)
+
+        {{:ok, next, _}, _, t} = Session.run(t, s, :alice, {:respond, p, [x.value]})
+        {next, t}
+      end)
+
+    assert {{:stalled, :step_limit, _, [_, _, cancel], _}, _} = Auto.advance(s, t, max_steps: 1)
+    assert cancel.outcome == {:cancelled, %{root_attempt: 1, rolled_back_attempts: [1, 2, 3]}}
+  end
+
+  test "passed seats exclude departures and a land changes supply immediately on animation, haste and control change" do
+    s = game()
+    s = %{s | passed_priority: MapSet.new([:bob, :alice])}
+    assert Projection.for_player(s, :alice).passed_priority == [:alice, :bob]
+
+    assert Projection.for_player(put_in(s.players.bob.lost?, true), :alice).passed_priority == [
+             :alice
+           ]
+
+    id =
+      Enum.find(
+        Projection.for_player(s, :alice).battlefield,
+        &(&1.controller_id == :alice and :land in &1.types)
+      ).object_id
+
+    animated = %{
+      s.objects[id].base
+      | types: [:land, :creature],
+        power: 1,
+        toughness: 1,
+        subtypes: ["Island"]
+    }
+
+    s = put_in(s.objects[id].base, animated)
+    s = put_in(s.objects[id].controlled_since_turn_start, nil)
+    view = Projection.for_player(s, :alice)
+    assert view.players.alice.mana_supply.untapped_sources == 0
+    assert Enum.find(view.battlefield, &(&1.object_id == id)).summoning_sick?
+    s = put_in(s.objects[id].base.abilities, creature("H", [:haste]).abilities)
+    assert Projection.for_player(s, :alice).players.alice.mana_supply[:U] == 1
+    s = put_in(s.objects[id].controller_id, :bob)
+    assert Projection.for_player(s, :alice).players.bob.mana_supply[:U] == 1
+  end
+
+  test "opponent hand choices keep projected identities and resume" do
+    op = {:reveal_hand_and_choose_discard, :controller, :each_opponent, :any}
+
+    {:awaiting_input, :alice, p, s, _} =
+      VM.run(game(), op, %{controller_id: :alice, source_object_id: nil})
+
+    %{revealed_cards: [%{object_id: id}]} = Prompt.describe(s, :alice)
+    assert {:ok, w} = Determinize.sample(s, :alice, 11)
+    assert {:ok, next, _} = Attempt.run(w, :alice, {:respond, p.id, [id]}, [])
+    assert [] == Zones.ids(next, {:hand, :bob})
+  end
+
+  test "a sampled morph and foretold card stay private, then drawing consumes the sample" do
+    s = game()
+
+    morph =
+      Enum.find(Projection.for_player(s, :bob).battlefield, &(&1.name == "Blocker")).object_id
+
+    [foretold] = Zones.ids(s, {:hand, :bob})
+    s = put_in(s.zones[{:hand, :bob}], [])
+    s = put_in(s.zones[:exile], [foretold])
+    s = put_in(s.objects[foretold].zone, :exile)
+
+    s =
+      Enum.reduce([{morph, :morph}, {foretold, :foretold}], s, fn {id, kind}, state ->
+        update_in(state.objects[id], fn obj ->
+          %{obj | face_down?: true, meta: %{obj.meta | face_down_kind: kind}}
+        end)
+      end)
+
+    assert {:ok, w} = Determinize.sample(s, :alice, :draw)
+
+    for id <- [morph, foretold] do
+      assert w.objects[id] == s.objects[id]
+      assert Projection.visible_to(w, id) == [:bob]
+    end
+
+    [first | _] = Zones.ids(w, {:library, :alice})
+
+    assert {:ok, next, _} =
+             VM.run(w, {:draw_cards, :controller, 1}, %{
+               controller_id: :alice,
+               source_object_id: nil
+             })
+
+    assert Enum.any?(
+             Zones.ids(next, {:hand, :alice}),
+             &(next.objects[&1].entity_id == w.objects[first].entity_id)
+           )
+  end
+
+  test "attack choices match the declaration callback after serialization" do
+    {:awaiting_input, :alice, p, s, _} =
+      Combat.enter_declare_attackers(%{game() | phase: :combat, step: :declare_attackers}, [])
+
+    {:ok, s} = Preme.GameState.from_binary(Preme.GameState.to_binary(s))
+    %{choice_spec: {:combat_assign, o}} = Prompt.describe(s, :alice)
+    [a] = o.candidates
+    assert [:skip, {:player, :bob}] == Combat.legal_next_assignments(o, %{}, a)
+
+    for plan <- [%{}, %{a => {:player, :bob}}],
+        do: assert({:ok, _, _} = Attempt.run(s, :alice, {:respond, p.id, plan}, []))
+  end
+end

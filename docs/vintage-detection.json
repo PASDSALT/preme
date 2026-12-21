@@ -1,5 +1,5 @@
 {
-  "through_cycle": 34,
+  "through_cycle": 35,
   "batches": [
     {
       "batch": "26-skulk",
@@ -71,7 +71,15 @@
       "cycle": 33,
       "frozen": "a6ca9b8",
       "evidence": "vintage-cycle-33.md",
-      "defects": []
+      "defects": [
+        {
+          "id": "33-hurt-trigger-player",
+          "seen": 35,
+          "first": "review",
+          "result": "unknown",
+          "evidence": "vintage-review-05.md#retrospective-findings"
+        }
+      ]
     },
     {
       "batch": "34-historic",
@@ -85,7 +93,15 @@
       "cycle": 35,
       "frozen": "1806f9d",
       "evidence": "vintage-cycle-35.md",
-      "defects": []
+      "defects": [
+        {
+          "id": "35-revolt-concession",
+          "seen": 35,
+          "first": "review",
+          "result": "missed",
+          "evidence": "vintage-review-05.md#retrospective-findings"
+        }
+      ]
     }
   ]
 }

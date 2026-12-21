@@ -29,7 +29,7 @@ end
        removal: deck.("Swamp", ["You Are Already Dead", "Typhoid Rats", "Lurking Deadeye"]),
        damage: deck.("Forest", ["Ravenous Daggertooth", "Ripjaw Raptor", "Bear Cub"]),
        historic: deck.("Swamp", ["Cabal Paladin", "Ornithopter", "Bronze Sable"]),
-       revolt: deck.("Forest", ["Greenwheel Liberator", "Silkweaver Elite", "Bear Cub"]),
+       revolt: deck.("Forest", ["Greenwheel Liberator", "Silkweaver Elite", "Lotus Petal"]),
        control: deck.("Mountain", ["Shock", "Hill Giant", "Goblin Piker"])
      }, [:counters, :removal, :damage, :historic, :revolt]}
   else

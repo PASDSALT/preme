@@ -63,6 +63,11 @@ Cycles 1–25 have no comparable prospective rate.
 | [Relative power](vintage-cycle-28.md) | 5 | 5 | 3/3 | 2/2 | Stacking with skulk | Same older issue | 0 observed |
 | [Combat companions](vintage-cycle-29.md) | 11 | 11 | 3/3 | 3/3 | All three caught | Bot fixed before merge | 0 observed |
 | [Before attackers](vintage-cycle-30.md) | 23 | 23 | 3/3 | 3/3 | Responding on the stack | 0 observed | 0 observed |
+| [Proliferate](vintage-cycle-31.md) | 49 | 49 | 3/3 | 3/3 | Placement controller and continuation | 0 observed | 0 observed |
+| [Damaged targets](vintage-cycle-32.md) | 18 | 18 | 3/3 | 2/2 | Damage history and object identity | 0 observed | 0 observed |
+| [Damage received](vintage-cycle-33.md) | 30 | 30 | 3/3 after fixture repair | 2/2 isolated | Multiple sources, missing player | Validator fixed before merge | 0 observed |
+| [Historic casts](vintage-cycle-34.md) | 12 | 12 | 3/3 | 2/2 | Owner vs caster | 0 observed | 0 observed |
+| [Revolt](vintage-cycle-35.md) | 22 | 22 | 3/3 | 2/2 | Last controller, tokens and concession | Departure fixed before merge | 0 observed |
 
 | Batch | Targeted gameplay activations | Elapsed engineering time | Maintenance evidence |
 | --- | --- | --- | --- |
@@ -115,6 +120,11 @@ Cycles 1–25 have no comparable prospective rate.
 | Relative power | 86 attacks by two restricted creatures | — | 6 focused tests, one scenario |
 | Combat companions | 81 attacks by three restricted creatures | — | 25 focused tests, two scenarios |
 | Before attackers | 33 activations by two sources | — | 25 focused tests, three scenarios |
+| Proliferate | 16 prompt responses | — | 10 focused tests, two scenarios |
+| Damaged targets | 17 Lurking Deadeye triggers | — | 6 focused tests, one scenario |
+| Damage received | 15 dinosaur triggers | — | 9 focused tests, two scenarios |
+| Historic casts | 6 Cabal Paladin triggers | — | 11 focused tests, two scenarios |
+| Revolt | 4 counter entries and 2 draw triggers | — | 15 focused tests, two scenarios |
 
 Track elapsed work separately from compute duration. For follow-up costs,
 record minutes when available alongside fixtures changed, stale anchors and
@@ -292,3 +302,11 @@ edits with the ordinary files and **12/12** after expansion. Removing
 three overlaps with author edits gives **6/9** and **9/9**. The game
 counts above share a 24-game schedule after the bot fixes. All five
 batches remain provisional in the [real defect register](vintage-detection.json).
+
+The [cycles 31–35 review](vintage-review-05.md) found **3/11** independent
+edits with ordinary focused tests and **11/11** with the review tests.
+One Saga edit overlaps the author plan. The corresponding scores without
+it are **2/10** and **10/10**. Both scored selections caught **1/2**
+held-out transfers. Two real issues surfaced during retrospective review.
+The five batches through 30 have closed. Cycles 31–35 remain provisional.
+The gameplay rows share the revised 24-game schedule.

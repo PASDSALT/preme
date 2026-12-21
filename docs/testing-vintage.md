@@ -597,3 +597,18 @@ Block on confirmed regressions, unexplained baseline losses, incorrect semantics
 For a new draw clause, use different numbers for draw, loss and mill. Check both the top cards' identities and how many cards changed zones. Cast with several player counts, a short library and a replacement effect. Record events at the action that emitted them and check that no zone transition is reported twice. In the pilot, tests that checked only translation missed all three seeded execution mistakes.
 
 For payment cancellation, draw a dependency graph from the scenario. If a source creates an object, another source taps it or removes a counter, and a third sacrifices it, retaining the second action requires the first even when the third is reversed. Vary which costs share the object and whether the activations are nested. Recheck the intermediate and final states.
+
+## Lessons from cycles 31–35
+
+For a new trigger, list the object, player and amounts the event
+actually supplies. Test both resolution of available references and
+rejection of absent references by the validator. For turn history,
+trace each way the fact can change. Try owner concession with a
+borrowed permanent in a three-player game, then compare cancelled
+and retained mana sacrifices with and without an earlier departure.
+
+For prompts with group constraints, submit the heuristic's first
+answer from the projected view, without retries. Pair a single valid
+choice with a case that requires multiple choices to meet a threshold.
+Keep the blind transfer score frozen before adding a regression.
+See the [cycle 35 evidence](vintage-review-05.md).

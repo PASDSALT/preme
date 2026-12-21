@@ -1,13 +1,13 @@
 {
-  "source": "lib/preme/triggers/collection.ex",
+  "source": "lib/preme/triggers/damage_batch.ex",
   "test": "test/preme/vintage_damage_batch_test.exs",
   "edits": [
     {
-      "find": "Map.put(acc, key, total + amt)",
+      "find": "Map.put(sums, key, n + amount)",
       "replace": {
-        "first_only": "Map.put(acc, key, total)",
-        "last_only": "Map.put(acc, key, amt)",
-        "duplicate_hit": "Map.put(acc, key, total + 2 * amt)"
+        "first_only": "Map.put(sums, key, n)",
+        "last_only": "Map.put(sums, key, amount)",
+        "duplicate_hit": "Map.put(sums, key, n + 2 * amount)"
       }
     },
     {
@@ -18,16 +18,17 @@
       }
     },
     {
-      "find": "damage_by_source(executed_events) ++",
+      "find": "++ dealt(positive)",
       "replace": {
-        "per_hit": "Enum.flat_map(executed_events, &damage_by_source([&1])) ++"
+        "per_hit": "++ Enum.flat_map(positive, &dealt([&1]))"
       }
     },
     {
       "find": "%{damage_batch: true, combat?: true, source_id: src} = event",
       "replace": {
         "ignore_combat_filter": "%{damage_batch: true, source_id: src} = event"
-      }
+      },
+      "source": "lib/preme/triggers/collection.ex"
     }
   ]
 }

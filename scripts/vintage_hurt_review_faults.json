@@ -1,18 +1,19 @@
 {
-  "source": "lib/preme/triggers/collection.ex",
+  "source": "lib/preme/triggers/damage_batch.ex",
   "test": "test/preme/vintage_{hurt,damage_trigger_review}_test.exs",
   "edits": [
     {
-      "find": "defp damage_received(events) do\n    events\n    |> Enum.reduce(%{}, fn\n      %Events.DealDamage{target: {:object, victim}, amount: amount}, totals\n      when is_integer(amount) and amount > 0 ->\n        Map.update(totals, victim, amount, &(&1 + amount))\n\n      _, totals ->\n        totals\n    end)\n    |> Enum.sort()\n    |> Enum.map(fn {victim, amount} -> %{damage_received_by: victim, amount: amount} end)\n  end",
+      "find": "  defp received(hits) do\n    totals =\n      for {_, {:object, id}, _, amount} <- hits, reduce: %{} do\n        sums -> Map.update(sums, id, amount, &(&1 + amount))\n      end\n\n    for {id, amount} <- Enum.sort(totals), do: %{damage_received_by: id, amount: amount}\n  end",
       "replace": {
-        "per_source": "defp damage_received(events) do\n    events\n    |> Enum.reduce(%{}, fn\n      %Events.DealDamage{source_id: src, target: {:object, victim}, amount: amount}, totals\n      when is_integer(amount) and amount > 0 ->\n        Map.update(totals, {victim, src}, amount, &(&1 + amount))\n\n      _, totals ->\n        totals\n    end)\n    |> Enum.sort()\n    |> Enum.map(fn {{victim, _src}, amount} -> %{damage_received_by: victim, amount: amount} end)\n  end"
+        "per_source": "  defp received(hits) do\n    totals =\n      for {src, {:object, id}, _, amount} <- hits, reduce: %{} do\n        sums -> Map.update(sums, {id, src}, amount, &(&1 + amount))\n      end\n\n    for {{id, _src}, amount} <- Enum.sort(totals), do: %{damage_received_by: id, amount: amount}\n  end"
       }
     },
     {
-      "find": "damage_received(executed_events) ++",
+      "find": "damage_occurrences(executed_events) ++",
       "replace": {
-        "require_survival": "Enum.reject(damage_received(executed_events), fn %{damage_received_by: id} -> after_state.objects[id].damage_marked >= Characteristics.get!(after_state, id).toughness end) ++"
-      }
+        "require_survival": "Enum.reject(damage_occurrences(executed_events), fn\n          %{damage_received_by: id} -> after_state.objects[id].damage_marked >= Characteristics.get!(after_state, id).toughness\n          _ -> false\n        end) ++"
+      },
+      "source": "lib/preme/triggers/collection.ex"
     }
   ]
 }

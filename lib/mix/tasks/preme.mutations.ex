@@ -5,7 +5,8 @@ defmodule Mix.Tasks.Preme.Mutations do
       mix preme.mutations OUT [--plan scripts/vintage_blocker_faults.json]
 
   Run trusted plans only. Each edit is compiled in a separate VM after a clean
-  baseline. Only completed suites with assertion failures count as detections.
+  baseline. An edit may override the plan source when a decision moves.
+  Only completed suites with assertion failures count as detections.
   """
   use Mix.Task
 
@@ -38,10 +39,12 @@ defmodule Mix.Tasks.Preme.Mutations do
       })
 
     plan = Map.new(pairs)
+    default_source = Map.fetch!(plan, "source")
 
     edits =
       Enum.flat_map(Map.fetch!(plan, "edits"), fn edit ->
-        %{"find" => old, "replace" => replacements} = Map.new(edit)
+        %{"find" => old, "replace" => replacements} = fields = Map.new(edit)
+        source = File.read!(Map.get(fields, "source", default_source))
 
         unless is_binary(old) and old != "" and is_list(replacements) and replacements != [],
           do: Mix.raise("Expected a nonempty source fragment and named replacements")
@@ -51,7 +54,7 @@ defmodule Mix.Tasks.Preme.Mutations do
                    Regex.match?(~r/\A[a-z0-9_]+\z/, label),
                  do: Mix.raise("Invalid mutation #{inspect(label)}")
 
-          {label, old, new}
+          {label, old, new, source}
         end)
       end)
 
@@ -61,7 +64,6 @@ defmodule Mix.Tasks.Preme.Mutations do
       do: Mix.raise("Duplicate mutation label")
 
     %{
-      source: File.read!(Map.fetch!(plan, "source")),
       test: Map.fetch!(plan, "test"),
       edits: edits
     }
@@ -78,8 +80,8 @@ defmodule Mix.Tasks.Preme.Mutations do
         unless Enum.any?(Path.wildcard(plan.test), &File.regular?/1),
           do: Mix.raise("#{path}: no tests match #{plan.test}")
 
-        for {label, old, new} <- plan.edits do
-          hits = length(:binary.matches(plan.source, old))
+        for {label, old, new, source} <- plan.edits do
+          hits = length(:binary.matches(source, old))
           if hits != 1, do: Mix.raise("#{path}: #{label} matches #{hits} times")
           if old == new, do: Mix.raise("#{path}: #{label} makes no change")
         end
@@ -98,15 +100,15 @@ defmodule Mix.Tasks.Preme.Mutations do
       do: Mix.raise("Invalid baseline #{baseline}, see #{out}/baseline.log")
 
     failures =
-      for {label, old, new} <- plan.edits, reduce: [] do
+      for {label, old, new, source} <- plan.edits, reduce: [] do
         failed ->
           result =
-            if length(:binary.matches(plan.source, old)) == 1 do
+            if length(:binary.matches(source, old)) == 1 do
               path = Path.join(out, label <> ".exs")
 
               File.write!(path, [
                 "Code.put_compiler_option(:ignore_module_conflict, true)\n",
-                String.replace(plan.source, old, new)
+                String.replace(source, old, new)
               ])
 
               witness(out, plan.test, label, ["-r", path])

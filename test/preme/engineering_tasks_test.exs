@@ -50,7 +50,20 @@ defmodule Preme.EngineeringTasksTest do
 
   test "preserve replacement order and allow deletion", %{tmp_dir: dir} do
     spec = plan(dir, ~s({"find":"example","replace":{"z":"other","a":""}}))
-    assert spec.edits == [{"z", "example", "other"}, {"a", "example", ""}]
+    assert spec.edits == [{"z", "example", "other", "example"}, {"a", "example", "", "example"}]
+  end
+
+  test "each fault can follow its own decision into a separate file", %{tmp_dir: dir} do
+    file = Path.join(dir, "owner.ex")
+    File.write!(file, "moved")
+
+    spec =
+      plan(
+        dir,
+        ~s({"source":#{JSON.encode!(file)},"find":"moved","replace":{"a":"bad"}},{"find":"example","replace":{"b":"bad"}})
+      )
+
+    assert spec.edits == [{"a", "moved", "bad", "moved"}, {"b", "example", "bad", "example"}]
   end
 
   test "reject duplicate, reserved and unsafe labels", %{tmp_dir: dir} do

@@ -1495,7 +1495,7 @@ defmodule Preme.BatchKOracleTest do
 
     test "CardDefinition Fingerprint.ir_hash matches ALL rows in baselines/pool_coverage.tsv",
          %{store: store, baseline: baseline} do
-      assert map_size(baseline.entries) == 13_589
+      assert map_size(baseline.entries) == 13_601
 
       for {oid, entry} <- baseline.entries do
         {:ok, defn} = CardStore.fetch_by_oracle_id(store, oid)

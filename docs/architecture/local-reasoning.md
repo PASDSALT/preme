@@ -10,6 +10,11 @@ activations and cancellations against live and sampled branches.
 
 ## Start here
 
+Use the [complexity checks and review questions](complexity.md) for each
+extraction. Compare the [initial report](health-587a0b1.md) with later
+checkpoints. Keep the reasoning evidence next to the decision owner.
+
+
 From a clean checkout with Elixir installed, run
 
 ```sh

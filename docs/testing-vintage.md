@@ -565,11 +565,19 @@ never chooses the needed action. Keep the broader nightly campaign below.
 
 ## Before implementation
 
+- Name the decision owner in the [module guide](architecture/OWNERSHIP.md).
+  Identify any parallel offer, validation and execution paths. Describe the
+  facts the owner needs and the smallest independent check of its answer.
+
 - Pin the engine, card data, seeds and planned scope. Use the Vintage pool for support and the appropriate deck pool for deck legality. List affected mechanics and their producers, consumers and possible reversals.
 - Describe expected legal and illegal decisions, events, identities and state changes from rules and card text. Use an independent author for high-risk expectations. Include a known witness when repairing a bug and demonstrate the failure before changing code.
 - For staged templates use `mix preme.dry_run PROPOSAL --pool vintage`. Inspect newly matched abilities, changed existing cards and ambiguity. Use `mix preme.wave_order` to plan large proposals.
 
 ## Every change
+
+- Run `scripts/architecture/check.sh`. Register isolated decisions with
+  bounded tests and compare offers against accepted replies. Document any
+  boundary exception and the condition for removing it.
 
 - Run focused ExUnit checks and public Engine scenarios. Cover success, rejection, zero and boundary values, optional branches, opposing control and invalidated targets where applicable. Assert returned values explicitly. Check events, hidden information, identity, ordering and final state as appropriate. Exercise cancellation and retaining a dependent action separately.
 - For each new reusable mechanic include parameterized properties or a small exhaustive model. Generate relevant pairwise interactions plus causal chains of three or more actions. Always retain historical counterexamples. Use separate expectations for payment feasibility and final state. Include nested prompts and a second source using the first source's resources.
@@ -584,6 +592,12 @@ never chooses the needed action. Keep the broader nightly campaign below.
 - Keep failed drafts, shrink counterexamples and triage them as engine error, bad fixture, incorrect expectation or unresolved. Add a permanent public regression for confirmed defects. Do not silently weaken a failing scenario.
 
 ## Release decision
+
+Review the [architecture observations](architecture/complexity.md) across
+the cycle. Explain changes outside the designated owner and investigate
+recurring co-changes. Keep numerical trends advisory. Before resuming
+expansion and about every five expansion cycles, obtain a fresh structural
+review of the recent diffs and decision ownership.
 
 From cycle 26 update the [register](vintage-detection.json), run
 `mix preme.detection` and reconcile it with the scorecard. Record every

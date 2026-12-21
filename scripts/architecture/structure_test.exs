@@ -68,3 +68,36 @@ defmodule Architecture.StructureTest do
              )
   end
 end
+
+Code.require_file("metrics.exs", __DIR__)
+
+defmodule Architecture.MetricsTest do
+  use ExUnit.Case
+  alias Architecture.Metrics
+
+  test "coverage counts distinct declared signatures per module and ignores private functions" do
+    source = """
+    defmodule A do
+      @spec choose(integer()) :: integer()
+      def choose(i) when i > 1, do: i
+      def choose(_), do: 0
+      defp helper(a), do: if(a, do: 1, else: 2)
+      defmodule Inner do
+        def choose(i), do: i
+      end
+      defdelegate fetch(key), to: B
+    end
+    """
+
+    assert %{modules: 2, clauses: 5, public: 3, specified: 1, branches: 1} =
+             Metrics.source(source)
+  end
+
+  test "coupling counts a pair once per commit and excludes either edge direction and removed files" do
+    graph = %{"a" => [{"b", :runtime}], "b" => [], "c" => [{"b", :export}]}
+    log = Enum.map_join(1..3, "", fn i -> "@#{i}\nc\nb\na\na\nremoved\n" end)
+
+    assert %{pairs: [{{"a", "c"}, 3}], widths: [3, 3, 3], touches: %{"b" => 3}} =
+             Metrics.history(log, graph)
+  end
+end

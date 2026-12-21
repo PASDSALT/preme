@@ -253,14 +253,9 @@ defmodule Preme.Triggers do
         Targeting.satisfiable?(state, specs, t_ctx, chars_map)
       end)
 
-    {min_m, _max_m} =
-      ModeSpec.count_bounds(trigger.mode_count, modes, trigger.allow_repeat_modes?)
+    offer = ModeSpec.offer(trigger.mode_count, modes, trigger.allow_repeat_modes?, legal_modes)
 
-    enough_legal? =
-      legal_modes != [] and
-        (trigger.allow_repeat_modes? or length(legal_modes) >= min_m)
-
-    if enough_legal? do
+    if offer != :none do
       legal_mode_ids = Enum.map(legal_modes, & &1.id)
 
       updated_ctx = %{
@@ -750,14 +745,9 @@ defmodule Preme.Triggers do
         Targeting.satisfiable?(state, specs, t_ctx, chars_map)
       end)
 
-    {min_m, max_m} =
-      ModeSpec.count_bounds(trigger.mode_count, modes, trigger.allow_repeat_modes?)
+    offer = ModeSpec.offer(trigger.mode_count, modes, trigger.allow_repeat_modes?, legal_modes)
 
-    enough_legal? =
-      legal_modes != [] and
-        (trigger.allow_repeat_modes? or length(legal_modes) >= min_m)
-
-    if enough_legal? do
+    with {:ok, min_m, max_m} <- offer do
       pid = trigger.controller_id
       player = Map.fetch!(state.players, pid)
       {prompt_id, state} = GameState.allocate_prompt_id(state)
@@ -804,17 +794,18 @@ defmodule Preme.Triggers do
       paused = %{state | priority_player_id: nil, pending_prompt: prompt}
       {:awaiting_input, pid, prompt, paused, acc_events}
     else
-      # CR 603.3c / CR 700.2a: Fewer than minimum legal modes exist; remove trigger without prompting.
-      {next_state, removed_evs} = emit_triggers_removed(state, [trigger], :no_legal_modes)
+      :none ->
+        # CR 603.3c / CR 700.2a: Fewer than minimum legal modes exist; remove trigger without prompting.
+        {next_state, removed_evs} = emit_triggers_removed(state, [trigger], :no_legal_modes)
 
-      stack_triggers_one_by_one(
-        next_state,
-        rest_for_player,
-        rest_players,
-        rest_triggers,
-        acc_events ++ removed_evs,
-        on_complete
-      )
+        stack_triggers_one_by_one(
+          next_state,
+          rest_for_player,
+          rest_players,
+          rest_triggers,
+          acc_events ++ removed_evs,
+          on_complete
+        )
     end
   end
 
@@ -1175,14 +1166,12 @@ defmodule Preme.Triggers do
     if Enum.any?(eligible_modes, &Targeting.any_can_target_stack?(&1.targets)) do
       false
     else
-      legal_count =
-        Enum.count(eligible_modes, fn %ModeSpec{targets: specs} ->
+      legal_modes =
+        Enum.filter(eligible_modes, fn %ModeSpec{targets: specs} ->
           Targeting.satisfiable?(state, specs, t_ctx, chars_map)
         end)
 
-      {min_m, _max_m} = ModeSpec.count_bounds(t.mode_count, modes, t.allow_repeat_modes?)
-
-      legal_count == 0 or (not t.allow_repeat_modes? and legal_count < min_m)
+      ModeSpec.offer(t.mode_count, modes, t.allow_repeat_modes?, legal_modes) == :none
     end
   end
 

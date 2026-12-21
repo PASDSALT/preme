@@ -9,6 +9,8 @@
   combat/block_requirements
   layers/dependency_solver
   division
+  target_spec
+  mode_spec
   stack/target_plan
   stack/payment_source
   stack/payment_recovery

@@ -454,25 +454,22 @@ defmodule Preme.Stack do
         mode_targets_satisfiable?(state, specs, target_ctx, chars_map)
       end)
 
-    {min_m, max_m} =
-      ModeSpec.count_bounds(
+    offer =
+      ModeSpec.offer(
         spell_plan.mode_count,
         spell_plan.modes,
-        spell_plan.allow_repeat_modes?
+        spell_plan.allow_repeat_modes?,
+        legal_modes
       )
 
-    enough_legal? =
-      legal_modes != [] and
-        (spell_plan.allow_repeat_modes? or length(legal_modes) >= min_m)
-
-    cond do
-      not non_modal_ok? ->
+    case offer do
+      _ when not non_modal_ok? ->
         {:error, :no_legal_targets}
 
-      not enough_legal? ->
+      :none ->
         {:error, :no_legal_modes}
 
-      true ->
+      {:ok, min_m, max_m} ->
         prompt_choose_modes(state, player_id, cast_ctx, legal_modes, min_m, max_m, move_events)
     end
   end
@@ -2465,21 +2462,20 @@ defmodule Preme.Stack do
         mode_targets_satisfiable?(state, specs, target_ctx, chars_map)
       end)
 
-    {min_m, max_m} = ModeSpec.count_bounds(mode_count, modes, allow_repeat?)
-    enough_legal? = legal_modes != [] and (allow_repeat? or length(legal_modes) >= min_m)
+    case ModeSpec.offer(mode_count, modes, allow_repeat?, legal_modes) do
+      :none ->
+        {:error, :no_legal_modes}
 
-    if enough_legal? do
-      mode_info = %{
-        modes: modes,
-        legal_modes: legal_modes,
-        min: min_m,
-        max: max_m,
-        allow_repeat?: allow_repeat?
-      }
+      {:ok, min_m, max_m} ->
+        mode_info = %{
+          modes: modes,
+          legal_modes: legal_modes,
+          min: min_m,
+          max: max_m,
+          allow_repeat?: allow_repeat?
+        }
 
-      prompt_activate_choose_modes(state, player_id, act_ctx, mode_info, put_events)
-    else
-      {:error, :no_legal_modes}
+        prompt_activate_choose_modes(state, player_id, act_ctx, mode_info, put_events)
     end
   end
 

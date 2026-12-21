@@ -51,6 +51,21 @@ defmodule Preme.ModeSpec do
     {min(min_n, max_possible), max_possible}
   end
 
+  @doc """
+  Determines whether a mode prompt has at least one valid answer.
+  Pass each eligible, targetable mode once. Prompt bounds describe the printed
+  modes even when fewer modes are currently legal.
+  """
+  @spec offer(mode_count(), [t()], boolean(), [t()]) ::
+          :none | {:ok, pos_integer(), pos_integer()}
+  def offer(count, modes, allow_repeat?, legal_modes) do
+    {minimum, maximum} = count_bounds(count, modes, allow_repeat?)
+
+    if legal_modes != [] and (allow_repeat? or length(legal_modes) >= minimum),
+      do: {:ok, minimum, maximum},
+      else: :none
+  end
+
   @doc "Orders chosen mode IDs into canonical printed order matching `mode_specs` (CR 700.2d)."
   @spec canonical_order([t()], [pos_integer()]) :: [pos_integer()]
   def canonical_order(mode_specs, chosen_ids)

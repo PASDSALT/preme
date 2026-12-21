@@ -41,6 +41,8 @@ implementations.
 | Can we offer a move? Who controls the result? | [ZonePlan](../../lib/preme/effects/zone_plan.ex) | [ZoneMove](../../lib/preme/effects/zone_move.ex) checks live players and source zones, follows tracked references and builds events. Mandatory moves may reposition within a zone. |
 | Which earlier targets must survive a departure? | [TargetPlan](../../lib/preme/stack/target_plan.ex) | [TargetAnnouncement](../../lib/preme/stack/target_announcement.ex) checks prior slots against the current board and builds questions for spells and activated abilities. Stack commits the answer and owns cancellation. |
 | Is this division valid? | [Division](../../lib/preme/division.ex) | Targeting delegates allocation checks. Effects supply surviving references at resolution. Retargeting has separate positional rules in Targeting. |
+| Must an ability source survive payment? | [PaymentSource](../../lib/preme/stack/payment_source.ex) | PaymentConstraints reserves the object. ActivationCost checks its existence and controller again after mana abilities and on departure. |
+| Can payment resume or a snapshot be restored? | [PaymentRecovery](../../lib/preme/stack/payment_recovery.ex) | Announcement supplies reachability checks. ManaRollback tests retained activations. [Cancellation](../../lib/preme/stack/cancellation.ex) restores the announcement and reports the reversal. |
 | Which dependency groups can be applied next? | [DependencySolver.sink_scc_keys/2](../../lib/preme/layers/dependency_solver.ex) | Layers determines graph edges and breaks ties. |
 
 ### Why the distinction between possible and actual hits matters
@@ -93,6 +95,8 @@ It covers selected restrictions. Always validate the whole answer.
 | Movement | Check 36 combinations of owner, chooser and effect controller under each control mode, 25 zone pairs per object kind, and three rotations of owner order. |
 | Announcement | For each of two action types, enumerate 27 combinations of unanswered, empty and selected slots. Verify the earlier choices visible at each step, division order and distinct recipients. |
 | Division | Compare 486 pairs of proposed shares against positive integer splits of totals one through six. Check every surviving subset of each valid pair. |
+| Payment source | Enumerate 2,744 ordered triples of 14 cost elements. A control requirement takes precedence over mere presence, which takes precedence over last known information. |
+| Payment recovery | Check six combinations of old and new payment feasibility and 96 combinations of retained activations, reversibility and departure. |
 
 These bounds say nothing about whether a trigger took the right snapshot,
 a replacement was applied twice, or a cancelled payment retained its
@@ -205,17 +209,43 @@ commitment before departure can leave the window open. Losing the
 required source is a separate failure. Departure of the player answering
 the prompt follows a different path through `Stack.handle_player_departed/5`.
 
+### Interrupted payments and cancellation
+
+```sh
+MIX_ENV=test mix run scripts/architecture/payment_parity.exs
+mix test test/preme/payment_{departure,replay}_test.exs
+```
+
+[Checkpoint replay](../../scripts/architecture/checkpoint_replay.exs)
+loads the previous implementation in a fresh process. The payment replay
+uses `dd865a1` and compares 104 prompts and 680 responses, covering
+activation, casting, foretell, nested color choice, retention and
+concession. The fixture uses borrowed permanents to distinguish losing
+the source of an ability from losing the only way to pay for it.
+
+[Departure tests](../../test/preme/payment_departure_test.exs) check
+three timings across twelve boards. Finishing the nested choice can
+supply the missing mana. It cannot restore a required tap source.
+Cancelling an inner choice can cancel the outer action as well. Each
+cancelled action reports its own reversed activations.
+
+[Forward replay](../../test/preme/payment_replay_test.exs) starts at
+the original board and activates only the sources expected to survive.
+It compares players, objects, zones, priority, pending prompts and the
+order of reported reversals. The 240 independent cases vary the order,
+retained subset and timing of a bystander's departure. Another 64 cases
+use a colorless to blue to green chain and an unrelated red source.
+The test computes that chain's prerequisites directly. It does not
+compare internal allocation counters or represent every mana restriction.
+
 ## Remaining work
 
-1. **Casting and activation.** Next cover payment interruption,
-   departure and cancellation, including nested mana abilities. Separate
-   a pre-existing shortfall from a newly lost payment source. Specify when each
-   decision locks and when it must be refreshed. Keep saved callbacks
-   compatible while moving decisions out of Stack.
-2. **Partial rollback.** Compare retained activations against replay on
-   small histories with refunds and repeated changes. Record prerequisites
-   at the time of payment. Check dependency closure before changing the
-   representation of undo information.
+1. **Partial rollback.** Extend forward replay to interchangeable sources,
+   restricted mana, refunds and repeated changes to the same resource.
+   Check dependency closure before changing the undo representation.
+2. **Casting and activation.** Cover the remaining mode, plan and
+   additional cost choices in the table. Specify when each locks and
+   preserve the original callbacks while moving decisions out of Stack.
 3. **Events and triggers.** Make occurrence grouping, observer identity and
    pre-event versus post-event facts explicit for simultaneous batches.
 

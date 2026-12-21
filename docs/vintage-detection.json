@@ -51,6 +51,13 @@
       "frozen": "3d9c3cd",
       "evidence": "vintage-cycle-30.md",
       "defects": []
+    },
+    {
+      "batch": "31-proliferate",
+      "cycle": 31,
+      "frozen": "47007ff",
+      "evidence": "vintage-cycle-31.md",
+      "defects": []
     }
   ]
 }

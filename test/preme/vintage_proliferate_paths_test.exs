@@ -81,7 +81,7 @@ defmodule Preme.VintageProliferatePathsTest do
       pool = Enum.reduce([:G, :U, :C], ManaPool.new(), &ManaPool.add(&2, &1, 6))
       s = put_in(s.players.a.mana_pool, pool)
       land = Enum.at(s.zones.battlefield, length(source))
-      choice = begin_effect(s, name) |> advance(24)
+      choice = begin_effect(s, name) |> advance(name, 24)
       assert choice.pending_prompt.player_id == :a
       out = reply(choice, [{:object, land}])
       assert out.objects[land].counters["charge"] == 3
@@ -126,10 +126,10 @@ defmodule Preme.VintageProliferatePathsTest do
     end
   end
 
-  defp advance(s, 0), do: flunk(inspect({s.step, s.pending_prompt && s.pending_prompt.kind}))
-  defp advance(%{pending_prompt: %{kind: :proliferate}} = s, _), do: s
+  defp advance(s, _, 0), do: flunk(inspect({s.step, s.pending_prompt && s.pending_prompt.kind}))
+  defp advance(%{pending_prompt: %{kind: :proliferate}} = s, _, _), do: s
 
-  defp advance(s, n) do
+  defp advance(s, name, n) do
     out =
       case s.pending_prompt do
         nil ->
@@ -142,12 +142,7 @@ defmodule Preme.VintageProliferatePathsTest do
           reply(s, [2])
 
         %{kind: :declare_attackers} ->
-          attacks =
-            if length(s.zones.battlefield) > 3,
-              do: %{hd(s.zones.battlefield) => {:player, :b}},
-              else: %{}
-
-          reply(s, attacks)
+          reply(s, attacks(s, name))
 
         %{kind: :declare_blockers} ->
           reply(s, %{})
@@ -158,21 +153,25 @@ defmodule Preme.VintageProliferatePathsTest do
         %{kind: kind} when kind in [:pay_mana, :pay_optional_cost] ->
           auto(s)
 
-        %{kind: :order_library_cards, options: opts} ->
-          reply(s, opts.cards)
-
-        %{kind: :pay_cost_objects, options: opts} ->
-          reply(s, [List.last(opts.candidates)])
-
-        %{kind: :choose_objects, options: opts} ->
-          reply(s, [hd(opts.candidates)])
-
-        p ->
-          flunk(inspect({p.kind, Map.keys(p.options)}))
+        prompt ->
+          choose_cards(s, prompt)
       end
 
-    advance(out, n - 1)
+    advance(out, name, n - 1)
   end
+
+  defp attacks(s, name) when name in @attacks, do: %{hd(s.zones.battlefield) => {:player, :b}}
+  defp attacks(_, _), do: %{}
+
+  defp choose_cards(s, %{kind: :order_library_cards, options: opts}), do: reply(s, opts.cards)
+
+  defp choose_cards(s, %{kind: :pay_cost_objects, options: opts}),
+    do: reply(s, [List.last(opts.candidates)])
+
+  defp choose_cards(s, %{kind: :choose_objects, options: opts}),
+    do: reply(s, [hd(opts.candidates)])
+
+  defp choose_cards(_s, p), do: flunk(inspect({p.kind, Map.keys(p.options)}))
 
   defp auto(s) do
     case PaymentPlanner.auto_pay(s, :a, sources: :all_sources) do

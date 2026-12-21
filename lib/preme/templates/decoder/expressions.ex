@@ -518,6 +518,9 @@ defmodule Preme.Templates.Decoder.Expressions do
     end
   end
 
+  def decode_cond_ir("permanent_left_under_your_control"),
+    do: {:ok, :permanent_left_under_your_control}
+
   def decode_cond_ir(str) when is_binary(str) do
     case decode_slot_ref(str) do
       {:ok, ref} ->
@@ -525,7 +528,6 @@ defmodule Preme.Templates.Decoder.Expressions do
 
       :not_ref ->
         case str do
-          "permanent_left_under_your_control" -> {:ok, :permanent_left_under_your_control}
           "creature_died_this_turn" -> {:ok, :creature_died_this_turn}
           "during_your_turn" -> {:ok, :during_your_turn}
           "during_your_upkeep" -> {:ok, :during_your_upkeep}

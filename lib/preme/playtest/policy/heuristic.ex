@@ -91,6 +91,9 @@ defmodule Preme.Playtest.Policy.Heuristic do
     {count, ctx}
   end
 
+  def default_prompt_answer(_proj, %{kind: :proliferate, options: opts}, ctx),
+    do: {Enum.take(opts.candidates, 1), ctx}
+
   def default_prompt_answer(proj, %{kind: kind, options: opts} = prompt, ctx) do
     ans =
       case kind do
@@ -255,9 +258,6 @@ defmodule Preme.Playtest.Policy.Heuristic do
             k = Map.get(opts, :count, 1)
             cands |> Enum.take(k) |> Enum.map(&card_id/1)
           end
-
-        :proliferate ->
-          Enum.take(opts.candidates, 1)
 
         :choose_objects ->
           cands = Map.get(opts, :candidates) || Map.get(opts, :cards, [])

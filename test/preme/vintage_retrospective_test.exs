@@ -3,6 +3,7 @@ defmodule Preme.VintageRetrospectiveTest do
   import Preme.Test.Vintage
   import Preme.Test.CopyCost, only: [act: 2, passes: 1, reply: 2]
   alias Preme.{Characteristics, Engine, IR.TriggerReferences}
+  alias Preme.Playtest.Policy.Heuristic
 
   test "taking damage names an object and an amount without naming a player" do
     refs = TriggerReferences.trigger_event_refs(:is_dealt_damage)
@@ -52,7 +53,7 @@ defmodule Preme.VintageRetrospectiveTest do
       assert view.pending_prompt.kind == :pay_cost_objects
 
       {answer, _} =
-        Preme.Playtest.Policy.Heuristic.default_prompt_answer(view, view.pending_prompt, %{})
+        Heuristic.default_prompt_answer(view, view.pending_prompt, %{})
 
       assert {:ok, _, _} = checked_action(s, :a, {:respond, answer})
       assert length(answer) == unquote(needed)

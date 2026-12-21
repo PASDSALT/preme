@@ -24,6 +24,7 @@ defmodule Preme.Effects.VM do
   alias Preme.Effects.LibraryChoice
   alias Preme.Effects.Movement
   alias Preme.Effects.Myriad
+  alias Preme.Effects.NoncombatDamage
   alias Preme.Effects.ObjectChoices
   alias Preme.Effects.OptionalAction
   alias Preme.Effects.OptionalPayment
@@ -1329,57 +1330,22 @@ defmodule Preme.Effects.VM do
          on_complete
        )
        when is_atom(slot_id) do
-    div_map = get_in(ctx, [:divisions, slot_id]) || %{}
-    src_id = Map.get(ctx, :source_object_id)
-    chars_map = Characteristics.all(state)
-
-    dmg_events =
-      state
-      |> Eval.resolve_refs(subj, ctx, env)
-      |> Enum.flat_map(fn ref ->
-        amt = Map.get(div_map, ref, 0)
-
-        if damageable_recipient?(state, chars_map, ref) and is_integer(amt) and amt > 0 do
-          [%Events.DealDamage{source_id: src_id, target: ref, amount: amt, combat?: false}]
-        else
-          []
-        end
-      end)
-
-    apply_and_step(state, dmg_events, rest, ctx, env, events, on_complete)
+    NoncombatDamage.divided(state, Map.get(ctx, :source_object_id), subj, slot_id, ctx, env)
+    |> continue_effect(state, rest, ctx, env, events, on_complete)
   end
 
   # CR 120.3a / CR 107.1b: Noncombat damage dealt simultaneously to resolved recipients.
   defp step(state, [{:deal_damage, subj, amt_expr} | rest], ctx, env, events, on_complete) do
-    case Eval.eval_int_checked(state, amt_expr, ctx, env) do
-      {:ok, amount} when amount > 0 ->
-        src_id = Map.get(ctx, :source_object_id)
-        dmg_events = noncombat_damage_events(state, src_id, subj, amount, ctx, env)
-        apply_and_step(state, dmg_events, rest, ctx, env, events, on_complete)
-
-      _ ->
-        step(state, rest, ctx, env, events, on_complete)
-    end
+    NoncombatDamage.single(state, [Map.get(ctx, :source_object_id)], subj, amt_expr, ctx, env)
+    |> continue_effect(state, rest, ctx, env, events, on_complete)
   end
 
   # CR 120.4 / CR 608.2c: Simultaneous noncombat damage from `:self` to multiple
   # `{subject, amount}` groups (e.g., 4 damage to any target and 3 to each of up to two others).
   defp step(state, [{:deal_damage_batch, pairs} | rest], ctx, env, events, on_complete)
        when is_list(pairs) do
-    src_id = Map.get(ctx, :source_object_id)
-
-    dmg_events =
-      Enum.flat_map(pairs, fn {subj, amt_expr} ->
-        case Eval.eval_int_checked(state, amt_expr, ctx, env) do
-          {:ok, amount} when amount > 0 ->
-            noncombat_damage_events(state, src_id, subj, amount, ctx, env)
-
-          _ ->
-            []
-        end
-      end)
-
-    apply_and_step(state, dmg_events, rest, ctx, env, events, on_complete)
+    NoncombatDamage.groups(state, Map.get(ctx, :source_object_id), pairs, ctx, env)
+    |> continue_effect(state, rest, ctx, env, events, on_complete)
   end
 
   # CR 120.2a / CR 120.3a / CR 608.2h: Noncombat damage dealt by an explicit source object
@@ -1400,16 +1366,8 @@ defmodule Preme.Effects.VM do
         _ -> []
       end)
 
-    case {src_ids, Eval.eval_int_checked(state, amt_expr, ctx, env)} do
-      {[_ | _], {:ok, amount}} when amount > 0 ->
-        dmg_events =
-          Enum.flat_map(src_ids, &noncombat_damage_events(state, &1, subj, amount, ctx, env))
-
-        apply_and_step(state, dmg_events, rest, ctx, env, events, on_complete)
-
-      _ ->
-        step(state, rest, ctx, env, events, on_complete)
-    end
+    NoncombatDamage.single(state, src_ids, subj, amt_expr, ctx, env)
+    |> continue_effect(state, rest, ctx, env, events, on_complete)
   end
 
   # CR 101.4 / CR 701.9a / PIE #6: All resolved live players discard their entire hand
@@ -2777,22 +2735,8 @@ defmodule Preme.Effects.VM do
   # CR 701.14a–d / CR 120.8: Fight — both creatures must be live battlefield creatures;
   # each deals noncombat damage equal to its power simultaneously (<= 0 deals none).
   defp step(state, [{:fight, subj_a, subj_b} | rest], ctx, env, events, on_complete) do
-    with [a_oid | _] <- Eval.resolve_objects(state, subj_a, ctx, env),
-         [b_oid | _] <- Eval.resolve_objects(state, subj_b, ctx, env),
-         %GameObject{zone: :battlefield} <- Map.get(state.objects, a_oid),
-         %GameObject{zone: :battlefield} <- Map.get(state.objects, b_oid),
-         chars_map = Characteristics.all(state),
-         {:ok, chars_a} <- Map.fetch(chars_map, a_oid),
-         {:ok, chars_b} <- Map.fetch(chars_map, b_oid),
-         true <- :creature in chars_a.types and :creature in chars_b.types do
-      pow_a = if is_integer(chars_a.power), do: chars_a.power, else: 0
-      pow_b = if is_integer(chars_b.power), do: chars_b.power, else: 0
-      dmg_events = fight_damage_events(a_oid, pow_a, b_oid, pow_b)
-      apply_and_step(state, dmg_events, rest, ctx, env, events, on_complete)
-    else
-      _ ->
-        step(state, rest, ctx, env, events, on_complete)
-    end
+    NoncombatDamage.fight(state, subj_a, subj_b, ctx, env)
+    |> continue_effect(state, rest, ctx, env, events, on_complete)
   end
 
   # CR 114.1–114.4: Create an emblem in the command zone owned and controlled by `subj`.
@@ -4620,17 +4564,6 @@ defmodule Preme.Effects.VM do
              false
          end),
        do: src
-  end
-
-  defp fight_damage_events(a_oid, pow_a, a_oid, _pow_b) do
-    # CR 701.14c: A creature fighting itself deals damage equal to twice its power.
-    if pow_a > 0, do: [noncombat_damage_event(a_oid, {:object, a_oid}, 2 * pow_a)], else: []
-  end
-
-  defp fight_damage_events(a_oid, pow_a, b_oid, pow_b) do
-    ev_a = if pow_a > 0, do: [noncombat_damage_event(a_oid, {:object, b_oid}, pow_a)], else: []
-    ev_b = if pow_b > 0, do: [noncombat_damage_event(b_oid, {:object, a_oid}, pow_b)], else: []
-    ev_a ++ ev_b
   end
 
   defp step_register_chosen_opponent_control(
@@ -7754,48 +7687,6 @@ defmodule Preme.Effects.VM do
     end
   end
 
-  defp noncombat_damage_event(src_id, target, amount) do
-    %Events.DealDamage{source_id: src_id, target: target, amount: amount, combat?: false}
-  end
-
-  defp noncombat_damage_events(state, src_id, subj, amount, ctx, env) do
-    refs = Eval.resolve_recipients(state, subj, ctx, env)
-    chars_map = Characteristics.all(state)
-    player_set = for {:player, pid} <- refs, into: MapSet.new(), do: pid
-
-    ordered_players =
-      state
-      |> GameState.apnap_order(include_lost?: false)
-      |> Enum.filter(&MapSet.member?(player_set, &1))
-      |> Enum.map(&{:player, &1})
-
-    # CR 120.1a: Damage can't be dealt to an object that's not a battle, a creature,
-    # or a planeswalker on the battlefield.
-    live_objects =
-      for {:object, oid} <- refs,
-          damageable_object?(state, chars_map, oid),
-          do: {:object, oid}
-
-    Enum.map(ordered_players ++ live_objects, &noncombat_damage_event(src_id, &1, amount))
-  end
-
-  defp damageable_recipient?(state, _chars_map, {:player, pid}),
-    do: ExecutionContext.live_player?(state, pid)
-
-  defp damageable_recipient?(state, chars_map, {:object, oid}),
-    do: damageable_object?(state, chars_map, oid)
-
-  defp damageable_recipient?(_state, _chars_map, _other), do: false
-
-  defp damageable_object?(state, chars_map, oid) do
-    with %GameObject{zone: :battlefield} <- Map.get(state.objects, oid),
-         %Characteristics{types: types} <- Map.get(chars_map, oid) do
-      Enum.any?(types, &(&1 in [:creature, :planeswalker, :battle]))
-    else
-      _ -> false
-    end
-  end
-
   defp stamp_mana_effect_source(nil, _state, _ctx), do: nil
 
   defp stamp_mana_effect_source(%{} = eff, state, ctx) do
@@ -7977,6 +7868,12 @@ defmodule Preme.Effects.VM do
     {ctx, env} = ExecutionContext.after_batch(ctx, env, events, emitted)
     step(state, rest, ctx, env, events ++ emitted, on_complete)
   end
+
+  defp continue_effect(:skip, state, rest, ctx, env, events, on_complete),
+    do: step(state, rest, ctx, env, events, on_complete)
+
+  defp continue_effect({:batch, batch}, state, rest, ctx, env, events, on_complete),
+    do: apply_and_step(state, batch, rest, ctx, env, events, on_complete)
 
   # CR 616.1: Applies a batch through the pausable pipeline, isolating the batch's
   # own emitted events for any active lexical `:let` binding (even across pauses).

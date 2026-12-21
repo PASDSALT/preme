@@ -1,0 +1,12 @@
+{
+  "source": "lib/preme/effects/noncombat_damage.ex",
+  "test": "test/preme/vintage_effect_history_test.exs",
+  "edits": [
+    {
+      "find": "refs = Eval.resolve_recipients(state, subj, ctx, env)",
+      "replace": {
+        "damage_old_id": "refs = Eval.resolve_refs(state, subj, ctx, env)"
+      }
+    }
+  ]
+}

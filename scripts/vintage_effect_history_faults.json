@@ -23,12 +23,6 @@
       }
     },
     {
-      "find": "refs = Eval.resolve_recipients(state, subj, ctx, env)",
-      "replace": {
-        "damage_old_id": "refs = Eval.resolve_refs(state, subj, ctx, env)"
-      }
-    },
-    {
       "find": "|> Eval.resolve_recipients(subj, ctx, env)",
       "replace": {
         "shield_old_id": "|> Eval.resolve_refs(subj, ctx, env)"

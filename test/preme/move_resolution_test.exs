@@ -43,4 +43,26 @@ defmodule Preme.MoveResolutionTest do
     assert Zones.count(after_move, {:library, :a}) == 0
     assert [%Events.MoveZone{to: :exile}] = Enum.filter(events, &is_struct(&1, Events.MoveZone))
   end
+
+  test "a mandatory same-zone move repositions a card even when an optional move would be skipped" do
+    entry = %{
+      card_def: %Preme.CardDefinition{
+        oracle_id: "one",
+        name: "one",
+        layout: "normal",
+        types: [:land],
+        supported?: true
+      }
+    }
+
+    {:ok, state, _} =
+      Engine.from_setup(%{turn_order: [:a, :b], players: %{a: %{hand: [entry, entry]}, b: %{}}})
+
+    hand = {:hand, :a}
+    [first, second] = Zones.ids(state, hand)
+    ctx = %{controller_id: :a, targets: %{t: [object: first]}}
+    refute Preme.Effects.OptionalAction.may_move_object_legal?(state, first, :hand, %{}, ctx)
+    assert {:ok, done, _} = VM.run(state, {:move_zone, {:slot, :t}, :hand, %{}}, ctx)
+    assert Zones.ids(done, hand) == [second, first]
+  end
 end

@@ -13,6 +13,7 @@ rules = ~w(
   layers/dependency_solver
   effects/division
   effects/counter_plan
+  effects/zone_plan
   effects/damage_plan
 )
 

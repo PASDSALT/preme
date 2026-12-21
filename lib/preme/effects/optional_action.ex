@@ -3,7 +3,6 @@ defmodule Preme.Effects.OptionalAction do
   alias Preme.Characteristics
   alias Preme.Effects.Bindings
   alias Preme.Effects.CounterMove
-  alias Preme.Effects.ExecutionContext
   alias Preme.Effects.Movement
   alias Preme.Effects.ObjectChoices
   alias Preme.Effects.OptionalPayment
@@ -361,50 +360,9 @@ defmodule Preme.Effects.OptionalAction do
     Eval.eval_int_checked(state, amt, ctx, env) != :no_information
   end
 
-  def may_move_object_legal?(state, oid, :battlefield, opts, ctx) do
-    eff = Movement.effective_move_zone_opts(:battlefield, opts)
-
-    case Map.get(state.objects, oid) do
-      %GameObject{zone: z, owner_id: owner, kind: kind}
-      when z != :battlefield and kind != :token ->
-        ctrl = if eff.controller == :owner, do: owner, else: Map.fetch!(ctx, :controller_id)
-
-        Movement.from_zone_matches?(z, eff.from, ctx) and
-          ExecutionContext.live_player?(state, ctrl)
-
-      _ ->
-        false
-    end
-  end
-
-  def may_move_object_legal?(state, oid, dest, opts, ctx)
-      when dest in [:hand, :graveyard, :exile, :library] do
-    from_req = Map.get(opts, :from)
-
-    case Map.get(state.objects, oid) do
-      %GameObject{zone: z, owner_id: owner, kind: kind}
-      when not (kind == :token and z != :battlefield) ->
-        if Movement.from_zone_matches?(z, from_req, ctx) do
-          may_non_bf_dest_legal?(state, z, owner, dest, opts)
-        else
-          false
-        end
-
-      _ ->
-        false
-    end
-  end
-
-  defp may_non_bf_dest_legal?(state, _z, owner, :library, opts) do
-    if Map.get(opts, :position) == :owner_choice,
-      do: ExecutionContext.live_player?(state, owner),
-      else: true
-  end
-
-  defp may_non_bf_dest_legal?(_state, z, owner, dest, opts) do
-    {to_zone, _pos} = Movement.non_bf_zone_dest(dest, owner, opts)
-    z != to_zone
-  end
+  defdelegate may_move_object_legal?(state, oid, dest, opts, ctx),
+    to: Preme.Effects.ZoneMove,
+    as: :offer?
 
   # Preserve the leading tag used by decisions and decline events. Give
   # projection the ordered actions without exposing the continuation.

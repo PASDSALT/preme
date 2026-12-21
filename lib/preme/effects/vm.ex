@@ -31,6 +31,7 @@ defmodule Preme.Effects.VM do
   alias Preme.Effects.OptionalPayment
   alias Preme.Effects.Permissions
   alias Preme.Effects.PlayerBinding
+  alias Preme.Effects.ZoneMove
   alias Preme.EventPipeline
   alias Preme.Events
   alias Preme.GameObject
@@ -1748,14 +1749,7 @@ defmodule Preme.Effects.VM do
          events,
          on_complete
        ) do
-    from_req = Movement.effective_move_from(subj, opts)
-    rank = state |> GameState.apnap_order(include_lost?: false) |> Enum.with_index() |> Map.new()
-
-    items =
-      state
-      |> Eval.resolve_objects_tracking_zone_change(subj, ctx, env)
-      |> Enum.flat_map(&owner_library_position_item(state, &1, from_req, ctx))
-      |> Enum.sort_by(fn {owner_id, _oid} -> Map.get(rank, owner_id, map_size(rank)) end)
+    items = ZoneMove.owner_choices(state, subj, opts, ctx, env)
 
     gather_owner_library_position_choices(
       state,
@@ -1773,13 +1767,8 @@ defmodule Preme.Effects.VM do
   # (always owner's hand/graveyard/library), tracking zone-change trigger destinations in public zones.
   defp step(state, [{:move_zone, subj, dest, opts} | rest], ctx, env, events, on_complete)
        when dest in [:hand, :graveyard, :exile, :library] and is_map(opts) do
-    from_req = Movement.effective_move_from(subj, opts)
     counters = Counters.entering(state, Map.get(opts, :counters, []), ctx, env)
-
-    move_events =
-      state
-      |> Eval.resolve_objects_tracking_zone_change(subj, ctx, env)
-      |> Enum.flat_map(&build_non_bf_move_event(state, &1, dest, from_req, opts, counters, ctx))
+    move_events = ZoneMove.direct(state, subj, dest, opts, counters, ctx, env)
 
     apply_and_step(state, move_events, rest, ctx, env, events, on_complete)
   end
@@ -4392,59 +4381,6 @@ defmodule Preme.Effects.VM do
     end)
   end
 
-  defp owner_library_position_item(state, oid, from_req, ctx) do
-    opts = %{from: from_req, position: :owner_choice}
-
-    if OptionalAction.may_move_object_legal?(state, oid, :library, opts, ctx),
-      do: [{state.objects[oid].owner_id, oid}],
-      else: []
-  end
-
-  defp build_non_bf_move_event(state, oid, dest, from_req, opts, counters, ctx) do
-    with {:ok, %GameObject{owner_id: owner_id, zone: cur_zone}} <- Map.fetch(state.objects, oid),
-         true <- Movement.from_zone_matches?(cur_zone, from_req, ctx) do
-      {to, pos} = Movement.non_bf_zone_dest(dest, owner_id, opts)
-
-      [
-        %Events.MoveZone{
-          object_id: oid,
-          to: to,
-          controller_id: owner_id,
-          reason: :effect,
-          position: pos,
-          link_to_source_id: linked_exile_source(state, dest, ctx),
-          enters_with_counters: counters
-        }
-      ]
-    else
-      _ -> []
-    end
-  end
-
-  # CR 607.2a. Pair an enter trigger with its linked leave trigger. A source
-  # that already left cannot acquire a link, even if the card has returned.
-  defp linked_exile_source(state, :exile, %{source_object_id: src, triggering_event: event}) do
-    case event do
-      %Events.MoveZone{to: :battlefield, new_object_id: ^src} -> linked_enter_source(state, src)
-      %Events.CreateToken{object_ids: [^src]} -> linked_enter_source(state, src)
-      _ -> nil
-    end
-  end
-
-  defp linked_exile_source(_, _, _), do: nil
-
-  defp linked_enter_source(state, src) do
-    if match?(%GameObject{zone: :battlefield}, state.objects[src]) and
-         Enum.any?(Characteristics.get!(state, src).abilities, fn
-           %{event: :leaves_battlefield, effect: {:move_zone, {:linked_exiled, :self}, _, _}} ->
-             true
-
-           _ ->
-             false
-         end),
-       do: src
-  end
-
   defp step_register_chosen_opponent_control(
          state,
          oids,
@@ -6376,13 +6312,7 @@ defmodule Preme.Effects.VM do
          events,
          %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
        ) do
-    live_entries =
-      Enum.filter(acc_oids, fn
-        {pid, _oid} -> ExecutionContext.live_player?(state, pid)
-        _oid -> true
-      end)
-
-    move_objects_to_battlefield(state, live_entries, opts, rest, ctx, env, events, on_complete)
+    move_objects_to_battlefield(state, acc_oids, opts, rest, ctx, env, events, on_complete)
   end
 
   defp gather_choose_and_move_choices(
@@ -6395,7 +6325,7 @@ defmodule Preme.Effects.VM do
        ) do
     # A top-first answer is applied from the bottom up, since each move prepends.
     ordered = if dest == :library, do: Enum.reverse(acc_oids), else: acc_oids
-    move_events = Enum.flat_map(ordered, &build_choose_and_move_event(state, &1, dest, opts))
+    move_events = ZoneMove.chosen(state, ordered, dest, opts)
     apply_and_step(state, move_events, rest, ctx, env, events, on_complete)
   end
 
@@ -6703,31 +6633,6 @@ defmodule Preme.Effects.VM do
   defp move_reason_suffix(_, :library), do: " to put on top of your library, top card first"
   defp move_reason_suffix(:return, _), do: " to return"
   defp move_reason_suffix(:choose, _), do: ""
-
-  defp build_choose_and_move_event(state, entry, dest, opts) do
-    {live?, oid} =
-      case entry do
-        {pid, id} -> {ExecutionContext.live_player?(state, pid), id}
-        id -> {true, id}
-      end
-
-    with true <- live?,
-         %GameObject{owner_id: owner_id} <- Map.get(state.objects, oid) do
-      {to, pos} = Movement.non_bf_zone_dest(dest, owner_id, opts)
-
-      [
-        %Events.MoveZone{
-          object_id: oid,
-          to: to,
-          controller_id: owner_id,
-          reason: :effect,
-          position: pos
-        }
-      ]
-    else
-      _ -> []
-    end
-  end
 
   @doc false
   def handle_choose_and_move(
@@ -7631,22 +7536,7 @@ defmodule Preme.Effects.VM do
          events,
          on_complete
        ) do
-    move_events =
-      Enum.flat_map(chosen, fn {owner_id, oid, pos} ->
-        if ExecutionContext.live_player?(state, owner_id) and Map.has_key?(state.objects, oid) do
-          [
-            %Events.MoveZone{
-              object_id: oid,
-              to: {:library, owner_id},
-              controller_id: owner_id,
-              reason: :effect,
-              position: pos
-            }
-          ]
-        else
-          []
-        end
-      end)
+    move_events = ZoneMove.positioned(state, chosen)
 
     apply_and_step(state, move_events, rest, ctx, env, events, on_complete)
   end
@@ -7661,7 +7551,7 @@ defmodule Preme.Effects.VM do
          events,
          on_complete
        ) do
-    if not ExecutionContext.live_player?(state, owner_id) or not Map.has_key?(state.objects, oid) do
+    if not ZoneMove.pending?(state, owner_id, oid) do
       gather_owner_library_position_choices(
         state,
         more,
@@ -8303,13 +8193,12 @@ defmodule Preme.Effects.VM do
       counters: Counters.entering(state, eff.counters, ctx, env),
       tapped?: eff.tapped?,
       from_req: eff.from,
-      ctrl_mode: eff.controller,
-      explicit_ctrl?: Map.has_key?(opts, :controller),
+      ctrl_mode: Map.get(opts, :controller),
       effect_ctrl: Map.fetch!(ctx, :controller_id),
       entering_effects: build_entering_effects(state, eff.effects, ctx, env)
     }
 
-    moves = Enum.flat_map(oids, &build_battlefield_move_event(state, &1, entry_spec))
+    moves = ZoneMove.battlefield(state, oids, entry_spec)
 
     # CR 303.4f–g / CR 614.12 / CR 616.1: Stage 1 Replacements handles Aura attachment
     # and all entering replacement effects uniformly (including `entering_effects`).
@@ -8342,50 +8231,6 @@ defmodule Preme.Effects.VM do
         []
     end
   end
-
-  defp build_battlefield_move_event(state, entry, entry_spec) do
-    {chooser_pid, oid} = unpack_battlefield_entry(entry)
-
-    with %GameObject{zone: zone, owner_id: owner} when zone != :battlefield <-
-           Map.get(state.objects, oid),
-         true <-
-           Movement.from_zone_matches?(zone, entry_spec.from_req, %{
-             controller_id: entry_spec.effect_ctrl
-           }),
-         ctrl = entering_controller(owner, chooser_pid, entry_spec),
-         # CR 800.4b: An object that would enter the battlefield under a lost player's
-         # control remains in its current zone.
-         true <- ExecutionContext.live_player?(state, ctrl) do
-      [
-        %Events.MoveZone{
-          object_id: oid,
-          to: :battlefield,
-          controller_id: ctrl,
-          reason: :effect,
-          position: :bottom,
-          enters_tapped?: entry_spec.tapped?,
-          enters_with_counters: entry_spec.counters,
-          entering_effects: entry_spec.entering_effects
-        }
-      ]
-    else
-      _ -> []
-    end
-  end
-
-  defp unpack_battlefield_entry({pid, id})
-       when (is_atom(pid) or is_binary(pid)) and is_integer(id),
-       do: {pid, id}
-
-  defp unpack_battlefield_entry(id), do: {nil, id}
-
-  defp entering_controller(owner, _chooser_pid, %{ctrl_mode: :owner}), do: owner
-
-  defp entering_controller(_owner, chooser_pid, %{explicit_ctrl?: false})
-       when not is_nil(chooser_pid),
-       do: chooser_pid
-
-  defp entering_controller(_owner, _chooser_pid, %{effect_ctrl: effect_ctrl}), do: effect_ctrl
 
   # --- Batch 10 Handlers & Helpers ---
 

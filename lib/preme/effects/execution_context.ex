@@ -1,5 +1,6 @@
 defmodule Preme.Effects.ExecutionContext do
   @moduledoc false
+  alias Preme.Effects.Bindings
   alias Preme.Events
   alias Preme.GameObject
   alias Preme.IR.Eval
@@ -9,7 +10,7 @@ defmodule Preme.Effects.ExecutionContext do
   @doc false
   def record_batch_events(env, batch_events) when is_list(batch_events) do
     env
-    |> record_let_events(batch_events)
+    |> Bindings.record(batch_events)
     |> record_public_zone_moves(batch_events)
   end
 
@@ -24,15 +25,6 @@ defmodule Preme.Effects.ExecutionContext do
       Map.put(ctx, :effect_non_reversible?, true)
     else
       ctx
-    end
-  end
-
-  defp record_let_events(env, []), do: env
-
-  defp record_let_events(env, batch_events) when is_list(batch_events) do
-    case Map.get(env, :"$let_stack") do
-      [top | tail] -> Map.put(env, :"$let_stack", [top ++ batch_events | tail])
-      _ -> env
     end
   end
 

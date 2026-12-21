@@ -1,6 +1,7 @@
 defmodule Preme.Effects.OptionalAction do
   @moduledoc false
   alias Preme.Characteristics
+  alias Preme.Effects.Bindings
   alias Preme.Effects.CounterMove
   alias Preme.Effects.ExecutionContext
   alias Preme.Effects.Movement
@@ -84,26 +85,14 @@ defmodule Preme.Effects.OptionalAction do
   def may_option_legal?(state, pid, {:let_int, var, expr, body}, bind_spec, ctx, env)
       when is_atom(var) do
     case Eval.eval_int_checked(state, expr, ctx, env) do
-      {:ok, n} -> may_option_legal?(state, pid, body, bind_spec, ctx, Map.put(env, var, n))
+      {:ok, n} -> may_option_legal?(state, pid, body, bind_spec, ctx, Bindings.bind(env, var, n))
       :no_information -> false
     end
   end
 
   def may_option_legal?(state, pid, {:let_objects, var, subj, body}, bind_spec, ctx, env)
       when is_atom(var) do
-    refs = Eval.resolve_refs(state, subj, ctx, env)
-    illegal_vars = Map.get(env, :"$illegal_vars", MapSet.new())
-
-    next_illegal_vars =
-      if Eval.illegal_target_subject?(subj, ctx, env),
-        do: MapSet.put(illegal_vars, var),
-        else: MapSet.delete(illegal_vars, var)
-
-    next_env =
-      env
-      |> Map.put(var, refs)
-      |> Map.put(:"$illegal_vars", next_illegal_vars)
-
+    next_env = Bindings.bind_objects(state, ctx, env, var, subj)
     may_option_legal?(state, pid, body, bind_spec, ctx, next_env)
   end
 

@@ -1,0 +1,33 @@
+{
+  "source": "lib/preme/effects/bindings.ex",
+  "test": "test/preme/vintage_binding_scope_test.exs",
+  "edits": [
+    {
+      "find": "[body, {:__restore_binding__, var, saved} | rest]",
+      "replace": {
+        "restore_before_body": "[{:__restore_binding__, var, saved}, body | rest]",
+        "leak_inner_value": "if is_map(saved), do: [body | rest], else: rest"
+      }
+    },
+    {
+      "find": "saved = Map.take(env, [var, @illegal])",
+      "replace": {
+        "forget_illegal_target": "saved = Map.take(env, [var])",
+        "rewind_effect_history": "saved = env"
+      }
+    },
+    {
+      "find": "env |> Map.drop([var, @illegal]) |> Map.merge(saved)",
+      "replace": {
+        "keep_new_variable": "env |> Map.delete(@illegal) |> Map.merge(Map.take(saved, [var, @illegal]))"
+      }
+    },
+    {
+      "find": "{captured, record(parent, captured)}",
+      "replace": {
+        "lose_nested_events": "{captured, parent}",
+        "double_nested_events": "{captured, record(parent, captured ++ captured)}"
+      }
+    }
+  ]
+}

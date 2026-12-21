@@ -14,6 +14,7 @@ defmodule Preme.Effects.VM do
   alias Preme.Characteristics
   alias Preme.ContinuousEffect
   alias Preme.DelayedTrigger
+  alias Preme.Effects.Bindings
   alias Preme.Effects.Copy
   alias Preme.Effects.CounterMove
   alias Preme.Effects.Departure
@@ -1060,58 +1061,38 @@ defmodule Preme.Effects.VM do
 
   defp step(state, [{:let, var, producer_op, body_op} | rest], ctx, env, events, on_complete)
        when is_atom(var) do
-    let_stack = Map.get(env, :"$let_stack", [])
-    next_env = Map.put(env, :"$let_stack", [[] | let_stack])
-
     step(
       state,
       [producer_op, {:__bind_let__, var, body_op} | rest],
       ctx,
-      next_env,
+      Bindings.start_capture(env),
       events,
       on_complete
     )
   end
 
   defp step(state, [{:__bind_let__, var, body_op} | rest], ctx, env, events, on_complete) do
-    {captured, rest_stack} =
-      case Map.get(env, :"$let_stack", []) do
-        [top | tail] -> {top, tail}
-        [] -> {[], []}
-      end
+    {captured, parent} = Bindings.finish_capture(env)
+    frames = Bindings.frames(parent, var, body_op, rest)
+    step(state, frames, ctx, Bindings.bind(parent, var, captured), events, on_complete)
+  end
 
-    next_env =
-      env
-      |> Map.put(:"$let_stack", rest_stack)
-      |> Map.put(var, captured)
-
-    step(state, [body_op | rest], ctx, next_env, events, on_complete)
+  defp step(state, [{:__restore_binding__, var, saved} | rest], ctx, env, events, on_complete) do
+    step(state, rest, ctx, Bindings.restore(env, var, saved), events, on_complete)
   end
 
   defp step(state, [{:let_objects, var, subj, body_op} | rest], ctx, env, events, on_complete)
        when is_atom(var) do
-    refs = Eval.resolve_refs(state, subj, ctx, env)
-    illegal_vars = Map.get(env, :"$illegal_vars", MapSet.new())
-
-    next_illegal_vars =
-      if Eval.illegal_target_subject?(subj, ctx, env),
-        do: MapSet.put(illegal_vars, var),
-        else: MapSet.delete(illegal_vars, var)
-
-    next_env =
-      env
-      |> Map.put(var, refs)
-      |> Map.put(:"$illegal_vars", next_illegal_vars)
-
-    step(state, [body_op | rest], ctx, next_env, events, on_complete)
+    next_env = Bindings.bind_objects(state, ctx, env, var, subj)
+    step(state, Bindings.frames(env, var, body_op, rest), ctx, next_env, events, on_complete)
   end
 
   defp step(state, [{:let_int, var, value_expr, body_op} | rest], ctx, env, events, on_complete)
        when is_atom(var) do
     case Eval.eval_int_checked(state, value_expr, ctx, env) do
       {:ok, n} ->
-        next_env = Map.put(env, var, n)
-        step(state, [body_op | rest], ctx, next_env, events, on_complete)
+        frames = Bindings.frames(env, var, body_op, rest)
+        step(state, frames, ctx, Bindings.bind(env, var, n), events, on_complete)
 
       :no_information ->
         step(state, rest, ctx, env, events, on_complete)

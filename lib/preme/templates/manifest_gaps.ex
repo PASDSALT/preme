@@ -330,6 +330,7 @@ defmodule Preme.Templates.ManifestGaps do
 
   @vm_internal_frames [
     "__bind_let__",
+    "__restore_binding__",
     "draw_cards_queue",
     "create_spell_copies",
     "may_pay_reflexive_players",

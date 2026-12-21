@@ -65,7 +65,10 @@ defmodule Preme.GameState do
           players: %{required(Player.id()) => Player.t()},
           zones: %{required(Zones.zone_key()) => [GameObject.object_id()]},
           objects: %{optional(GameObject.object_id()) => GameObject.t()},
-          phased_out: %{optional(GameObject.object_id()) => {Player.id(), GameObject.t()}},
+          phased_out: %{
+            optional(GameObject.object_id()) =>
+              {Player.id() | {:indirect, Player.id()}, GameObject.t()}
+          },
           lki: %{optional(GameObject.object_id()) => LKI.t()},
           counters: Counters.t(),
           pending_prompt: Prompt.t() | nil,

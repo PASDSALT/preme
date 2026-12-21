@@ -17,7 +17,8 @@ defmodule Preme.Phasing do
 
         phased =
           Enum.reduce(out, state.phased_out, fn id, acc ->
-            Map.put(acc, id, {pid, Map.fetch!(state.objects, id)})
+            return = phase_schedule(state, id, oid, pid)
+            Map.put(acc, id, {return, Map.fetch!(state.objects, id)})
           end)
 
         next = %{
@@ -35,6 +36,11 @@ defmodule Preme.Phasing do
     end
   end
 
+  defp phase_schedule(_, id, id, pid), do: pid
+
+  defp phase_schedule(state, id, _, _),
+    do: {:indirect, Characteristics.get!(state, id).controller_id}
+
   # CR 702.26g: Attached permanents follow their host, even if controlled by
   # another player. Include attachments on those attachments as well.
   defp with_attachments(objects, ids) do
@@ -47,11 +53,14 @@ defmodule Preme.Phasing do
   end
 
   def untap_events(state, pid) do
-    state.phased_out
-    |> Enum.flat_map(fn
-      {oid, {^pid, _}} -> [%Events.PhaseIn{object_id: oid}]
-      _ -> []
-    end)
+    # CR 702.26g/i: Only direct phase-outs have their own schedule.
+    # Follow surviving attachment chains, even after a player leaves.
+    direct = for {id, {^pid, _}} <- state.phased_out, into: MapSet.new(), do: id
+    indirect = for {_, {{:indirect, _}, obj}} <- state.phased_out, do: obj
+
+    indirect
+    |> with_attachments(direct)
+    |> Enum.map(&%Events.PhaseIn{object_id: &1})
     |> Enum.sort_by(& &1.object_id)
   end
 
@@ -60,7 +69,13 @@ defmodule Preme.Phasing do
       {nil, _} ->
         {state, []}
 
-      {{pid, obj}, phased} ->
+      {{return, obj}, phased} ->
+        pid =
+          case return do
+            {:indirect, controller} -> controller
+            controller -> controller
+          end
+
         # CR 302.6 / 702.26d: Continuous control started before this turn.
         obj =
           if (obj.observed_controller_id || obj.controller_id) == pid,

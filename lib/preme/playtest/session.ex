@@ -6,7 +6,7 @@ defmodule Preme.Playtest.Session do
   """
   alias Preme.{Events, Prompt}
   alias Preme.Playtest.Attempt
-  defstruct index: 0, step: 0, frames: [], sink: nil, last: nil
+  defstruct index: 0, step: 0, frames: [], cancelled: MapSet.new(), sink: nil, last: nil
 
   def new(opts \\ []), do: %__MODULE__{sink: opts[:on_attempt]}
 
@@ -21,6 +21,7 @@ defmodule Preme.Playtest.Session do
       step_after: session.step,
       player_id: pid,
       action: action,
+      manland_exclude_oid: opts[:manland_exclude_oid],
       prompt_id: prompt && prompt.id,
       prompt_kind: prompt && prompt.kind,
       decision_ref: opts[:decision_ref],
@@ -39,11 +40,21 @@ defmodule Preme.Playtest.Session do
      %{
        session
        | last: record,
+         cancelled: cancelled(session, record, result),
          index: record.attempt_index,
          step: record.step_after,
          frames: frames
      }}
   end
+
+  defp cancelled(%{frames: [frame | _]} = session, %{outcome: {:cancelled, _}}, _),
+    do: MapSet.put(session.cancelled, frame.action)
+
+  defp cancelled(session, %{outcome: {:cancelled, _}, action: action}, _),
+    do: MapSet.put(session.cancelled, action)
+
+  defp cancelled(_, _, {:ok, %{pending_prompt: nil}, _}), do: MapSet.new()
+  defp cancelled(session, _, _), do: session.cancelled
 
   defp emit(%{sink: nil}, _), do: :ok
   defp emit(%{sink: sink}, record), do: sink.(record)
@@ -78,7 +89,14 @@ defmodule Preme.Playtest.Session do
     frames =
       if frames == [] or mana != nil do
         [
-          %{root: r.attempt_index, return_to: r.prompt_id, mana: mana, ids: [], children: []}
+          %{
+            root: r.attempt_index,
+            action: r.action,
+            return_to: r.prompt_id,
+            mana: mana,
+            ids: [],
+            children: []
+          }
           | frames
         ]
       else

@@ -107,7 +107,9 @@ defmodule Preme.CardStore do
   def fetch_face_abilities(store, name) do
     case store.by_name[name] do
       nil ->
-        with [parent] <- MapSet.to_list(Map.get(store.face_names, name, MapSet.new())),
+        with parents when not is_nil(parents) <- store.face_names[name],
+             1 <- MapSet.size(parents),
+             [parent] <- MapSet.to_list(parents),
              face when not is_nil(face) <-
                Enum.find(store.by_name[parent].faces, &(&1.name == name)) do
           {:ok, Map.get(face, :abilities, [])}

@@ -60,7 +60,8 @@ defmodule Preme.Playtest.Reproducer do
              :shadow_mana_rollback_crash,
              :single_survivor_not_finished,
              :zone_field_mismatch
-           ], do: :engine_defect
+           ],
+      do: :engine_defect
 
   def classify_finding(kind) when kind in [:invalid_prompt_answer, :illegal_policy_action],
     do: :policy_mistake
@@ -297,6 +298,11 @@ defmodule Preme.Playtest.Reproducer do
     if shadow != [] do
       finding_result(shadow, target, index)
     else
+      opts =
+        if is_map(expected),
+          do: Keyword.put(opts, :manland_exclude_oid, expected[:manland_exclude_oid]),
+          else: opts
+
       {result, record, session} = Session.run(session, state, pid, action, opts)
       structured = is_map(expected)
       actual = if structured, do: record.outcome, else: Attempt.outcome(result)

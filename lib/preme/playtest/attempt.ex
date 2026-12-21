@@ -5,6 +5,27 @@ defmodule Preme.Playtest.Attempt do
   """
   alias Preme.{Engine, PaymentPlanner}
 
+  @type t :: %{
+          attempt_index: pos_integer(),
+          step_before: non_neg_integer(),
+          step_after: non_neg_integer(),
+          source: atom(),
+          player_id: Preme.Player.id(),
+          decision_ref: term(),
+          recovery_of: pos_integer() | nil,
+          prompt_id: pos_integer() | nil,
+          prompt_kind: atom() | nil,
+          confirmed_legal?: boolean() | nil,
+          manland_exclude_oid: integer() | nil,
+          action: term(),
+          outcome:
+            :started
+            | :ok
+            | {:error, term()}
+            | {:crash, String.t(), String.t()}
+            | {:cancelled, map()}
+        }
+
   def new_game(store, decks, turn_order, seed) do
     Engine.new_game(%{
       turn_order: turn_order,
@@ -21,10 +42,10 @@ defmodule Preme.Playtest.Attempt do
     result =
       case action do
         :auto_pay_mana ->
-          PaymentPlanner.auto_pay(state, pid, sources: :auto)
+          pay(state, pid, :auto, opts)
 
         mode when mode in [:auto_pay_all_sources, :auto_pay_optional] ->
-          PaymentPlanner.auto_pay(state, pid, sources: :all_sources)
+          pay(state, pid, :all_sources, opts)
 
         _ ->
           Engine.handle_action(state, pid, action, opts)
@@ -36,6 +57,15 @@ defmodule Preme.Playtest.Attempt do
     end
   rescue
     ex -> {:crash, ex, __STACKTRACE__}
+  end
+
+  defp pay(state, pid, sources, opts) do
+    excluded = opts[:manland_exclude_oid]
+
+    PaymentPlanner.auto_pay(state, pid,
+      sources: sources,
+      source_filter: fn obj, _, _ -> obj.object_id != excluded end
+    )
   end
 
   def outcome({:ok, _, _}), do: :ok

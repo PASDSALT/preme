@@ -118,6 +118,17 @@ transcript? = Keyword.get(opts, :transcript, false)
 invariants? = Keyword.get(opts, :invariants, true)
 out_dir = Keyword.get(opts, :out_dir)
 
+# Compute provenance once per campaign, outside the game loop.
+store_digest = if out_dir, do: Preme.CardStore.snapshot_digest(deck_ctx.store)
+
+revision =
+  if out_dir && System.find_executable("git") do
+    case System.cmd("git", ["rev-parse", "HEAD"], cd: __DIR__, stderr_to_stdout: true) do
+      {sha, 0} -> String.trim(sha)
+      _ -> nil
+    end
+  end
+
 cov_path = if out_dir, do: Path.join(out_dir, "coverage.json"), else: nil
 jsonl_path = if out_dir, do: Path.join(out_dir, "games.jsonl"), else: nil
 initial_cov = if cov_path, do: Coverage.load(cov_path), else: Coverage.empty()
@@ -597,6 +608,10 @@ t_all = System.monotonic_time(:millisecond)
               Map.get(r, :max_engine_call_ms, 0) >= 5_000) do
         etf_path =
           Reproducer.save_bundle(out_dir, decks, r, %{
+            preme_rev: revision,
+            caller_rev: revision,
+            discovery_source: :game_first,
+            card_store_digest: store_digest,
             seats: r.seats,
             turn_order: turn_order,
             pool: pool_name,

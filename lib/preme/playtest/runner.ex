@@ -9,6 +9,7 @@ defmodule Preme.Playtest.Runner do
   alias Preme.Engine
   alias Preme.Events
   alias Preme.GameState
+  alias Preme.Playtest.Auto
   alias Preme.Playtest.Attempt
   alias Preme.Playtest.Invariants
   alias Preme.Playtest.Policy
@@ -39,7 +40,7 @@ defmodule Preme.Playtest.Runner do
           audit_flags: [map()],
           transcript: [String.t()],
           action_log: [{term(), term()}],
-          attempts: [map()],
+          attempts: [Attempt.t()],
           policy_stats: map(),
           wall_ms: non_neg_integer(),
           deck_meta: map()
@@ -76,7 +77,7 @@ defmodule Preme.Playtest.Runner do
     deck_meta = Keyword.get(opts, :deck_meta, %{})
 
     store = deck_ctx.store
-    engine_opts = [card_store: store]
+    engine_opts = [card_store: store, manland_exclude_oid: opts[:manland_exclude_oid]]
 
     acc = %{
       seed: seed,
@@ -98,6 +99,7 @@ defmodule Preme.Playtest.Runner do
       slow_steps: [],
       cancellable_prompts_seen: 0,
       smart_pass?: smart_pass?,
+      auto_pay?: Keyword.get(opts, :auto_pay?, true),
       live_turns?: live_turns?,
       audit_turns?: audit_turns?,
       audit_ctx: audit_ctx,
@@ -123,8 +125,6 @@ defmodule Preme.Playtest.Runner do
       last_turn_snapshot_text: nil,
       turn_events_buf: [],
       steps_this_turn: 0,
-      cancelled_actions: MapSet.new(),
-      last_chosen_action: nil,
       t0: t0
     }
 
@@ -165,21 +165,14 @@ defmodule Preme.Playtest.Runner do
         acc = %{acc2 | prompt_kinds: MapSet.put(acc2.prompt_kinds, prompt.kind)}
         pid = prompt.player_id
 
-        cond do
-          prompt.kind == :pay_mana ->
+        case Auto.prompt_action(prompt, acc.auto_pay?) do
+          :payment ->
             handle_pay_mana(state, prompt, acc)
 
-          auto_empty_combat?(prompt) ->
-            submit_step(state, pid, {:respond, prompt.id, %{}}, acc, auto_pass?: true)
-
-          match?(%Prompt{kind: :opening_hand, options: %{candidates: []}}, prompt) ->
-            submit_step(state, pid, {:respond, prompt.id, []}, acc, auto_pass?: true)
-
-          match?({:ok, _}, trivial_prompt_answer(prompt)) ->
-            {:ok, ans} = trivial_prompt_answer(prompt)
+          {:ok, ans} ->
             submit_step(state, pid, {:respond, prompt.id, ans}, acc, auto_pass?: true)
 
-          true ->
+          :none ->
             handle_policy_prompt(state, prompt, acc)
         end
     end
@@ -238,12 +231,12 @@ defmodule Preme.Playtest.Runner do
       end
 
     filtered_legal =
-      Enum.reject(legal, &MapSet.member?(acc.cancelled_actions, &1))
+      Enum.reject(legal, &MapSet.member?(acc.session.cancelled, &1))
 
-    if should_auto_pass?(filtered_legal) or should_smart_pass?(state, pid, filtered_legal, acc) do
+    if source = Auto.pass_source(state, pid, filtered_legal, acc.smart_pass?) do
       submit_step(state, pid, :pass_priority, acc,
         auto_pass?: true,
-        source: if(should_auto_pass?(filtered_legal), do: :auto_pass, else: :smart_pass),
+        source: source,
         confirmed_legal?: true
       )
     else
@@ -256,13 +249,13 @@ defmodule Preme.Playtest.Runner do
       acc = %{
         acc
         | policies: Map.put(acc.policies, pid, {pmod, next_pctx}),
-          policy_decisions: acc.policy_decisions + 1,
-          last_chosen_action: action
+          policy_decisions: acc.policy_decisions + 1
       }
 
       confirmed_legal? = Attempt.confirmed?(action, legal, stats)
 
-      {result, acc} = attempt(acc, state, pid, action, confirmed_legal?: confirmed_legal?)
+      {result, acc} =
+        attempt(acc, state, pid, action, source: :policy, confirmed_legal?: confirmed_legal?)
 
       case result do
         {:ok, next_state, events} ->
@@ -315,41 +308,24 @@ defmodule Preme.Playtest.Runner do
 
   # --- Payment & Prompt Handling ---
 
-  defp handle_pay_mana(state, %Prompt{id: prompt_id, player_id: pid} = prompt, acc) do
-    {first, acc} = attempt(acc, state, pid, :auto_pay_mana)
-
-    {action, result, acc} =
-      case first do
-        {:error, _} ->
-          {retry, acc} = attempt(acc, state, pid, :auto_pay_all_sources)
-          {:auto_pay_all_sources, retry, acc}
-
-        other ->
-          {:auto_pay_mana, other, acc}
-      end
+  defp handle_pay_mana(state, %Prompt{player_id: pid}, acc) do
+    opts = Keyword.put(acc.engine_opts, :decision_ref, acc.policy_decisions)
+    {result, records, session} = Auto.payment(acc.session, state, opts)
+    acc = %{acc | session: session, attempts: Enum.reverse(records, acc.attempts)}
+    action = session.last.action
 
     case result do
-      {:ok, next_state, events} ->
-        acc = %{acc | auto_pays: acc.auto_pays + 1}
-        acc = post_transition(acc, state, next_state, events, pid, action, nil)
-        loop(next_state, acc)
+      {:ok, next, events} ->
+        acc =
+          if session.last.source == :auto_pay,
+            do: %{acc | auto_pays: acc.auto_pays + 1},
+            else: acc
 
-      {:error, _reason} ->
-        if Prompt.cancellable?(prompt) do
-          acc =
-            if acc.last_chosen_action do
-              %{
-                acc
-                | cancelled_actions: MapSet.put(acc.cancelled_actions, acc.last_chosen_action)
-              }
-            else
-              acc
-            end
+        acc = post_transition(acc, state, next, events, pid, action, nil)
+        loop(next, acc)
 
-          submit_step(state, pid, {:respond, prompt_id, :cancel}, acc, source: :auto_cancel)
-        else
-          finalize(state, :stalled, :unpayable_noncancellable_mana, acc)
-        end
+      {:error, _} ->
+        finalize(state, :stalled, :unpayable_noncancellable_mana, acc)
 
       {:crash, ex, stack} ->
         crashed(acc, state, pid, action, ex, stack)
@@ -435,7 +411,7 @@ defmodule Preme.Playtest.Runner do
     candidates =
       answers
       |> Enum.uniq()
-      |> Enum.reject(&MapSet.member?(acc.cancelled_actions, {:prompt_answer, prompt_id, &1}))
+      |> Enum.reject(&MapSet.member?(acc.session.cancelled, {:respond, prompt_id, &1}))
 
     do_try_prompt_answers(state, prompt_id, pid, prompt, proj, candidates, acc, 0)
   end
@@ -446,11 +422,6 @@ defmodule Preme.Playtest.Runner do
 
   defp do_try_prompt_answers(state, prompt_id, pid, prompt, proj, [ans | rest], acc, tries) do
     action = {:respond, prompt_id, ans}
-
-    acc =
-      if prompt.kind == :choose_cast_from_exile and ans != :done,
-        do: %{acc | last_chosen_action: {:prompt_answer, prompt_id, ans}},
-        else: acc
 
     {result, acc} =
       attempt(acc, state, pid, action,
@@ -588,74 +559,6 @@ defmodule Preme.Playtest.Runner do
     finalize(state, :crashed, {kind, ex}, acc)
   end
 
-  defp should_auto_pass?(legal) do
-    :pass_priority in legal and
-      Enum.all?(legal, fn
-        :pass_priority -> true
-        :concede -> true
-        {:activate_mana_ability, _, _} -> true
-        _ -> false
-      end)
-  end
-
-  # MTG Arena-style default priority stops: when the stack is empty, auto-pass
-  # dead windows (upkeep, draw, beginning_of_combat, combat_damage, end_of_combat,
-  # and your own end_step) instead of burning API calls while holding instants.
-  defp should_smart_pass?(%GameState{} = state, pid, legal, %{smart_pass?: true}) do
-    stack_empty? = Preme.Zones.ids(state, :stack) == []
-
-    if stack_empty? and :pass_priority in legal do
-      state.step in [:upkeep, :draw, :beginning_of_combat, :combat_damage, :end_of_combat] or
-        (state.step == :end_step and state.active_player_id == pid)
-    else
-      false
-    end
-  end
-
-  defp should_smart_pass?(_state, _pid, _legal, _acc), do: false
-
-  defp trivial_prompt_answer(%Prompt{
-         kind: :choose_targets,
-         options: %{legal_targets: [only], min_targets: 1, max_targets: 1}
-       }),
-       do: {:ok, [only]}
-
-  defp trivial_prompt_answer(%Prompt{
-         kind: :choose_mana,
-         options: %{allowed: [only], any_combination?: true, amount: n}
-       }),
-       do: {:ok, List.duplicate(only, n)}
-
-  defp trivial_prompt_answer(%Prompt{kind: :choose_mana, options: %{allowed: [only]}}),
-    do: {:ok, only}
-
-  defp trivial_prompt_answer(%Prompt{
-         kind: :choose_modes,
-         options: %{legal_modes: legal, min: m, max: m}
-       })
-       when is_list(legal) and length(legal) == m,
-       do: {:ok, legal}
-
-  defp trivial_prompt_answer(%Prompt{kind: :choose_starting_player, options: %{players: [only]}}),
-    do: {:ok, only}
-
-  defp trivial_prompt_answer(%Prompt{kind: :order_triggers, options: %{trigger_ids: [only]}}),
-    do: {:ok, [only]}
-
-  defp trivial_prompt_answer(%Prompt{
-         kind: :choose_replacement,
-         options: %{candidates: [%{id: id}]}
-       }),
-       do: {:ok, id}
-
-  defp trivial_prompt_answer(_), do: :none
-
-  defp auto_empty_combat?(%Prompt{kind: kind, options: %{candidates: []}})
-       when kind in [:declare_attackers, :declare_blockers],
-       do: true
-
-  defp auto_empty_combat?(_), do: false
-
   defp post_transition(acc, before_state, after_state, events, pid, action, proj) do
     step = acc.steps + 1
 
@@ -696,29 +599,12 @@ defmodule Preme.Playtest.Runner do
         []
       end
 
-    cancelled_next =
-      cond do
-        Events.cancelled?(events) ->
-          if acc.last_chosen_action do
-            MapSet.put(acc.cancelled_actions, acc.last_chosen_action)
-          else
-            acc.cancelled_actions
-          end
-
-        after_state.pending_prompt == nil ->
-          MapSet.new()
-
-        true ->
-          acc.cancelled_actions
-      end
-
     acc = %{
       acc
       | steps: step,
         cancellable_prompts_seen: cancellable_seen,
         findings: Enum.reverse(new_findings) ++ acc.findings,
-        action_log: [{pid, action} | acc.action_log],
-        cancelled_actions: cancelled_next
+        action_log: [{pid, action} | acc.action_log]
     }
 
     acc =

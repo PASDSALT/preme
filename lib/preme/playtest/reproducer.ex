@@ -11,6 +11,62 @@ defmodule Preme.Playtest.Reproducer do
   alias Preme.Playtest.Attempt
   alias Preme.Playtest.Invariants
 
+  alias Preme.Playtest.Session
+
+  def classify_finding(%{outcome: {:crash, _, _}}), do: :engine_defect
+
+  def classify_finding(%{outcome: {kind, _}, confirmed_legal?: true})
+      when kind in [:error, :cancelled], do: :engine_defect
+
+  def classify_finding(%{outcome: {:error, _}, source: :policy, prompt_id: id})
+      when not is_nil(id), do: :policy_mistake
+
+  def classify_finding(%{kind: kind}), do: classify_finding(kind)
+
+  def classify_finding(kind)
+      when kind in [
+             :engine_crash,
+             :payment_planner_crash,
+             :confirmed_legal_action_rejected,
+             :confirmed_legal_action_cancelled,
+             :invariant_violation,
+             :cancellable_prompt_rejected_cancel,
+             :concession_rolled_back,
+             :dangling_attachment_at_priority,
+             :dangling_zone_object_id,
+             :dead_player_has_priority,
+             :dead_player_prompted,
+             :departure_crash,
+             :duplicate_object_in_zones,
+             :event_filter_contract_violation,
+             :event_filter_crash,
+             :gamestate_roundtrip_error,
+             :gamestate_roundtrip_mismatch,
+             :gamestate_serialization_crash,
+             :layers_crash,
+             :layers_nondeterministic,
+             :life_change_event_mismatch,
+             :live_player_concede_rejected,
+             :omniscient_projection_crash,
+             :orphan_state_object,
+             :post_departure_cancel_rejected,
+             :projection_contract_violation,
+             :projection_crash,
+             :rollback_crash,
+             :rollback_state_leak,
+             :shadow_confirmed_legal_cancelled,
+             :shadow_confirmed_legal_rejected,
+             :shadow_legal_action_crash,
+             :shadow_mana_rollback_crash,
+             :single_survivor_not_finished,
+             :zone_field_mismatch
+           ], do: :engine_defect
+
+  def classify_finding(kind) when kind in [:invalid_prompt_answer, :illegal_policy_action],
+    do: :policy_mistake
+
+  def classify_finding(_), do: :unknown
+
   @spec save_bundle(Path.t(), map(), map(), map()) :: Path.t()
   def save_bundle(out_dir, decks, result, extra_meta \\ %{}) do
     findings_dir = Path.join(out_dir, "findings")
@@ -34,7 +90,12 @@ defmodule Preme.Playtest.Reproducer do
         Enum.sort(Map.keys(decks))
 
     bundle = %{
-      version: if(Map.has_key?(result, :attempts), do: 3, else: 2),
+      version:
+        case Map.get(result, :attempts) do
+          nil -> 2
+          [first | _] when is_tuple(first) -> 3
+          _ -> 4
+        end,
       attempts: Map.get(result, :attempts),
       seed: result.seed,
       turn_order: turn_order,
@@ -51,16 +112,21 @@ defmodule Preme.Playtest.Reproducer do
 
     File.write!(etf_path, :erlang.term_to_binary(bundle))
 
+    display =
+      if length(Enum.uniq_by(turn_order, &to_string/1)) == length(turn_order),
+        do: &to_string/1,
+        else: &inspect/1
+
     summary_json = %{
       "seed" => result.seed,
-      "turn_order" => Enum.map(turn_order, &Atom.to_string/1),
+      "turn_order" => Enum.map(turn_order, display),
       "status" => Atom.to_string(result.status),
       "outcome" => inspect(result.outcome),
       "turns" => result.turns,
       "steps" => result.steps,
       "etf_bundle" => Path.basename(etf_path),
       "decks" =>
-        Map.new(deck_names, fn {pid, list} -> {Atom.to_string(pid), Enum.frequencies(list)} end),
+        Map.new(deck_names, fn {pid, list} -> {display.(pid), Enum.frequencies(list)} end),
       "findings" =>
         Enum.map(result.findings, fn f ->
           %{
@@ -75,7 +141,7 @@ defmodule Preme.Playtest.Reproducer do
         Enum.map(result.audit_flags, fn af ->
           %{
             "turn" => af.turn,
-            "scores" => Map.new(af.scores, fn {k, v} -> {Atom.to_string(k), v} end),
+            "scores" => Map.new(af.scores, fn {k, v} -> {display.(k), v} end),
             "events_count" => af.events_count,
             "snippet" => Map.get(af, :snippet, "")
           }
@@ -99,6 +165,16 @@ defmodule Preme.Playtest.Reproducer do
     bundle = etf_path |> File.read!() |> :erlang.binary_to_term()
     turn_order = Map.get(bundle, :turn_order, [:p1, :p2])
 
+    digest = get_in(bundle, [:meta, :card_store_digest])
+
+    if digest && digest != CardStore.snapshot_digest(store) do
+      {:error, {:diverged, :card_store_digest}}
+    else
+      verify(bundle, store, turn_order)
+    end
+  end
+
+  defp verify(bundle, store, turn_order) do
     resolved =
       Enum.reduce_while(turn_order, {:ok, %{}}, fn pid, {:ok, acc} ->
         case resolve_deck(Map.fetch!(bundle.deck_names, pid), store) do
@@ -143,15 +219,34 @@ defmodule Preme.Playtest.Reproducer do
     with {:ok, attempts} <- attempts(bundle) do
       attempts
       |> Enum.with_index(1)
-      |> Enum.reduce_while({state, 0}, fn {{before, pid, action, expected}, index},
-                                          {current, step} ->
+      |> Enum.reduce_while({state, Session.new()}, fn {{before, pid, action, expected}, index},
+                                                      {current, session} ->
+        step = session.step
+
         if before != step do
           {:halt, {:error, {:incomplete, index, step}}}
         else
-          check_attempt(current, step, pid, action, expected, index, target, opts)
+          check_attempt(current, session, pid, action, expected, index, target, opts)
         end
       end)
       |> finish(bundle, target)
+    end
+  end
+
+  defp attempts(%{version: 4, attempts: log, action_log: actions}) when is_list(log) do
+    completed =
+      for %{player_id: p, action: a, outcome: o} <- log,
+          o == :ok or match?({:cancelled, _}, o),
+          do: {p, a}
+
+    if completed == actions and
+         Enum.all?(
+           log,
+           &match?(%{step_before: _, player_id: _, action: _, outcome: o} when o != :started, &1)
+         ) do
+      {:ok, Enum.map(log, &{&1.step_before, &1.player_id, &1.action, &1})}
+    else
+      {:error, {:incomplete, :attempts}}
     end
   end
 
@@ -167,7 +262,7 @@ defmodule Preme.Playtest.Reproducer do
 
   defp attempts(_), do: {:error, {:incomplete, :attempts}}
 
-  defp finish({%Preme.GameState{} = state, step}, bundle, target) do
+  defp finish({%Preme.GameState{} = state, %{step: step}}, bundle, target) do
     cond do
       step != Map.get(bundle, :steps, step) ->
         {:error, {:incomplete, step}}
@@ -195,18 +290,36 @@ defmodule Preme.Playtest.Reproducer do
 
   defp finish(result, _, _), do: result
 
-  defp check_attempt(state, step, pid, action, expected, index, target, opts) do
+  defp check_attempt(state, session, pid, action, expected, index, target, opts) do
+    step = session.step
     shadow = shadow_findings(state, step, pid, target, opts)
 
     if shadow != [] do
       finding_result(shadow, target, index)
     else
-      result = Attempt.run(state, pid, action, opts)
-      actual = Attempt.outcome(result)
+      {result, record, session} = Session.run(session, state, pid, action, opts)
+      structured = is_map(expected)
+      actual = if structured, do: record.outcome, else: Attempt.outcome(result)
+
+      keys = [
+        :attempt_index,
+        :step_before,
+        :step_after,
+        :prompt_id,
+        :prompt_kind,
+        :recovery_of,
+        :outcome
+      ]
+
+      mismatch =
+        if structured,
+          do: Map.take(expected, keys) != Map.take(record, keys),
+          else: actual != expected
+
       same_action? = match?(%{step: ^step, meta: %{player: ^pid, action: ^action}}, target)
 
       cond do
-        actual != expected ->
+        mismatch ->
           {:halt, {:error, {:diverged, index, expected, actual}}}
 
         match?({:crash, _, _}, actual) ->
@@ -219,7 +332,7 @@ defmodule Preme.Playtest.Reproducer do
           if same_action? and target.kind == :confirmed_legal_action_rejected and
                target.meta.reason == elem(actual, 1) and confirmed?(state, pid, action),
              do: {:halt, {:reproduced, {target.kind, index, step, pid, action}}},
-             else: {:cont, {state, step}}
+             else: {:cont, {state, session}}
 
         true ->
           {:ok, next, events} = result
@@ -232,7 +345,7 @@ defmodule Preme.Playtest.Reproducer do
                    probe_rollback?: true,
                    engine_opts: opts
                  ) do
-              [] -> {:cont, {next, step + 1}}
+              [] -> {:cont, {next, session}}
               findings -> finding_result(findings, target, index)
             end
           end

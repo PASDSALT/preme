@@ -27,6 +27,7 @@ defmodule Preme.CardStore do
   }
 
   @type t :: %__MODULE__{
+          face_names: map(),
           by_name: %{optional(String.t()) => CardDefinition.t()},
           by_oracle_id: %{optional(String.t()) => CardDefinition.t()},
           predefined_tokens: %{optional(atom()) => CardDefinition.t()},
@@ -36,6 +37,7 @@ defmodule Preme.CardStore do
         }
 
   defstruct by_name: %{},
+            face_names: %{},
             by_oracle_id: %{},
             predefined_tokens: %{},
             valid_card_names: MapSet.new(),
@@ -77,10 +79,66 @@ defmodule Preme.CardStore do
     %{
       store
       | by_name: next_by_name,
+        face_names: index_faces(store, defn, next_by_name),
         by_oracle_id: next_by_id,
         predefined_tokens: next_predef,
         low_priority_names: next_low_names
     }
+  end
+
+  defp index_faces(store, card, next) do
+    old = store.by_name[card.name]
+
+    if next[card.name] == card and old != card do
+      index =
+        Enum.reduce((old && old.faces) || [], store.face_names, fn face, idx ->
+          Map.update!(idx, face.name, &MapSet.delete(&1, card.name))
+        end)
+
+      Enum.reduce(card.faces, index, fn face, idx ->
+        Map.update(idx, face.name, MapSet.new([card.name]), &MapSet.put(&1, card.name))
+      end)
+    else
+      store.face_names
+    end
+  end
+
+  @doc "Exact card names win. Ambiguous face aliases have no unique lookup."
+  def fetch_face_abilities(store, name) do
+    case store.by_name[name] do
+      nil ->
+        with [parent] <- MapSet.to_list(Map.get(store.face_names, name, MapSet.new())),
+             face when not is_nil(face) <-
+               Enum.find(store.by_name[parent].faces, &(&1.name == name)) do
+          {:ok, Map.get(face, :abilities, [])}
+        else
+          _ -> :error
+        end
+
+      %{faces: [_ | _] = faces, abilities: []} ->
+        {:ok, Enum.flat_map(faces, &Map.get(&1, :abilities, []))}
+
+      card ->
+        {:ok, card.abilities}
+    end
+  end
+
+  @doc "SHA-256 of the compiled store, independent of map traversal and insertion order."
+  def snapshot_digest(store) do
+    ctx = :crypto.hash_update(:crypto.hash_init(:sha256), "preme-card-store-v1")
+
+    [
+      store.by_oracle_id,
+      store.by_name,
+      store.predefined_tokens,
+      store.valid_card_names,
+      store.valid_oracle_ids
+    ]
+    |> Enum.reduce(ctx, fn index, acc ->
+      :crypto.hash_update(acc, :erlang.term_to_binary(index, [:deterministic]))
+    end)
+    |> :crypto.hash_final()
+    |> Base.encode16(case: :lower)
   end
 
   defp index_by_name(by_name, low_names, defn, low_priority?) do

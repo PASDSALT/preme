@@ -39,7 +39,7 @@ defmodule Preme.Playtest.Runner do
           audit_flags: [map()],
           transcript: [String.t()],
           action_log: [{term(), term()}],
-          attempts: [tuple()],
+          attempts: [map()],
           policy_stats: map(),
           wall_ms: non_neg_integer(),
           deck_meta: map()
@@ -117,6 +117,7 @@ defmodule Preme.Playtest.Runner do
       transcript: [],
       action_log: [],
       attempts: [],
+      session: Preme.Playtest.Session.new(opts),
       recent_events_by_player: Map.new(turn_order, &{&1, []}),
       last_turn_number: 0,
       last_turn_snapshot_text: nil,
@@ -240,7 +241,11 @@ defmodule Preme.Playtest.Runner do
       Enum.reject(legal, &MapSet.member?(acc.cancelled_actions, &1))
 
     if should_auto_pass?(filtered_legal) or should_smart_pass?(state, pid, filtered_legal, acc) do
-      submit_step(state, pid, :pass_priority, acc, auto_pass?: true)
+      submit_step(state, pid, :pass_priority, acc,
+        auto_pass?: true,
+        source: if(should_auto_pass?(filtered_legal), do: :auto_pass, else: :smart_pass),
+        confirmed_legal?: true
+      )
     else
       proj = Projection.for_player(state, pid)
       recent = Map.get(acc.recent_events_by_player, pid, [])
@@ -257,7 +262,7 @@ defmodule Preme.Playtest.Runner do
 
       confirmed_legal? = Attempt.confirmed?(action, legal, stats)
 
-      {result, acc} = attempt(acc, state, pid, action)
+      {result, acc} = attempt(acc, state, pid, action, confirmed_legal?: confirmed_legal?)
 
       case result do
         {:ok, next_state, events} ->
@@ -293,7 +298,11 @@ defmodule Preme.Playtest.Runner do
             end
 
           if action != :pass_priority and :pass_priority in legal do
-            submit_step(state, pid, :pass_priority, acc, auto_pass?: true)
+            submit_step(state, pid, :pass_priority, acc,
+              auto_pass?: true,
+              source: :fallback,
+              confirmed_legal?: true
+            )
           else
             finalize(state, :stalled, {:action_rejected, action, reason}, acc)
           end
@@ -337,7 +346,7 @@ defmodule Preme.Playtest.Runner do
               acc
             end
 
-          submit_step(state, pid, {:respond, prompt_id, :cancel}, acc)
+          submit_step(state, pid, {:respond, prompt_id, :cancel}, acc, source: :auto_cancel)
         else
           finalize(state, :stalled, :unpayable_noncancellable_mana, acc)
         end
@@ -443,7 +452,14 @@ defmodule Preme.Playtest.Runner do
         do: %{acc | last_chosen_action: {:prompt_answer, prompt_id, ans}},
         else: acc
 
-    {result, acc} = attempt(acc, state, pid, action)
+    {result, acc} =
+      attempt(acc, state, pid, action,
+        source:
+          if(tries > 0 or match?(%{outcome: {:error, _}}, acc.session.last),
+            do: :fallback,
+            else: :policy
+          )
+      )
 
     case result do
       {:ok, next_state, events} ->
@@ -521,7 +537,14 @@ defmodule Preme.Playtest.Runner do
   defp submit_step(state, pid, action, acc, opts \\ []) do
     auto_pass? = Keyword.get(opts, :auto_pass?, false)
 
-    {result, acc} = attempt(acc, state, pid, action)
+    {result, acc} =
+      attempt(
+        acc,
+        state,
+        pid,
+        action,
+        Keyword.put_new(opts, :source, if(auto_pass?, do: :auto_prompt, else: :policy))
+      )
 
     case result do
       {:ok, next_state, events} ->
@@ -537,10 +560,16 @@ defmodule Preme.Playtest.Runner do
     end
   end
 
-  defp attempt(acc, state, pid, action) do
-    result = Attempt.run(state, pid, action, acc.engine_opts)
-    entry = {acc.steps, pid, action, Attempt.outcome(result)}
-    {result, %{acc | attempts: [entry | acc.attempts]}}
+  defp attempt(acc, state, pid, action, meta \\ []) do
+    opts =
+      Keyword.merge(acc.engine_opts,
+        source: :auto_pay,
+        decision_ref: if(acc.policy_decisions > 0, do: acc.policy_decisions)
+      )
+      |> Keyword.merge(meta)
+
+    {result, entry, session} = Preme.Playtest.Session.run(acc.session, state, pid, action, opts)
+    {result, %{acc | session: session, attempts: [entry | acc.attempts]}}
   end
 
   defp crashed(acc, state, pid, action, ex, stack) do

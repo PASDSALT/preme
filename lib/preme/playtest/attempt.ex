@@ -10,7 +10,7 @@ defmodule Preme.Playtest.Attempt do
       turn_order: turn_order,
       decks: decks,
       seed: seed,
-      player_names: Map.new(turn_order, &{&1, &1 |> Atom.to_string() |> String.upcase()}),
+      player_names: Map.new(turn_order, &{&1, &1 |> to_string() |> String.upcase()}),
       predefined_tokens: Preme.CardStore.predefined_tokens(store)
     })
   end

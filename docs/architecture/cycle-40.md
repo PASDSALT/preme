@@ -7,7 +7,8 @@ question. All ten failures also reproduce before the repairs. No
 regression introduced by cycles 37–39 was identified in these probes.
 
 > [Cycle 41](cycle-41.md) moved the four rollback probes into the
-> regular suite. For the original standalone results use `e893d61`.
+> regular suite. [Cycle 42](cycle-42.md) moved the three trigger reference
+> probes there too. For the original standalone results use `e893d61`.
 
 ## How the review worked
 
@@ -86,7 +87,7 @@ then exercise both orders, prior effects and a saved payment.
 
 ### 2. Trigger values
 
-The [trigger cases](../../scripts/architecture/review_40/event_test.exs)
+The [trigger cases](../../test/preme/trigger_contract_test.exs)
 test what reaches the stack and resolves. [TriggerReferences](../../lib/preme/ir/trigger_references.ex)
 accepts values that [Eval](../../lib/preme/ir/eval.ex) cannot supply.
 

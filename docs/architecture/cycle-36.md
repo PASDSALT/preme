@@ -1,5 +1,9 @@
 # Cycle 36 · Comparing branches of the same game
 
+> Update after [cycle 37](cycle-37.md) — the partial rollback cases
+> moved to the regular suite after the fix. The separate command now
+> exercises just the two remaining synthetic failures.
+
 This engineering cycle freezes the engine at `60c11c4` with Oracle
 `e5c82a5`. No game rules, card templates or Oracle scenarios changed.
 The [open cases](../../scripts/architecture/open_interactions_test.exs)

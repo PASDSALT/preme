@@ -39,3 +39,7 @@ A [partial rollback failure](architecture/cycle-36.md#partial-rollback)
 also reproduced on the frozen engine. The first full run passed, so
 this adds one missed cause. The review's original counts remain the
 record of what was known at integration.
+
+[Cycle 37](architecture/cycle-37.md) repaired the retained departure
+in 1e491e0. The two-Petal cases now run in the regular suite. The
+historical first-candidate miss stays in the register.

@@ -140,7 +140,7 @@ scripts/architecture/verify.sh --full
 - `--quick` verifies the pinned inputs, validates all 128 mutation plans and reports which historical mutation targets remain available without running the mutants, and replays 25 focused subsystem comparisons against saved snapshots.
 - `--full` also compares compiler output across the card pool, runs the full ExUnit suite, and compares default oracle results against the release baseline. Use the default oracle selection (without `PREME_TIER1`) for the release comparison.
 
-The [cycle 36 notes](docs/architecture/cycle-36.md) explain the reference version, the branching test helper, and the original three interaction failures. [Cycle 37](docs/architecture/cycle-37.md) fixed the payment rollback case. [Cycle 38](docs/architecture/cycle-38.md) fixed the filtered counter trigger. [Cycle 39](docs/architecture/cycle-39.md) fixed lexical bindings across nested and paused effects. The regular suite now covers all three cases.
+The [cycle 36 notes](docs/architecture/cycle-36.md) explain the reference version, the branching test helper, and the original three interaction failures. [Cycle 37](docs/architecture/cycle-37.md) fixed the payment rollback case. [Cycle 38](docs/architecture/cycle-38.md) fixed the filtered counter trigger. [Cycle 39](docs/architecture/cycle-39.md) fixed lexical bindings across nested and paused effects. The regular suite now covers all three cases. [Cycle 40](docs/architecture/cycle-40.md) compares detection by older and newer tests and records the remaining interaction failures from independent review.
 
 ### Card expansion and mutation testing
 

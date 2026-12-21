@@ -2240,7 +2240,8 @@ defmodule Preme.Templates.Matcher do
   defp strip_activation_condition(rest) do
     cond do
       String.ends_with?(rest, " Activate only during your upkeep.") ->
-        {String.replace_suffix(rest, " Activate only during your upkeep.", ""), :during_your_upkeep}
+        {String.replace_suffix(rest, " Activate only during your upkeep.", ""),
+         :during_your_upkeep}
 
       String.ends_with?(rest, " Activate only during your turn.") ->
         {String.replace_suffix(rest, " Activate only during your turn.", ""), :during_your_turn}

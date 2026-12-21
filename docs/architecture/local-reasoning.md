@@ -15,7 +15,7 @@ elixir scripts/architecture/local_rules.exs
 The script loads the listed source files directly. It needs no Mix build,
 card snapshot, Oracle checkout or application startup. The same ExUnit
 tests run under `mix test`. Keep tests that construct games outside the
-three directories the script loads.
+four directories the script loads.
 
 For a rule change, identify which function decides the result, which
 facts it reads, and when those facts were observed. Give the rule a
@@ -37,8 +37,10 @@ implementations.
 | Should the player divide damage? Is the answer legal? | [DamageAssignment](../../lib/preme/combat/damage_assignment.ex) | Damage supplies possible support when offering a choice and actual distributions, including forced hits, when validating it. Combat owns prompt IDs and callbacks. |
 | Could another block satisfy more requirements? | [BlockRequirements.satisfied?/3](../../lib/preme/combat/block_requirements.ex) | Blocks supplies the proposed counts, weights, group sizes, eligible IDs and capacities. Include optional attackers when a blocker needs company. |
 | Who deals noncombat damage to whom, and in what order? | [DamagePlan](../../lib/preme/effects/damage_plan.ex) | [NoncombatDamage](../../lib/preme/effects/noncombat_damage.ex) resolves expressions and live references. VM distinguishes skipping an instruction from completing a batch, even an empty one. |
-| Which counter kinds and amounts apply? | [CounterPlan](../../lib/preme/effects/counter_plan.ex) | [Counters](../../lib/preme/effects/counters.ex) resolves recipients and builds events. [Division](../../lib/preme/effects/division.ex) looks up original tagged shares for both counters and damage. |
+| Which counter kinds and amounts apply? | [CounterPlan](../../lib/preme/effects/counter_plan.ex) | [Counters](../../lib/preme/effects/counters.ex) resolves recipients and builds events. [Division](../../lib/preme/division.ex) looks up original tagged shares for both counters and damage. |
 | Can we offer a move? Who controls the result? | [ZonePlan](../../lib/preme/effects/zone_plan.ex) | [ZoneMove](../../lib/preme/effects/zone_move.ex) checks live players and source zones, follows tracked references and builds events. Mandatory moves may reposition within a zone. |
+| Which earlier targets must survive a departure? | [TargetPlan](../../lib/preme/stack/target_plan.ex) | [TargetAnnouncement](../../lib/preme/stack/target_announcement.ex) checks prior slots against the current board and builds questions for spells and activated abilities. Stack commits the answer and owns cancellation. |
+| Is this division valid? | [Division](../../lib/preme/division.ex) | Targeting delegates allocation checks. Effects supply surviving references at resolution. Retargeting has separate positional rules in Targeting. |
 | Which dependency groups can be applied next? | [DependencySolver.sink_scc_keys/2](../../lib/preme/layers/dependency_solver.ex) | Layers determines graph edges and breaks ties. |
 
 ### Why the distinction between possible and actual hits matters
@@ -89,6 +91,8 @@ It covers selected restrictions. Always validate the whole answer.
 | Noncombat damage | Check 768 share and target combinations, source and player ordering, and fight powers from −2 through 5. [VM tests](../../test/preme/noncombat_damage_test.exs) check the resulting events on a board. |
 | Counters | Enumerate 125 three-kind inventories and 125 triples of entry amounts with a repeated kind. Check tagged identities and missing shares. |
 | Movement | Check 36 combinations of owner, chooser and effect controller under each control mode, 25 zone pairs per object kind, and three rotations of owner order. |
+| Announcement | For each of two action types, enumerate 27 combinations of unanswered, empty and selected slots. Verify the earlier choices visible at each step, division order and distinct recipients. |
+| Division | Compare 486 pairs of proposed shares against positive integer splits of totals one through six. Check every surviving subset of each valid pair. |
 
 These bounds say nothing about whether a trigger took the right snapshot,
 a replacement was applied twice, or a cancelled payment retained its
@@ -150,14 +154,38 @@ The proliferate and renown mutation plans now separate edits by source
 module so losing a continuation and placing counters incorrectly can
 be tested independently.
 
-## Next boundary in Stack
+### Replay saved target choices
+
+```sh
+MIX_ENV=test mix run scripts/architecture/target_parity.exs
+```
+
+This script temporarily replaces three modules inside its process. Run
+it on its own. It saves 152 checkpoints using Stack, Targeting and
+Prompt.Announcement from `fbfe2ce`, restores the compiled modules, checks
+that they generate identical checkpoints, then answers the old prompts.
+The 910 outcomes cover legal choices, invalid replies, cancellation and
+each player's concession. The two synthetic actions each have two
+player-target slots, a division of three and an unpaid mana cost.
+This comparison shares engine services across versions. It does not
+exercise every target predicate or payment mechanism.
+
+The [departure tests](../../test/preme/target_announcement_test.exs)
+pin the decision independently. A chosen player leaving during division
+cancels the announcement. During mana payment the same departure keeps
+the chosen targets and shares. The [target plan](../../scripts/vintage_target_plan_faults.json)
+and [division](../../scripts/vintage_division_faults.json) mutation plans
+check seven and five seeded faults respectively.
+
+## Announcement refresh in Stack
 
 When another player leaves during an announcement, today's behavior
 spans [Announcement](../../lib/preme/prompt/announcement.ex),
 [Stack](../../lib/preme/stack.ex) and
 [PaymentResume](../../lib/preme/prompt/payment_resume.ex).
-Use this map to test a future extraction. It describes the implementation,
-not a claim that every transition is correct.
+The table describes the current implementation. Target selection and
+division now share one path for spells and abilities. Other rows still
+need independent transition tests.
 
 | Pending decision | Preserve | Recompute |
 | --- | --- | --- |
@@ -179,8 +207,9 @@ the prompt follows a different path through `Stack.handle_player_departed/5`.
 
 ## Remaining work
 
-1. **Casting and activation.** Enumerate transitions for announcement,
-   payment, interruption, departure and cancellation. Specify when each
+1. **Casting and activation.** Next cover payment interruption,
+   departure and cancellation, including nested mana abilities. Separate
+   a pre-existing shortfall from a newly lost payment source. Specify when each
    decision locks and when it must be refreshed. Keep saved callbacks
    compatible while moving decisions out of Stack.
 2. **Partial rollback.** Compare retained activations against replay on

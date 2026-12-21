@@ -1,0 +1,27 @@
+{
+  "source": "lib/preme/triggers/collection.ex",
+  "test": "test/preme/vintage_combat_pairs_test.exs",
+  "edits": [
+    {
+      "find": "map_size(attackers) == 1 do\n    [{oid, defender}] = Map.to_list(attackers)",
+      "replace": {
+        "ignore_solitary": "map_size(attackers) == 2 do\n    [{oid, defender} | _] = Map.to_list(attackers)",
+        "reward_first": "map_size(attackers) >= 1 do\n    [{oid, defender} | _] = Map.to_list(attackers)"
+      }
+    },
+    {
+      "find": "blockers\n    |> Map.keys()\n    |> Enum.sort()\n    |> Enum.map(fn bid -> {{:object, bid}, event} end)",
+      "replace": {
+        "skip_defender": "_ = event\n    []",
+        "skip_multiple_assignments": "blockers\n    |> Map.keys()\n    |> Enum.reject(&(length(List.wrap(blockers[&1])) > 1))\n    |> Enum.map(fn bid -> {{:object, bid}, event} end)"
+      }
+    },
+    {
+      "find": "blockers\n    |> Map.values()\n    |> List.flatten()\n    |> Enum.uniq()\n    |> Enum.sort()",
+      "replace": {
+        "per_blocker": "blockers |> Map.values() |> List.flatten() |> Enum.sort()",
+        "single_blocker_only": "blockers |> Map.values() |> List.flatten() |> Enum.filter(fn _ -> map_size(blockers) == 1 end)"
+      }
+    }
+  ]
+}

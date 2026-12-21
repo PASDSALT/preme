@@ -882,3 +882,12 @@ prefixes:
       cost: [["remove_counters", "self", "charge", 1]]
       mode_count: 1
       source_zones: ["battlefield"]
+
+  - id: "trigger_self_blocks_or_becomes_blocked"
+    kind: "triggered"
+    pattern: "Whenever {SELF} blocks or becomes blocked, "
+    envelope: {"event": ["any_of", ["blocks", "becomes_blocked"]], "filter": "self", "kind": "triggered", "source_zones": ["battlefield"]}
+  - id: "trigger_controlled_creature_attacks_alone"
+    kind: "triggered"
+    pattern: "Whenever a creature you control attacks alone, "
+    envelope: {"event": "attacks_alone", "filter": ["predicate", ["and", [["type", "creature"], ["controller", "you"]]]], "kind": "triggered", "source_zones": ["battlefield"]}

@@ -20,6 +20,7 @@ test/preme/cost_events_test.exs
 test/preme/departure_test.exs
 test/preme/driver_api_test.exs
 test/preme/engine_api_test.exs
+test/preme/trigger_snapshot_test.exs
 test/preme/engine_core_test.exs
 test/preme/engineering_tasks_test.exs
 test/preme/layer_dependency_test.exs

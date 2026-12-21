@@ -13,9 +13,10 @@
       }
     },
     {
-      "find": "ctrl = chars.controller_id || obj.owner_id\n\n    # CR 603.3a",
+      "source": "lib/preme/triggers/observer.ex",
+      "find": "chars.controller_id || object.owner_id",
       "replace": {
-        "use_owner": "ctrl = obj.owner_id || chars.controller_id\n\n    # CR 603.3a"
+        "use_owner": "object.owner_id || chars.controller_id"
       }
     },
     {

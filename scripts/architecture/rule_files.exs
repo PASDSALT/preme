@@ -23,5 +23,7 @@
   effects/zone_plan
   effects/damage_plan
   triggers/damage_batch
+  triggers/observer
+  triggers/occurrences
 )
 |> Enum.map(&"lib/preme/#{&1}.ex")

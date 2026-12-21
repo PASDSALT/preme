@@ -98,6 +98,41 @@ defmodule Preme.TriggerSnapshotTest do
     end
   end
 
+  test "departure and return observe separate identities but check losses on the live board" do
+    before = initial(ability({:any_of, [:leaves_battlefield, :enters_battlefield]}), [101])
+    before = put_in(before.objects[101].controller_id, 2)
+    returned = %{before.objects[101] | object_id: 103, controller_id: 1, timestamp: 103}
+
+    live = %{
+      before
+      | objects: %{103 => returned},
+        zones: Map.put(before.zones, :battlefield, [103])
+    }
+
+    leave = %Events.MoveZone{from: :battlefield, to: :exile, object_id: 101, new_object_id: 102}
+    enter = %Events.MoveZone{from: :exile, to: :battlefield, object_id: 102, new_object_id: 103}
+
+    for lost? <- [true, false] do
+      after_state = put_in(live.players[2].lost?, lost?)
+      {out, _} = Triggers.collect(before, [leave, enter], after_state)
+      by_source = Map.new(out.pending_triggers, &{&1.source_object_id, &1})
+      assert %{controller_id: 1, source_entity_id: 101, source_lki: nil} = by_source[103]
+
+      if lost? do
+        assert length(out.pending_triggers) == 1
+        refute by_source[101]
+      else
+        assert length(out.pending_triggers) == 2
+
+        assert %{
+                 controller_id: 2,
+                 source_entity_id: 101,
+                 source_lki: %{object_id: 101, controller_id: 2}
+               } = by_source[101]
+      end
+    end
+  end
+
   test "simultaneous deaths check the same battlefield and keep the intervening condition" do
     condition =
       {:any_player_satisfies, :any_player, {:controls_count_cmp, {:type, :creature}, :eq, 2}}

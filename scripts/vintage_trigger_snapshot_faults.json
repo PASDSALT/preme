@@ -9,9 +9,10 @@
       }
     },
     {
-      "find": "seen ++ (occurrences(arm, event, state) -- seen)",
+      "source": "lib/preme/triggers/occurrences.ex",
+      "find": "seen ++ (arm -- seen)",
       "replace": {
-        "count_alternatives": "seen ++ occurrences(arm, event, state)"
+        "count_alternatives": "seen ++ arm"
       }
     },
     {

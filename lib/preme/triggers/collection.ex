@@ -22,6 +22,8 @@ defmodule Preme.Triggers.Collection do
   alias Preme.TargetSpec
   alias Preme.Triggers.CounterBatch
   alias Preme.Triggers.DamageBatch
+  alias Preme.Triggers.Observer
+  alias Preme.Triggers.Occurrences
   alias Preme.TurnHistory
   alias Preme.Zones
 
@@ -114,16 +116,25 @@ defmodule Preme.Triggers.Collection do
     end
   end
 
+  defp observer(pass, oid, obj, chars) do
+    %{
+      pass: pass,
+      oid: oid,
+      obj: obj,
+      chars: chars,
+      identity: Observer.identify(pass, oid, obj, chars)
+    }
+  end
+
   defp collect_state_triggers_for_object({acc_state, acc_evs}, oid, chars_map) do
     obj = Map.fetch!(acc_state.objects, oid)
     chars = Map.fetch!(chars_map, oid)
-    ctrl = chars.controller_id || obj.owner_id
+    source = observer(:state, oid, obj, chars)
 
-    if player_lost?(acc_state, ctrl) do
+    if player_lost?(acc_state, source.identity.controller_id) do
       {acc_state, acc_evs}
     else
       zone_kind = Zones.zone_kind(obj.zone)
-      source = %{oid: oid, obj: obj, chars: chars, ctrl: ctrl}
 
       chars
       |> state_trigger_abilities_in_zone(zone_kind)
@@ -147,18 +158,18 @@ defmodule Preme.Triggers.Collection do
     if state_trigger_active?(s_cur, source.oid, ab.id) do
       {s_cur, evs_cur}
     else
-      maybe_queue_trigger(s_cur, evs_cur, ab, %{
-        controller_id: source.ctrl,
-        source_object_id: source.oid,
-        source_entity_id: source.obj.entity_id,
-        source_zone: source.obj.zone,
-        source_name: source.chars.name,
-        source_lki: nil,
-        x_value: nil,
-        prior_chosen_modes: MapSet.new(),
-        triggering_event: nil,
-        triggering_subject: {:object, source.oid}
-      })
+      maybe_queue_trigger(
+        s_cur,
+        evs_cur,
+        ab,
+        Map.merge(source.identity, %{
+          source_lki: observer_lki(s_cur, source),
+          x_value: nil,
+          prior_chosen_modes: MapSet.new(),
+          triggering_event: nil,
+          triggering_subject: {:object, source.oid}
+        })
+      )
     end
   end
 
@@ -487,13 +498,12 @@ defmodule Preme.Triggers.Collection do
   defp collect_deferred_for_object(state, chars_map, oid, ev) do
     obj = Map.fetch!(state.objects, oid)
     chars = Map.fetch!(chars_map, oid)
-    ctrl = chars.controller_id
+    source = observer(:deferred, oid, obj, chars)
 
-    if player_lost?(state, ctrl) do
+    if player_lost?(state, source.identity.controller_id) do
       []
     else
       zone_kind = Zones.zone_kind(obj.zone)
-      source = %{oid: oid, obj: obj, chars: chars, ctrl: ctrl}
 
       chars
       |> triggered_abilities_for_pass(zone_kind, false)
@@ -503,16 +513,20 @@ defmodule Preme.Triggers.Collection do
 
   defp collect_deferred_for_ability(state, chars_map, source, ab, ev) do
     subjects =
-      matching_subjects(ab, ev, false, source.oid, source.ctrl, state, chars_map)
+      matching_subjects(
+        ab,
+        ev,
+        false,
+        source.oid,
+        source.identity.controller_id,
+        state,
+        chars_map
+      )
 
     if subjects == [] do
       []
     else
-      source_lki =
-        LKI.from_object(source.obj, source.chars,
-          attacking?: LKI.attacking_in_state?(state, source.oid),
-          blocking?: LKI.blocking_in_state?(state, source.oid)
-        )
+      source_lki = observer_lki(state, source)
 
       Enum.flat_map(subjects, fn subject ->
         maybe_build_deferred_trigger(state, source, source_lki, ab, subject)
@@ -523,17 +537,13 @@ defmodule Preme.Triggers.Collection do
   defp maybe_build_deferred_trigger(state, source, source_lki, ab, {subj_ref, sub_event}) do
     trig_pid = resolve_triggering_player_id(state, subj_ref, sub_event)
 
-    meta = %{
-      controller_id: source.ctrl,
-      source_object_id: source.oid,
-      source_entity_id: source.obj.entity_id,
-      source_zone: source.obj.zone,
-      source_name: source.chars.name,
-      source_lki: source_lki,
-      triggering_event: sub_event,
-      triggering_subject: subj_ref,
-      triggering_player_id: trig_pid
-    }
+    meta =
+      Map.merge(source.identity, %{
+        source_lki: source_lki,
+        triggering_event: sub_event,
+        triggering_subject: subj_ref,
+        triggering_player_id: trig_pid
+      })
 
     if trigger_conditions_met?(state, ab, meta) do
       [{ab, meta}]
@@ -864,68 +874,73 @@ defmodule Preme.Triggers.Collection do
          {acc_state, _acc_events} = acc
        ) do
     obj = Map.fetch!(scan_state.objects, oid)
-    ctrl = chars.controller_id || obj.owner_id
+    source = observer(if(look_back?, do: :before, else: :after), oid, obj, chars)
 
     # CR 603.3a / PIE finding #15: Lost players do not queue triggers.
-    if player_lost?(acc_state, ctrl) do
+    if player_lost?(acc_state, source.identity.controller_id) do
       acc
     else
       zone_kind = Zones.zone_kind(obj.zone)
-      source = %{oid: oid, obj: obj, chars: chars, ctrl: ctrl}
       trigs = triggered_abilities_for_pass(chars, zone_kind, look_back?)
-      queue_object_triggers(trigs, scan_state, chars_map, source, event, look_back?, acc)
+
+      Enum.reduce(trigs, acc, fn ab, inner_acc ->
+        queue_ability_matches(scan_state, chars_map, source, ab, event, inner_acc)
+      end)
     end
   end
 
-  defp queue_object_triggers([], _scan_state, _chars_map, _source, _event, _look_back?, acc),
-    do: acc
-
-  defp queue_object_triggers(trigs, scan_state, chars_map, source, event, look_back?, acc) do
-    Enum.reduce(trigs, acc, fn ab, inner_acc ->
-      queue_ability_matches(scan_state, chars_map, source, ab, event, look_back?, inner_acc)
-    end)
-  end
-
-  defp queue_ability_matches(scan_state, chars_map, source, ab, event, look_back?, acc) do
+  defp queue_ability_matches(scan_state, chars_map, source, ab, event, acc) do
     subjects =
-      matching_subjects(ab, event, look_back?, source.oid, source.ctrl, scan_state, chars_map)
+      matching_subjects(
+        ab,
+        event,
+        source.pass == :before,
+        source.oid,
+        source.identity.controller_id,
+        scan_state,
+        chars_map
+      )
 
     if subjects == [] do
       acc
     else
       {s_cur, _evs_cur} = acc
-      source_lki = resolve_trigger_source_lki(s_cur, scan_state, source, look_back?)
+      source_lki = observer_lki(scan_state, source, s_cur.lki[source.oid])
       prior_modes = resolve_prior_chosen_modes(ab, source.obj)
 
       Enum.reduce(subjects, acc, fn {subj_ref, sub_event}, {s2, evs2} ->
-        maybe_queue_trigger(s2, evs2, ab, scan_state, %{
-          controller_id: source.ctrl,
-          source_object_id: source.oid,
-          source_entity_id: source.obj.entity_id,
-          source_zone: source.obj.zone,
-          source_name: source.chars.name,
-          source_lki: source_lki,
-          x_value: etb_x_value(CounterBatch.origin(sub_event), source.oid),
-          prior_chosen_modes: prior_modes,
-          triggering_event: sub_event,
-          triggering_subject: subj_ref
-        })
+        maybe_queue_trigger(
+          s2,
+          evs2,
+          ab,
+          scan_state,
+          Map.merge(source.identity, %{
+            source_lki: source_lki,
+            x_value: etb_x_value(CounterBatch.origin(sub_event), source.oid),
+            prior_chosen_modes: prior_modes,
+            triggering_event: sub_event,
+            triggering_subject: subj_ref
+          })
+        )
       end)
     end
   end
 
-  defp resolve_trigger_source_lki(state, scan_state, source, look_back?) do
-    Map.get(state.lki, source.oid) || build_look_back_lki(scan_state, source, look_back?)
-  end
+  defp observer_lki(observed, source, record \\ nil) do
+    case Observer.last_known(source.pass, record) do
+      :none ->
+        nil
 
-  defp build_look_back_lki(scan_state, source, true) do
-    LKI.from_object(source.obj, source.chars,
-      attacking?: LKI.attacking_in_state?(scan_state, source.oid),
-      blocking?: LKI.blocking_in_state?(scan_state, source.oid)
-    )
-  end
+      {:recorded, record} ->
+        record
 
-  defp build_look_back_lki(_scan_state, _source, false), do: nil
+      :capture ->
+        LKI.from_object(source.obj, source.chars,
+          attacking?: LKI.attacking_in_state?(observed, source.oid),
+          blocking?: LKI.blocking_in_state?(observed, source.oid)
+        )
+    end
+  end
 
   defp resolve_prior_chosen_modes(ab, obj) do
     if Map.get(ab, :unique_modes_per_object?, false) do
@@ -1026,15 +1041,12 @@ defmodule Preme.Triggers.Collection do
     end)
   end
 
-  # CR 603.2c, 700.4: alternatives can name the same occurrence (e.g.
-  # death and departure). Union across arms while retaining repetitions
-  # within an arm, such as two time counters removed by one event.
   defp matching_occurrences([one], event, state), do: occurrences(one, event, state)
 
   defp matching_occurrences(matchers, event, state) do
-    Enum.reduce(matchers, [], fn arm, seen ->
-      seen ++ (occurrences(arm, event, state) -- seen)
-    end)
+    matchers
+    |> Enum.map(&occurrences(&1, event, state))
+    |> Occurrences.union()
   end
 
   defp occurrences(:last_time_counter_removed, {:earlier_time_removal, _}, _), do: []

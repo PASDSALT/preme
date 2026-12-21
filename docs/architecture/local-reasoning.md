@@ -150,6 +150,33 @@ The proliferate and renown mutation plans now separate edits by source
 module so losing a continuation and placing counters incorrectly can
 be tested independently.
 
+## Next boundary in Stack
+
+When another player leaves during an announcement, today's behavior
+spans [Announcement](../../lib/preme/prompt/announcement.ex),
+[Stack](../../lib/preme/stack.ex) and
+[PaymentResume](../../lib/preme/prompt/payment_resume.ex).
+Use this map to test a future extraction. It describes the implementation,
+not a claim that every transition is correct.
+
+| Pending decision | Preserve | Recompute |
+| --- | --- | --- |
+| Spell mode or casting plan | Origin object, face and permission options | Available plans with the spell restored to its original zone on the current board |
+| Activation mode | Ability and source | Mode choices |
+| Targets | Earlier selections in slot order | Validate earlier slots, then rebuild the current question |
+| Division | Chosen targets and pending allocation question | Validate earlier slots while the question is pending |
+| Additional cost choice | Earlier answers | Put this choice back at the front of the remaining choices |
+| Object costs | Already selected cost events whose objects still exist | Feasibility of the unpaid suffix including the current cost |
+| Mana payment | Announced targets even if one has left | Source availability, pool and applicable payment options |
+
+The refreshed question keeps its ID. Rebuilding must not emit the original
+events twice. A failed check routes through the original cancellation
+callback. Test the special case of a payment shortfall separately.
+If the player can still reach payment, a shortfall that already prevented
+commitment before departure can leave the window open. Losing the
+required source is a separate failure. Departure of the player answering
+the prompt follows a different path through `Stack.handle_player_departed/5`.
+
 ## Remaining work
 
 1. **Casting and activation.** Enumerate transitions for announcement,

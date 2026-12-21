@@ -6,6 +6,9 @@ additional failing checks in the same areas and one unresolved rules
 question. All ten failures also reproduce before the repairs. No
 regression introduced by cycles 37–39 was identified in these probes.
 
+> [Cycle 41](cycle-41.md) moved the four rollback probes into the
+> regular suite. For the original standalone results use `e893d61`.
+
 ## How the review worked
 
 The engine and routine tests were frozen at `6162fee`. The full suite
@@ -61,7 +64,7 @@ on one implementation. It cannot isolate the effect of refactoring.
 
 ### 1. Partial mana cancellation
 
-[Three controls within each rollback case](../../scripts/architecture/review_40/undo_test.exs)
+[Three controls within each rollback case](../../test/preme/vintage_partial_rollback_test.exs)
 check legal actions, complete cancellation and the result of activating
 only the retained source. The plain mana case passes. In the failing
 cases, start casting a two-mana spell, activate A then B, and cancel

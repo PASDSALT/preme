@@ -191,4 +191,40 @@ defmodule Preme.VintageProliferateReviewTest do
 
     assert order == Enum.sort(order)
   end
+
+  test "a let around counter placement captures only the resolved batch across replacement order" do
+    alias Preme.Effects.VM
+
+    s =
+      start([], [
+        marked("Island", %{"charge" => 3}),
+        entry("Doubling Season"),
+        entry("Vorinclex, Monstrous Raider")
+      ])
+
+    [land | _] = s.zones.battlefield
+    ctx = %{controller_id: :a, targets: %{land: [object: land]}}
+    change = {:modify_counters, :add, {:slot, :land}, "charge", 1}
+    gain = {:change_life, :gain, :controller, 1}
+    producer = {:seq, [gain, change, gain]}
+
+    op =
+      {:seq,
+       [{:change_life, :gain, :controller, 2}, {:let, :seen, producer, {:may, :controller, gain}}]}
+
+    assert {:awaiting_input, :b, choice, pending,
+            [%Events.LifeChange{}, %Events.LifeChange{} = inside]} =
+             VM.run(s, op, ctx)
+
+    assert choice.kind == :choose_replacement
+    assert length(choice.options.candidates) == 2
+
+    for c <- choice.options.candidates do
+      {done, events} = reply(pending, c.id)
+      assert {VM, :handle_confirm_may, meta} = done.pending_prompt.continuation
+      assert [^inside | captured] = meta.env.seen
+      assert captured == events
+      assert done.players.a.life == 24
+    end
+  end
 end

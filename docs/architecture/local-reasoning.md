@@ -37,6 +37,8 @@ implementations.
 | Should the player divide damage? Is the answer legal? | [DamageAssignment](../../lib/preme/combat/damage_assignment.ex) | Damage supplies possible support when offering a choice and actual distributions, including forced hits, when validating it. Combat owns prompt IDs and callbacks. |
 | Could another block satisfy more requirements? | [BlockRequirements.satisfied?/3](../../lib/preme/combat/block_requirements.ex) | Blocks supplies the proposed counts, weights, group sizes, eligible IDs and capacities. Include optional attackers when a blocker needs company. |
 | Who deals noncombat damage to whom, and in what order? | [DamagePlan](../../lib/preme/effects/damage_plan.ex) | [NoncombatDamage](../../lib/preme/effects/noncombat_damage.ex) resolves expressions and live references. VM distinguishes skipping an instruction from completing a batch, even an empty one. |
+| Which counter kinds and amounts apply? | [CounterPlan](../../lib/preme/effects/counter_plan.ex) | [Counters](../../lib/preme/effects/counters.ex) resolves recipients and builds events. [Division](../../lib/preme/effects/division.ex) looks up original tagged shares for both counters and damage. |
+| Can we offer a move? Who controls the result? | [ZonePlan](../../lib/preme/effects/zone_plan.ex) | [ZoneMove](../../lib/preme/effects/zone_move.ex) checks live players and source zones, follows tracked references and builds events. Mandatory moves may reposition within a zone. |
 | Which dependency groups can be applied next? | [DependencySolver.sink_scc_keys/2](../../lib/preme/layers/dependency_solver.ex) | Layers determines graph edges and breaks ties. |
 
 ### Why the distinction between possible and actual hits matters
@@ -85,6 +87,8 @@ It covers selected restrictions. Always validate the whole answer.
 | Strike timing | All 16 transitions between the four combinations of first and double strike. |
 | Layer dependencies | All 4,096 directed graphs on four labeled vertices without self-edges. Check reachability in both directions independently of the production graph algorithm. |
 | Noncombat damage | Check 768 share and target combinations, source and player ordering, and fight powers from −2 through 5. [VM tests](../../test/preme/noncombat_damage_test.exs) check the resulting events on a board. |
+| Counters | Enumerate 125 three-kind inventories and 125 triples of entry amounts with a repeated kind. Check tagged identities and missing shares. |
+| Movement | Check 36 combinations of owner, chooser and effect controller under each control mode, 25 zone pairs per object kind, and three rotations of owner order. |
 
 These bounds say nothing about whether a trigger took the right snapshot,
 a replacement was applied twice, or a cancelled payment retained its
@@ -125,21 +129,38 @@ the amount. All cases resolve synchronously. For moved targets, run
 `mix preme.mutations tmp/recipient --plan scripts/vintage_damage_recipient_faults.json`.
 This plan now owns the `damage_old_id` edit from the cycle 43 history plan.
 
+### Replay counter and movement decisions
+
+```sh
+MIX_ENV=test mix run scripts/architecture/movement_parity.exs
+```
+
+Run in a fresh process. The script reloads VM and OptionalAction from
+`c5c36f4` under their original names so the engine resumes each version's
+own callbacks. It compares 864 traces across three active players, 16
+target subsets, two reply policies and nine operations. Both versions
+share today's engine services. This checks compatibility within those
+cases. The earlier [token fix](../../test/preme/move_resolution_test.exs)
+has separate tests because it intentionally changed the prompt sequence.
+
+The [replacement test](../../test/preme/vintage_proliferate_review_test.exs)
+checks that a lexical binding captures the events before and after a
+replacement choice exactly once, excluding the preceding instruction.
+The proliferate and renown mutation plans now separate edits by source
+module so losing a continuation and placing counters incorrectly can
+be tested independently.
+
 ## Remaining work
 
-1. **Effect execution.** Use the damage example to separate counter changes
-   and zone movement from VM control flow. Preserve the distinction between
-   original divided targets and references that follow a moved object.
-   Verify lexical event capture across a replacement prompt.
-2. **Casting and activation.** Enumerate transitions for announcement,
+1. **Casting and activation.** Enumerate transitions for announcement,
    payment, interruption, departure and cancellation. Specify when each
    decision locks and when it must be refreshed. Keep saved callbacks
    compatible while moving decisions out of Stack.
-3. **Partial rollback.** Compare retained activations against replay on
+2. **Partial rollback.** Compare retained activations against replay on
    small histories with refunds and repeated changes. Record prerequisites
    at the time of payment. Check dependency closure before changing the
    representation of undo information.
-4. **Events and triggers.** Make occurrence grouping, observer identity and
+3. **Events and triggers.** Make occurrence grouping, observer identity and
    pre-event versus post-event facts explicit for simultaneous batches.
 
 Before resuming expansion, review evidence from those boundaries together.

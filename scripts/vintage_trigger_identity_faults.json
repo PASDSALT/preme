@@ -1,0 +1,30 @@
+{
+  "source": "lib/preme/ir/eval.ex",
+  "test": "test/preme/trigger_contract_test.exs",
+  "edits": [
+    {
+      "find": "defp extract_event_player(_state, %Events.ExploreCompleted{controller_id: pid}, _ctx), do: pid",
+      "replace": {
+        "lose_explorer": "defp extract_event_player(_state, %Events.ExploreCompleted{}, _ctx), do: nil"
+      }
+    },
+    {
+      "find": "when event in [Events.MoveZone, Events.CeaseToExist] and is_integer(old_oid)",
+      "replace": {
+        "omit_cessation": "when event == Events.MoveZone and is_integer(old_oid)"
+      }
+    },
+    {
+      "find": "object_id: oid})\n      when is_integer(oid), do: oid\n\n  def triggering_object_id({:player, _pid}",
+      "replace": {
+        "lose_foretold": "object_id: oid})\n      when is_integer(oid), do: nil\n\n  def triggering_object_id({:player, _pid}"
+      }
+    },
+    {
+      "find": "def triggering_object_id({:player, _pid}, _triggering_event), do: nil",
+      "replace": {
+        "borrow_first": "def triggering_object_id({:player, _pid}, ev), do: extract_event_object(ev)"
+      }
+    }
+  ]
+}

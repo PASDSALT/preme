@@ -1351,12 +1351,17 @@ defmodule Preme.IR.Eval do
   `nil` when the trigger event names no object: player-only events (`:life_gained`,
   `:draws_card`, ...), the aggregated `:sacrificed_batch` and `{:attacks_with_count, n}`
   events (whose `triggering_subject` is the player), and synthetic contexts with no
-  extractable event object. Player-only subjects never fall through to
+  extractable event object. A foretold card is identified separately from the player who foretold it.
+  Other player subjects never fall through to
   `extract_event_object/1`: the batch and attacker-count events carry an event whose
   extraction would name one object although the trigger event itself names none.
   """
   @spec triggering_object_id(term(), term()) :: GameObject.object_id() | nil
   def triggering_object_id({:object, oid}, _triggering_event) when is_integer(oid), do: oid
+
+  def triggering_object_id({:player, pid}, %Events.CardForetold{player_id: pid, object_id: oid})
+      when is_integer(oid), do: oid
+
   def triggering_object_id({:player, _pid}, _triggering_event), do: nil
 
   def triggering_object_id(_triggering_subject, triggering_event),
@@ -1673,6 +1678,8 @@ defmodule Preme.IR.Eval do
        when not is_nil(pid),
        do: pid
 
+  defp extract_event_player(_state, %Events.ExploreCompleted{controller_id: pid}, _ctx), do: pid
+
   defp extract_event_player(_state, %Events.TurnedFaceUp{player_id: pid}, _ctx)
        when not is_nil(pid),
        do: pid
@@ -1683,8 +1690,8 @@ defmodule Preme.IR.Eval do
 
   # CR 603.10a: For a leaves-the-battlefield/dies trigger, "that player" is the object's
   # pre-departure effective controller from LKI (not its owner).
-  defp extract_event_player(state, %Events.MoveZone{object_id: old_oid, lki_snapshot: snap}, _ctx)
-       when is_integer(old_oid) do
+  defp extract_event_player(state, %event{object_id: old_oid, lki_snapshot: snap}, _ctx)
+       when event in [Events.MoveZone, Events.CeaseToExist] and is_integer(old_oid) do
     case snap || Map.get(state.lki, old_oid) do
       %LKI{controller_id: ctrl} when not is_nil(ctrl) -> ctrl
       _ -> nil

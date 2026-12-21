@@ -20,8 +20,8 @@ defmodule Preme.IR.TriggerReferences do
 
   def trigger_event_refs(event) do
     %{
-      allow_object?: trigger_event_yields_object?(event),
-      allow_player?: trigger_event_yields_player?(event),
+      allow_object?: supports?(event, :object),
+      allow_player?: supports?(event, :player),
       allow_damage_amount?: TriggerAmounts.supports?(event, :triggering_damage_amount),
       allow_life_amount?: TriggerAmounts.supports?(event, :triggering_life_amount),
       allow_event_amount?: TriggerAmounts.supports?(event, :triggering_event_amount),
@@ -37,78 +37,57 @@ defmodule Preme.IR.TriggerReferences do
   defp trigger_event_yields_cast_spell?(:cast_spell), do: true
   defp trigger_event_yields_cast_spell?(_), do: false
 
-  defp trigger_event_yields_object?({:any_of, evs}) when is_list(evs),
-    do: Enum.all?(evs, &trigger_event_yields_object?/1)
+  # Register each atom event together with its singular references. A batch
+  # may carry object IDs without naming one object for the whole ability.
+  @subjects %{
+    enters_battlefield: :object,
+    dies: :both,
+    leaves_battlefield: :both,
+    sacrificed: :both,
+    state_trigger: :neither,
+    life_gained: :player,
+    life_lost: :player,
+    draws_card: :player,
+    attacks: :both,
+    attacks_alone: :object,
+    blocks: :object,
+    becomes_blocked: :object,
+    blocks_creature: :object,
+    becomes_blocked_by: :object,
+    is_dealt_damage: :object,
+    deals_combat_damage_to_player: :both,
+    deals_combat_damage_to_creature: :object,
+    deals_damage: :object,
+    activates_nonmana_ability: :player,
+    deals_combat_damage: :object,
+    deals_noncombat_damage_to_opponent: :neither,
+    cast_spell: :both,
+    becomes_targeted: :both,
+    becomes_tapped: :object,
+    becomes_untapped: :object,
+    counters_put: :object,
+    player_counters_added: :player,
+    explores: :both,
+    discards_card: :both,
+    cycled: :both,
+    turned_face_up: :both,
+    became_plotted: :both,
+    foretold: :both,
+    investigate: :player,
+    sacrificed_batch: :player,
+    time_counter_removed: :object,
+    last_time_counter_removed: :object
+  }
 
-  defp trigger_event_yields_object?(ev)
-       when ev in [
-              :enters_battlefield,
-              :dies,
-              :leaves_battlefield,
-              :sacrificed,
-              :attacks,
-              :attacks_alone,
-              :blocks,
-              :becomes_blocked,
-              :blocks_creature,
-              :becomes_blocked_by,
-              :is_dealt_damage,
-              :deals_combat_damage_to_player,
-              :deals_combat_damage_to_creature,
-              :deals_damage,
-              :deals_combat_damage,
-              :cast_spell,
-              :becomes_targeted,
-              :becomes_tapped,
-              :becomes_untapped,
-              :counters_put,
-              :explores,
-              :discards_card,
-              :cycled,
-              :turned_face_up,
-              :became_plotted,
-              :foretold,
-              :investigate,
-              :sacrificed_batch,
-              :time_counter_removed,
-              :last_time_counter_removed
-            ],
-       do: true
+  def base_events, do: Map.keys(@subjects)
 
-  defp trigger_event_yields_object?(_), do: false
+  defp supports?({:any_of, events}, ref) when is_list(events),
+    do: events != [] and Enum.all?(events, &supports?(&1, ref))
 
-  defp trigger_event_yields_player?({:any_of, evs}) when is_list(evs),
-    do: Enum.all?(evs, &trigger_event_yields_player?/1)
+  defp supports?({tag, _}, :player)
+       when tag in [:step_begins, :nth_card_drawn, :attacks_with_count], do: true
 
-  defp trigger_event_yields_player?(ev)
-       when ev in [
-              :life_gained,
-              :life_lost,
-              :activates_nonmana_ability,
-              :draws_card,
-              :dies,
-              :leaves_battlefield,
-              :sacrificed,
-              :attacks,
-              :deals_combat_damage_to_player,
-              :cast_spell,
-              :becomes_targeted,
-              :discards_card,
-              :cycled,
-              :player_counters_added,
-              :explores,
-              :turned_face_up,
-              :became_plotted,
-              :foretold,
-              :investigate,
-              :sacrificed_batch
-            ],
-       do: true
-
-  defp trigger_event_yields_player?({:step_begins, _}), do: true
-  defp trigger_event_yields_player?({:nth_card_drawn, _}), do: true
-  defp trigger_event_yields_player?({:attacks_with_count, _}), do: true
-  defp trigger_event_yields_player?(_), do: false
+  defp supports?(event, ref), do: Map.get(@subjects, event) in [:both, ref]
 
   def target_spec_can_match_player?(%TargetSpec{filter: filter}) do
     filter |> Predicate.normalize() |> pred_can_match_player?()

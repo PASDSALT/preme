@@ -1,0 +1,30 @@
+{
+  "source": "lib/preme/ir/trigger_references.ex",
+  "test": "test/preme/trigger_contract_test.exs",
+  "edits": [
+    {
+      "find": "investigate: :player",
+      "replace": {
+        "one_clue": "investigate: :both"
+      }
+    },
+    {
+      "find": "sacrificed_batch: :player",
+      "replace": {
+        "one_sacrifice": "sacrificed_batch: :both"
+      }
+    },
+    {
+      "find": "Enum.all?(events, &supports?",
+      "replace": {
+        "partial_alternative": "Enum.any?(events, &supports?"
+      }
+    },
+    {
+      "find": "attacks: :both",
+      "replace": {
+        "drop_defender": "attacks: :object"
+      }
+    }
+  ]
+}

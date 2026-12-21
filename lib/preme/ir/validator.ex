@@ -3598,47 +3598,8 @@ defmodule Preme.IR.Validator do
 
   defp validate_trigger_event(event), do: validate_base_trigger_event(event)
 
-  defp validate_base_trigger_event(ev)
-       when ev in [
-              :enters_battlefield,
-              :dies,
-              :leaves_battlefield,
-              :sacrificed,
-              :state_trigger,
-              :life_gained,
-              :life_lost,
-              :draws_card,
-              :attacks,
-              :attacks_alone,
-              :blocks,
-              :becomes_blocked,
-              :blocks_creature,
-              :becomes_blocked_by,
-              :is_dealt_damage,
-              :deals_combat_damage_to_player,
-              :deals_combat_damage_to_creature,
-              :deals_damage,
-              :activates_nonmana_ability,
-              :deals_combat_damage,
-              :deals_noncombat_damage_to_opponent,
-              :cast_spell,
-              :becomes_targeted,
-              :becomes_tapped,
-              :becomes_untapped,
-              :counters_put,
-              :player_counters_added,
-              :explores,
-              :discards_card,
-              :cycled,
-              :turned_face_up,
-              :became_plotted,
-              :foretold,
-              :investigate,
-              :sacrificed_batch,
-              :time_counter_removed,
-              :last_time_counter_removed
-            ],
-       do: :ok
+  @base_trigger_events TriggerReferences.base_events()
+  defp validate_base_trigger_event(ev) when ev in @base_trigger_events, do: :ok
 
   defp validate_base_trigger_event({:step_begins, step}) when step in @step_trigger_steps, do: :ok
 

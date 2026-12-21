@@ -43,6 +43,8 @@ implementations.
 | Is this division valid? | [Division](../../lib/preme/division.ex) | Targeting delegates allocation checks. Effects supply surviving references at resolution. Retargeting has separate positional rules in Targeting. |
 | Must an ability source survive payment? | [PaymentSource](../../lib/preme/stack/payment_source.ex) | PaymentConstraints reserves the object. ActivationCost checks its existence and controller again after mana abilities and on departure. |
 | Can payment resume or a snapshot be restored? | [PaymentRecovery](../../lib/preme/stack/payment_recovery.ex) | Announcement supplies reachability checks. ManaRollback tests retained activations. [Cancellation](../../lib/preme/stack/cancellation.ex) restores the announcement and reports the reversal. |
+| Which activations survive a partial rollback? | [RollbackPlan](../../lib/preme/stack/rollback_plan.ex) | ManaRollback checks each candidate against object dependencies, [ResourcePlan](../../lib/preme/stack/resource_plan.ex) for life and energy, and [ManaReplay](../../lib/preme/stack/mana_replay.ex) for mana. |
+| Can a recorded payment spend the same units? | [ManaUnits](../../lib/preme/mana_units.ex) | ManaPool subtracts the allocation. ManaUnits matches spent units and verifies that the remaining counts still cover the unspent special units. |
 | Which dependency groups can be applied next? | [DependencySolver.sink_scc_keys/2](../../lib/preme/layers/dependency_solver.ex) | Layers determines graph edges and breaks ties. |
 
 ### Why the distinction between possible and actual hits matters
@@ -97,6 +99,9 @@ It covers selected restrictions. Always validate the whole answer.
 | Division | Compare 486 pairs of proposed shares against positive integer splits of totals one through six. Check every surviving subset of each valid pair. |
 | Payment source | Enumerate 2,744 ordered triples of 14 cost elements. A control requirement takes precedence over mere presence, which takes precedence over last known information. |
 | Payment recovery | Check six combinations of old and new payment feasibility and 96 combinations of retained activations, reversibility and departure. |
+| Rollback selection | Compare 64 possible dependency graphs of four ordered activations and all 16 keep requests with a separate recursive search for prerequisites. Check interrupted groups and snapshot suffixes separately. |
+| Life and energy | Compare 8,640 combinations of three action histories, initial balances and retained subsets with a running balance after each payment and gain. |
+| Recorded mana units | Check 144 combinations of requested units and remaining counts. Also vary tags, restrictions and snow status independently. |
 
 These bounds say nothing about whether a trigger took the right snapshot,
 a replacement was applied twice, or a cancelled payment retained its
@@ -238,11 +243,39 @@ use a colorless to blue to green chain and an unrelated red source.
 The test computes that chain's prerequisites directly. It does not
 compare internal allocation counters or represent every mana restriction.
 
+### Partial rollback
+
+```sh
+MIX_ENV=test mix run scripts/architecture/rollback_parity.exs
+mix test test/preme/{mana_replay,payment_replay}_test.exs
+```
+
+RollbackPlan tries removing the newest activation first. For example,
+if two earlier sources produced ordinary red mana, keeping a filter
+that spent one red can allow the newer producer to be undone. A producer
+activated after that payment cannot fund it. An interrupted parent is
+reconsidered after its children, with all of its parts removed together.
+
+Check each candidate in chronological order. A payment immediately
+refunded can have zero net cost and still require a positive starting
+balance. Life and energy use the maximum shortfall observed at a payment.
+Mana replay checks the tap gains, initial payment, payments during
+resolution and final gains in order. Older checkpoints with no exact
+unit record still check the recorded tags and effects.
+
+The forward tests now cover another 96 histories with interchangeable
+mana, 32 with a restricted source and 48 with repeated refunds. These
+bring the total to 480. Separately, the checkpoint comparison against
+`f32b19f` covers 48 saved questions and 224 cancellation responses.
+That comparison detects behavioral drift. The forward tests establish
+the expected survivors independently for the cases they cover.
+
 ## Remaining work
 
-1. **Partial rollback.** Extend forward replay to interchangeable sources,
-   restricted mana, refunds and repeated changes to the same resource.
-   Check dependency closure before changing the undo representation.
+1. **Object dependencies in rollback.** Isolate the checks for objects
+   created, moved or untapped by an earlier action and counters removed
+   by a later cost. Exercise shared changes and restoration order before
+   changing the undo representation.
 2. **Casting and activation.** Cover the remaining mode, plan and
    additional cost choices in the table. Specify when each locks and
    preserve the original callbacks while moving decisions out of Stack.

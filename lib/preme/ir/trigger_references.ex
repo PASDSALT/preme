@@ -2,6 +2,7 @@ defmodule Preme.IR.TriggerReferences do
   @moduledoc "Computes the available trigger referents and checks their scope through nested IR."
   use Preme.Templates.ClauseRecorder, functions: [:validate_trigger_referents]
   import Preme.IR.Validation, only: [validate_list: 2]
+  alias Preme.IR.TriggerAmounts
   alias Preme.Predicate
   alias Preme.TargetSpec
 
@@ -21,56 +22,14 @@ defmodule Preme.IR.TriggerReferences do
     %{
       allow_object?: trigger_event_yields_object?(event),
       allow_player?: trigger_event_yields_player?(event),
-      allow_damage_amount?: trigger_event_yields_damage_amount?(event),
-      allow_life_amount?: trigger_event_yields_life_amount?(event),
-      allow_event_amount?: trigger_event_yields_event_amount?(event),
+      allow_damage_amount?: TriggerAmounts.supports?(event, :triggering_damage_amount),
+      allow_life_amount?: TriggerAmounts.supports?(event, :triggering_life_amount),
+      allow_event_amount?: TriggerAmounts.supports?(event, :triggering_event_amount),
       allow_cast_spell?: trigger_event_yields_cast_spell?(event),
       allow_grantor?: false,
       allow_was_cast?: false
     }
   end
-
-  defp trigger_event_yields_damage_amount?({:any_of, evs}) when is_list(evs),
-    do: evs != [] and Enum.all?(evs, &trigger_event_yields_damage_amount?/1)
-
-  defp trigger_event_yields_damage_amount?(ev)
-       when ev in [
-              :deals_damage,
-              :deals_combat_damage,
-              :is_dealt_damage,
-              :deals_combat_damage_to_player,
-              :deals_combat_damage_to_creature,
-              :deals_noncombat_damage_to_opponent
-            ],
-       do: true
-
-  defp trigger_event_yields_damage_amount?(_), do: false
-
-  defp trigger_event_yields_life_amount?({:any_of, evs}) when is_list(evs),
-    do: evs != [] and Enum.all?(evs, &trigger_event_yields_life_amount?/1)
-
-  defp trigger_event_yields_life_amount?(ev) when ev in [:life_gained, :life_lost], do: true
-  defp trigger_event_yields_life_amount?(_), do: false
-
-  defp trigger_event_yields_event_amount?({:any_of, evs}) when is_list(evs),
-    do: evs != [] and Enum.all?(evs, &trigger_event_yields_event_amount?/1)
-
-  defp trigger_event_yields_event_amount?(ev)
-       when ev in [
-              :player_counters_added,
-              :counters_put,
-              :life_gained,
-              :life_lost,
-              :deals_damage,
-              :deals_combat_damage,
-              :is_dealt_damage,
-              :deals_combat_damage_to_player,
-              :deals_combat_damage_to_creature,
-              :deals_noncombat_damage_to_opponent
-            ],
-       do: true
-
-  defp trigger_event_yields_event_amount?(_), do: false
 
   defp trigger_event_yields_cast_spell?({:any_of, evs}) when is_list(evs),
     do: evs != [] and Enum.all?(evs, &trigger_event_yields_cast_spell?/1)

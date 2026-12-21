@@ -1,0 +1,24 @@
+{
+  "source": "lib/preme/ir/trigger_amounts.ex",
+  "test": "test/preme/vintage_counter_trigger_test.exs",
+  "edits": [
+    {
+      "find": "Enum.all?(events,",
+      "replace": {
+        "accept_partial_coverage": "Enum.any?(events,"
+      }
+    },
+    {
+      "find": "do: abs(d)",
+      "replace": {
+        "signed_life_loss": "do: d"
+      }
+    },
+    {
+      "find": "@counters [:player_counters_added, :counters_put]",
+      "replace": {
+        "omit_player_counters": "@counters [:counters_put]"
+      }
+    }
+  ]
+}

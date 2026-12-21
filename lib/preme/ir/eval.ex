@@ -11,6 +11,7 @@ defmodule Preme.IR.Eval do
   alias Preme.GameObject
   alias Preme.GameState
   alias Preme.IR.Op
+  alias Preme.IR.TriggerAmounts
   alias Preme.LKI
   alias Preme.Player
   alias Preme.Predicate
@@ -412,25 +413,15 @@ defmodule Preme.IR.Eval do
   end
 
   def eval_int_checked(_state, :triggering_damage_amount, ctx, _env) do
-    case Map.get(ctx, :triggering_event) do
-      %{amount: amt} when is_integer(amt) and amt >= 0 -> {:ok, amt}
-      _ -> {:ok, 0}
-    end
+    {:ok, TriggerAmounts.read(Map.get(ctx, :triggering_event), :triggering_damage_amount)}
   end
 
   def eval_int_checked(_state, :triggering_life_amount, ctx, _env) do
-    case Map.get(ctx, :triggering_event) do
-      %Events.LifeChange{delta: d} when is_integer(d) -> {:ok, abs(d)}
-      _ -> {:ok, 0}
-    end
+    {:ok, TriggerAmounts.read(Map.get(ctx, :triggering_event), :triggering_life_amount)}
   end
 
   def eval_int_checked(_state, :triggering_event_amount, ctx, _env) do
-    case Map.get(ctx, :triggering_event) do
-      %{amount: amt} when is_integer(amt) and amt >= 0 -> {:ok, amt}
-      %Events.LifeChange{delta: d} when is_integer(d) -> {:ok, abs(d)}
-      _ -> {:ok, 0}
-    end
+    {:ok, TriggerAmounts.read(Map.get(ctx, :triggering_event), :triggering_event_amount)}
   end
 
   def eval_int_checked(state, {:lki_counter_count, :self, kind}, ctx, _env)

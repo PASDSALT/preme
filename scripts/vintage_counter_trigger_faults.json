@@ -1,0 +1,30 @@
+{
+  "source": "lib/preme/triggers/counter_batch.ex",
+  "test": "test/preme/vintage_counter_trigger_test.exs",
+  "edits": [
+    {
+      "find": "        placement\n      end",
+      "replace": {
+        "first_instead_of_matching": "        hd(batch.entries)\n      end"
+      }
+    },
+    {
+      "find": "by_you != true or placement.by_player_id == controller",
+      "replace": {
+        "ignore_placer": "by_you != true or placement.by_player_id == controller or by_you == true"
+      }
+    },
+    {
+      "find": "kind: kind, amount: n, event: event",
+      "replace": {
+        "use_token_count": "kind: kind, amount: Map.get(event, :amount, n), event: event"
+      }
+    },
+    {
+      "find": "{nil, rest} -> {[], rest}",
+      "replace": {
+        "emit_extra_placement": "{nil, rest} -> {[event], rest}"
+      }
+    }
+  ]
+}

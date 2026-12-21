@@ -20,6 +20,7 @@ defmodule Preme.Triggers.Collection do
   alias Preme.Player
   alias Preme.Predicate
   alias Preme.TargetSpec
+  alias Preme.Triggers.CounterBatch
   alias Preme.TurnHistory
   alias Preme.Zones
 
@@ -49,7 +50,7 @@ defmodule Preme.Triggers.Collection do
     initial_pre_cm = if has_sacrifices?, do: Characteristics.all(before_state), else: nil
 
     events_to_scan =
-      aggregate_add_counters(executed_events) ++
+      CounterBatch.group(executed_events) ++
         damage_received(executed_events) ++
         aggregate_combat_damage(executed_events) ++
         aggregate_sacrifices(executed_events, before_state, initial_pre_cm)
@@ -634,55 +635,6 @@ defmodule Preme.Triggers.Collection do
     end
   end
 
-  # CR 603.2c / CR 122.6: Aggregate simultaneous AddCounter events on the same permanent
-  # in a single batch so "one or more counters" triggers fire once per permanent, not once
-  # per counter kind.
-  defp aggregate_add_counters(events) do
-    batches = collect_add_counter_batches(events)
-
-    if map_size(batches) == 0 do
-      events
-    else
-      replace_add_counters_with_batches(events, batches)
-    end
-  end
-
-  defp collect_add_counter_batches(events) do
-    Enum.reduce(events, %{}, fn
-      %Events.AddCounter{amount: amt, object_id: oid, kind: kind, by_player_id: by_pid} = ev, acc
-      when is_integer(amt) and amt > 0 and not is_nil(oid) ->
-        entry = {kind, amt, by_pid}
-
-        Map.update(
-          acc,
-          oid,
-          %{counters_put_batch: true, object_id: oid, entries: [entry], event: ev},
-          fn b -> %{b | entries: b.entries ++ [entry]} end
-        )
-
-      _, acc ->
-        acc
-    end)
-  end
-
-  defp replace_add_counters_with_batches(events, batches) do
-    {rev, _emitted} =
-      Enum.reduce(events, {[], MapSet.new()}, fn
-        %Events.AddCounter{amount: amt, object_id: oid}, {acc, seen}
-        when is_integer(amt) and amt > 0 and not is_nil(oid) ->
-          if MapSet.member?(seen, oid) do
-            {acc, seen}
-          else
-            {[Map.fetch!(batches, oid) | acc], MapSet.put(seen, oid)}
-          end
-
-        other, {acc, seen} ->
-          {[other | acc], seen}
-      end)
-
-    Enum.reverse(rev)
-  end
-
   # CR 603.2c, 510.2. A simultaneous batch is one hit per recipient,
   # even if several blockers deal it. Keep outgoing triggers separate.
   defp damage_received(events) do
@@ -777,7 +729,7 @@ defmodule Preme.Triggers.Collection do
        when not is_nil(oid),
        do: true
 
-  defp post_triggerable_event?(%{counters_put_batch: true, object_id: oid, entries: [_ | _]})
+  defp post_triggerable_event?(%CounterBatch{object_id: oid, entries: [_ | _]})
        when not is_nil(oid),
        do: true
 
@@ -1181,18 +1133,14 @@ defmodule Preme.Triggers.Collection do
   end
 
   defp match_extracted_subject(
-         {subject_ref,
-          %{counters_put_event: true, kind: kind, by_player_id: by_pid, event: orig_ev}},
+         {subject_ref, %CounterBatch{} = batch},
          %{ab: ab, ctrl: ctrl, chars_map: chars_map} = ctx
        ) do
-    eff_by_pid = resolve_counter_placer(by_pid, subject_ref, chars_map)
-
-    if counter_kind_matches?(Map.get(ab, :counter_kind), kind) and
-         by_you_matches?(Map.get(ab, :by_you?), eff_by_pid, ctrl) and
-         subject_matches_common?(subject_ref, ctx) do
-      [{:counters_put_match, subject_ref, orig_ev}]
+    with %{} = placement <- CounterBatch.select(batch, ab, ctrl, chars_map),
+         true <- subject_matches_common?(subject_ref, ctx) do
+      [{:counters_put_match, subject_ref, placement}]
     else
-      []
+      _ -> []
     end
   end
 
@@ -1325,16 +1273,6 @@ defmodule Preme.Triggers.Collection do
       matches_filter?(filter, subject_ref, source_oid, ctrl, scan_state, chars_map)
   end
 
-  # D16: Resolve ETB counter placer via evaluated characteristics when flagged.
-  defp resolve_counter_placer(:from_chars, {:object, target_oid}, chars_map) do
-    case Map.get(chars_map, target_oid) do
-      %{controller_id: c} -> c
-      _ -> nil
-    end
-  end
-
-  defp resolve_counter_placer(by_pid, _subject_ref, _chars_map), do: by_pid
-
   # CR 603.2c / CR 122.6a: Simultaneous counter placements on one permanent (from
   # entering with multiple kinds or a batch of AddCounter events) fire `:counters_put`
   # at most once per `{subject_ref, orig_ev}` (including inside `{:any_of, ...}`).
@@ -1342,12 +1280,11 @@ defmodule Preme.Triggers.Collection do
     {rev, _seen} =
       Enum.reduce(matched, {[], MapSet.new()}, fn
         {:counters_put_match, subj_ref, orig_ev}, {acc, seen} ->
-          key = {subj_ref, orig_ev}
-
-          if MapSet.member?(seen, key) do
+          # One invocation covers one scanned event, including all any_of arms.
+          if MapSet.member?(seen, subj_ref) do
             {acc, seen}
           else
-            {[{subj_ref, orig_ev} | acc], MapSet.put(seen, key)}
+            {[{subj_ref, orig_ev} | acc], MapSet.put(seen, subj_ref)}
           end
 
         {:other_match, subj_ref, sub_ev}, {acc, seen} ->
@@ -1360,9 +1297,6 @@ defmodule Preme.Triggers.Collection do
   defp counter_kind_matches?(nil, _kind), do: true
   defp counter_kind_matches?(:any, _kind), do: true
   defp counter_kind_matches?(req, kind), do: req == kind
-
-  defp by_you_matches?(true, by_pid, ctrl), do: by_pid == ctrl
-  defp by_you_matches?(_, _by_pid, _ctrl), do: true
 
   defp caster_matches?(nil, _caster_pid, _ctrl), do: true
   defp caster_matches?(:any, _caster_pid, _ctrl), do: true
@@ -1710,39 +1644,18 @@ defmodule Preme.Triggers.Collection do
   # CR 122.6 / CR 122.6a: One or more counters put on a permanent (directly or on entry).
   defp extract_subjects(
          :counters_put,
-         %{counters_put_batch: true, object_id: oid, entries: entries, event: first_ev},
+         %CounterBatch{object_id: oid} = batch,
          _scan_state
-       )
-       when not is_nil(oid) and is_list(entries) do
-    Enum.map(entries, fn {kind, amt, by_pid} ->
-      {{:object, oid},
-       %{
-         counters_put_event: true,
-         kind: kind,
-         amount: amt,
-         by_player_id: by_pid,
-         event: first_ev
-       }}
-    end)
-  end
+       ),
+       do: [{{:object, oid}, batch}]
 
   defp extract_subjects(
          :counters_put,
-         %Events.AddCounter{object_id: oid, kind: kind, amount: amt, by_player_id: by_pid} =
-           event,
+         %Events.AddCounter{object_id: oid, amount: amt} = event,
          _scan_state
        )
        when is_integer(amt) and amt > 0 and not is_nil(oid) do
-    [
-      {{:object, oid},
-       %{
-         counters_put_event: true,
-         kind: kind,
-         amount: amt,
-         by_player_id: by_pid,
-         event: event
-       }}
-    ]
+    [{{:object, oid}, %CounterBatch{object_id: oid, entries: [event]}}]
   end
 
   # CR 603.6c / CR 603.10a: Leaves-the-battlefield triggers fire on any MoveZone off `:battlefield`
@@ -1777,24 +1690,7 @@ defmodule Preme.Triggers.Collection do
        )
        when from != :battlefield and not is_nil(oid) and is_map(counters) and
               map_size(counters) > 0 do
-    counters
-    |> Enum.sort_by(&elem(&1, 0))
-    |> Enum.flat_map(fn
-      {kind, amt} when is_integer(amt) and amt > 0 ->
-        [
-          {{:object, oid},
-           %{
-             counters_put_event: true,
-             kind: kind,
-             amount: amt,
-             by_player_id: :from_chars,
-             event: event
-           }}
-        ]
-
-      _ ->
-        []
-    end)
+    [CounterBatch.entering(oid, event)]
   end
 
   defp extract_subjects(
@@ -1803,26 +1699,7 @@ defmodule Preme.Triggers.Collection do
          _scan_state
        )
        when oids != [] and is_map(counters) and map_size(counters) > 0 do
-    Enum.flat_map(oids, fn oid ->
-      counters
-      |> Enum.sort_by(&elem(&1, 0))
-      |> Enum.flat_map(fn
-        {kind, amt} when is_integer(amt) and amt > 0 ->
-          [
-            {{:object, oid},
-             %{
-               counters_put_event: true,
-               kind: kind,
-               amount: amt,
-               by_player_id: :from_chars,
-               event: %{event | object_ids: [oid]}
-             }}
-          ]
-
-        _ ->
-          []
-      end)
-    end)
+    Enum.map(oids, fn oid -> CounterBatch.entering(oid, %{event | object_ids: [oid]}) end)
   end
 
   # CR 701.8a: Player discards a card.

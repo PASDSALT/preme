@@ -535,16 +535,7 @@ defmodule Preme.Triggers.Collection do
       triggering_player_id: trig_pid
     }
 
-    cond_ctx = %{
-      controller_id: source.ctrl,
-      source_object_id: source.oid,
-      source_lki: source_lki,
-      triggering_event: sub_event,
-      triggering_subject: subj_ref,
-      triggering_player_id: trig_pid
-    }
-
-    if trigger_conditions_met?(state, ab, cond_ctx) do
+    if trigger_conditions_met?(state, ab, meta) do
       [{ab, meta}]
     else
       []
@@ -937,7 +928,7 @@ defmodule Preme.Triggers.Collection do
       prior_modes = resolve_prior_chosen_modes(ab, source.obj)
 
       Enum.reduce(subjects, acc, fn {subj_ref, sub_event}, {s2, evs2} ->
-        maybe_queue_trigger(s2, evs2, ab, %{
+        maybe_queue_trigger(s2, evs2, ab, scan_state, %{
           controller_id: source.ctrl,
           source_object_id: source.oid,
           source_entity_id: source.obj.entity_id,
@@ -1953,12 +1944,28 @@ defmodule Preme.Triggers.Collection do
     end
   end
 
-  defp trigger_conditions_met?(state, ab, cond_ctx) do
+  defp trigger_conditions_met?(state, ab, meta) do
+    cond_ctx =
+      Map.take(meta, [
+        :controller_id,
+        :source_object_id,
+        :source_lki,
+        :triggering_event,
+        :triggering_subject,
+        :triggering_player_id,
+        :x_value
+      ])
+
     evaluate_condition(state, Map.get(ab, :trigger_condition), cond_ctx) and
       evaluate_condition(state, Map.get(ab, :condition), cond_ctx)
   end
 
-  defp maybe_queue_trigger(state, acc_events, ab, meta) do
+  defp maybe_queue_trigger(state, acc_events, ab, meta),
+    do: maybe_queue_trigger(state, acc_events, ab, state, meta)
+
+  # CR 603.10a: use the same snapshot for matching and conditions. Limits
+  # and queue writes still belong to the evolving post-event state.
+  defp maybe_queue_trigger(state, acc_events, ab, scan_state, meta) do
     if over_turn_trigger_limit?(state, ab, meta.source_object_id) do
       {state, acc_events}
     else
@@ -1967,20 +1974,8 @@ defmodule Preme.Triggers.Collection do
 
       meta = Map.put(meta, :triggering_player_id, triggering_player_id)
 
-      cond_ctx = %{
-        controller_id: meta.controller_id,
-        source_object_id: meta.source_object_id,
-        source_lki: meta.source_lki,
-        triggering_event: meta.triggering_event,
-        triggering_subject: meta.triggering_subject,
-        triggering_player_id: triggering_player_id,
-        x_value: Map.get(meta, :x_value)
-      }
-
-      # CR 603.4 & CR 603.8: Trigger-time condition (e.g. state triggers, "while...") and
-      # intervening-if condition must hold at trigger time; only `condition` copies onto
-      # PendingTrigger for resolution re-checking.
-      if trigger_conditions_met?(state, ab, cond_ctx) do
+      # Only the intervening condition is rechecked at resolution.
+      if trigger_conditions_met?(scan_state, ab, meta) do
         queue_trigger(state, acc_events, ab, meta)
       else
         {state, acc_events}

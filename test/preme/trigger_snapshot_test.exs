@@ -1,0 +1,118 @@
+defmodule Preme.TriggerSnapshotTest do
+  use ExUnit.Case
+
+  alias Preme.{
+    GameObject,
+    GameState,
+    Player,
+    CardDefinition,
+    Zones,
+    EventPipeline,
+    Events,
+    Triggers
+  }
+
+  defp initial(ab, ids) do
+    assert :ok == Preme.IR.Validator.validate_ability(ab)
+    players = Map.new([1, 2], &{&1, %Player{id: &1, name: "P#{&1}"}})
+
+    objects =
+      Map.new(ids, fn id ->
+        abs = if id == 101, do: [ab], else: []
+
+        base = %CardDefinition{
+          name: "Creature#{id}",
+          layout: "normal",
+          oracle_id: "creature#{id}",
+          types: [:creature],
+          power: 2,
+          toughness: 2,
+          abilities: abs,
+          supported?: true
+        }
+
+        {id,
+         %GameObject{
+           object_id: id,
+           entity_id: id,
+           owner_id: 1,
+           controller_id: 1,
+           zone: :battlefield,
+           timestamp: id,
+           base: base,
+           definition_id: base.oracle_id
+         }}
+      end)
+
+    %GameState{
+      players: players,
+      objects: objects,
+      turn_order: [1, 2],
+      active_player_id: 1,
+      seed: 1,
+      rng: GameState.init_rng(1),
+      zones: Map.put(Zones.init([1, 2]), :battlefield, ids)
+    }
+  end
+
+  defp ability(event),
+    do: %{
+      kind: :triggered,
+      id: 1,
+      line: 1,
+      event: event,
+      filter: :self,
+      targets: [],
+      effect: {:draw_cards, :controller, 1}
+    }
+
+  defp death(id),
+    do: %Events.MoveZone{object_id: id, from: :battlefield, to: {:graveyard, 1}, reason: :destroy}
+
+  def done(state, _, events), do: {state, events}
+
+  for {label, ids, op, n, expected} <- [
+        {"control, unchanged truth", [101, 102], :gte, 1, 1},
+        {"control, false throughout", [101], :gte, 2, 0},
+        {"last creature dies while controller has one creature", [101], :gte, 1, 1},
+        {"death cannot retroactively enable the trigger", [101, 102], :eq, 1, 0}
+      ] do
+    test "CR 603.10a trigger-time predicate " <> label do
+      cond_expr =
+        {:any_player_satisfies, :any_player,
+         {:controls_count_cmp, {:type, :creature}, unquote(op), unquote(n)}}
+
+      state = initial(Map.put(ability(:dies), :trigger_condition, cond_expr), unquote(ids))
+
+      assert Triggers.evaluate_condition(state, cond_expr, %{
+               controller_id: 1,
+               source_object_id: 101
+             }) == (unquote(expected) == 1)
+
+      {s, events} = EventPipeline.apply_event(state, death(101))
+      assert Map.has_key?(s.lki, 101)
+      {placed, _} = Triggers.flush_pending(s, events, {__MODULE__, :done, %{}})
+
+      assert {length(s.pending_triggers), length(Zones.ids(placed, :stack))} ==
+               {unquote(expected), unquote(expected)}
+    end
+  end
+
+  test "simultaneous deaths check the same battlefield and keep the intervening condition" do
+    condition =
+      {:any_player_satisfies, :any_player, {:controls_count_cmp, {:type, :creature}, :eq, 2}}
+
+    ab = Map.put(ability(:dies), :condition, condition)
+
+    for order <- [[101, 102], [102, 101]] do
+      state = initial(ab, order)
+      {after_deaths, _} = EventPipeline.apply_all(state, Enum.map(order, &death/1))
+      assert [%{condition: ^condition}] = after_deaths.pending_triggers
+
+      refute Triggers.evaluate_condition(after_deaths, condition, %{
+               controller_id: 1,
+               source_object_id: 101
+             })
+    end
+  end
+end

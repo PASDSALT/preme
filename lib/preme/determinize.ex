@@ -50,6 +50,8 @@ defmodule Preme.Determinize do
           Map.merge(acc, Map.new(Enum.zip(free, shuffled)))
       end
 
+    prompt = remap_pending_players(state.pending_prompt, state, moves)
+    state = %{state | pending_prompt: prompt}
     sampled = apply_moves(state, moves, random_seed({:play, seed}))
 
     if Projection.for_player(sampled, viewer) == before,
@@ -73,10 +75,9 @@ defmodule Preme.Determinize do
        when k in [:declare_attackers, :declare_blockers, :assign_combat_damage], do: :ok
 
   defp check_prompt(%Prompt{player_id: viewer, continuation: {_, _, ctx}}, viewer) do
-    # A second player's prepared private choices must be rebuilt as a unit.
+    # A submitted private decision cannot be inferred from the new cards.
     if Enum.any?(
          [
-           :pending_players,
            :pending_plans,
            :chosen_scries,
            :chosen_surveils,
@@ -91,6 +92,34 @@ defmodule Preme.Determinize do
   end
 
   defp check_prompt(_, _), do: throw({:unsupported, :other_player_choice})
+
+  # LibraryChoice captures the top slots for all seats before the first
+  # answer. Only these uncommitted slots can follow the sampling permutation.
+  defp remap_pending_players(
+         %Prompt{kind: kind, continuation: {mod, fun, %{pending_players: pending} = ctx}} = prompt,
+         state,
+         moves
+       )
+       when pending != [] do
+    unless {kind, mod, fun} in [
+             {:scry, Preme.Effects.VM, :handle_scry},
+             {:surveil, Preme.Effects.LibraryActions, :handle_surveil}
+           ],
+           do: throw({:unsupported, :batched_private_choices})
+
+    updated =
+      Enum.map(pending, fn {pid, ids} ->
+        unless Enum.take(Zones.card_ids(state, {:library, pid}), length(ids)) == ids do
+          throw({:unsupported, :incompatible_checkpoint})
+        end
+
+        {pid, Enum.map(ids, &Map.get(moves, &1, &1))}
+      end)
+
+    %{prompt | continuation: {mod, fun, %{ctx | pending_players: updated}}}
+  end
+
+  defp remap_pending_players(prompt, _state, _moves), do: prompt
 
   # A cancellation must restore the sampled cards too. Apply the identical
   # slot permutation to every checkpoint or reject incompatible histories.

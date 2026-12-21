@@ -88,10 +88,16 @@ supplied digest. Treat ETF bundles as trusted private inputs.
   bonuses, conditional outputs and spending limits require the planner.
 * [Determinize.sample/4](../../lib/preme/determinize.ex) supports open
   decklists. Always handle an error, including another seat's private
-  choice, batched private plans, incompatible saved states or a changed
+  choice, earlier private answers, incompatible saved states or a changed
   observation. Discard the branch on error. Never substitute the true
   hidden state. Search options use canonical ID order. Scry and surveil
-  preserve known top positions. The sampler uses current engine knowledge
+  preserve known top positions. The first answering seat can sample a
+  simultaneous scry or surveil. Pending seats receive the corresponding
+  top slots from the sample. Reply to each prompt in that branch. After a
+  private answer, starting another sample from a later seat returns
+  `{:error, :batched_private_choices}`. Reusing that answer would disclose
+  information about another player's decision.
+  The sampler uses current engine knowledge
   and does not reconstruct a player's memory of earlier reveals.
 * `CardStore.fetch_face_abilities/2` prefers an exact name, then a unique
   face alias. A combined definition with no top-level abilities uses the

@@ -6,7 +6,8 @@ Keep the independent Oracle and the full engine tests for interactions.
 
 **Current checkpoint.** Read the [first measured extractions](decision-review.md).
 Trigger observations and occurrence ordering now have local witnesses.
-Next check simultaneous private choices under the [driver contract](engine-api.md#driver-guide).
+The [driver contract](engine-api.md#driver-guide) covers partial rollback
+and the first private decision in simultaneous scry and surveil batches.
 
 ## Start here
 
@@ -305,9 +306,11 @@ should verify their own traces before replacing their loops.
 3. **Events and triggers.** Use the [observation table](decision-review.md#trigger-observers-and-overlapping-events)
    for object triggers. Check delayed triggers and simultaneous sacrifice
    grouping separately before changing the collection loop.
-4. **Driver coverage.** Extend custom prompt formats and sampled multi-seat
-   batches as their rule owners move. Profile real search workloads before
-   considering optional presentation shortcuts.
+4. **Driver coverage.** Extend custom prompt formats as their rule owners
+   move. The first seat can sample simultaneous scry and surveil. Further
+   sampling after a private decision needs an explicit model for earlier
+   choices. Profile real search workloads before considering optional
+   presentation shortcuts.
 
 Before resuming expansion, review evidence from those boundaries together.
 Can a reviewer find one owner per decision? Can the local suite run without

@@ -134,6 +134,62 @@ defmodule Preme.EngineApiTest do
     end
   end
 
+  test "the first scry or surveil choice samples future seats without retaining their hidden order" do
+    for kind <- [:scry, :surveil] do
+      base = game()
+      reversed = update_in(base.zones[{:library, :bob}], &Enum.reverse/1)
+
+      begin = fn state ->
+        {:awaiting_input, :alice, _, paused, _} =
+          VM.run(state, {kind, :each_player, 2}, %{controller_id: :alice, source_object_id: nil})
+
+        paused
+      end
+
+      original = begin.(base)
+      other = begin.(reversed)
+      assert Prompt.describe(original, :alice) == Prompt.describe(other, :alice)
+      assert {:error, :other_player_choice} = Determinize.sample(original, :bob, 1)
+
+      stale = update_in(original.zones[{:library, :bob}], &Enum.reverse/1)
+      assert {:error, :incompatible_checkpoint} = Determinize.sample(stale, :alice, 1)
+
+      for seed <- 1..4 do
+        assert {:ok, world} = Determinize.sample(original, :alice, seed)
+        assert {:ok, ^world} = Determinize.sample(other, :alice, seed)
+        assert Prompt.describe(world, :alice) == Prompt.describe(original, :alice)
+        {alice_id, alice_reply} = split_library(world, :alice)
+
+        assert {:awaiting_input, :bob, _, bob, _} =
+                 Engine.handle_action(world, :alice, {:respond, alice_id, alice_reply})
+
+        assert {:error, :batched_private_choices} = Determinize.sample(bob, :bob, seed)
+        assert nil == Prompt.describe(bob, :alice)
+        {bob_id, bob_reply} = split_library(bob, :bob)
+        assert {:ok, done, _} = Engine.handle_action(bob, :bob, {:respond, bob_id, bob_reply})
+
+        for pid <- [:alice, :bob] do
+          [first, second | rest] = Zones.ids(world, {:library, pid})
+          expected = if kind == :scry, do: [second | rest] ++ [first], else: [second | rest]
+          assert Zones.ids(done, {:library, pid}) == expected
+
+          if kind == :surveil do
+            assert [grave] = Zones.ids(done, {:graveyard, pid})
+            assert done.objects[grave].entity_id == world.objects[first].entity_id
+          end
+        end
+      end
+    end
+  end
+
+  defp split_library(state, pid) do
+    %{id: id, choice_spec: {:partition, %{items: [first, second], buckets: [:top, other]}}} =
+      Prompt.describe(state, pid)
+
+    assert [first, second] == Enum.take(Zones.ids(state, {:library, pid}), 2)
+    {id, %{other => [first], top: [second]}}
+  end
+
   test "partial cancellation preserves the sampled world and exactly the retained mana" do
     s = game([], 2)
     [spell] = Zones.ids(s, {:hand, :alice})

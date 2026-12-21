@@ -221,26 +221,49 @@ defmodule Preme.Combat.Blocks do
       restricted = MapSet.intersection(candidates, rules.special_rules.cant_block_alone)
       attackers = if MapSet.size(restricted) == 0, do: req_attackers, else: valid_attackers
 
-      groups =
-        for aid <- attackers do
-          eligible =
-            for bid <- candidates,
-                BlockPair.legal?(bid, aid, chars_map, state, rules),
-                into: MapSet.new(),
-                do: bid
-
-          %{
-            aid: aid,
-            eligible: eligible,
-            min_needed: if(:menace in chars_map[aid].keywords, do: 2, else: 1),
-            max_one?: RuleEffects.max_one_blocker?(rules, aid),
-            weight: RuleEffects.must_be_blocked_count(rules, aid)
-          }
-        end
+      groups = groups(attackers, candidates, chars_map, state, rules)
 
       if BlockRequirements.satisfied?(groups, caps, counts_by_attacker, restricted),
         do: {:ok, normalized},
         else: {:error, :must_be_blocked_requirement_unmet}
+    end
+  end
+
+  @doc false
+  def offer(state, pid, %{chars: chars, rules: rules}) do
+    candidates = legal_blockers(state, pid, chars, rules)
+    attackers = live_attackers(state, pid, chars)
+    groups = groups(attackers, candidates, chars, state, rules)
+
+    %{
+      mode: :block,
+      candidates: candidates,
+      attackers: attackers,
+      legal_attackers_by_blocker:
+        Map.new(candidates, fn b -> {b, for(g <- groups, b in g.eligible, do: g.aid)} end),
+      min_blockers_by_attacker: Map.new(groups, &{&1.aid, &1.min_needed}),
+      max_blocks_by_blocker: Map.new(candidates, &{&1, RuleEffects.max_blocks(rules, &1)}),
+      max_one: for(g <- groups, g.max_one?, do: g.aid),
+      required_blocks: for(g <- groups, g.weight > 0, do: Map.take(g, [:aid, :weight])),
+      cant_block_alone: Enum.filter(candidates, &(&1 in rules.special_rules.cant_block_alone))
+    }
+  end
+
+  defp groups(attackers, candidates, chars_map, state, rules) do
+    for aid <- attackers do
+      eligible =
+        for bid <- candidates,
+            BlockPair.legal?(bid, aid, chars_map, state, rules),
+            into: MapSet.new(),
+            do: bid
+
+      %{
+        aid: aid,
+        eligible: eligible,
+        min_needed: if(:menace in chars_map[aid].keywords, do: 2, else: 1),
+        max_one?: RuleEffects.max_one_blocker?(rules, aid),
+        weight: RuleEffects.must_be_blocked_count(rules, aid)
+      }
     end
   end
 end

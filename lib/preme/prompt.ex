@@ -117,4 +117,13 @@ defmodule Preme.Prompt do
       length(Enum.uniq(chosen)) == length(chosen) and
       Enum.all?(chosen, &MapSet.member?(offered, &1))
   end
+
+  @doc "Describe the current question to its owner. Other viewers and absent questions return nil."
+  def describe(%Preme.GameState{pending_prompt: %__MODULE__{player_id: pid}} = state, pid) do
+    snapshot = Preme.Characteristics.snapshot(state)
+    projected = Preme.Projection.for_player_with_snapshot(state, snapshot, pid).pending_prompt
+    Preme.Prompt.Choices.describe(state, projected, snapshot)
+  end
+
+  def describe(%Preme.GameState{}, _), do: nil
 end

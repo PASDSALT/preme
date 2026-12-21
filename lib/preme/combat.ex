@@ -713,4 +713,10 @@ defmodule Preme.Combat do
 
   @doc false
   defdelegate valid_attack_targets(state, active_pid, chars_map), to: Attacks
+
+  @doc "Assignments admitting a legal completion. Use :skip in a prefix and omit skipped keys on submission."
+  defdelegate legal_next_assignments(offer, partial, next_id), to: Preme.Combat.Offer
+
+  @doc "Explicitly complete or repair a declaration. Record substitutions separately in the driver."
+  defdelegate repair_partial_plan(offer, plan), to: Preme.Combat.Offer
 end

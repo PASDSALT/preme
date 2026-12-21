@@ -51,7 +51,7 @@ defmodule Preme.Prompt.Announcement do
   defp reachable?(_, _), do: true
 
   defp valid_choices?(state, prompt, ctx) do
-    action = ctx[:cast_ctx] || ctx[:pay_ctx] || ctx[:act_ctx] || ctx[:action_ctx] || ctx
+    action = Prompt.StackContext.action(ctx)
     stack_id = action[:spell_id] || action[:stack_oid]
 
     (is_nil(stack_id) or Map.has_key?(state.objects, stack_id)) and

@@ -450,20 +450,8 @@ defmodule Preme.Engine do
      %{state | priority_player_id: nil, pending_prompt: prompt}, events}
   end
 
-  defp resume_departed_prompt(
-         state,
-         %Prompt{continuation: {mod, fun, ctx}} = prompt,
-         player_id,
-         events
-       ) do
-    result =
-      if Code.ensure_loaded?(mod) and function_exported?(mod, :handle_player_departed, 5) do
-        mod.handle_player_departed(state, prompt, fun, ctx, events)
-      else
-        :fallback
-      end
-
-    case result do
+  defp resume_departed_prompt(state, prompt, player_id, events) do
+    case Prompt.owner_departed(state, prompt, events) do
       :fallback ->
         resume_next_suspended_prompt(state, player_id, events)
 

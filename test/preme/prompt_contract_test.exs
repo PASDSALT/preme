@@ -94,4 +94,37 @@ defmodule Preme.PromptContractTest do
       refute Prompt.valid_selection?(invalid, [1, 2, 3], 1, 2)
     end
   end
+
+  test "nested announcement operations agree on the restored context and outer prompt" do
+    outer = prompt(:pay_mana, {Stack, :handle_pay_mana, %{}})
+
+    before = %Preme.GameState{
+      seed: 1,
+      rng: nil,
+      turn_order: [:alice],
+      players: %{},
+      zones: %{},
+      active_player_id: :alice,
+      frozen_library_tops: %{alice: 9}
+    }
+
+    locks = MapSet.new([{7, 1}])
+    inner = %{pre_action_state: before, mode: {:prompt, outer}, locked_abilities: locks}
+
+    for {key, fun} <- [
+          cast_ctx: :handle_pay_mana,
+          act_ctx: :handle_activate_choose_x,
+          pay_ctx: :handle_mana_ability_pay_cost_objects,
+          mana_ctx: :handle_mana_ability_choose_x
+        ] do
+      ctx = %{key => inner} |> :erlang.term_to_binary() |> :erlang.binary_to_term([:safe])
+      p = prompt(:choose_x, {Stack, fun, ctx})
+      assert Prompt.cancellable?(p)
+      refute Stack.cancellable_continuation?(:unknown, ctx)
+      assert ActionFacts.locked_abilities(p) == locks
+      assert Prompt.StackContext.action(ctx) == inner
+      assert Prompt.StackContext.frozen_tops(ctx) == %{alice: 9}
+      assert Prompt.StackContext.interrupted(ctx) == {:outer_prompt, outer}
+    end
+  end
 end

@@ -101,6 +101,14 @@ defmodule Preme.Prompt do
   end
 
   def cancellable?(_prompt), do: false
+
+  @doc "Ask the prompt owner to resume after its player leaves (CR 800.4)."
+  def owner_departed(state, %__MODULE__{continuation: {mod, fun, ctx}} = prompt, events) do
+    if Code.ensure_loaded?(mod) and function_exported?(mod, :handle_player_departed, 5),
+      do: mod.handle_player_departed(state, prompt, fun, ctx, events),
+      else: :fallback
+  end
+
   @doc "Check a distinct selection against the offered IDs and inclusive count bounds."
   def valid_selection?(chosen, candidates, minimum, maximum) when is_list(chosen) do
     offered = MapSet.new(candidates)

@@ -15,15 +15,10 @@ defmodule Preme.Prompt.ActionFacts do
   context; an effect that pauses as it resolves keeps them in its execution context.
   """
   @spec locked_abilities(Prompt.t() | nil) :: MapSet.t()
-  def locked_abilities(%Prompt{continuation: {_, _, ctx}}), do: context_locks(ctx)
-  def locked_abilities(_), do: MapSet.new()
+  def locked_abilities(%Prompt{continuation: {_, _, ctx}}),
+    do: Preme.Prompt.StackContext.locks(ctx)
 
-  defp context_locks(%{locked_abilities: locks}), do: locks
-  defp context_locks(%{cast_ctx: cast}), do: context_locks(cast)
-  defp context_locks(%{mana_ctx: mana}), do: context_locks(mana)
-  defp context_locks(%{pay_ctx: pay}), do: context_locks(pay)
-  defp context_locks(%{ctx: inner}), do: context_locks(inner)
-  defp context_locks(_), do: MapSet.new()
+  def locked_abilities(_), do: MapSet.new()
 
   def unlocked?(prompt), do: MapSet.size(locked_abilities(prompt)) == 0
 

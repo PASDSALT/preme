@@ -28,6 +28,7 @@ defmodule Preme.Stack do
   alias Preme.Prompt
   alias Preme.Prompt.ActionFacts
   alias Preme.Prompt.PaymentResume
+  alias Preme.Prompt.StackContext
   alias Preme.RuleEffects
   alias Preme.Stack.ActivationCost
   alias Preme.Stack.CastCost
@@ -59,9 +60,9 @@ defmodule Preme.Stack do
         ctx,
         events
       ) do
-    state = restore_frozen_tops_on_departure(state, ctx)
+    state = %{state | frozen_library_tops: StackContext.frozen_tops(ctx)}
 
-    case extract_departed_stack_continuation(ctx) do
+    case StackContext.interrupted(ctx) do
       {:on_complete, {mod, fun, arg}} ->
         apply(mod, fun, [state, arg, events])
 
@@ -174,125 +175,8 @@ defmodule Preme.Stack do
     end
   end
 
-  @cancellable_direct_funs [
-    :handle_choose_cast_plan,
-    :handle_choose_kicker,
-    :handle_choose_buyback,
-    :handle_activate_pay_mana,
-    :handle_mana_ability_pay_mana
-  ]
-
-  @cancellable_cast_ctx_funs [
-    :handle_cast_choose_modes,
-    :handle_choose_additional_cost,
-    :handle_choose_squad,
-    :handle_cast_choose_x,
-    :handle_cast_choose_hybrid,
-    :handle_cast_choose_targets,
-    :handle_cast_divide_among_targets,
-    :handle_pay_mana,
-    :handle_pay_remove_counters,
-    :handle_pay_cost_objects
-  ]
-
-  @cancellable_act_ctx_funs [
-    :handle_activate_choose_modes,
-    :handle_activate_choose_x,
-    :handle_activate_choose_hybrid,
-    :handle_activate_choose_targets,
-    :handle_activate_divide_among_targets
-  ]
-
-  @cancellable_mana_ctx_funs [
-    :handle_mana_ability_choose_x,
-    :handle_mana_ability_choose_hybrid
-  ]
-
-  @cancellable_pay_ctx_funs [
-    :handle_activate_pay_cost_objects,
-    :handle_mana_ability_pay_cost_objects
-  ]
-
   @doc false
-  @spec cancellable_continuation?(atom(), map()) :: boolean()
-  def cancellable_continuation?(fun, %{pre_action_state: %GameState{}})
-      when fun in @cancellable_direct_funs,
-      do: true
-
-  def cancellable_continuation?(fun, %{cast_ctx: %{pre_action_state: %GameState{}}})
-      when fun in @cancellable_cast_ctx_funs,
-      do: true
-
-  def cancellable_continuation?(fun, %{act_ctx: %{pre_action_state: %GameState{}}})
-      when fun in @cancellable_act_ctx_funs,
-      do: true
-
-  def cancellable_continuation?(fun, %{mana_ctx: %{pre_action_state: %GameState{}}})
-      when fun in @cancellable_mana_ctx_funs,
-      do: true
-
-  def cancellable_continuation?(fun, %{pay_ctx: %{pre_action_state: %GameState{}}})
-      when fun in @cancellable_pay_ctx_funs,
-      do: true
-
-  def cancellable_continuation?(_fun, _ctx), do: false
-
-  defp restore_frozen_tops_on_departure(state, %{pre_action_state: %GameState{} = pre}) do
-    %{state | frozen_library_tops: pre.frozen_library_tops}
-  end
-
-  defp restore_frozen_tops_on_departure(state, %{
-         cast_ctx: %{pre_action_state: %GameState{} = pre}
-       }) do
-    %{state | frozen_library_tops: pre.frozen_library_tops}
-  end
-
-  defp restore_frozen_tops_on_departure(state, %{act_ctx: %{pre_action_state: %GameState{} = pre}}) do
-    %{state | frozen_library_tops: pre.frozen_library_tops}
-  end
-
-  defp restore_frozen_tops_on_departure(state, %{
-         mana_ctx: %{pre_action_state: %GameState{} = pre}
-       }) do
-    %{state | frozen_library_tops: pre.frozen_library_tops}
-  end
-
-  defp restore_frozen_tops_on_departure(state, %{pay_ctx: %{pre_action_state: %GameState{} = pre}}) do
-    %{state | frozen_library_tops: pre.frozen_library_tops}
-  end
-
-  defp restore_frozen_tops_on_departure(state, %{pre_cast_state: %GameState{} = pre}) do
-    %{state | frozen_library_tops: pre.frozen_library_tops}
-  end
-
-  defp restore_frozen_tops_on_departure(state, %{cast_ctx: %{pre_cast_state: %GameState{} = pre}}) do
-    %{state | frozen_library_tops: pre.frozen_library_tops}
-  end
-
-  defp restore_frozen_tops_on_departure(state, _ctx) do
-    %{state | frozen_library_tops: %{}}
-  end
-
-  # CR 800.4f, 608.2n: an announcement ends with the player who was making it, but what it
-  # interrupted goes on: the effect a spell was cast for, or the prompt a mana ability was
-  # activated in. That prompt was the same player's, so its owner decides what follows. The
-  # choices of an announcement keep its context under one of these keys.
-  defp extract_departed_stack_continuation(%{mode: {:prompt, %Prompt{} = outer}}),
-    do: {:outer_prompt, outer}
-
-  defp extract_departed_stack_continuation(%{on_complete: {m, f, a}}),
-    do: {:on_complete, {m, f, a}}
-
-  defp extract_departed_stack_continuation(%{cast_ctx: %{} = ctx}),
-    do: extract_departed_stack_continuation(ctx)
-
-  defp extract_departed_stack_continuation(%{mana_ctx: %{} = ctx}),
-    do: extract_departed_stack_continuation(ctx)
-
-  defp extract_departed_stack_continuation(%{pay_ctx: %{} = ctx}),
-    do: extract_departed_stack_continuation(ctx)
-
-  defp extract_departed_stack_continuation(_ctx), do: :none
+  defdelegate cancellable_continuation?(fun, ctx), to: StackContext, as: :cancellable?
 
   # --- CR 601: Casting Spells ---
 
@@ -4431,19 +4315,10 @@ defmodule Preme.Stack do
     end
   end
 
-  defp delegate_departed_mana_outer_prompt(
-         state,
-         %Prompt{player_id: outer_pid, continuation: {mod, fun, ctx}} = outer_prompt,
-         outer_pid,
-         events
-       ) do
-    if Code.ensure_loaded?(mod) and function_exported?(mod, :handle_player_departed, 5) do
-      case mod.handle_player_departed(state, outer_prompt, fun, ctx, events) do
-        :fallback -> {:fallback, state, events}
-        other -> other
-      end
-    else
-      {:fallback, state, events}
+  defp delegate_departed_mana_outer_prompt(state, %Prompt{player_id: pid} = outer, pid, events) do
+    case Prompt.owner_departed(state, outer, events) do
+      :fallback -> {:fallback, state, events}
+      other -> other
     end
   end
 

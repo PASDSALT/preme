@@ -4,7 +4,10 @@ Card expansion is paused. The immediate priority is to make individual
 rule decisions understandable and verifiable without running a game.
 Keep the independent Oracle and the full engine tests for interactions.
 
-**Current checkpoint.** Read the [first measured extractions](decision-review.md).
+**Current checkpoint.** Compare the [current report](health-8f94e7d.md)
+and the [initial report](health-587a0b1.md). Use the
+[review questions](decision-review.md#questions-for-an-independent-review)
+to assess the measured extractions.
 Trigger observations and occurrence ordering now have local witnesses.
 The [driver contract](engine-api.md#driver-guide) covers partial rollback
 and the first private decision in simultaneous scry and surveil batches.
@@ -12,8 +15,7 @@ and the first private decision in simultaneous scry and surveil batches.
 ## Start here
 
 Use the [complexity checks and review questions](complexity.md) for each
-extraction. Compare the [initial report](health-587a0b1.md) with later
-checkpoints. Keep the reasoning evidence next to the decision owner.
+extraction. Keep the reasoning evidence next to the decision owner.
 
 From a clean checkout with Elixir installed, run
 

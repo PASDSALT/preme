@@ -2,7 +2,7 @@
 
 Compare the [starting report](health-587a0b1.md) and [second report](health-8f508b4.md)
 with the [measurement guide](complexity.md). Both use the test environment
-and the same toolchain. To inspect the whole change use
+and the same toolchain. To inspect the first four extractions use
 `git diff 587a0b1 8f508b4 -- lib`. This spans eight engine files and one
 development task. No public driver format or saved callback name changed.
 
@@ -49,11 +49,12 @@ sampling then cancelling with cancelling then sampling. Neither verifies every p
 The first release check caught stale damage fault locations. Three plans
 span grouping and observer discovery. Each edit can now override its plan's
 source so the same fault labels and witnesses follow the responsible code.
-All 12 faults caused assertion failures after clean baselines. Run the
-witnesses with separate output directories.
+All 12 faults caused assertion failures after clean baselines. The next
+checkpoint also detected all 11 faults in the departure and trigger
+snapshot plans. Run the witnesses with separate output directories.
 
 ```sh
-for plan in damage_batch hurt hurt_review; do
+for plan in damage_batch hurt hurt_review departure trigger_snapshot; do
   MIX_ENV=test mix preme.mutations "tmp/$plan" --plan "scripts/vintage_${plan}_faults.json"
 done
 ```
@@ -77,7 +78,7 @@ a reduction in review time.
 
 ## Trigger observers and overlapping events
 
-At `9ea522b` three paths in Collection built their own source metadata.
+Before `9ea522b` three paths in Collection built their own source metadata.
 [Observer](../../lib/preme/triggers/observer.ex) now supplies identity and
 decides when to capture last known information. Collection still supplies
 the object, characteristics and combat status from the selected board. It
@@ -133,3 +134,47 @@ dependencies. Type references can still need external definitions.
 Repeat with full type information before adopting a type gate. Keep
 compiler warnings and rule witnesses in CI. Use Credo and Dialyzer when
 reviewing complicated flows or changing contracts.
+
+## Sampling and review checkpoint
+
+Compare the [final report](health-8f94e7d.md) for this series to the
+[starting point](health-587a0b1.md). Across `587a0b1..8f94e7d`, the
+standalone set grew from 18 to 25 files. The library grew by 147 lines.
+The seven new runtime dependencies include five new rule owners and
+two references to existing effect callbacks. The membership of all
+three groups of mutually dependent files stayed the same.
+
+The sampler needs to recognize the exact scry and surveil callbacks
+before it can reinterpret a pending list as library slots. Their context
+is private to the engine. The sampler checks that the recorded slots
+still agree with the library, then applies the same permutation used
+for hidden cards. A renamed callback or different saved shape will
+require reviewing the sampler as well as LibraryChoice. This is the
+clearest remaining example of a change spanning two owners in this
+series. The [driver test](../../test/preme/engine_api_test.exs) reverses
+the other player's library before either choice, compares full sampled
+states at four seeds, and plays both replies through the engine.
+
+Keep the current rejection once a private answer exists. A later seat
+cannot infer an earlier player's actual partition from the visible board.
+A search policy that wants to simulate such decisions can start a branch
+before any seat has answered.
+
+### Questions for an independent review
+
+Start with the [ownership guide](OWNERSHIP.md), the two reports and
+`git diff 587a0b1 8f94e7d -- lib test`. Record the files needed for
+each answer before checking this explanation.
+
+* Which pending questions could present an unavailable mode after a player
+  leaves? Is there any minimum-count decision outside the shared owner?
+* When two activations change the same object, which facts determine
+  whether keeping one prevents undoing the other?
+* Which board supplies the controller, last known information and player
+  loss status for a source that leaves and returns?
+* Would a change to the format of simultaneous private choices fail
+  closed? Which production owners and tests would need to change?
+
+Identify one plausible defect that would pass the local tests. Explain
+which integration witness would detect it or propose a missing witness.
+Report specific paths and affected behavior before considering any metric.

@@ -1,0 +1,14 @@
+# Run with plain Elixir. Loading only the rule modules keeps accidental
+# dependencies on game setup, card data and engine services visible.
+root = Path.expand("../..", __DIR__)
+
+for rule <-
+      ~w(combat/trample combat/damage_assignment combat/damage_step combat/block_requirements layers/dependency_solver) do
+  Code.require_file("lib/preme/#{rule}.ex", root)
+end
+
+ExUnit.start(seed: 1701)
+
+for group <- ~w(combat layers), path <- Path.wildcard("#{root}/test/preme/#{group}/*_test.exs") do
+  Code.require_file(path)
+end

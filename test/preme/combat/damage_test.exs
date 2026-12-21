@@ -36,7 +36,8 @@ defmodule Preme.Combat.DamageTest do
         end)
 
       offer = DamageAssignment.offer(attacker, [3], blockers, [{other, other_dt}])
-      assert match?({:ok, _}, offer) == length(legal) > 1
+      has_choice? = length(legal) > 1
+      assert match?({:ok, _}, offer) == has_choice?
 
       if match?({:ok, _}, offer) do
         {:ok, spec} = offer
@@ -46,9 +47,24 @@ defmodule Preme.Combat.DamageTest do
           assert {:ok, _} = DamageAssignment.validate(%{1 => dist}, %{1 => spec})
           sources = %{1 => {dist, dt}, 2 => {%{3 => other}, other_dt}}
           result = DamageAssignment.check_trample(%{1 => spec}, blockers, sources)
-          assert result == :ok == n in legal
+          expected = if n in legal, do: :ok, else: {:error, {:trample_less_than_lethal, 3}}
+          assert result == expected
         end
       end
+    end
+  end
+
+  test "excess damage needs both trample and a live defender" do
+    for {trample?, target} <- [{true, nil}, {false, {:player, :bob}}, {false, nil}] do
+      attacker = %{power: 5, deathtouch?: false, trample?: trample?, target: target}
+      blockers = %{3 => {1, 0}, 4 => {1, 0}}
+      assert :none = DamageAssignment.offer(attacker, [3], blockers, [])
+
+      assert {:ok, %{attack_target: nil} = spec} =
+               DamageAssignment.offer(attacker, [3, 4], blockers, [])
+
+      assert {:error, {:illegal_damage_recipient, _}} =
+               DamageAssignment.validate(%{1 => %{{:player, :bob} => 5}}, %{1 => spec})
     end
   end
 
@@ -66,7 +82,8 @@ defmodule Preme.Combat.DamageTest do
 
       if a + b + c == 4 do
         check = DamageAssignment.check_trample(specs, blockers, %{1 => {dist, false}})
-        assert check == :ok == (c == 0 or (a >= 2 and b >= 1))
+        sufficient? = c == 0 or (a >= 2 and b >= 1)
+        assert match?(:ok, check) == sufficient?
       end
     end
 

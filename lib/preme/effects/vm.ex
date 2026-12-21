@@ -4512,13 +4512,11 @@ defmodule Preme.Effects.VM do
   end
 
   defp owner_library_position_item(state, oid, from_req, ctx) do
-    with {:ok, %GameObject{owner_id: owner_id, zone: cur_zone}} <- Map.fetch(state.objects, oid),
-         true <- match?(%Player{lost?: false}, Map.get(state.players, owner_id)),
-         true <- Movement.from_zone_matches?(cur_zone, from_req, ctx) do
-      [{owner_id, oid}]
-    else
-      _ -> []
-    end
+    opts = %{from: from_req, position: :owner_choice}
+
+    if OptionalAction.may_move_object_legal?(state, oid, :library, opts, ctx),
+      do: [{state.objects[oid].owner_id, oid}],
+      else: []
   end
 
   defp build_non_bf_move_event(state, oid, dest, from_req, opts, counters, ctx) do

@@ -1,5 +1,5 @@
 {
-  "through_cycle": 32,
+  "through_cycle": 33,
   "batches": [
     {
       "batch": "26-skulk",
@@ -71,6 +71,13 @@
       "cycle": 33,
       "frozen": "a6ca9b8",
       "evidence": "vintage-cycle-33.md",
+      "defects": []
+    },
+    {
+      "batch": "34-historic",
+      "cycle": 34,
+      "frozen": "906559d",
+      "evidence": "vintage-cycle-34.md",
       "defects": []
     }
   ]

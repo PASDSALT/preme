@@ -115,7 +115,7 @@ It covers selected restrictions. Always validate the whole answer.
 | Object dependencies | Check 48 restoration histories and 3,200 combinations of production, subsequent use and retention. |
 | Mode offers | For 140 configurations, enumerate valid answers independently and check availability, validation and printed order. |
 | Cast answers | Check eight three-plan name assignments and all eight subsets of a three-option cost list. |
-| Simultaneous damage | Check 5,832 triples and an empty batch for totals and ordering under both grouping rules. |
+| Simultaneous damage | Check [5,832 triples](cycle-46.md) for source, recipient and pair totals, constituent hits and ordering. |
 | Trigger observation | Check controller and owner in four passes with stored or missing last known information. |
 | Overlapping alternatives | Check 2,197 triples of match arms against independently numbered subject and payload pairs. |
 | Recorded mana units | Check 144 combinations of requested units and remaining counts. Also vary tags, restrictions and snow status independently. |
@@ -308,8 +308,9 @@ should verify their own traces before replacing their loops.
    checks while moving the remaining cost feasibility decisions.
 3. **Events and triggers.** Leave [overlapping damage triggers](decision-review.md#open-review-of-overlapping-damage-triggers)
    unchanged until a separate rules review. Use the [observation table](decision-review.md#trigger-observers-and-overlapping-events)
-   for object triggers. Check delayed triggers and simultaneous sacrifice
-   grouping separately before changing the collection loop.
+   for object triggers. Next, [group sacrifices](cycle-46.md#where-else-can-one-action-match-twice)
+   by pre-departure controller and preserve delayed death triggers.
+   Review cycling and blocking overlaps separately.
 4. **Driver coverage.** Extend custom prompt formats as their rule owners
    move. The first seat can sample simultaneous scry and surveil. Further
    sampling after a private decision needs an explicit model for earlier

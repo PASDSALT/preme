@@ -207,7 +207,7 @@ sufficient. A graph cannot show a missing event or a reassigned reply ID.
 
 ### Open review of overlapping damage triggers
 
-Leave validation and collection unchanged pending a separate rules review.
+Keep validation and trigger counts unchanged pending a separate rules review.
 This is a supported intermediate representation that can be constructed
 directly. No published card was identified as affected.
 
@@ -231,8 +231,8 @@ other recipient in the same batch. Both total arms produce these results.
 | `:deals_combat_damage_to_creature` | 1 | Damaged creature, 1 | Source, 1 |
 | `:deals_combat_damage_to_creature` | 2 | Damaged creature, 1 | Source, 3 |
 
-Collection scans individual hits and DamageBatch totals separately.
-Occurrences.union combines arms within a single scan. A rule for this
+[DamageBatch](cycle-46.md) now selects hit and total observations from
+one batch. Occurrences.union combines arms within one observation. A rule for this
 overlap must specify the number of occurrences, which object is named,
 and which amount an effect reads. Grouping by subject alone would lose
 distinct hits and would miss the two subjects in the creature case.

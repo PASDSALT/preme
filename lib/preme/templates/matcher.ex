@@ -3824,37 +3824,28 @@ defmodule Preme.Templates.Matcher do
   defp trigger_filter_mentions_distinct_self?(_), do: false
 
   defp op_references_subject?(target, target), do: true
-
-  defp op_references_subject?({:create_delayed_trigger, %{tracked_subject: ts}}, target),
-    do: op_references_subject?(ts, target)
-
-  defp op_references_subject?({:create_delayed_trigger, _}, _target), do: false
-  defp op_references_subject?({:layer6, {:grant_ability, _}}, _target), do: false
-  defp op_references_subject?({:queue_reflexive_trigger, _}, _target), do: false
   defp op_references_subject?({:objects_in, _zone, _pred}, _target), do: false
 
-  defp op_references_subject?({:copy_of, subj, _exc}, target),
-    do: op_references_subject?(subj, target)
+  defp op_references_subject?(term, target) do
+    case Preme.IR.EffectScope.classify(term) do
+      {:nested_ability, %{outer: outer}} ->
+        Enum.any?(outer, &op_references_subject?(&1, target))
 
-  defp op_references_subject?({:create_emblem, subj, _ab}, target),
-    do: op_references_subject?(subj, target)
+      _ ->
+        transparent_references_subject?(term, target)
+    end
+  end
 
-  defp op_references_subject?({:add_mana_tracked, _m, mult, _spec}, target),
-    do: op_references_subject?(mult, target)
-
-  defp op_references_subject?({:may_pay_cost, payer, cost, {:reflexive_trigger, _body}}, target),
-    do: op_references_subject?(payer, target) or op_references_subject?(cost, target)
-
-  defp op_references_subject?(list, target) when is_list(list),
+  defp transparent_references_subject?(list, target) when is_list(list),
     do: Enum.any?(list, &op_references_subject?(&1, target))
 
-  defp op_references_subject?(tuple, target) when is_tuple(tuple),
+  defp transparent_references_subject?(tuple, target) when is_tuple(tuple),
     do: tuple |> Tuple.to_list() |> Enum.any?(&op_references_subject?(&1, target))
 
-  defp op_references_subject?(map, target) when is_map(map) and not is_struct(map),
+  defp transparent_references_subject?(map, target) when is_map(map) and not is_struct(map),
     do: map |> Map.values() |> Enum.any?(&op_references_subject?(&1, target))
 
-  defp op_references_subject?(_other, _target), do: false
+  defp transparent_references_subject?(_other, _target), do: false
 
   defp object_yielding_trigger_event?({:any_of, evs}) when is_list(evs),
     do: evs != [] and Enum.all?(evs, &object_yielding_trigger_event?/1)

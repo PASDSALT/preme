@@ -7,6 +7,7 @@ defmodule Preme.TargetSpec do
   """
 
   alias Preme.GameObject
+  alias Preme.IR.EffectScope
   alias Preme.Player
   alias Preme.Predicate
 
@@ -102,51 +103,12 @@ defmodule Preme.TargetSpec do
   """
   @spec remap_slots(term(), %{optional(slot_id()) => slot_id()}) :: term()
   def remap_slots(term, remap) when map_size(remap) == 0, do: term
-  def remap_slots({:slot, id}, remap) when is_atom(id), do: {:slot, Map.get(remap, id, id)}
-  def remap_slots({:divided, id}, remap) when is_atom(id), do: {:divided, Map.get(remap, id, id)}
+  def remap_slots(term, remap), do: do_remap_slots(term, remap)
 
-  def remap_slots({:not_in_slot, id}, remap) when is_atom(id),
-    do: {:not_in_slot, Map.get(remap, id, id)}
+  defp do_remap_slots({tag, id}, remap)
+       when tag in [:slot, :divided, :not_in_slot, :attached_to_slot] and is_atom(id),
+       do: {tag, Map.get(remap, id, id)}
 
-  def remap_slots({:attached_to_slot, id}, remap) when is_atom(id),
-    do: {:attached_to_slot, Map.get(remap, id, id)}
-
-  # CR 603.7 / CR 603.12 / CR 603.3d / CR 114: Stop at nested ability boundaries
-  # so inner abilities keep their own independent target scopes starting at `:t1`.
-  def remap_slots({:create_delayed_trigger, _spec} = term, _remap), do: term
-  def remap_slots({:layer6, {:grant_ability, _ab}} = term, _remap), do: term
-
-  def remap_slots({:copy_of, obj_subj, exc}, remap),
-    do: {:copy_of, remap_slots(obj_subj, remap), exc}
-
-  def remap_slots({:create_emblem, subj, inner_ab}, remap),
-    do: {:create_emblem, remap_slots(subj, remap), inner_ab}
-
-  def remap_slots({:add_mana_tracked, m, mult, spec}, remap),
-    do: {:add_mana_tracked, m, remap_slots(mult, remap), spec}
-
-  def remap_slots({:may_pay_cost, payer, cost, {:reflexive_trigger, body}}, remap) do
-    {:may_pay_cost, remap_slots(payer, remap), remap_slots(cost, remap),
-     {:reflexive_trigger, body}}
-  end
-
-  def remap_slots({:queue_reflexive_trigger, _body} = term, _remap), do: term
-
-  def remap_slots({:custom, _spec, _kws} = term, _remap), do: term
-
-  def remap_slots(tuple, remap) when is_tuple(tuple) do
-    tuple
-    |> Tuple.to_list()
-    |> Enum.map(&remap_slots(&1, remap))
-    |> List.to_tuple()
-  end
-
-  def remap_slots(list, remap) when is_list(list), do: Enum.map(list, &remap_slots(&1, remap))
-  def remap_slots(%_{} = struct, _remap), do: struct
-
-  def remap_slots(map, remap) when is_map(map) do
-    Map.new(map, fn {k, v} -> {k, remap_slots(v, remap)} end)
-  end
-
-  def remap_slots(other, _remap), do: other
+  defp do_remap_slots(term, remap),
+    do: EffectScope.map_outer_ability(term, &do_remap_slots(&1, remap))
 end

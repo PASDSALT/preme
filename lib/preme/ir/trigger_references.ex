@@ -2,6 +2,7 @@ defmodule Preme.IR.TriggerReferences do
   @moduledoc "Computes the available trigger referents and checks their scope through nested IR."
   use Preme.Templates.ClauseRecorder, functions: [:validate_trigger_referents]
   import Preme.IR.Validation, only: [validate_list: 2]
+  alias Preme.IR.EffectScope
   alias Preme.IR.TriggerAmounts
   alias Preme.Predicate
   alias Preme.TargetSpec
@@ -228,189 +229,47 @@ defmodule Preme.IR.TriggerReferences do
     end
   end
 
-  # CR 603.7: a delayed trigger's body is its own triggered ability; its referents are
-  # checked when the body is validated (`validate_delayed_spec/2`), not as the creator's.
-  # However, `tracked_source: :triggering_move` requires a self-dies/leaves trigger context.
+  # CR 603.7: `tracked_source: :triggering_move` requires a self-dies/leaves trigger context.
   def validate_trigger_referents(
-        {:create_delayed_trigger, %{tracked_source: :triggering_move}},
+        {:create_delayed_trigger, %{tracked_source: :triggering_move} = spec},
         allowed,
         root
       ) do
     if Map.get(allowed, :allow_triggering_move_track?, false) do
-      :ok
+      case Map.fetch(spec, :tracked_subject) do
+        {:ok, subj} -> validate_trigger_referents(subj, allowed, root)
+        :error -> :ok
+      end
     else
       {:error, {:invalid_triggering_move_delayed_context, root}}
     end
   end
 
-  def validate_trigger_referents(
-        {:create_delayed_trigger, %{tracked_subject: subj}},
-        allowed,
-        root
-      ) do
-    validate_trigger_referents(subj, allowed, root)
-  end
+  def validate_trigger_referents(term, allowed, root) do
+    case EffectScope.classify(term) do
+      {_, %{outer: outer, isolated: isolated}} ->
+        with :ok <- validate_list(outer, &validate_trigger_referents(&1, allowed, root)) do
+          validate_list(isolated, &validate_trigger_referents(&1, @no_trigger_refs, root))
+        end
 
-  def validate_trigger_referents({:create_delayed_trigger, _spec}, _allowed, _root), do: :ok
-
-  # Granted abilities, custom token specs, and emblems are validated recursively by
-  # `validate_ability/1` with their own trigger event scope; keyword/restriction predicates
-  # evaluated later on the battlefield or at mana spend time have no trigger referents.
-  def validate_trigger_referents({:layer6, {:grant_ability, _ab}}, _allowed, _root), do: :ok
-
-  def validate_trigger_referents({:custom, _spec, kws}, _allowed, root),
-    do: validate_trigger_referents(kws, @no_trigger_refs, root)
-
-  def validate_trigger_referents({:copy_of, obj_subj, exc}, allowed, root) do
-    with :ok <- validate_trigger_referents(obj_subj, allowed, root) do
-      validate_trigger_referents(Map.get(exc, :add_keywords, []), @no_trigger_refs, root)
+      :transparent ->
+        validate_transparent(term, allowed, root)
     end
   end
 
-  def validate_trigger_referents({:create_emblem, subj, _inner_ab}, allowed, root),
-    do: validate_trigger_referents(subj, allowed, root)
-
-  def validate_trigger_referents({:add_mana, _m, mult, opts}, allowed, root) when is_map(opts) do
-    with :ok <- validate_trigger_referents(mult, allowed, root) do
-      validate_trigger_referents(opts, @no_trigger_refs, root)
-    end
-  end
-
-  def validate_trigger_referents({:add_mana_choice, _a, mult, opts}, allowed, root)
-      when is_map(opts) do
-    with :ok <- validate_trigger_referents(mult, allowed, root) do
-      validate_trigger_referents(opts, @no_trigger_refs, root)
-    end
-  end
-
-  def validate_trigger_referents({:add_mana_tracked, _m, mult, _spec}, allowed, root),
-    do: validate_trigger_referents(mult, allowed, root)
-
-  def validate_trigger_referents({:rule, {:play_permission, %{filter: pf}}}, _allowed, root),
-    do: validate_trigger_referents(pf, @no_trigger_refs, root)
-
-  def validate_trigger_referents({:rule, {:cost_reduction, %{filter: pf}}}, _allowed, root),
-    do: validate_trigger_referents(pf, @no_trigger_refs, root)
-
-  def validate_trigger_referents({:rule, {:cost_increase, %{filter: pf}}}, _allowed, root),
-    do: validate_trigger_referents(pf, @no_trigger_refs, root)
-
-  def validate_trigger_referents({:rule, {tag, pred}}, _allowed, root)
-      when tag in [
-             :cant_be_blocked_by,
-             :can_block_only,
-             :cant_block_attackers,
-             :cant_be_countered_filter,
-             :conditional_flash,
-             :spend_any_mana
-           ],
-      do: validate_trigger_referents(pred, @no_trigger_refs, root)
-
-  def validate_trigger_referents({tag, quality}, _allowed, root)
-      when tag in [:hexproof_from, :protection_from],
-      do: validate_trigger_referents(quality, @no_trigger_refs, root)
-
-  def validate_trigger_referents(
-        {:register_effect, :continuous, %{filter: filter} = spec},
-        allowed,
-        root
-      ) do
-    with :ok <- validate_trigger_referents(filter, @no_trigger_refs, root) do
-      validate_trigger_referents(Map.delete(spec, :filter), allowed, root)
-    end
-  end
-
-  def validate_trigger_referents(
-        {:register_effect, :continuous, %{target: subj, modifications: mods}},
-        allowed,
-        root
-      ) do
-    with :ok <- validate_trigger_referents(subj, allowed, root) do
-      validate_trigger_referents(mods, allowed, root)
-    end
-  end
-
-  # CR 603.12: a reflexive trigger is its own triggered ability; check only payer & cost here.
-  def validate_trigger_referents(
-        {:may_pay_cost, payer, cost, {:reflexive_trigger, _body}},
-        allowed,
-        root
-      ) do
-    with :ok <- validate_trigger_referents(payer, allowed, root) do
-      validate_trigger_referents(cost, allowed, root)
-    end
-  end
-
-  def validate_trigger_referents({:queue_reflexive_trigger, _body}, _allowed, _root), do: :ok
-
-  def validate_trigger_referents(
-        {:register_effect, :replacement, %{affected: subj, pattern: pat, modification: mod}},
-        allowed,
-        root
-      ) do
-    with :ok <- validate_trigger_referents(subj, allowed, root),
-         :ok <- validate_trigger_referents(pat, @no_trigger_refs, root) do
-      validate_trigger_referents(mod, @no_trigger_refs, root)
-    end
-  end
-
-  def validate_trigger_referents(
-        {:register_effect, :prevention, spec},
-        allowed,
-        root
-      ) do
-    party = Map.get(spec, :to) || Map.get(spec, :from)
-
-    with :ok <- validate_trigger_referents(party, allowed, root) do
-      validate_trigger_referents(spec.amount, allowed, root)
-    end
-  end
-
-  def validate_trigger_referents(
-        {:layer7c, {:modify_pt_scaled, _pt, count_expr}},
-        _allowed,
-        root
-      ) do
-    validate_trigger_referents(count_expr, @no_trigger_refs, root)
-  end
-
-  def validate_trigger_referents({:layer7a, {tag, val_expr}}, _allowed, root)
-      when tag in [:set_pt_cda, :set_cda_power] do
-    validate_trigger_referents(val_expr, @no_trigger_refs, root)
-  end
-
-  def validate_trigger_referents({:layer7a, {:set_pt_cda_pair, p_expr, t_expr}}, _allowed, root) do
-    with :ok <- validate_trigger_referents(p_expr, @no_trigger_refs, root) do
-      validate_trigger_referents(t_expr, @no_trigger_refs, root)
-    end
-  end
-
-  def validate_trigger_referents(
-        {:move_zone, subj, dest, %{effects: effects} = opts},
-        allowed,
-        root
-      )
-      when is_list(effects) and effects != [] do
-    with :ok <- validate_trigger_referents(subj, allowed, root),
-         :ok <- validate_trigger_referents(dest, allowed, root),
-         :ok <- validate_trigger_referents(Map.delete(opts, :effects), allowed, root) do
-      validate_trigger_referents(effects, @no_trigger_refs, root)
-    end
-  end
-
-  def validate_trigger_referents(tuple, allowed, root) when is_tuple(tuple) do
+  defp validate_transparent(tuple, allowed, root) when is_tuple(tuple) do
     tuple |> Tuple.to_list() |> validate_list(&validate_trigger_referents(&1, allowed, root))
   end
 
-  def validate_trigger_referents(list, allowed, root) when is_list(list) do
+  defp validate_transparent(list, allowed, root) when is_list(list) do
     validate_list(list, &validate_trigger_referents(&1, allowed, root))
   end
 
-  def validate_trigger_referents(map, allowed, root) when is_map(map) and not is_struct(map) do
+  defp validate_transparent(map, allowed, root) when is_map(map) and not is_struct(map) do
     map |> Map.values() |> validate_list(&validate_trigger_referents(&1, allowed, root))
   end
 
-  def validate_trigger_referents(_other, _allowed, _root), do: :ok
+  defp validate_transparent(_other, _allowed, _root), do: :ok
 
   def triggered_cond_refs(event, filter, allow_grantor?) do
     event

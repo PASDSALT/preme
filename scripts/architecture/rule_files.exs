@@ -18,6 +18,7 @@
   hybrid_mana
   turn_face_up_cost
   replacements/prevention_split
+  ir/effect_scope
   target_spec
   mode_spec
   cost_solver/matching

@@ -1,6 +1,7 @@
 defmodule Preme.Triggers.EventObject do
   @moduledoc "Compute the referenced event object before choices narrow the ability."
   alias Preme.GameObject
+  alias Preme.IR.EffectScope
   alias Preme.ModeSpec
   alias Preme.PendingTrigger
   alias Preme.TargetSpec
@@ -108,7 +109,7 @@ defmodule Preme.Triggers.EventObject do
 
   defp event_names_other_object?(_), do: false
 
-  # Scope boundaries mirror `Preme.IR.Validator.validate_trigger_referents/3`.
+  # Scope boundaries are owned by `Preme.IR.EffectScope`.
   defp ir_references_event_object?(:triggering_object), do: true
 
   defp ir_references_event_object?(
@@ -116,55 +117,30 @@ defmodule Preme.Triggers.EventObject do
        ),
        do: true
 
-  defp ir_references_event_object?({:create_delayed_trigger, %{tracked_subject: subj}}),
-    do: ir_references_event_object?(subj)
-
-  defp ir_references_event_object?({:create_delayed_trigger, _spec}), do: false
-
-  defp ir_references_event_object?({:layer6, {:grant_ability, _ab}}), do: false
-  defp ir_references_event_object?({:custom, _spec, _kws}), do: false
-  defp ir_references_event_object?({:rule, _rule}), do: false
-  defp ir_references_event_object?({:queue_reflexive_trigger, _body}), do: false
-
-  defp ir_references_event_object?({:copy_of, obj_subj, _exc}),
-    do: ir_references_event_object?(obj_subj)
-
-  defp ir_references_event_object?({:create_emblem, subj, _inner_ab}),
-    do: ir_references_event_object?(subj)
-
-  defp ir_references_event_object?({:add_mana, _m, mult, _opts}),
-    do: ir_references_event_object?(mult)
-
-  defp ir_references_event_object?({:add_mana_choice, _a, mult, _opts}),
-    do: ir_references_event_object?(mult)
-
-  defp ir_references_event_object?({:add_mana_tracked, _m, mult, _spec}),
-    do: ir_references_event_object?(mult)
-
-  defp ir_references_event_object?({:register_effect, :continuous, spec}) when is_map(spec),
-    do: ir_references_event_object?(Map.delete(spec, :filter))
-
-  defp ir_references_event_object?({:register_effect, :replacement, %{affected: subj}}),
-    do: ir_references_event_object?(subj)
-
-  # CR 603.12: a reflexive trigger is its own triggered ability; only payer & cost here.
-  defp ir_references_event_object?({:may_pay_cost, payer, cost, {:reflexive_trigger, _body}}),
-    do: ir_references_event_object?(payer) or ir_references_event_object?(cost)
-
   defp ir_references_event_object?(%TargetSpec{filter: filter}),
     do: ir_references_event_object?(filter)
 
   defp ir_references_event_object?(%ModeSpec{targets: targets, effect: effect}),
     do: ir_references_event_object?(targets) or ir_references_event_object?(effect)
 
-  defp ir_references_event_object?(term) when is_tuple(term),
+  defp ir_references_event_object?(term) do
+    case EffectScope.classify(term) do
+      {_, %{outer: outer}} ->
+        Enum.any?(outer, &ir_references_event_object?/1)
+
+      :transparent ->
+        transparent_references_event_object?(term)
+    end
+  end
+
+  defp transparent_references_event_object?(term) when is_tuple(term),
     do: term |> Tuple.to_list() |> Enum.any?(&ir_references_event_object?/1)
 
-  defp ir_references_event_object?(term) when is_list(term),
+  defp transparent_references_event_object?(term) when is_list(term),
     do: Enum.any?(term, &ir_references_event_object?/1)
 
-  defp ir_references_event_object?(term) when is_map(term) and not is_struct(term),
+  defp transparent_references_event_object?(term) when is_map(term) and not is_struct(term),
     do: term |> Map.values() |> Enum.any?(&ir_references_event_object?/1)
 
-  defp ir_references_event_object?(_other), do: false
+  defp transparent_references_event_object?(_other), do: false
 end

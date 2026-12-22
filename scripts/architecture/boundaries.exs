@@ -3,13 +3,75 @@ defmodule Architecture.Boundaries do
   @keys [:"$let_stack", :"$illegal_vars", :"$moved_objects"]
   @drivers ~w(lib/preme/playtest/ lib/preme/oracle/ lib/preme/templates/ lib/mix/)
   @internal ~w(lib/preme/game_state.ex lib/preme/stack.ex lib/preme/effects/vm.ex lib/preme/event_pipeline.ex)
+  @view_layer ~w(
+    lib/preme/projection.ex
+    lib/preme/projection/view.ex
+    lib/preme/projection/details.ex
+    lib/preme/projection/events.ex
+    lib/preme/projection/facts.ex
+    lib/preme/prompt/choices.ex
+  )
+  @view_consumers ~w(
+    lib/preme/projection
+    lib/preme/prompt/choices.ex
+    lib/preme/determinize.ex
+    lib/preme/playtest/
+    lib/preme/oracle/
+    lib/mix/
+  )
+  @template_runtime_allowlist ~w(
+    lib/preme/templates/manifest_gaps.ex
+    lib/preme/templates/runtime_semantics.ex
+  )
+  @runtime_coordinators ~w(
+    lib/preme/engine.ex
+    lib/preme/stack.ex
+    lib/preme/stack/
+    lib/preme/combat.ex
+    lib/preme/combat/
+    lib/preme/effects/vm.ex
+    lib/preme/effects/library_actions.ex
+    lib/preme/event_pipeline.ex
+    lib/preme/event_pipeline/
+    lib/preme/replacements.ex
+    lib/preme/triggers.ex
+    lib/preme/triggers/
+    lib/preme/turn.ex
+    lib/preme/sba.ex
+    lib/preme/legal_actions.ex
+    lib/preme/payment_planner.ex
+    lib/preme/payment_planner/
+    lib/preme/special_actions.ex
+    lib/preme/playtest/
+  )
 
   def edges(graph, rules) do
     for {file, edges} <- graph,
         {target, kind} <- edges,
-        (file in rules and target not in rules) or
-          (String.starts_with?(file, "lib/preme/playtest/policy/") and target in @internal) do
-      "#{file} -> #{target} (#{kind}) crosses the rule or policy boundary"
+        reason = edge_violation(file, target, rules),
+        reason != nil do
+      "#{file} -> #{target} (#{kind}) #{reason}"
+    end
+  end
+
+  defp edge_violation(file, target, rules) do
+    cond do
+      file in rules and target not in rules ->
+        "crosses the rule or policy boundary"
+
+      String.starts_with?(file, "lib/preme/playtest/policy/") and target in @internal ->
+        "crosses the rule or policy boundary"
+
+      target in @view_layer and not Enum.any?(@view_consumers, &String.starts_with?(file, &1)) ->
+        "reverses the one-way view boundary"
+
+      String.starts_with?(file, "lib/preme/templates/") and
+        file not in @template_runtime_allowlist and
+          Enum.any?(@runtime_coordinators, &String.starts_with?(target, &1)) ->
+        "crosses the compiler-to-runtime boundary"
+
+      true ->
+        nil
     end
   end
 

@@ -65,10 +65,21 @@ defmodule Preme.Projection do
   defdelegate for_player(state, viewer_id), to: View
 
   @doc "Project each viewer separately with one live characteristics snapshot. passed_priority contains player IDs in turn order."
+  @spec for_players(GameState.t(), [viewer()]) :: %{optional(viewer()) => map()}
   def for_players(state, ids) do
     snapshot = Preme.Characteristics.snapshot(state)
     Map.new(ids, &{&1, View.for_player_with_snapshot(state, snapshot, &1)})
   end
+
+  @doc "Describe the current question to its owner. Other viewers and absent questions return nil."
+  @spec describe_prompt(GameState.t(), viewer()) :: map() | nil
+  def describe_prompt(%GameState{pending_prompt: %Preme.Prompt{player_id: pid}} = state, pid) do
+    snapshot = Preme.Characteristics.snapshot(state)
+    projected = View.for_player_with_snapshot(state, snapshot, pid).pending_prompt
+    Preme.Prompt.Choices.describe(state, projected, snapshot)
+  end
+
+  def describe_prompt(%GameState{}, _), do: nil
 
   @doc false
   @spec for_player_with_snapshot(GameState.t(), map(), Player.id() | :spectator) :: map()

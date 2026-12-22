@@ -9,7 +9,6 @@ defmodule Preme.EngineApiTest do
     Determinize,
     Engine,
     Projection,
-    Prompt,
     Zones
   }
 
@@ -117,10 +116,10 @@ defmodule Preme.EngineApiTest do
       {:awaiting_input, :alice, p, s, _} =
         VM.run(game(), op, %{controller_id: :alice, source_object_id: nil})
 
-      assert nil == Prompt.describe(s, :bob)
+      assert nil == Projection.describe_prompt(s, :bob)
       assert {:ok, w} = Determinize.sample(s, :alice, 11)
       assert Projection.for_player(w, :alice) == Projection.for_player(s, :alice)
-      spec = Prompt.describe(w, :alice)
+      spec = Projection.describe_prompt(w, :alice)
       refute Map.has_key?(spec, :continuation)
       assert spec.revealed_cards != []
 
@@ -148,7 +147,10 @@ defmodule Preme.EngineApiTest do
 
       original = begin.(base)
       other = begin.(reversed)
-      assert Prompt.describe(original, :alice) == Prompt.describe(other, :alice)
+
+      assert Projection.describe_prompt(original, :alice) ==
+               Projection.describe_prompt(other, :alice)
+
       assert {:error, :other_player_choice} = Determinize.sample(original, :bob, 1)
 
       stale = update_in(original.zones[{:library, :bob}], &Enum.reverse/1)
@@ -157,14 +159,17 @@ defmodule Preme.EngineApiTest do
       for seed <- 1..4 do
         assert {:ok, world} = Determinize.sample(original, :alice, seed)
         assert {:ok, ^world} = Determinize.sample(other, :alice, seed)
-        assert Prompt.describe(world, :alice) == Prompt.describe(original, :alice)
+
+        assert Projection.describe_prompt(world, :alice) ==
+                 Projection.describe_prompt(original, :alice)
+
         {alice_id, alice_reply} = split_library(world, :alice)
 
         assert {:awaiting_input, :bob, _, bob, _} =
                  Engine.handle_action(world, :alice, {:respond, alice_id, alice_reply})
 
         assert {:error, :batched_private_choices} = Determinize.sample(bob, :bob, seed)
-        assert nil == Prompt.describe(bob, :alice)
+        assert nil == Projection.describe_prompt(bob, :alice)
         {bob_id, bob_reply} = split_library(bob, :bob)
         assert {:ok, done, _} = Engine.handle_action(bob, :bob, {:respond, bob_id, bob_reply})
 
@@ -234,7 +239,7 @@ defmodule Preme.EngineApiTest do
 
   defp split_library(state, pid) do
     %{id: id, choice_spec: {:partition, %{items: [first, second], buckets: [:top, other]}}} =
-      Prompt.describe(state, pid)
+      Projection.describe_prompt(state, pid)
 
     assert [first, second] == Enum.take(Zones.ids(state, {:library, pid}), 2)
     {id, %{other => [first], top: [second]}}
@@ -384,7 +389,7 @@ defmodule Preme.EngineApiTest do
         )
 
       assert {:ok, _} = Determinize.sample(s, :bob, 1)
-      %{choice_spec: {:combat_assign, o}} = Prompt.describe(s, :bob)
+      %{choice_spec: {:combat_assign, o}} = Projection.describe_prompt(s, :bob)
       [x, y] = o.candidates
       values = [:skip, [a]]
 
@@ -441,7 +446,7 @@ defmodule Preme.EngineApiTest do
           stage: :announcement,
           id: p,
           choice_spec: {:subset, %{candidates: [x | _]}}
-        } = Prompt.describe(s, :alice)
+        } = Projection.describe_prompt(s, :alice)
 
         {{:ok, next, _}, _, t} = Session.run(t, s, :alice, {:respond, p, [x.value]})
         {next, t}
@@ -491,7 +496,7 @@ defmodule Preme.EngineApiTest do
     {:awaiting_input, :alice, p, s, _} =
       VM.run(game(), op, %{controller_id: :alice, source_object_id: nil})
 
-    %{revealed_cards: [%{object_id: id}]} = Prompt.describe(s, :alice)
+    %{revealed_cards: [%{object_id: id}]} = Projection.describe_prompt(s, :alice)
     assert {:ok, w} = Determinize.sample(s, :alice, 11)
     assert {:ok, next, _} = Attempt.run(w, :alice, {:respond, p.id, [id]}, [])
     assert [] == Zones.ids(next, {:hand, :bob})
@@ -541,11 +546,47 @@ defmodule Preme.EngineApiTest do
       Combat.enter_declare_attackers(%{game() | phase: :combat, step: :declare_attackers}, [])
 
     {:ok, s} = Preme.GameState.from_binary(Preme.GameState.to_binary(s))
-    %{choice_spec: {:combat_assign, o}} = Prompt.describe(s, :alice)
+    %{choice_spec: {:combat_assign, o}} = Projection.describe_prompt(s, :alice)
     [a] = o.candidates
     assert [:skip, {:player, :bob}] == Combat.legal_next_assignments(o, %{}, a)
 
     for plan <- [%{}, %{a => {:player, :bob}}],
         do: assert({:ok, _, _} = Attempt.run(s, :alice, {:respond, p.id, plan}, []))
+  end
+
+  test "proliferate prompt descriptors distinguish permanent and player recipients" do
+    s = game()
+    attacker = Enum.find(s.zones.battlefield, &(s.objects[&1].base.name == "Attacker"))
+    s = put_in(s.objects[attacker].counters, %{"+1/+1" => 1})
+    s = put_in(s.players.bob.counters, %{"poison" => 1})
+
+    {:awaiting_input, :alice, p, paused, _} =
+      VM.run(s, {:proliferate}, %{controller_id: :alice, source_object_id: nil})
+
+    %{choice_spec: {:subset, %{candidates: candidates, min: 0, max: 2}}} =
+      Projection.describe_prompt(paused, :alice)
+
+    assert Enum.any?(
+             candidates,
+             &(&1.value == {:object, attacker} and &1.role == :object and &1.object_id == attacker and
+                 is_nil(&1.player_id))
+           )
+
+    assert Enum.any?(
+             candidates,
+             &(&1.value == {:player, :bob} and &1.role == :player and &1.player_id == :bob and
+                 is_nil(&1.object_id))
+           )
+
+    assert {:ok, done, _} =
+             Attempt.run(
+               paused,
+               :alice,
+               {:respond, p.id, [{:object, attacker}, {:player, :bob}]},
+               []
+             )
+
+    assert done.objects[attacker].counters["+1/+1"] == 2
+    assert done.players.bob.counters["poison"] == 2
   end
 end

@@ -3,14 +3,14 @@ Code.require_file("../../test/support/prevention_helper.exs", __DIR__)
 
 for text <- [false, :equal, true], order <- [[1, 2], [2, 1]] do
   {:awaiting_input, :alice, _, state, _} = PreventionProbe.apply_batch(text, order)
-  nil = Preme.Prompt.describe(state, :bob)
+  nil = Preme.Projection.describe_prompt(state, :bob)
 
   %{
     id: id,
     choice_spec:
       {:custom,
        %{kind: :choose_prevention_split, options: %{total_to_prevent: 3, entries: [a, b]}}}
-  } = Preme.Prompt.describe(state, :alice)
+  } = Preme.Projection.describe_prompt(state, :alice)
 
   false = Map.has_key?(a, :item_idx) or Map.has_key?(b, :item_idx)
 

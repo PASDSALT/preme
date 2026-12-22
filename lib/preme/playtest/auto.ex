@@ -4,7 +4,7 @@ defmodule Preme.Playtest.Auto do
   Use advance/3 with a Session to retain numbering and rollback attribution
   across policy calls. Only the decision map belongs in policy code.
   """
-  alias Preme.{Engine, GameState, Prompt}
+  alias Preme.{Engine, GameState, Projection, Prompt}
   alias Preme.Playtest.Session
 
   def advance(state, opts \\ []), do: elem(advance(state, Session.new(opts), opts), 0)
@@ -53,7 +53,7 @@ defmodule Preme.Playtest.Auto do
         run(t, s, p.player_id, {:respond, p.id, value}, :auto_prompt, opts)
 
       :none ->
-        spec = Prompt.describe(s, p.player_id)
+        spec = Projection.describe_prompt(s, p.player_id)
 
         {:decision,
          %{

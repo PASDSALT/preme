@@ -1,6 +1,6 @@
 defmodule Preme.AnnouncementRefreshTest do
   use ExUnit.Case, async: true
-  alias Preme.{CardDefinition, Engine, Prompt, Zones}
+  alias Preme.{CardDefinition, Engine, Projection, Zones}
 
   defp card(name, attrs) do
     struct!(
@@ -82,7 +82,7 @@ defmodule Preme.AnnouncementRefreshTest do
 
   test "losing a required mode cancels once and preserves the departure" do
     pending = modal(2, :spell)
-    assert %{kind: :choose_modes} = Prompt.describe(pending, :alice)
+    assert %{kind: :choose_modes} = Projection.describe_prompt(pending, :alice)
     [stack_id] = Zones.ids(pending, :stack)
     entity = pending.objects[stack_id].entity_id
     assert {:ok, restored, events} = Engine.handle_action(pending, :carol, :concede)
@@ -101,13 +101,13 @@ defmodule Preme.AnnouncementRefreshTest do
       state = modal(1, unquote(kind))
 
       %{id: id, kind: :choose_modes, choice_spec: {:subset, %{candidates: before}}} =
-        Prompt.describe(state, :alice)
+        Projection.describe_prompt(state, :alice)
 
       assert Enum.map(before, & &1.value) == [1, 2]
       assert {:awaiting_input, :alice, _, live, _} = Engine.handle_action(state, :carol, :concede)
 
       assert %{id: ^id, choice_spec: {:subset, %{candidates: [%{value: 2}]}}} =
-               Prompt.describe(live, :alice)
+               Projection.describe_prompt(live, :alice)
 
       assert {:error, :invalid_modes} = Engine.handle_action(live, :alice, {:respond, id, 1})
       assert {:ok, _, _} = Engine.handle_action(live, :alice, {:respond, id, 2})
@@ -139,7 +139,7 @@ defmodule Preme.AnnouncementRefreshTest do
     state = announcement([alt, extra, spell])
 
     %{id: id, kind: :choose_cast_plan, choice_spec: {:one_of, plans}} =
-      Prompt.describe(state, :alice)
+      Projection.describe_prompt(state, :alice)
 
     assert Enum.map(plans, & &1.value) == [0, 1]
 
@@ -149,9 +149,9 @@ defmodule Preme.AnnouncementRefreshTest do
       assert {:awaiting_input, :alice, _, cost, _} =
                Engine.handle_action(before, :alice, {:respond, id, plan.value})
 
-      %{id: cost_id, kind: :choose_additional_cost} = Prompt.describe(cost, :alice)
+      %{id: cost_id, kind: :choose_additional_cost} = Projection.describe_prompt(cost, :alice)
       live = refresh_at(cost, cost_id, stage == :cost)
-      %{choice_spec: {:one_of, options}} = Prompt.describe(live, :alice)
+      %{choice_spec: {:one_of, options}} = Projection.describe_prompt(live, :alice)
       assert Enum.map(options, & &1.value) == [0, 2]
 
       assert {:error, :invalid_additional_cost_choice} =
@@ -172,7 +172,7 @@ defmodule Preme.AnnouncementRefreshTest do
     assert {:awaiting_input, :alice, %{id: ^id}, live, _} =
              Engine.handle_action(state, :carol, :concede)
 
-    assert Prompt.describe(state, :alice) == Prompt.describe(live, :alice)
+    assert Projection.describe_prompt(state, :alice) == Projection.describe_prompt(live, :alice)
     live
   end
 
@@ -196,7 +196,7 @@ defmodule Preme.AnnouncementRefreshTest do
 
     other = %{alt | id: {:line, 3}, line: 3, cost: [{:pay_life, 4}]} |> Map.delete(:condition)
     state = announcement([alt, other, spell])
-    %{id: id, choice_spec: {:one_of, plans}} = Prompt.describe(state, :alice)
+    %{id: id, choice_spec: {:one_of, plans}} = Projection.describe_prompt(state, :alice)
     assert Enum.map(plans, & &1.value) == [0, 1, 2]
     assert {:awaiting_input, :alice, _, live, _} = Engine.handle_action(state, :carol, :concede)
 
@@ -207,7 +207,7 @@ defmodule Preme.AnnouncementRefreshTest do
     end
 
     assert %{id: ^id, choice_spec: {:one_of, [%{value: 0}, %{value: 2}]}} =
-             Prompt.describe(live, :alice)
+             Projection.describe_prompt(live, :alice)
 
     for valid <- [2, {:alternative, 2}, :alternative] do
       assert {:ok, paid, _} = Engine.handle_action(live, :alice, {:respond, id, valid})
@@ -217,10 +217,12 @@ defmodule Preme.AnnouncementRefreshTest do
     state = announcement([alt, spell])
 
     assert %{id: id, kind: :choose_cast_plan, choice_spec: {:one_of, [%{value: 0}, %{value: 1}]}} =
-             Prompt.describe(state, :alice)
+             Projection.describe_prompt(state, :alice)
 
     assert {:awaiting_input, :alice, _, live, _} = Engine.handle_action(state, :carol, :concede)
-    assert %{id: ^id, choice_spec: {:one_of, [%{value: 0}]}} = Prompt.describe(live, :alice)
+
+    assert %{id: ^id, choice_spec: {:one_of, [%{value: 0}]}} =
+             Projection.describe_prompt(live, :alice)
 
     for stale <- [1, :alternative, {:alternative, 1}] do
       assert {:error, :invalid_cast_plan} =

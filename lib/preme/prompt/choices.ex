@@ -150,10 +150,11 @@ defmodule Preme.Prompt.Choices do
             ] do
     xs = o[:candidates] || o[:cards] || o[:hand] || []
     min = if o[:optional?], do: 0, else: o[:min] || o[:count] || 0
+    role = if k == :proliferate, do: :recipient, else: :object
 
     subset(
       xs,
-      :object,
+      role,
       min,
       o[:max] || o[:count] || length(xs),
       k in [:mulligan_bottom, :opening_hand, :choose_objects, :search_library],
@@ -197,21 +198,30 @@ defmodule Preme.Prompt.Choices do
   defp entry(x, role) do
     value = id(x)
 
-    {oid, pid} =
+    {entry_role, oid, pid} =
       case value do
-        {key, id} when key in [:object, :cast] -> {id, nil}
-        {:player, id} -> {nil, id}
-        _ when role == :player -> {nil, value}
-        _ when role == :object -> {value, nil}
-        _ -> {nil, nil}
+        {key, id} when key in [:object, :cast] ->
+          {if(role == :recipient, do: :object, else: role), id, nil}
+
+        {:player, id} ->
+          {if(role == :recipient, do: :player, else: role), nil, id}
+
+        _ when role == :player ->
+          {:player, nil, value}
+
+        _ when role == :object ->
+          {:object, value, nil}
+
+        _ ->
+          {role, nil, nil}
       end
 
     %{
       value: value,
-      role: role,
+      role: entry_role,
       object_id: oid,
       player_id: pid,
-      ability_ref: if(role in [:mode, :trigger], do: value),
+      ability_ref: if(entry_role in [:mode, :trigger], do: value),
       cost: if(is_map(x), do: x[:cost] || x[:mana_cost] || x[:mana_value])
     }
   end

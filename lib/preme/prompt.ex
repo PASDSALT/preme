@@ -103,6 +103,7 @@ defmodule Preme.Prompt do
   def cancellable?(_prompt), do: false
 
   @doc "Ask the prompt owner to resume after its player leaves (CR 800.4)."
+  @spec owner_departed(Preme.GameState.t(), t(), list()) :: term()
   def owner_departed(state, %__MODULE__{continuation: {mod, fun, ctx}} = prompt, events) do
     if Code.ensure_loaded?(mod) and function_exported?(mod, :handle_player_departed, 5),
       do: mod.handle_player_departed(state, prompt, fun, ctx, events),
@@ -110,6 +111,7 @@ defmodule Preme.Prompt do
   end
 
   @doc "Check a distinct selection against the offered IDs and inclusive count bounds."
+  @spec valid_selection?(term(), [term()], non_neg_integer(), non_neg_integer()) :: boolean()
   def valid_selection?(chosen, candidates, minimum, maximum) when is_list(chosen) do
     offered = MapSet.new(candidates)
 
@@ -118,12 +120,5 @@ defmodule Preme.Prompt do
       Enum.all?(chosen, &MapSet.member?(offered, &1))
   end
 
-  @doc "Describe the current question to its owner. Other viewers and absent questions return nil."
-  def describe(%Preme.GameState{pending_prompt: %__MODULE__{player_id: pid}} = state, pid) do
-    snapshot = Preme.Characteristics.snapshot(state)
-    projected = Preme.Projection.for_player_with_snapshot(state, snapshot, pid).pending_prompt
-    Preme.Prompt.Choices.describe(state, projected, snapshot)
-  end
-
-  def describe(%Preme.GameState{}, _), do: nil
+  def valid_selection?(_chosen, _candidates, _minimum, _maximum), do: false
 end

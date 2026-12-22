@@ -40,6 +40,29 @@ defmodule Architecture.StructureTest do
     assert message =~ "game_state.ex"
   end
 
+  test "runtime modules cannot depend back on projection or prompt choices" do
+    graph = %{
+      "lib/preme/prompt.ex" => [{"lib/preme/projection.ex", :runtime}],
+      "lib/preme/projection.ex" => [{"lib/preme/prompt/choices.ex", :runtime}],
+      "lib/preme/playtest/auto.ex" => [{"lib/preme/projection.ex", :runtime}]
+    }
+
+    assert [message] = Boundaries.edges(graph, MapSet.new())
+    assert message =~ "prompt.ex -> lib/preme/projection.ex"
+    assert message =~ "one-way view boundary"
+  end
+
+  test "template compiler modules cannot add new runtime coordinator dependencies" do
+    graph = %{
+      "lib/preme/templates/slots.ex" => [{"lib/preme/stack.ex", :runtime}],
+      "lib/preme/templates/runtime_semantics.ex" => [{"lib/preme/stack.ex", :runtime}]
+    }
+
+    assert [message] = Boundaries.edges(graph, MapSet.new())
+    assert message =~ "slots.ex -> lib/preme/stack.ex"
+    assert message =~ "compiler-to-runtime"
+  end
+
   test "only the owning function may use the key, even in the same file" do
     code = ~S"""
     defp follow_effect_zone_moves(env) when is_map(env), do: env[:"$moved_objects"]

@@ -5,6 +5,7 @@ defmodule Architecture.Health do
   alias Architecture.{Metrics, Structure}
 
   @surface ~w(engine projection prompt determinize card_store ir playtest/auto playtest/attempt playtest/session playtest/reproducer)
+  @leaf_support ~w(lib/preme/events.ex lib/preme/templates/clause_recorder.ex)
 
   def report do
     graph = Structure.graph()
@@ -12,7 +13,8 @@ defmodule Architecture.Health do
     rules = Structure.rules()
     files = Map.new(graph, fn {file, _} -> {file, Metrics.source(File.read!(file))} end)
     surface = Map.take(files, Enum.map(@surface, &"lib/preme/#{&1}.ex"))
-    isolated = Map.take(files, MapSet.to_list(rules))
+    leaf_support = Map.take(files, @leaf_support)
+    isolated = Map.take(files, MapSet.to_list(rules) -- @leaf_support)
 
     history =
       Metrics.history(
@@ -36,6 +38,7 @@ defmodule Architecture.Health do
       | --- | ---: | ---: | ---: | ---: |
       #{row("Library", files)}
       #{row("Standalone rules", isolated)}
+      #{row("Shared leaf support", leaf_support)}
       #{row("Selected public APIs", surface)}
 
       The ten largest files contain #{sum(largest, :lines)} lines.

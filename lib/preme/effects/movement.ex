@@ -60,7 +60,8 @@ defmodule Preme.Effects.Movement do
   defp exclude_move?(
          %{reason: :sacrifice, lki_snapshot: %{characteristics: %{controller_id: pid}}},
          {:controller, pid}
-       ), do: true
+       ),
+       do: true
 
   defp exclude_move?(_, _), do: false
 

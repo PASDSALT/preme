@@ -1,9 +1,6 @@
-Code.require_file("release_projection.exs", __DIR__)
-
 # Replay X choices through public actions with deterministic mana in the pool.
 defmodule XPayments do
-  alias Preme.{CardDefinition, CardStore, Engine, ManaPool, PaymentPlanner, Prompt}
-  alias Preme.Architecture.ReleaseProjection, as: Projection
+  alias Preme.{CardDefinition, CardStore, Engine, ManaPool, PaymentPlanner, Projection, Prompt}
   alias Preme.Oracle.Setup
 
   def replay(mode, amount, x) do

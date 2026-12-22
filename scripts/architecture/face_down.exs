@@ -1,9 +1,6 @@
-Code.require_file("release_projection.exs", __DIR__)
-
 # Replay saved VM callbacks including the next instruction, private views and invalid answers.
 defmodule FaceDownReplay do
-  alias Preme.{CardDefinition, CardStore, Engine}
-  alias Preme.Architecture.ReleaseProjection, as: Projection
+  alias Preme.{CardDefinition, CardStore, Engine, Projection}
   alias Preme.Effects.VM
   alias Preme.Oracle.Setup
 

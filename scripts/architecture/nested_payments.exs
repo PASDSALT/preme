@@ -1,9 +1,6 @@
-Code.require_file("release_projection.exs", __DIR__)
-
 # Compare every resumed prompt, cancellation and player view with the original engine.
 defmodule NestedPayments do
-  alias Preme.{CardDefinition, CardStore, Engine, ManaPool}
-  alias Preme.Architecture.ReleaseProjection, as: Projection
+  alias Preme.{CardDefinition, CardStore, Engine, ManaPool, Projection}
   alias Preme.Oracle.Setup
 
   def run do

@@ -1,0 +1,10 @@
+{
+  "source": "lib/preme/ir/effect_scope.ex",
+  "test": "test/preme/effects/effect_scope_test.exs",
+  "edits": [
+    {"find":"def classify({:create_delayed_trigger, %{tracked_subject: subj}}),\n    do: {:nested_ability, %{outer: [subj], isolated: []}}","replace":{"drop_tracked_outer":"def classify({:create_delayed_trigger, %{tracked_subject: _subj}}),\n    do: {:nested_ability, %{outer: [], isolated: []}}"}},
+    {"find":"def map_outer_ability({:create_delayed_trigger, %{tracked_subject: subj} = spec}, fun),\n    do: {:create_delayed_trigger, %{spec | tracked_subject: fun.(subj)}}","replace":{"skip_tracked_remap":"def map_outer_ability({:create_delayed_trigger, %{tracked_subject: _subj} = spec}, _fun),\n    do: {:create_delayed_trigger, spec}"}},
+    {"find":"def classify({:register_effect, :continuous, %{filter: filter} = spec}),\n    do: {:isolated, %{outer: [Map.delete(spec, :filter)], isolated: [filter]}}","replace":{"leak_continuous_filter":"def classify({:register_effect, :continuous, %{filter: _filter} = spec}),\n    do: {:isolated, %{outer: [spec], isolated: []}}"}},
+    {"find":"def map_outer_ability({:may_pay_cost, payer, cost, {:reflexive_trigger, body}}, fun),\n    do: {:may_pay_cost, fun.(payer), fun.(cost), {:reflexive_trigger, body}}","replace":{"remap_reflexive_body":"def map_outer_ability({:may_pay_cost, payer, cost, {:reflexive_trigger, body}}, fun),\n    do: {:may_pay_cost, fun.(payer), fun.(cost), {:reflexive_trigger, fun.(body)}}"}}
+  ]
+}

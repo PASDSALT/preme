@@ -1,0 +1,9 @@
+{
+  "source": "lib/preme/stack/payment_answer.ex",
+  "test": "test/preme/stack/payment_answer_test.exs",
+  "edits": [
+    {"find":"def auto_policy(true, true), do: {:ok, :auto}","replace":{"allow_true_everywhere":"def auto_policy(true, _), do: {:ok, :auto}"}},
+    {"find":"when policy in [:auto, :lands_only]","replace":{"allow_all_sources":"when policy in [:auto, :lands_only, :all_sources]"}},
+    {"find":"when is_integer(x) and x >= 0, do: {:ok, x, :auto}","replace":{"allow_negative_x":"when is_integer(x), do: {:ok, x, :auto}"}}
+  ]
+}

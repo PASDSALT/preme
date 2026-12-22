@@ -1,0 +1,9 @@
+{
+  "source": "lib/preme/face_down.ex",
+  "test": "test/preme/effects/face_down_characteristics_test.exs",
+  "edits": [
+    {"find":"def ward?(:disguise, :cast), do: true","replace":{"cloak_cast_ward":"def ward?(kind, :cast) when kind in [:disguise, :cloak], do: true"}},
+    {"find":"when kind in [:disguise, :cloak], do: true","replace":{"drop_cloak_ward":"when kind in [:disguise], do: true"}},
+    {"find":"power: 2,","replace":{"wrong_power":"power: 3,"}}
+  ]
+}

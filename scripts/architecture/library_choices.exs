@@ -1,10 +1,7 @@
-Code.require_file("release_projection.exs", __DIR__)
-
 # Exercise the real VM pause and resume paths, including the event lists and
 # complete pending prompts for both players. Use only synthetic library cards.
 defmodule LibraryReplay do
-  alias Preme.{CardDefinition, CardStore, Engine}
-  alias Preme.Architecture.ReleaseProjection, as: Projection
+  alias Preme.{CardDefinition, CardStore, Engine, Projection}
   alias Preme.Effects.VM
   alias Preme.Oracle.Setup
 

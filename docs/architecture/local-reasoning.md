@@ -4,8 +4,9 @@ Card expansion is paused. The immediate priority is to make individual
 rule decisions understandable and verifiable without running a game.
 Keep the independent Oracle and the full engine tests for interactions.
 
-**Current checkpoint.** See the [cross-engine audit and payment model](cycle-48.md),
-[trigger domains](cycle-47.md) and the [current report](health-ff84382.md). Compare the [pre-review report](health-8f94e7d.md)
+**Current checkpoint.** See [prevention, payment and targeting](cycle-49.md),
+the [audit](cycle-48.md), [trigger domains](cycle-47.md) and the
+[current report](health-02d6121.md). Compare the [pre-review report](health-8f94e7d.md)
 and the [initial report](health-587a0b1.md). Use the
 [review questions](decision-review.md#questions-for-an-independent-review)
 and read the [independent findings and repairs](decision-review.md#independent-review-of-1035a71).
@@ -53,6 +54,9 @@ implementations.
 | Can we offer a move? Who controls the result? | [ZonePlan](../../lib/preme/effects/zone_plan.ex) | [ZoneMove](../../lib/preme/effects/zone_move.ex) checks live players and source zones, follows tracked references and builds events. Mandatory moves may reposition within a zone. |
 | Which earlier targets must survive a departure? | [TargetPlan](../../lib/preme/stack/target_plan.ex) | [TargetAnnouncement](../../lib/preme/stack/target_announcement.ex) checks prior slots against the current board and builds questions for spells and activated abilities. Stack commits the answer and owns cancellation. |
 | Is this division valid? | [Division](../../lib/preme/division.ex) | Targeting delegates allocation checks. Effects supply surviving references at resolution. Retargeting has separate positional rules in Targeting. |
+| Which hits may share a shield automatically? | [PreventionSplit](../../lib/preme/replacements/prevention_split.ex) | Compare live hits before execution. Translate allocation indices back to plan items. |
+| What consumes a card in hand? | [HandPlan](../../lib/preme/stack/hand_plan.ex) | Reserve distinct discards and allow reuse across reveals. Pay random costs last. |
+| Which targets can share a slot? | [TargetGroup](../../lib/preme/stack/target_group.ex) | Targeting gathers zone and controller keys for the relevant instant. |
 | Can fixed taps and crew both be paid? | [TapPlan](../../lib/preme/stack/tap_plan.ex) | CostDemands supplies the pending offer and remaining demands. Matching assigns each permanent at most once. |
 | Must an ability source survive payment? | [PaymentSource](../../lib/preme/stack/payment_source.ex) | PaymentConstraints reserves the object. ActivationCost checks its existence and controller again after mana abilities and on departure. |
 | Can payment resume or a snapshot be restored? | [PaymentRecovery](../../lib/preme/stack/payment_recovery.ex) | Announcement supplies reachability checks. ManaRollback tests retained activations. [Cancellation](../../lib/preme/stack/cancellation.ex) restores the announcement and reports the reversal. |
@@ -110,6 +114,9 @@ It covers selected restrictions. Always validate the whole answer.
 | Movement | Check 36 combinations of owner, chooser and effect controller under each control mode, 25 zone pairs per object kind, and three rotations of owner order. |
 | Announcement | For each of two action types, enumerate 27 combinations of unanswered, empty and selected slots. Verify the earlier choices visible at each step, division order and distinct recipients. |
 | Division | Compare 486 pairs of proposed shares against positive integer splits of totals one through six. Check every surviving subset of each valid pair. |
+| Prevention | Two hit amounts from one to four, all capacities through total plus one, allocations from −1 to five per hit. Check sparse answers and stable indices. |
+| Hand costs | Enumerate all 512 triples of candidate pools for two discards and one reveal over three cards. Check feasibility and two first choices. |
+| Target groups | Check 512 assignments of four keys across two constraints, including missing values. Compare maximum size, incremental admission and one target at resolution. |
 | Tap and crew | Compare feasibility and both first answers with 32,000 brute-force plans over three objects. Check every subset for 750 crew offers. |
 | Payment source | Enumerate 2,744 ordered triples of 14 cost elements. A control requirement takes precedence over mere presence, which takes precedence over last known information. |
 | Payment recovery | Check six combinations of old and new payment feasibility and 96 combinations of retained activations, reversibility and departure. |
@@ -302,9 +309,10 @@ should verify their own traces before replacing their loops.
 
 ## Remaining work
 
-Start with the [prevention split counterexample](cycle-48.md#prevention-splits).
-Then take hand costs and target groups in separate slices. Keep the
-following checks in place across those changes.
+The [cycle 48 audit](cycle-48.md) led to three local owners and a
+[departure comparison](cycle-49.md#departure-and-layers). Follow up on
+the boundary between validated cost lists and executable special actions.
+Keep the following checks in place.
 
 1. **Rollback.** Keep the bounded dependency models and cancellation
    comparisons when changing undo storage. Check shared changes and

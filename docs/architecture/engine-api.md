@@ -73,6 +73,11 @@ supplied digest. Treat ETF bundles as trusted private inputs.
   integer ranges with a nil maximum have no fixed upper bound. Custom
   questions carry the projected options for context-specific formats such
   as payment, damage allocation, counter removal, naming and retargeting.
+* For `:choose_prevention_split`, map each projected entry's `index` to an
+  integer from zero through its `amount`. Missing entries receive zero.
+  Use exactly `total_to_prevent` across all entries. Two hits of two with
+  three points to prevent accept `%{0 => 2, 1 => 1}` or `%{0 => 1, 1 => 2}`.
+  The entry index is local to this question. A source may appear twice.
 * Submit the advertised plan ID, even when it differs from the plan's
   current list position. An open casting question can lose options after
   a departure. The surviving answers keep their IDs and gaps are valid.

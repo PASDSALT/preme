@@ -79,6 +79,37 @@ defmodule Preme.BatchExcessTest do
     end
   end
 
+  test "one point of deathtouch is lethal across all simultaneous combat hits" do
+    for other <- ["Hill Giant", "Typhoid Rats"] do
+      {:ok, s, _} =
+        Engine.from_setup(%{
+          turn_order: [:a, :b],
+          active_player_id: :a,
+          step: :combat_damage,
+          players: %{
+            a: %{battlefield: [entry("Hill Giant")]},
+            b: %{battlefield: [entry("Typhoid Rats"), entry(other)]}
+          }
+        })
+
+      [target, rat, second] = s.zones.battlefield
+
+      for sources <- [[rat, second], [second, rat]] do
+        hits =
+          for src <- sources,
+              do: %Events.DealDamage{
+                source_id: src,
+                target: {:object, target},
+                amount: 3,
+                combat?: true
+              }
+
+        {_, events} = EventPipeline.apply_all(s, hits)
+        assert Enum.sum(for %Events.DealDamage{excess: n} <- events, do: n) == 5
+      end
+    end
+  end
+
   test "battle batch" do
     b = %CardDefinition{
       oracle_id: "bt",

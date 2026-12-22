@@ -971,7 +971,7 @@ defmodule Preme.PhaseBDepartureTest do
       assert done_s.objects[entered_oid].choices.color == :red
     end
 
-    test "departure releases stale finite prevention shield splits for re-splitting over surviving items" do
+    test "departure recalculates a pending shield split over surviving hits" do
       doubler =
         card("DamageDoubler",
           types: [:enchantment],
@@ -1035,39 +1035,30 @@ defmodule Preme.PhaseBDepartureTest do
         %Events.DealDamage{source_id: src, target: {:object, ab2}, amount: 2, combat?: false}
       ]
 
-      # Pause 1: Split 3-point shield across 3 targets. Alice allocates 1 to ab1, 2 to cb, 0 to ab2.
-      {:awaiting_input, :alice, p_split, s1, _} =
+      {:awaiting_input, :alice, order, s1, _} =
         Preme.EventPipeline.apply_all_and_continue(state, batch, {__MODULE__, :done, %{}}, [])
 
-      assert p_split.kind == :choose_prevention_split
-      assert length(p_split.options.entries) == 3
+      assert order.kind == :choose_replacement
+      shield = Enum.find(order.options.candidates, &(&1.kind == :prevention))
 
-      # Pause 2: Item 0 (ab1) pauses on :choose_replacement (shield vs doubler)
-      {:awaiting_input, :alice, p_repl, s2, _} =
-        Engine.handle_action(s1, :alice, {:respond, p_split.id, %{0 => 1, 1 => 2, 2 => 0}})
+      {:awaiting_input, :alice, split, s2, _} =
+        Engine.handle_action(s1, :alice, {:respond, order.id, shield.id})
 
-      assert p_repl.kind == :choose_replacement
+      assert split.kind == :choose_prevention_split
+      assert length(split.options.entries) == 3
 
-      # Carol concedes while ab1 is paused -> cb (allocated 2 points!) leaves.
-      # Stale split MUST be released so Alice re-splits all 3 points across [ab1, ab2]!
-      {:awaiting_input, :alice, p_resplit, s3, _} = Engine.handle_action(s2, :carol, :concede)
-      assert p_resplit.kind == :choose_prevention_split
-      assert p_resplit.options.total_to_prevent == 3
-      assert length(p_resplit.options.entries) == 2
+      {:awaiting_input, :alice, refreshed, s3, _} = Engine.handle_action(s2, :carol, :concede)
+      assert refreshed.kind == :choose_replacement
 
-      # Allocate 2 to ab1 and 1 to ab2 (impossible if stale cap 0 remained on ab2!)
-      {:awaiting_input, :alice, p_c1, s4, _} =
-        Engine.handle_action(s3, :alice, {:respond, p_resplit.id, %{0 => 2, 1 => 1}})
+      {:awaiting_input, :alice, surviving, s4, _} =
+        Engine.handle_action(s3, :alice, {:respond, refreshed.id, shield.id})
 
-      shield_cand1 = Enum.find(p_c1.options.candidates, &(&1.kind == :prevention))
-
-      {:awaiting_input, :alice, p_c2, s5, _} =
-        Engine.handle_action(s4, :alice, {:respond, p_c1.id, shield_cand1.id})
-
-      shield_cand2 = Enum.find(p_c2.options.candidates, &(&1.kind == :prevention))
+      assert surviving.kind == :choose_prevention_split
+      assert surviving.options.total_to_prevent == 3
+      assert Enum.map(surviving.options.entries, & &1.target) == [{:object, ab1}, {:object, ab2}]
 
       assert {:ok, done_s, _} =
-               Engine.handle_action(s5, :alice, {:respond, p_c2.id, shield_cand2.id})
+               Engine.handle_action(s4, :alice, {:respond, surviving.id, %{0 => 2, 1 => 1}})
 
       # ab1 had 2 prevented (0 dmg), ab2 had 1 prevented -> 1 doubled = 2 dmg
       assert done_s.objects[ab1].damage_marked == 0

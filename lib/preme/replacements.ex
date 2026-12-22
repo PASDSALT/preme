@@ -98,18 +98,17 @@ defmodule Preme.Replacements do
       {:error, _} = err ->
         err
 
-      {:ok, new_splits} ->
-        next_plan =
-          plan
-          |> Map.delete(:pending)
-          |> Map.update(:shield_splits, new_splits, &Map.merge(&1, new_splits))
-          |> Map.update(
-            :split_decided,
-            MapSet.new([{split_meta.eff_id, split_meta.player_id}]),
-            &MapSet.put(&1, {split_meta.eff_id, split_meta.player_id})
-          )
+      {:ok, shares} ->
+        plan = consume_shield(Map.delete(plan, :pending), split_meta.eff_id, shares, 0)
+        run(state, sctx, plan)
+    end
+  end
 
-        run(state, sctx, next_plan)
+  def resume(state, %{pending: {:damage_order, idx, keys}} = plan, answer, _opts) do
+    if answer in keys do
+      damage_round(state, build_ctx(state), Map.delete(plan, :pending), idx, answer)
+    else
+      {:error, {:invalid_replacement_choice, answer}}
     end
   end
 
@@ -151,14 +150,14 @@ defmodule Preme.Replacements do
   @spec handle_player_departed(GameState.t(), plan(), term()) :: result()
   def handle_player_departed(
         %GameState{} = state,
-        %{pending: {:prevention_split, _}} = plan,
+        %{pending: pending} = plan,
         departed_pid
-      ) do
+      )
+      when is_tuple(pending) do
     cleaned_items = drop_departed_plan_items(state, plan.items, departed_pid)
 
     next_plan =
       plan
-      |> prune_stale_shield_splits(plan.items, cleaned_items)
       |> Map.put(:items, cleaned_items)
       |> Map.delete(:pending)
 
@@ -174,7 +173,6 @@ defmodule Preme.Replacements do
 
     plan =
       plan
-      |> prune_stale_shield_splits(plan.items, items)
       |> Map.put(:items, items)
       |> Map.delete(:pending)
 
@@ -185,23 +183,12 @@ defmodule Preme.Replacements do
       next_plan = Plan.complete(plan, idx, item, :departure)
       run(state, sctx, next_plan)
     else
-      run_sctx = Plan.item_context(sctx, plan, idx)
+      case resume_item_after_departure(state, Plan.item_context(sctx, plan, idx), item) do
+        {:choose, pid, kind, opts, paused_item} ->
+          {:choose, pid, kind, opts, Plan.pause(plan, idx, paused_item)}
 
-      case maybe_prompt_prevention_split(state, run_sctx, plan, idx) do
-        {:choose, pid, :choose_prevention_split, opts, next_plan} ->
-          {:choose, pid, :choose_prevention_split, opts, next_plan}
-
-        {:continue, next_plan} ->
-          resume_sctx = Plan.item_context(sctx, next_plan, idx)
-
-          case resume_item_after_departure(state, resume_sctx, Map.fetch!(next_plan.items, idx)) do
-            {:choose, pid, kind, opts, paused_item} ->
-              {:choose, pid, kind, opts, Plan.pause(next_plan, idx, paused_item)}
-
-            {:done_item, done_item} ->
-              done_plan = Plan.complete(next_plan, idx, done_item, :departure)
-              run(state, sctx, done_plan)
-          end
+        {:done_item, done_item} ->
+          run(state, sctx, Plan.complete(plan, idx, done_item, :departure))
       end
     end
   end
@@ -234,7 +221,6 @@ defmodule Preme.Replacements do
       end)
 
     plan
-    |> prune_stale_shield_splits(items, cleaned_items)
     |> Map.put(:items, cleaned_items)
   end
 
@@ -300,16 +286,12 @@ defmodule Preme.Replacements do
         {:done, finalize(state, plan)}
 
       idx ->
-        run_sctx =
-          sctx
-          |> Plan.item_context(plan, idx)
+        case plan.items[idx].subs do
+          [%{event: %Events.DealDamage{unpreventable?: false}} | _] when plan.size > 1 ->
+            damage_round(state, sctx, plan, idx, nil)
 
-        case maybe_prompt_prevention_split(state, run_sctx, plan, idx) do
-          {:choose, pid, :choose_prevention_split, opts, next_plan} ->
-            {:choose, pid, :choose_prevention_split, opts, next_plan}
-
-          {:continue, next_plan} ->
-            run_item(state, sctx, run_sctx, next_plan, idx)
+          _ ->
+            run_item(state, sctx, Plan.item_context(sctx, plan, idx), plan, idx)
         end
     end
   end
@@ -354,49 +336,6 @@ defmodule Preme.Replacements do
     end
   end
 
-  # CR 615.7 / CR 800.4a: If a departure removes an unfinished damage item that
-  # was part of a prior finite prevention-shield split, release that shield's
-  # unfinished allocations so remaining capacity is re-split over surviving items.
-  defp prune_stale_shield_splits(plan, old_items, new_items) do
-    dropped_idxs =
-      for {idx, old_item} <- old_items,
-          not old_item.finished?,
-          new_item = Map.fetch!(new_items, idx),
-          new_item.finished? or length(new_item.subs) < length(old_item.subs),
-          into: MapSet.new(),
-          do: idx
-
-    splits = Map.get(plan, :shield_splits, %{})
-
-    affected_eff_ids =
-      if MapSet.size(dropped_idxs) == 0 or map_size(splits) == 0 do
-        MapSet.new()
-      else
-        for {{eff_id, item_idx}, _cap} <- splits,
-            MapSet.member?(dropped_idxs, item_idx),
-            into: MapSet.new(),
-            do: eff_id
-      end
-
-    if MapSet.size(affected_eff_ids) == 0 do
-      plan
-    else
-      next_splits =
-        Map.reject(splits, fn {{eff_id, item_idx}, _cap} ->
-          MapSet.member?(affected_eff_ids, eff_id) and
-            (MapSet.member?(dropped_idxs, item_idx) or
-               not Map.fetch!(new_items, item_idx).finished?)
-        end)
-
-      next_decided =
-        plan
-        |> Map.get(:split_decided, MapSet.new())
-        |> MapSet.reject(fn {eff_id, _pid} -> MapSet.member?(affected_eff_ids, eff_id) end)
-
-      %{plan | shield_splits: next_splits, split_decided: next_decided}
-    end
-  end
-
   # A concession during replacement ordering can remove either permanent.
   # Losing the recipient must also cancel the pending source removal.
   defp recheck_counter_move(state, %{lower: {:counter_move, move}} = item) do
@@ -409,83 +348,151 @@ defmodule Preme.Replacements do
 
   defp recheck_counter_move(_state, item), do: item
 
-  # CR 615.7: When a finite prevention shield covers two or more simultaneous
-  # non-interchangeable damage events affecting the same player whose total damage exceeds
-  # remaining capacity, that player chooses which damage the shield prevents.
-  defp maybe_prompt_prevention_split(state, sctx, plan, idx) do
-    case Map.fetch!(plan.items, idx) do
-      %{subs: [%{} = sub | _]} ->
-        check_sub_prevention_splits(state, sctx, plan, sub)
-
-      _ ->
-        {:continue, plan}
-    end
-  end
-
-  defp check_sub_prevention_splits(
-         state,
-         sctx,
-         plan,
-         %{event: %Events.DealDamage{amount: amt, unpreventable?: false} = ev} = sub
-       )
-       when amt > 0 do
-    pid = affected_player(state, sctx, :damage, ev)
-    decided = Map.get(plan, :split_decided, MapSet.new())
+  # CR 615.7, 616.1f. While a shield spans several hits, choose an
+  # effect first. Apply it to the matching hits together, then reconsider
+  # the live damage. No allocation survives into another round.
+  defp damage_round(state, base, plan, idx, selected) do
+    ctx = Plan.item_context(base, plan, idx)
+    sub = hd(plan.items[idx].subs)
+    pid = affected_player(state, ctx, :damage, sub.event)
 
     shields =
-      applicable(state, sctx, :damage, sub)
-      |> Enum.filter(&undecided_finite_shield?(&1, pid, decided))
-      |> Enum.sort_by(&cand_order/1)
+      for %{modification: {:prevent_up_to, _}} = c <- applicable(state, ctx, :damage, sub), do: c
 
-    evaluate_shields_for_split(state, sctx, plan, pid, shields)
+    hits =
+      Enum.find_value(shields, fn shield ->
+        matches = matching_simultaneous_damage_items(state, ctx, plan, pid, shield)
+        if length(matches) > 1, do: matches
+      end)
+
+    if hits do
+      # A multiplier changes one source at a time. Prevention applies
+      # across matching sources (CR 615.7, 615.10).
+      candidates =
+        hits
+        |> Enum.flat_map(fn {j, hit, cs} ->
+          Enum.map(cs, fn
+            %{modification: {:multiply_amount, _}} = c ->
+              %{c | key: {:damage, hit.event.source_id, j, c.key}}
+
+            c ->
+              c
+          end)
+        end)
+        |> Enum.uniq_by(& &1.key)
+        |> Enum.sort_by(fn
+          %{modification: {:prevent_up_to, n}} = c -> {1, -n, cand_order(c)}
+          c -> {0, 0, cand_order(c)}
+        end)
+
+      chosen =
+        cond do
+          selected -> Enum.find(candidates, &(&1.key == selected))
+          length(candidates) == 1 or exhaust_all?(hits, candidates) -> hd(candidates)
+          true -> nil
+        end
+
+      if chosen do
+        {key, only} =
+          case chosen.key do
+            {:damage, _, j, key} -> {key, j}
+            key -> {key, nil}
+          end
+
+        matching =
+          for {j, hit, cs} <- hits,
+              is_nil(only) or j == only,
+              Enum.any?(cs, &(&1.key == key)),
+              do: {j, hit, Enum.reject(cs, &(&1.key == key))}
+
+        apply_damage_effect(state, base, plan, pid, %{chosen | key: key}, matching)
+      else
+        {:choose, _, _, opts, _} = prompt_replacement_order(sub, pid, candidates)
+
+        {:choose, pid, :choose_replacement, opts,
+         Map.put(plan, :pending, {:damage_order, idx, Enum.map(candidates, & &1.key)})}
+      end
+    else
+      run_item(state, base, ctx, plan, idx)
+    end
   end
 
-  defp check_sub_prevention_splits(_state, _sctx, plan, _sub), do: {:continue, plan}
-
-  defp undecided_finite_shield?(
-         %{key: {:floating, eff_id}, modification: {:prevent_up_to, _}, remaining: rem},
-         pid,
-         decided
-       )
-       when is_integer(rem) and rem > 0 do
-    not MapSet.member?(decided, {eff_id, pid})
+  # Identical coverage and enough damage to exhaust all the shields:
+  # only the distribution matters, never which shield goes first.
+  defp exhaust_all?(hits, candidates) do
+    Enum.all?(candidates, &match?(%{modification: {:prevent_up_to, _}}, &1)) and
+      Enum.all?(hits, fn {_, _, cs} -> length(cs) == length(candidates) end) and
+      Enum.sum_by(candidates, & &1.remaining) <=
+        Enum.sum_by(hits, fn {_, sub, _} -> sub.event.amount end)
   end
 
-  defp undecided_finite_shield?(_cand, _pid, _decided), do: false
-
-  defp evaluate_shields_for_split(_state, _sctx, plan, _pid, []), do: {:continue, plan}
-
-  defp evaluate_shields_for_split(
+  defp apply_damage_effect(
          state,
-         sctx,
+         ctx,
          plan,
          pid,
-         [%{key: {:floating, eff_id}, remaining: rem} = shield | rest]
+         %{key: {:floating, id}, modification: {:prevent_up_to, _}, remaining: rem} = shield,
+         hits
        ) do
-    matching = matching_simultaneous_damage_items(state, sctx, plan, pid, shield)
+    sources = if length(hits) == map_size(plan.items), do: plain_damage_sources(state, ctx)
 
-    sources =
-      if length(matching) > 1 and length(matching) == map_size(plan.items),
-        do: plain_damage_sources(state, sctx)
+    damage = Enum.sum_by(hits, fn {_, sub, _} -> sub.event.amount end)
+    [{_, _, others} | _] = hits
 
-    case PreventionSplit.decision(matching, rem, sources) do
-      :skip ->
-        evaluate_shields_for_split(state, sctx, plan, pid, rest)
+    forced =
+      Enum.all?(others, &match?(%{modification: {:prevent_up_to, _}}, &1)) and
+        Enum.all?(hits, fn {_, _, cs} -> cs == others end) and
+        rem + Enum.sum_by(others, & &1.remaining) == damage
 
-      :automatic ->
-        marked =
-          Map.update(
-            plan,
-            :split_decided,
-            MapSet.new([{eff_id, pid}]),
-            &MapSet.put(&1, {eff_id, pid})
-          )
+    if not forced and PreventionSplit.decision(hits, rem, sources) == :choose do
+      build_prevention_split_prompt(state, ctx, plan, pid, shield, hits)
+    else
+      {shares, left} =
+        Enum.map_reduce(hits, rem, fn {j, sub, _}, left ->
+          used = min(left, sub.event.amount)
+          {{{id, j}, used}, left - used}
+        end)
 
-        evaluate_shields_for_split(state, sctx, marked, pid, rest)
-
-      :choose ->
-        build_prevention_split_prompt(state, sctx, plan, pid, shield, matching)
+      run(state, ctx, consume_shield(plan, id, shares, left))
     end
+  end
+
+  defp apply_damage_effect(state, ctx, plan, _, cand, hits) do
+    plan =
+      Enum.reduce(hits, plan, fn {j, sub, _}, acc ->
+        update_hit(acc, j, cand.key, modify(state, :damage, sub.event, cand))
+      end)
+
+    run(state, ctx, plan)
+  end
+
+  defp consume_shield(plan, id, shares, left) do
+    plan = put_in(plan.shield_remaining[id], left)
+
+    Enum.reduce(shares, plan, fn {{^id, j}, used}, acc ->
+      ev = hd(acc.items[j].subs).event
+
+      change =
+        if used == ev.amount, do: :prevented, else: {:event, %{ev | amount: ev.amount - used}}
+
+      update_hit(acc, j, {:floating, id}, change)
+    end)
+  end
+
+  defp update_hit(plan, idx, key, change) do
+    item = plan.items[idx]
+    [sub] = item.subs
+
+    next =
+      case change do
+        :prevented ->
+          %{item | subs: [], done: sub.notes, finished?: true}
+
+        {:event, ev} ->
+          %{item | subs: [%{sub | event: ev, applied: [key | sub.applied], round: sub.round + 1}]}
+      end
+
+    put_in(plan.items[idx], next)
   end
 
   # Only use public information to prove that there are no observers.
@@ -517,8 +524,11 @@ defmodule Preme.Replacements do
       }
       when amt > 0 ->
         if affected_player(state, sctx, :damage, ev) == pid do
-          keys = Enum.map(applicable(state, sctx, :damage, sub_j), & &1.key)
-          if shield.key in keys, do: [{j, sub_j, List.delete(keys, shield.key)}], else: []
+          candidates = applicable(state, sctx, :damage, sub_j)
+
+          if Enum.any?(candidates, &(&1.key == shield.key)),
+            do: [{j, sub_j, candidates}],
+            else: []
         else
           []
         end
@@ -554,6 +564,7 @@ defmodule Preme.Replacements do
        ) do
     entries =
       matching
+      |> Enum.sort_by(fn {_, hit, _} -> -hit.event.amount end)
       |> Enum.with_index()
       |> Enum.map(fn {{item_idx, %{event: ev}, _}, entry_idx} ->
         src = source_characteristics_for_split(state, sctx, ev)
@@ -1555,7 +1566,6 @@ defmodule Preme.Replacements do
 
     cand =
       cand
-      |> attach_prevention_split_cap(sctx)
       |> Map.put(:reserved_life_paid, Map.get(sctx, :reserved_life_paid, %{}))
       |> Map.put(
         :reserved_return_oids,
@@ -1570,19 +1580,6 @@ defmodule Preme.Replacements do
         other
     end
   end
-
-  defp attach_prevention_split_cap(
-         %{key: {:floating, eff_id}, modification: {:prevent_up_to, _}} = cand,
-         %{shield_splits: splits, current_item_idx: idx}
-       )
-       when is_map(splits) do
-    case Map.fetch(splits, {eff_id, idx}) do
-      {:ok, cap} when is_integer(cap) -> Map.put(cand, :split_cap, cap)
-      _ -> cand
-    end
-  end
-
-  defp attach_prevention_split_cap(cand, _sctx), do: cand
 
   defp handle_modification(state, sctx, sub, _cand, {:event, ev}),
     do: loop(state, sctx, %{sub | event: ev})
@@ -3217,16 +3214,15 @@ defmodule Preme.Replacements do
     if amt <= n, do: :prevented, else: {:event, %{ev | amount: amt - n}}
   end
 
-  # CR 615.6 / CR 615.7: Finite prevention shield prevents up to `min(rem, split_cap)` damage.
+  # CR 615.6. A shield matching only a single hit needs no allocation.
   defp modify(
          _state,
          :damage,
          %Events.DealDamage{amount: amt} = ev,
-         %{key: {:floating, eff_id}, modification: {:prevent_up_to, _}, remaining: rem} = cand
+         %{key: {:floating, eff_id}, modification: {:prevent_up_to, _}, remaining: rem}
        )
        when is_integer(rem) and rem > 0 do
-    cap = Map.get(cand, :split_cap, rem)
-    used = min(amt, min(rem, cap))
+    used = min(amt, rem)
 
     if used <= 0 do
       {:event, ev}

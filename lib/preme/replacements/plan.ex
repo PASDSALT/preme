@@ -10,8 +10,6 @@ defmodule Preme.Replacements.Plan do
       size: length(items),
       consumed_shields: MapSet.new(),
       shield_remaining: %{},
-      shield_splits: %{},
-      split_decided: MapSet.new(),
       reserved_life_paid: %{},
       reserved_return_oids: collect_leaving_battlefield_oids(state, items)
     }
@@ -21,10 +19,8 @@ defmodule Preme.Replacements.Plan do
     ctx
     |> Map.put(:consumed_shields, Map.get(plan, :consumed_shields, MapSet.new()))
     |> Map.put(:shield_remaining, Map.get(plan, :shield_remaining, %{}))
-    |> Map.put(:shield_splits, Map.get(plan, :shield_splits, %{}))
     |> Map.put(:reserved_life_paid, Map.get(plan, :reserved_life_paid, %{}))
     |> Map.put(:reserved_return_oids, Map.get(plan, :reserved_return_oids, MapSet.new()))
-    |> Map.put(:current_item_idx, idx)
     |> reserve_sides(Map.get(plan.items, idx))
   end
 

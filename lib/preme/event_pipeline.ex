@@ -133,6 +133,58 @@ defmodule Preme.EventPipeline do
     end
   end
 
+  # CR 120.10, 702.2c. A single point of combat damage from a
+  # deathtouch source is lethal for the whole simultaneous batch.
+  # Charge that point to its source, even if other hits were visited
+  # first. Preserve the larger excess for an already lethal recipient.
+  defp combat_excess(events) do
+    lethal =
+      for %Events.DealDamage{combat?: true, deathtouch?: true, amount: n, target: target} <-
+            events,
+          n > 0,
+          into: MapSet.new(),
+          do: target
+
+    if MapSet.size(lethal) == 0 do
+      events
+    else
+      unpaid =
+        Enum.filter(lethal, fn target ->
+          first =
+            Enum.find(
+              events,
+              &match?(
+                %Events.DealDamage{combat?: true, target: ^target, amount: n} when n > 0,
+                &1
+              )
+            )
+
+          first.excess < first.amount
+        end)
+        |> MapSet.new()
+
+      {result, _} =
+        Enum.map_reduce(events, unpaid, fn
+          %Events.DealDamage{combat?: true, target: target, amount: n} = hit, unpaid when n > 0 ->
+            cond do
+              not MapSet.member?(lethal, target) ->
+                {hit, unpaid}
+
+              hit.deathtouch? and MapSet.member?(unpaid, target) ->
+                {%{hit | excess: n - 1}, MapSet.delete(unpaid, target)}
+
+              true ->
+                {%{hit | excess: n}, unpaid}
+            end
+
+          other, unpaid ->
+            {other, unpaid}
+        end)
+
+      result
+    end
+  end
+
   defp execute_primary_stage(%GameState{} = before_state, replaced_events, defer_damage_counters?) do
     state_after_rep = before_state
 
@@ -177,6 +229,7 @@ defmodule Preme.EventPipeline do
     deferred_draws =
       Enum.map(deferred_draw_wrappers, fn {:deferred_draw, draw_ev} -> {:draw, draw_ev} end)
 
+    emitted = combat_excess(emitted)
     {after_state, emitted} = stamp_move_batch_id(after_state, emitted, batch_id)
 
     # CR 104.2a / CR 104.4a: If a player lost or conceded in this batch and zero or one

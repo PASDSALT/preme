@@ -64,6 +64,13 @@ defmodule Preme.IR.EffectScope do
       when tag in [:add_mana, :add_mana_choice] and is_map(opts),
       do: {:isolated, %{outer: [mult], isolated: [opts]}}
 
+  def classify({:register_effect, :continuous, %{unclaimed_next_spell_filter: pf} = spec}) do
+    isolated = if Map.has_key?(spec, :filter), do: [spec.filter, pf], else: [pf]
+
+    {:isolated,
+     %{outer: [Map.drop(spec, [:filter, :unclaimed_next_spell_filter])], isolated: isolated}}
+  end
+
   def classify({:register_effect, :continuous, %{filter: filter} = spec}),
     do: {:isolated, %{outer: [Map.delete(spec, :filter)], isolated: [filter]}}
 
@@ -100,11 +107,17 @@ defmodule Preme.IR.EffectScope do
   def classify({:rule, {tag, pred}}) when tag in @isolated_rule_tags,
     do: {:isolated, %{outer: [], isolated: [pred]}}
 
+  def classify({:rule, {:cant_block_object, subj}}),
+    do: {:isolated, %{outer: [subj], isolated: []}}
+
   def classify({:rule, _}),
     do: {:isolated, %{outer: [], isolated: []}}
 
-  def classify({tag, quality}) when tag in [:hexproof_from, :protection_from],
+  def classify({tag, quality}) when tag in [:hexproof_from, :protection],
     do: {:isolated, %{outer: [], isolated: [quality]}}
+
+  def classify({:layer6, {:grant_protection, preds, :exempt_self}}),
+    do: {:isolated, %{outer: [], isolated: [preds]}}
 
   def classify({:layer7c, {:modify_pt_scaled, _pt, count_expr}}),
     do: {:isolated, %{outer: [], isolated: [count_expr]}}

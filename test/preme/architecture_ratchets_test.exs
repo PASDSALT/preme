@@ -28,6 +28,153 @@ defmodule Preme.ArchitectureRatchetsTest do
                             :handle_other_player_departed
                           ])
 
+  @effect_scope_nested_ability_ops MapSet.new([
+                                     :add_mana_tracked,
+                                     :create_delayed_trigger,
+                                     :create_emblem,
+                                     :may_pay_cost,
+                                     :queue_reflexive_trigger
+                                   ])
+
+  @effect_scope_isolated_ops MapSet.new([
+                               :add_mana,
+                               :add_mana_choice,
+                               :move_zone,
+                               :register_effect
+                             ])
+
+  @effect_scope_transparent_ops MapSet.new([
+                                  :add_extra_phase,
+                                  :attach,
+                                  :attach_self,
+                                  :backup_resolve,
+                                  :become_renowned,
+                                  :cascade,
+                                  :cast_from_objects,
+                                  :change_life,
+                                  :choose_and_move,
+                                  :choose_and_sacrifice,
+                                  :choose_and_untap,
+                                  :choose_color_and_grant_protection,
+                                  :choose_exile_from_hand_and_plot,
+                                  :choose_keep_per_type_and_sacrifice,
+                                  :cloak,
+                                  :copy_spell,
+                                  :counter_and_suspend,
+                                  :counter_stack_object,
+                                  :counter_unless_pays,
+                                  :create_token,
+                                  :cumulative_upkeep,
+                                  :deal_damage,
+                                  :deal_damage_batch,
+                                  :deal_damage_from,
+                                  :destroy,
+                                  :discard_cards,
+                                  :discard_cards_random,
+                                  :discard_hand,
+                                  :double_counters,
+                                  :double_power,
+                                  :draw_cards,
+                                  :encore_create_tokens,
+                                  :exile_and_suspend,
+                                  :exile_top,
+                                  :exile_until,
+                                  :explore,
+                                  :fight,
+                                  :grant_play_permission,
+                                  :if,
+                                  :investigate,
+                                  :let,
+                                  :let_int,
+                                  :let_objects,
+                                  :living_swap,
+                                  :look_top_and_pick,
+                                  :look_top_and_pile_split,
+                                  :lose_game,
+                                  :manifest,
+                                  :manifest_dread,
+                                  :may,
+                                  :mill,
+                                  :mobilize,
+                                  :modify_counters,
+                                  :modify_player_counters,
+                                  :move_counter,
+                                  :move_random_card,
+                                  :myriad,
+                                  :phase_out,
+                                  :proliferate,
+                                  :put_self_onto_bf_tapped_and_attacking,
+                                  :regenerate,
+                                  :remove_counter_if_you_do,
+                                  :retarget,
+                                  :reveal_hand,
+                                  :reveal_until_and_move,
+                                  :sacrifice,
+                                  :sacrifice_by,
+                                  :sacrifice_by_controller,
+                                  :scry,
+                                  :search_library,
+                                  :seq,
+                                  :shuffle_zone_into_library,
+                                  :skip_next_untap,
+                                  :skip_next_untap_mass,
+                                  :skip_next_untap_mass_player,
+                                  :station_add_charge_counters,
+                                  :surveil,
+                                  :tap,
+                                  :unearth_return,
+                                  :unless_player_acts,
+                                  :untap,
+                                  :win_game
+                                ])
+
+  describe "IR.EffectScope exhaustiveness ratchet" do
+    test "every effect op validated in IR.Validator is explicitly partitioned for EffectScope" do
+      validated_ops = discover_validated_effect_ops()
+
+      assert MapSet.disjoint?(@effect_scope_nested_ability_ops, @effect_scope_isolated_ops)
+      assert MapSet.disjoint?(@effect_scope_nested_ability_ops, @effect_scope_transparent_ops)
+      assert MapSet.disjoint?(@effect_scope_isolated_ops, @effect_scope_transparent_ops)
+
+      partitioned =
+        @effect_scope_nested_ability_ops
+        |> MapSet.union(@effect_scope_isolated_ops)
+        |> MapSet.union(@effect_scope_transparent_ops)
+
+      missing = MapSet.difference(validated_ops, partitioned) |> Enum.sort()
+      extra = MapSet.difference(partitioned, validated_ops) |> Enum.sort()
+
+      assert missing == [],
+             "New IR effect op(s) missing from EffectScope classification ratchet: #{inspect(missing)}"
+
+      assert extra == [],
+             "Stale IR effect op(s) in EffectScope classification ratchet: #{inspect(extra)}"
+    end
+  end
+
+  defp discover_validated_effect_ops do
+    ast = Code.string_to_quoted!(File.read!("lib/preme/ir/validator.ex"))
+
+    {_, tags} =
+      Macro.prewalk(ast, MapSet.new(), fn
+        {:defp, _, [{:when, _, [{:do_validate_effect, _, [arg1, _, _]}, _]}, _]} = node, acc ->
+          {node, maybe_put_op_tag(arg1, acc)}
+
+        {:defp, _, [{:do_validate_effect, _, [arg1, _, _]}, _]} = node, acc ->
+          {node, maybe_put_op_tag(arg1, acc)}
+
+        node, acc ->
+          {node, acc}
+      end)
+
+    tags
+  end
+
+  defp maybe_put_op_tag({:=, _, [lhs, _]}, acc), do: maybe_put_op_tag(lhs, acc)
+  defp maybe_put_op_tag({:{}, _, [tag | _]}, acc) when is_atom(tag), do: MapSet.put(acc, tag)
+  defp maybe_put_op_tag({tag, _}, acc) when is_atom(tag), do: MapSet.put(acc, tag)
+  defp maybe_put_op_tag(_, acc), do: acc
+
   describe "prompt owner and determinize_prompt/3 exhaustiveness ratchet" do
     test "every module constructing a %Prompt{} with a literal continuation owner is registered and exports determinize_prompt/3" do
       discovered_owners = discover_prompt_continuation_owners()

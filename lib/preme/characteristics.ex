@@ -2232,21 +2232,12 @@ defmodule Preme.Characteristics do
   defp moves_library_card?({:from_library, _}), do: true
   defp moves_library_card?({:to_library, _}), do: true
 
-  # CR 605.1a / CR 603.7: a delayed triggered ability the effect creates is a separate
-  # ability that resolves later; its body is not part of this ability's effect.
-  defp moves_library_card?({:add_mana_tracked, mana, mult, _delayed}),
-    do: moves_library_card?(mana) or moves_library_card?(mult)
-
-  defp moves_library_card?({:create_delayed_trigger, _delayed}), do: false
-
-  # CR 605.1a: A continuous or replacement effect registered by the ability doesn't itself
-  # move cards from/to a library during this ability's resolution.
+  # CR 605.1a: A continuous, replacement or prevention effect registered by the ability
+  # doesn't itself move cards from/to a library during this ability's resolution.
   defp moves_library_card?({:register_effect, _kind, _spec}), do: false
 
   # CR 605.1a / CR 603.12: a reflexive trigger is a separate triggered ability, whereas
   # inline `if_paid` / `if_not_paid` branches execute as part of this ability's effect.
-  defp moves_library_card?({:queue_reflexive_trigger, _body}), do: false
-
   defp moves_library_card?({:may_pay_cost, _subj, cost, {:reflexive_trigger, _body}}),
     do: cost_moves_library_card?(cost)
 
@@ -2256,10 +2247,19 @@ defmodule Preme.Characteristics do
   defp moves_library_card?(list) when is_list(list), do: Enum.any?(list, &moves_library_card?/1)
 
   defp moves_library_card?(tuple) when is_tuple(tuple) and tuple_size(tuple) > 0 do
-    op = elem(tuple, 0)
+    case Preme.IR.EffectScope.classify(tuple) do
+      # CR 605.1a / CR 603.7 / CR 114: nested abilities (delayed/reflexive triggers,
+      # granted abilities, emblems, custom token specs, copy exceptions) are separate
+      # abilities; only their outer evaluation arguments belong to this ability's effect.
+      {:nested_ability, %{outer: outer}} ->
+        Enum.any?(outer, &moves_library_card?/1)
 
-    (is_atom(op) and MapSet.member?(@library_ops, op)) or
-      tuple |> Tuple.to_list() |> Enum.any?(&moves_library_card?/1)
+      _ ->
+        op = elem(tuple, 0)
+
+        (is_atom(op) and MapSet.member?(@library_ops, op)) or
+          tuple |> Tuple.to_list() |> Enum.any?(&moves_library_card?/1)
+    end
   end
 
   defp moves_library_card?(map) when is_map(map) do

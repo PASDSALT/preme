@@ -89,6 +89,7 @@ defmodule Preme.Triggers.Definition do
   # or payloads. Opposite directions of a combat pair are independent.
   @conflicts [
     {Damage, :source, :hit},
+    {Damage, :source, :opponent_hit},
     {Departure, :object, :sacrificer},
     {Combat, :blocker, :block_pair},
     {Combat, :blocked, :blocked_pair},

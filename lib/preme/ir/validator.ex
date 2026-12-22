@@ -2628,6 +2628,7 @@ defmodule Preme.IR.Validator do
              do: validate_predicate(filter, eff),
              else: validate_object_subject_expr(tracked_subj, eff, slots, vars)
            ),
+         :ok <- validate_trigger_referents(filter, @no_trigger_refs, eff),
          true <-
            is_boolean(Map.get(spec, :once?, true)) ||
              {:error, {:invalid_delayed_trigger_once, Map.get(spec, :once?), eff}},

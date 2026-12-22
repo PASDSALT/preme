@@ -105,4 +105,96 @@ defmodule Preme.EffectScopeIntegrationTest do
               body: %{targets: [%TargetSpec{id: :t1}], effect: {:destroy, {:slot, :t1}}}
             }} = eff2
   end
+
+  test "isolated protection, unclaimed_next_spell_filter, and cant_block_object follow scope boundaries across consumers" do
+    allowed = %{
+      allow_object?: true,
+      allow_player?: true,
+      allow_damage_amount?: false,
+      allow_life_amount?: false,
+      allow_event_amount?: false,
+      allow_cast_spell?: false,
+      allow_grantor?: false,
+      allow_was_cast?: false
+    }
+
+    disallowed = %{allowed | allow_object?: false, allow_player?: false}
+
+    # Protection and grant_protection isolate their predicates from outer trigger referents
+    prot_op = {:protection, {:controller, :triggering_player}}
+
+    grant_prot_op =
+      {:layer6, {:grant_protection, [{:controller, :triggering_player}], :exempt_self}}
+
+    for op <- [prot_op, grant_prot_op] do
+      assert {:error, {:invalid_triggering_player_context, _}} =
+               TriggerReferences.validate_trigger_referents(op, allowed, op)
+    end
+
+    # unclaimed_next_spell_filter is isolated from outer trigger referents
+    next_spell_op =
+      {:register_effect, :continuous,
+       %{
+         duration: :until_end_of_turn,
+         unclaimed_next_spell_filter: {:controller, :triggering_player},
+         modifications: []
+       }}
+
+    assert {:error, {:invalid_triggering_player_context, _}} =
+             TriggerReferences.validate_trigger_referents(next_spell_op, allowed, next_spell_op)
+
+    # {:rule, {:cant_block_object, subj}} keeps subj in outer scope across TriggerReferences and EventObject
+    cant_block_op = {:rule, {:cant_block_object, :triggering_object}}
+
+    assert :ok ==
+             TriggerReferences.validate_trigger_referents(cant_block_op, allowed, cant_block_op)
+
+    assert {:error, {:invalid_triggering_object_context, _}} =
+             TriggerReferences.validate_trigger_referents(
+               cant_block_op,
+               disallowed,
+               cant_block_op
+             )
+
+    assert EventObject.refers_to_event_object?(%{effect: cant_block_op})
+
+    # Delayed :dies trigger filter cannot reference outer trigger referents
+    bad_delayed_dies =
+      {:create_delayed_trigger,
+       %{
+         event: :dies,
+         filter: {:controller, :triggering_player},
+         body: %{targets: [], effect: {:change_life, :gain, :controller, 1}}
+       }}
+
+    assert {:error, {:invalid_triggering_player_context, _}} =
+             Preme.IR.Validator.validate_effect(bad_delayed_dies)
+
+    # CR 605.1a mana_ability? treats nested emblem/granted abilities via EffectScope
+    emblem_mana = %{
+      id: {:line, 1},
+      line: 1,
+      kind: :activated,
+      source_zones: [:battlefield],
+      cost: [:tap],
+      targets: [],
+      effect:
+        {:seq,
+         [
+           {:add_mana, :C, 1},
+           {:create_emblem, :controller,
+            %{
+              id: {:line, 1},
+              line: 1,
+              kind: :triggered,
+              event: {:step_begins, :upkeep},
+              filter: :controller,
+              targets: [],
+              effect: {:mill, :controller, 1}
+            }}
+         ]}
+    }
+
+    assert Preme.Characteristics.mana_ability?(emblem_mana)
+  end
 end

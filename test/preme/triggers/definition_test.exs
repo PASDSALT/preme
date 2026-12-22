@@ -162,4 +162,12 @@ defmodule Preme.Triggers.DefinitionTest do
     assert [{{:object, 2}, ^event}, {{:object, 2}, %Preme.Triggers.CounterBatch{}}] =
              Occurrences.select(arms, event, %{})
   end
+
+  test "source-grouped and opponent-hit damage predicates conflict under any_of" do
+    assert {:error, {:ambiguous_trigger_grouping, _}} =
+             Definition.validate([:deals_damage, :deals_noncombat_damage_to_opponent])
+
+    assert {:error, {:ambiguous_trigger_grouping, _}} =
+             Definition.validate([:deals_combat_damage, :deals_noncombat_damage_to_opponent])
+  end
 end

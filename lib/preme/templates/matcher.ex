@@ -58,32 +58,6 @@ defmodule Preme.Templates.Matcher do
 
   @hexproof_from_qualities Preme.QualityPredicates.hexproof(:printed)
 
-  @object_yielding_trigger_events [
-    :enters_battlefield,
-    :dies,
-    :leaves_battlefield,
-    :sacrificed,
-    :attacks,
-    :attacks_alone,
-    :blocks,
-    :becomes_blocked,
-    :blocks_creature,
-    :becomes_blocked_by,
-    :is_dealt_damage,
-    :deals_combat_damage_to_player,
-    :deals_combat_damage_to_creature,
-    :deals_combat_damage,
-    :cast_spell,
-    :becomes_targeted,
-    :becomes_tapped,
-    :becomes_untapped,
-    :counters_put,
-    :discards_card,
-    :cycled,
-    :explores,
-    :turned_face_up
-  ]
-
   @post_move_card_types %{
     "artifact" => :artifact,
     "creature" => :creature,
@@ -194,7 +168,10 @@ defmodule Preme.Templates.Matcher do
     %{
       slot_ids: TargetSpec.slot_ids(),
       hexproof_from_qualities: @hexproof_from_qualities,
-      object_yielding_trigger_events: @object_yielding_trigger_events,
+      object_yielding_trigger_events:
+        Preme.IR.TriggerReferences.base_events()
+        |> Enum.filter(&Preme.IR.TriggerReferences.trigger_event_refs(&1).allow_object?)
+        |> Enum.sort(),
       post_move_card_types: @post_move_card_types
     }
   end
@@ -3521,14 +3498,7 @@ defmodule Preme.Templates.Matcher do
 
   defp triggering_object_anaphora?(:that_card, %{ability_kind: :triggered} = m_ctx, false) do
     m_ctx.trigger_filter != :self and
-      (m_ctx.trigger_event in [
-         :discards_card,
-         :cycled,
-         :cast_spell,
-         :dies,
-         :put_into_graveyard,
-         :exiled
-       ] or
+      (m_ctx.trigger_event in [:discards_card, :cycled, :cast_spell, :dies] or
          trigger_filter_matches_card?(m_ctx.trigger_filter)) and
       object_yielding_trigger_event?(m_ctx.trigger_event)
   end
@@ -3847,10 +3817,8 @@ defmodule Preme.Templates.Matcher do
 
   defp transparent_references_subject?(_other, _target), do: false
 
-  defp object_yielding_trigger_event?({:any_of, evs}) when is_list(evs),
-    do: evs != [] and Enum.all?(evs, &object_yielding_trigger_event?/1)
-
-  defp object_yielding_trigger_event?(ev), do: ev in @object_yielding_trigger_events
+  defp object_yielding_trigger_event?(ev),
+    do: Preme.IR.TriggerReferences.trigger_event_refs(ev).allow_object?
 
   # CR 508.5 / CR 608.2c: Only triggers that actually introduce a distinct player
   # (not controller-only triggers or `{:attacks_with_count, _}` where `triggering_subject`
@@ -3867,9 +3835,8 @@ defmodule Preme.Templates.Matcher do
     evs != [] and Enum.all?(evs, &trigger_event_yields_that_player?(&1, filter, caster))
   end
 
-  defp trigger_event_yields_that_player?(ev, _filter, _caster)
-       when ev in [:deals_combat_damage_to_player, :deals_noncombat_damage_to_opponent],
-       do: true
+  defp trigger_event_yields_that_player?(:deals_combat_damage_to_player, _filter, _caster),
+    do: true
 
   defp trigger_event_yields_that_player?(:becomes_targeted, filter, _caster),
     do: filter not in [:controller, :you]
@@ -3888,7 +3855,7 @@ defmodule Preme.Templates.Matcher do
   end
 
   defp trigger_event_yields_that_player?(ev, {:predicate, pred}, _caster)
-       when ev in [:dies, :leaves_battlefield, :sacrificed, :enters_battlefield] do
+       when ev in [:dies, :leaves_battlefield, :sacrificed] do
     predicate_mentions_opponent?(pred)
   end
 

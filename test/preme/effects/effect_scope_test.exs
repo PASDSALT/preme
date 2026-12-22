@@ -133,6 +133,40 @@ defmodule Preme.Effects.EffectScopeTest do
         {:rule, {:cant_be_blocked_by, {:attached_to_slot, :t2}}}
       },
       {
+        {:rule, {:cant_block_object, {:slot, :t1}}},
+        [{:slot, :t1}],
+        [],
+        {:rule, {:cant_block_object, {:slot, :t2}}}
+      },
+      {
+        {:protection, {:attached_to_slot, :t1}},
+        [],
+        [{:attached_to_slot, :t1}],
+        {:protection, {:attached_to_slot, :t2}}
+      },
+      {
+        {:layer6, {:grant_protection, [{:attached_to_slot, :t1}], :exempt_self}},
+        [],
+        [[{:attached_to_slot, :t1}]],
+        {:layer6, {:grant_protection, [{:attached_to_slot, :t2}], :exempt_self}}
+      },
+      {
+        {:register_effect, :continuous,
+         %{
+           duration: :until_end_of_turn,
+           unclaimed_next_spell_filter: {:attached_to_slot, :t1},
+           modifications: []
+         }},
+        [%{duration: :until_end_of_turn, modifications: []}],
+        [{:attached_to_slot, :t1}],
+        {:register_effect, :continuous,
+         %{
+           duration: :until_end_of_turn,
+           unclaimed_next_spell_filter: {:attached_to_slot, :t2},
+           modifications: []
+         }}
+      },
+      {
         {:layer7a, {:set_pt_cda_pair, {:slot, :t1}, {:slot, :t1}}},
         [],
         [{:slot, :t1}, {:slot, :t1}],

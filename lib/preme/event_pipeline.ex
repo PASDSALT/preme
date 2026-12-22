@@ -97,6 +97,20 @@ defmodule Preme.EventPipeline do
     end
   end
 
+  defp track_deferred({:deferred_draw, %Events.DrawCard{player_id: pid}}, ctx),
+    do: Map.update(ctx, :deferred_draw_players, MapSet.new([pid]), &MapSet.put(&1, pid))
+
+  # CR 120.10 counts earlier damage in this batch, even when its -1/-1
+  # counters still await replacement choices. Count the damage before any
+  # counter multipliers and never mark it on the actual permanent.
+  defp track_deferred(
+         {:deferred_damage_counter, %Events.AddCounter{object_id: oid, kind: "-1/-1", amount: n}},
+         ctx
+       ),
+       do: Map.update(ctx, {:pending_wither, oid}, n, &(&1 + n))
+
+  defp track_deferred(_, ctx), do: ctx
+
   # Stages 2 and 3 for a batch whose replacements are final.
   defp execute_and_collect(before_state, []), do: {before_state, []}
 
@@ -145,27 +159,12 @@ defmodule Preme.EventPipeline do
 
     batch_id = state_after_rep.counters.next_timestamp
 
-    {after_state, raw_emitted, _deferred_draw_pids} =
-      Enum.reduce(
-        ordered_events,
-        {state_after_rep, [], MapSet.new()},
-        fn ev, {acc_state, acc_emitted, deferred_pids} ->
-          exec_lki =
-            if MapSet.size(deferred_pids) > 0,
-              do: Map.put(pre_lki, :deferred_draw_players, deferred_pids),
-              else: pre_lki
-
-          {next_state, new_events} = execute(acc_state, ev, exec_lki)
-
-          next_deferred_pids =
-            Enum.reduce(new_events, deferred_pids, fn
-              {:deferred_draw, %Events.DrawCard{player_id: pid}}, set -> MapSet.put(set, pid)
-              _, set -> set
-            end)
-
-          {next_state, acc_emitted ++ new_events, next_deferred_pids}
-        end
-      )
+    {after_state, raw_emitted, _execution_context} =
+      Enum.reduce(ordered_events, {state_after_rep, [], pre_lki}, fn ev,
+                                                                     {acc_state, emitted, ctx} ->
+        {next_state, new_events} = execute(acc_state, ev, ctx)
+        {next_state, emitted ++ new_events, Enum.reduce(new_events, ctx, &track_deferred/2)}
+      end)
 
     {deferred_wrappers, rest_emitted} =
       Enum.split_with(raw_emitted, &match?({:deferred_damage_counter, _}, &1))
@@ -2891,7 +2890,7 @@ defmodule Preme.EventPipeline do
           {is_creature?, is_planeswalker?, is_battle?},
           amt,
           target_chars,
-          obj,
+          %{obj | damage_marked: obj.damage_marked + Map.get(pre_lki, {:pending_wither, oid}, 0)},
           deathtouch?
         )
 

@@ -46,6 +46,39 @@ defmodule Preme.BatchExcessTest do
     end
   end
 
+  test "pending wither damage counts towards lethal before counters are placed" do
+    for {second, amount, excess} <- [{"Sickle Ripper", 2, 1}, {"Hill Giant", 3, 2}] do
+      {:ok, s, _} =
+        Engine.from_setup(%{
+          turn_order: [:a, :b],
+          active_player_id: :a,
+          step: :combat_damage,
+          players: %{
+            a: %{battlefield: [entry("Hill Giant")]},
+            b: %{battlefield: [entry("Sickle Ripper"), entry(second)]}
+          }
+        })
+
+      [giant, first, last] = s.zones.battlefield
+
+      hits =
+        for {source, n} <- [{first, 2}, {last, amount}],
+            do: %Events.DealDamage{
+              source_id: source,
+              target: {:object, giant},
+              amount: n,
+              combat?: true
+            }
+
+      {:ok, final, events} =
+        EventPipeline.apply_all_and_continue(s, hits, {__MODULE__, :done, %{}}, [])
+
+      assert for(%Events.DealDamage{excess: n} <- events, do: n) == [0, excess]
+      assert final.objects[giant].damage_marked == if(second == "Hill Giant", do: 3, else: 0)
+      assert final.objects[giant].counters["-1/-1"] == if(second == "Hill Giant", do: 2, else: 4)
+    end
+  end
+
   test "battle batch" do
     b = %CardDefinition{
       oracle_id: "bt",

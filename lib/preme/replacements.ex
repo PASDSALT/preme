@@ -349,7 +349,11 @@ defmodule Preme.Replacements do
        ) do
     matching = matching_simultaneous_damage_items(state, sctx, plan, pid, shield)
 
-    case PreventionSplit.decision(matching, rem) do
+    sources =
+      if length(matching) > 1 and length(matching) == map_size(plan.items),
+        do: plain_damage_sources(state, sctx)
+
+    case PreventionSplit.decision(matching, rem, sources) do
       :skip ->
         evaluate_shields_for_split(state, sctx, plan, pid, rest)
 
@@ -368,6 +372,23 @@ defmodule Preme.Replacements do
         build_prevention_split_prompt(state, sctx, plan, pid, shield, matching)
     end
   end
+
+  # Only use public information to prove that there are no observers.
+  # Hidden cards cannot affect whether a player gets a prompt.
+  defp plain_damage_sources(%{delayed_triggers: []} = state, sctx) do
+    Enum.reduce_while(state.objects, %{}, fn {id, obj}, acc ->
+      case {obj.zone, Map.get(sctx.chars_map, id)} do
+        {:battlefield, %{abilities: [], keywords: kws} = src} ->
+          key = {src.controller_id, src.types, src.subtypes, src.colors}
+          if MapSet.size(kws) == 0, do: {:cont, Map.put(acc, id, key)}, else: {:halt, nil}
+
+        _ ->
+          {:halt, nil}
+      end
+    end)
+  end
+
+  defp plain_damage_sources(_, _), do: nil
 
   defp matching_simultaneous_damage_items(state, sctx, plan, pid, shield) do
     Enum.flat_map(plan.order, &matching_damage_item(state, sctx, plan, pid, shield, &1))

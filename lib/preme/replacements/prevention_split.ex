@@ -1,18 +1,20 @@
 defmodule Preme.Replacements.PreventionSplit do
   @moduledoc """
-  CR 615.7. A finite shield over simultaneous damage. Only identical
-  single points with no competing replacement admit a trivial permutation.
+  CR 615.7. A finite shield over simultaneous damage. Identical single
+  points with no competing replacement admit a trivial permutation.
   Even identical larger hits can leave different numbers of hits intact.
   """
   @type item :: {non_neg_integer(), %{event: %{amount: pos_integer()}}, [term()]}
 
-  @spec decision([item()], pos_integer()) :: :skip | :automatic | :choose
-  def decision(items, remaining) do
+  @spec decision([item()], pos_integer(), map() | nil) :: :skip | :automatic | :choose
+  def decision(items, remaining, plain_sources \\ nil) do
+    damage = Enum.sum_by(items, fn {_, sub, _} -> sub.event.amount end)
+
     cond do
-      length(items) < 2 or Enum.sum_by(items, fn {_, sub, _} -> sub.event.amount end) <= remaining ->
+      length(items) < 2 or damage <= remaining ->
         :skip
 
-      interchangeable?(items) ->
+      interchangeable?(items) or (damage - remaining == 1 and plain_point?(items, plain_sources)) ->
         :automatic
 
       true ->
@@ -24,6 +26,30 @@ defmodule Preme.Replacements.PreventionSplit do
     do: Enum.all?(rest, &match?({_, ^sub, []}, &1))
 
   defp interchangeable?(_), do: false
+
+  # Player history records the source of combat damage. Object history
+  # records every source. Only plain noncombat player damage can lose
+  # source identity, and only with no observer and one point left.
+  defp plain_point?(_, nil), do: false
+
+  defp plain_point?(items, sources) do
+    keys =
+      for {_,
+           %{
+             event: %{
+               target: {:player, pid},
+               combat?: false,
+               source_id: id,
+               excess: 0,
+               deathtouch?: false
+             },
+             applied: []
+           }, []} <- items,
+          {:ok, key} <- [Map.fetch(sources, id)],
+          do: {pid, key}
+
+    length(keys) == length(items) and length(Enum.uniq(keys)) == 1
+  end
 
   @spec validate(map(), term()) :: {:ok, map()} | {:error, {:invalid_prevention_split, term()}}
   def validate(

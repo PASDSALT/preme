@@ -19,6 +19,38 @@ defmodule Preme.Replacements.PreventionSplitTest do
     assert PreventionSplit.decision([{3, two, []}, {7, two, []}], 2) == :choose
   end
 
+  test "only an unobserved single noncombat point to the same player may lose source identity" do
+    event = %{
+      source_id: 1,
+      target: {:player, :b},
+      combat?: false,
+      deathtouch?: false,
+      excess: 0,
+      amount: 2
+    }
+
+    items = fn ev ->
+      [{0, %{event: ev, applied: []}, []}, {1, %{event: %{ev | source_id: 2}, applied: []}, []}]
+    end
+
+    plain = %{1 => :same, 2 => :same}
+    assert PreventionSplit.decision(items.(event), 3, plain) == :automatic
+    assert PreventionSplit.decision(items.(event), 2, plain) == :choose
+
+    for sources <- [nil, %{}, %{1 => :a, 2 => :b}] do
+      assert PreventionSplit.decision(items.(event), 3, sources) == :choose
+    end
+
+    for ev <- [
+          %{event | combat?: true},
+          %{event | target: {:object, 3}},
+          %{event | deathtouch?: true},
+          %{event | excess: 1}
+        ] do
+      assert PreventionSplit.decision(items.(ev), 3, plain) == :choose
+    end
+  end
+
   test "all bounded allocations consume exactly the shield and translate stable item indices" do
     for a <- 1..4, b <- 1..4, remaining <- 1..(a + b + 1) do
       items = [

@@ -1,0 +1,8 @@
+{
+  "source": "lib/preme/zone_entry.ex",
+  "test": "test/preme/effects/zone_entry_test.exs",
+  "edits": [
+    {"find":"[:hand, :graveyard, :library]","replace":{"omit_library":"[:hand, :graveyard]"}},
+    {"find":"if from == :stack","replace":{"drop_resolved_spell":"if from == :exile"}}
+  ]
+}

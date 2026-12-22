@@ -1,0 +1,8 @@
+{
+  "source": "lib/preme/target_spec.ex",
+  "test": "test/preme/stack/slot_reference_test.exs",
+  "edits": [
+    {"find":"[:attached_to_slot, :not_in_slot]","replace":{"ignore_exclusion":"[:attached_to_slot]"}},
+    {"find":"Enum.find_value(preds,","replace":{"reverse_error_order":"Enum.find_value(Enum.reverse(preds),"}}
+  ]
+}

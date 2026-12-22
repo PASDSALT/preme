@@ -1,0 +1,9 @@
+{
+  "source": "lib/preme/cost_limits.ex",
+  "test": "test/preme/stack/cost_limits_test.exs",
+  "edits": [
+    {"find":"{:all, :duplicate_discard_random_cost","replace":{"allow_two_random_at_lock":"{:both, :duplicate_discard_random_cost"}},
+    {"find":"{:text, :duplicate_exile_self_cost","replace":{"apply_text_limit_to_ir":"{:both, :duplicate_exile_self_cost"}},
+    {"source":"lib/preme/life_payment.ex","find":"amount <= 0 or life >= amount","replace":{"reject_exact_balance":"amount <= 0 or life > amount","reject_zero_below_zero":"life >= amount"}}
+  ]
+}

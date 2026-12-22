@@ -1,0 +1,8 @@
+{
+  "source": "lib/preme/hybrid_mana.ex",
+  "test": "test/preme/stack/hybrid_mana_test.exs",
+  "edits": [
+    {"find":"2 * k","replace":{"generic_discount":"k"}},
+    {"find":"add_opt_mana(a, count - k)","replace":{"reverse_color_split":"add_opt_mana(a, k)"}}
+  ]
+}

@@ -102,7 +102,10 @@ supplied digest. Treat ETF bundles as trusted private inputs.
   saved states or a changed observation. Discard the branch on error. Never
   substitute the true hidden state. Each prompt continuation owner implements
   `determinize_prompt/3` so unknown handlers or batched private choices fail
-  closed. Search options use canonical ID order. Scry and surveil
+  closed (including `SpecialActions`, multi-seat `Effects.VM` optional-cost
+  prompts, nested enclosing prompts beneath callbacks, and `EventPipeline`
+  replacement plans with prior choices, prevention splits or moved OIDs).
+  Search options use canonical ID order. Scry and surveil
   preserve known top positions. The first answering seat can sample a
   simultaneous scry or surveil. Empty libraries do not count as private
   answers. Pending seats receive the corresponding

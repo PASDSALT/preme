@@ -29,8 +29,11 @@ defmodule Preme.GameInvariantsTest do
   defp player do
     %{
       battlefield:
-        Enum.map(["Mountain", "Island", "Forest", "Swamp", "Plains", "Bear Cub"], &entry/1),
-      hand: Enum.map(Enum.take_random(@pool, 4), &entry/1),
+        Enum.map(
+          ["Mountain", "Island", "Forest", "Swamp", "Plains", "Bear Cub", "Prodigal Sorcerer"],
+          &entry/1
+        ),
+      hand: Enum.map(["Forest" | Enum.take_random(@pool, 4)], &entry/1),
       library: Enum.map(Enum.shuffle(@pool), &entry/1)
     }
   end
@@ -49,9 +52,20 @@ defmodule Preme.GameInvariantsTest do
             players: %{a: player(), b: player()}
           })
 
+        start = if unquote(property) == :hidden, do: manifest_bears(start), else: start
         count = walk(start, unquote(property), 0, nil, 0)
         assert count > 0
       end
+    end
+  end
+
+  defp manifest_bears(s) do
+    for id <- s.zones.battlefield, s.objects[id].base.name == "Bear Cub", reduce: s do
+      acc ->
+        update_in(
+          acc.objects[id],
+          &%{&1 | face_down?: true, meta: %{&1.meta | face_down_kind: :manifest}}
+        )
     end
   end
 
@@ -83,6 +97,10 @@ defmodule Preme.GameInvariantsTest do
     case property do
       :hidden ->
         for viewer <- s.turn_order do
+          for id <- s.zones.battlefield, s.objects[id].face_down? do
+            assert Projection.visible_to(s, id) == [s.objects[id].controller_id]
+          end
+
           swapped = swap(s, viewer)
           assert swapped != s
           assert [] == Invariants.check_hidden_swap(s, swapped, viewer, step)
@@ -97,10 +115,12 @@ defmodule Preme.GameInvariantsTest do
 
       :complete ->
         for player <- s.turn_order, offer <- Engine.legal_actions(s, player) do
-          act = if match?({:respond_prompt, _, _}, offer), do: answer(s), else: offer
+          actions = if match?({:respond_prompt, _, _}, offer), do: answers(s), else: [offer]
 
-          assert finishes?(Engine.handle_action(s, player, act), 20),
-                 inspect({s.seed, step, player, offer})
+          for act <- actions do
+            assert finishes?(Engine.handle_action(s, player, act), 20),
+                   inspect({s.seed, step, player, offer, act})
+          end
         end
     end
 
@@ -120,11 +140,27 @@ defmodule Preme.GameInvariantsTest do
   end
 
   defp choose(legal) do
-    spells =
-      Enum.filter(legal, &(match?({:cast_spell, _, _}, &1) or match?({:cast_spell, _}, &1)))
+    actions =
+      Enum.filter(legal, fn
+        {:cast_spell, _, _} -> true
+        {:cast_spell, _} -> true
+        {:play_land, _} -> true
+        {:activate_ability, _, _} -> true
+        _ -> false
+      end)
 
-    if spells == [], do: :pass_priority, else: Enum.random(spells)
+    if actions == [], do: :pass_priority, else: Enum.random(actions)
   end
+
+  # The pool uses single-target spells and abilities. Exercise each advertised
+  # target, including prompts reached while completing a different offer.
+  defp answers(%{pending_prompt: %{kind: :choose_targets, options: opts}}) do
+    assert opts.min_targets == 1 and opts.max_targets == 1
+    assert opts.legal_targets != []
+    Enum.map(opts.legal_targets, &{:respond, [&1]})
+  end
+
+  defp answers(s), do: [answer(s)]
 
   defp answer(%{pending_prompt: %{kind: :pay_mana}}), do: {:respond, :auto_pay}
 
@@ -139,7 +175,7 @@ defmodule Preme.GameInvariantsTest do
 
   defp finishes?({:awaiting_input, pid, _, next, events}, n) when n > 0 do
     not Events.cancelled?(events) and
-      finishes?(Engine.handle_action(next, pid, answer(next)), n - 1)
+      Enum.all?(answers(next), &finishes?(Engine.handle_action(next, pid, &1), n - 1))
   end
 
   defp finishes?(_, _), do: false
@@ -147,7 +183,15 @@ defmodule Preme.GameInvariantsTest do
   defp swap(s, viewer) do
     Enum.reduce(s.turn_order, s, fn pid, acc ->
       ids = s.zones[{:hand, pid}] ++ s.zones[{:library, pid}]
-      hidden = Enum.reject(ids, &(viewer in Projection.visible_to(s, &1)))
+
+      down =
+        for id <- s.zones.battlefield,
+            s.objects[id].face_down?,
+            s.objects[id].controller_id == pid,
+            pid != viewer,
+            do: id
+
+      hidden = down ++ Enum.reject(ids, &(viewer in Projection.visible_to(s, &1)))
       # Move identities between fixed slots, preserving object and entity
       # IDs so a leak of either a name or a rule can change the observation.
       Enum.zip(hidden, Enum.reverse(hidden))

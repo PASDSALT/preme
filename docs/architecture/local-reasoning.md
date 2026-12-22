@@ -306,7 +306,8 @@ should verify their own traces before replacing their loops.
    cover departures before and after a plan locks, lost alternatives and
    cancellation when a required mode becomes impossible. Preserve those
    checks while moving the remaining cost feasibility decisions.
-3. **Events and triggers.** Use the [observation table](decision-review.md#trigger-observers-and-overlapping-events)
+3. **Events and triggers.** Leave [overlapping damage triggers](decision-review.md#open-review-of-overlapping-damage-triggers)
+   unchanged until a separate rules review. Use the [observation table](decision-review.md#trigger-observers-and-overlapping-events)
    for object triggers. Check delayed triggers and simultaneous sacrifice
    grouping separately before changing the collection loop.
 4. **Driver coverage.** Extend custom prompt formats as their rule owners

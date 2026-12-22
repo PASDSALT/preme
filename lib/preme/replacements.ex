@@ -997,8 +997,12 @@ defmodule Preme.Replacements do
     pid = affected_player(state, sctx, :enter, sub.event)
     # A counter addition can enable a third effect between two additions.
     # Probe applicability on the prospective entrant, not the whole board.
+    # Supported counter filters test presence. A future threshold filter
+    # needs the actual reachable counts instead of this presence probe.
     newly_enabled = fn kinds ->
-      counters = Enum.reduce(kinds, sub.event.enters_with_counters || %{}, &Map.put(&2, &1, 1))
+      counters =
+        Enum.reduce(kinds, sub.event.enters_with_counters || %{}, &Map.put_new(&2, &1, 1))
+
       probe = %{sub | event: %{sub.event | enters_with_counters: counters}}
 
       Enum.any?(applicable(state, sctx, :enter, probe), fn c ->
@@ -1011,7 +1015,7 @@ defmodule Preme.Replacements do
            newly_enabled
          ) do
       nil ->
-        if equivalent_final_orders?(state, sctx, sub, many) do
+        if interchangeable?(many) or equivalent_final_orders?(state, sctx, sub, many) do
           apply_interchangeable_candidate(state, sctx, sub, :enter, pid, many)
         else
           prompt_replacement_order(sub, pid, many)
@@ -1025,7 +1029,7 @@ defmodule Preme.Replacements do
   defp step_candidates(state, sctx, sub, kind, many) do
     pid = affected_player(state, sctx, kind, sub.event)
 
-    if interchangeable?(sctx, kind, many) do
+    if interchangeable?(many) do
       apply_interchangeable_candidate(state, sctx, sub, kind, pid, many)
     else
       prompt_replacement_order(sub, pid, many)
@@ -3851,8 +3855,7 @@ defmodule Preme.Replacements do
 
   defp affected_player(_state, _sctx, _kind, _ev), do: nil
 
-  # Outside entry retain the existing identical-effect shortcut.
-  defp interchangeable?(_sctx, _kind, [first | rest]) do
+  defp interchangeable?([first | rest]) do
     not is_nil(first.text) and
       Enum.all?(rest, &(&1.text == first.text and &1.modification == first.modification))
   end

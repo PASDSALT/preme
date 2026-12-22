@@ -146,7 +146,13 @@ defmodule Preme.EntryGridTest do
           new =
             Enum.filter(
               s.zones.battlefield -- before,
-              &(s.objects[&1].face_down? or Characteristics.get!(s, &1).name == "Test Scout")
+              &(s.objects[&1].face_down? or
+                  Characteristics.get!(s, &1).name in [
+                    "Test Scout",
+                    "Adaptive Automaton",
+                    "Metallic Mimic",
+                    "Clockwork Beetle"
+                  ])
             )
 
           case new do
@@ -192,6 +198,11 @@ defmodule Preme.EntryGridTest do
 
   defp answers(_, %{kind: :order_triggers, options: %{triggers: t}}, _),
     do: [Enum.map(t, & &1.id)]
+
+  defp answers(_, %{kind: :choose_creature_type}, {_, type}), do: [type]
+
+  defp answers(_, %{kind: :choose_objects, options: %{reason: :enter_as_copy}}, {id, _}),
+    do: [[id]]
 
   defp answers(_, %{kind: :choose_creature_type}, _), do: ["Bear"]
   defp answers(_, %{kind: :pay_mana}, _), do: [:auto_pay]
@@ -277,20 +288,51 @@ defmodule Preme.EntryGridTest do
         }
       })
 
-    target =
-      Enum.find(
-        s.zones.battlefield ++ Map.get(s.zones, {:graveyard, :a}, []),
-        &match?(%{base: %{name: "Test Scout"}}, s.objects[&1])
-      ) ||
-        Enum.find(
-          Map.keys(s.objects),
-          &(Characteristics.get(s, &1) |> elem(1) |> Map.get(:name) == "Test Scout")
-        )
+    target = Enum.find(Map.keys(s.objects), &(s.objects[&1].base.name == subj.card_def.name))
 
     {put_in(s.turn_history.damage_dealt_to_players, %{b: 3}), target}
   end
 
   def done(s, _, events), do: {:ok, s, events}
+
+  test "creature type can disable Grumgully before it grants counters", c do
+    for name <- ["Adaptive Automaton", "Metallic Mimic"],
+        path <- [:cast, :clone],
+        type <- ["Human", "Bear"],
+        grumgully <- [[], ["Grumgully, the Generous"]],
+        doubles <- [[], ["Doubling Season"]] do
+      {s, id} =
+        board(path, free(name), {grumgully ++ doubles, ["Authority of the Consuls"], []}, c)
+
+      [spell | _] = s.zones[{:hand, :a}]
+
+      {got, stats} =
+        s |> act(:a, {:cast_spell, spell}) |> explore(s.zones.battlefield, {id, type}, %{})
+
+      n = if doubles == [], do: 1, else: 2
+
+      amounts =
+        cond do
+          grumgully == [] -> [0]
+          type == "Human" -> [0, n]
+          true -> [n]
+        end
+
+      assert got == MapSet.new(amounts, &{true, &1, false}),
+             inspect({name, path, type, grumgully, doubles, got})
+
+      if grumgully == [], do: assert(stats == %{})
+    end
+  end
+
+  test "three identical doublers need no order", c do
+    {s, id} =
+      board(:cast, free("Clockwork Beetle"), {List.duplicate("Doubling Season", 3), [], []}, c)
+
+    {got, stats} = s |> act(:a, {:cast_spell, id}) |> explore(s.zones.battlefield, id, %{})
+    assert got == MapSet.new([{false, 16, false}])
+    assert stats == %{}
+  end
 
   test "move, token, simultaneous entry, loss of abilities and face down", c do
     for {row, {text, parts}} <- @selfs, {column, {mine, theirs, global}} <- @globals do

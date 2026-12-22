@@ -83,8 +83,8 @@ The pinned release files are unchanged.
 ### Special action coverage
 
 Run `MIX_ENV=test mix run scripts/architecture/turn_face_up_costs.exs`
-to [reproduce the gap](../../scripts/architecture/turn_face_up_costs.exs).
-Morph and disguise use spell cost validation. With each ability, a
+to [check the repair](../../scripts/architecture/turn_face_up_costs.exs) from [cycle 50](cycle-50.md).
+Morph and disguise originally used only spell cost validation. With each ability, a
 synthetic test of random discard, adding a counter to another permanent,
 and removing counters across permanents passed validation but failed
 during turning face up with `:unsupported_cost_element`. The local

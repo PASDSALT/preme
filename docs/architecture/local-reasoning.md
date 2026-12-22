@@ -4,9 +4,10 @@ Card expansion is paused. The immediate priority is to make individual
 rule decisions understandable and verifiable without running a game.
 Keep the independent Oracle and the full engine tests for interactions.
 
-**Current checkpoint.** See [prevention, payment and targeting](cycle-49.md),
+**Current checkpoint.** See [turn-face-up costs](cycle-50.md),
+[prevention, payment and targeting](cycle-49.md),
 the [audit](cycle-48.md), [trigger domains](cycle-47.md) and the
-[current report](health-02d6121.md). Compare the [pre-review report](health-8f94e7d.md)
+[current report](health-88aa575.md). Compare the [pre-review report](health-8f94e7d.md)
 and the [initial report](health-587a0b1.md). Use the
 [review questions](decision-review.md#questions-for-an-independent-review)
 and read the [independent findings and repairs](decision-review.md#independent-review-of-1035a71).
@@ -55,6 +56,7 @@ implementations.
 | Which earlier targets must survive a departure? | [TargetPlan](../../lib/preme/stack/target_plan.ex) | [TargetAnnouncement](../../lib/preme/stack/target_announcement.ex) checks prior slots against the current board and builds questions for spells and activated abilities. Stack commits the answer and owns cancellation. |
 | Is this division valid? | [Division](../../lib/preme/division.ex) | Targeting delegates allocation checks. Effects supply surviving references at resolution. Retargeting has separate positional rules in Targeting. |
 | Which hits may share a shield automatically? | [PreventionSplit](../../lib/preme/replacements/prevention_split.ex) | Compare live hits before execution. Translate allocation indices back to plan items. |
+| Can a turn-face-up cost be paid by the engine? | [TurnFaceUpCost](../../lib/preme/turn_face_up_cost.ex) | Check the supported forms after spell syntax. The same object categories control reservation and prompts. |
 | What consumes a card in hand? | [HandPlan](../../lib/preme/stack/hand_plan.ex) | Reserve distinct discards and allow reuse across reveals. Pay random costs last. |
 | Which targets can share a slot? | [TargetGroup](../../lib/preme/stack/target_group.ex) | Targeting gathers zone and controller keys for the relevant instant. |
 | Can fixed taps and crew both be paid? | [TapPlan](../../lib/preme/stack/tap_plan.ex) | CostDemands supplies the pending offer and remaining demands. Matching assigns each permanent at most once. |
@@ -310,8 +312,8 @@ should verify their own traces before replacing their loops.
 ## Remaining work
 
 The [cycle 48 audit](cycle-48.md) led to three local owners and a
-[departure comparison](cycle-49.md#departure-and-layers). Follow up on
-the boundary between validated cost lists and executable special actions.
+[departure comparison](cycle-49.md#departure-and-layers). [Cycle 50](cycle-50.md) aligned
+turn-face-up cost validation with the special action payment path.
 Keep the following checks in place.
 
 1. **Rollback.** Keep the bounded dependency models and cancellation

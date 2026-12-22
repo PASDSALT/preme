@@ -21,11 +21,14 @@ defmodule Preme.Stack.CostAssignmentTest do
       "filler" => 0,
       "battlefield" => ["Creature" | pair],
       "graveyard" => pair,
-      "hand" => pair
+      "hand" => ["Creature", "Other"]
     }
 
     scenario = %{"setup" => %{"alice" => alice, "bob" => %{"filler" => 0}}}
-    {:ok, state, _} = Setup.build(scenario, CardStore.new([card]))
+
+    {:ok, state, _} =
+      Setup.build(scenario, CardStore.new([card, %{card | name: "Other", oracle_id: "d"}]))
+
     [source, other, _] = state.zones.battlefield
     %{state: state, source: source, other: other}
   end
@@ -92,6 +95,30 @@ defmodule Preme.Stack.CostAssignmentTest do
              Stack.solve_pending_cost_prompt(
                state,
                prompt(:handle_mana_ability_pay_cost_objects, ctx)
+             )
+  end
+
+  test "casting reserves the only eligible random discard while choosing a reveal", %{
+    state: state,
+    source: source
+  } do
+    [first, second] = hand = state.zones[{:hand, :alice}]
+
+    ctx = %{
+      cost_kind: :reveal_from_hand,
+      count: 1,
+      candidates: hand,
+      cast_ctx: %{spell_id: source, selected_cost_oids: MapSet.new()},
+      remaining_non_mana: [{:discard_random, {:name, "Creature"}, 1}]
+    }
+
+    assert {:ok, [^second]} =
+             Stack.solve_pending_cost_prompt(state, prompt(:handle_pay_cost_objects, ctx))
+
+    assert :error ==
+             Stack.solve_pending_cost_prompt(
+               state,
+               prompt(:handle_pay_cost_objects, %{ctx | candidates: [first]})
              )
   end
 

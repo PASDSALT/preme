@@ -12,6 +12,7 @@ defmodule Preme.Stack.CostFeasibility do
   alias Preme.Prompt
   alias Preme.Stack.CostCandidates
   alias Preme.Stack.TapPlan
+  alias Preme.Stack.HandPlan
   alias Preme.Stack.CostDemands
   alias Preme.Stack.CounterRemoval
 
@@ -84,22 +85,9 @@ defmodule Preme.Stack.CostFeasibility do
   end
 
   defp check_hand(state, player_id, obj, cost, excluded_leave, chars_map) do
-    discard_demands = CostDemands.discards(state, player_id, obj, cost, excluded_leave, chars_map)
+    demands = CostDemands.activation_hand(state, player_id, obj, cost, excluded_leave, chars_map)
 
-    # CR 701.20b / CR 601.2h: Revealing a card doesn't move it out of hand, so reveal costs
-    # are not mutually exclusive with discard/discard_random costs (the card can be revealed
-    # before being discarded).
-    reveals_ok? =
-      Enum.all?(cost, fn
-        {:reveal_from_hand, p, n} when is_integer(n) and n > 0 ->
-          length(CostCandidates.discard(state, player_id, obj, p, MapSet.new(), chars_map)) >=
-            n
-
-        _ ->
-          true
-      end)
-
-    if reveals_ok? and CostSolver.disjoint_assignable?(discard_demands),
+    if HandPlan.feasible?(:activation, demands),
       do: :ok,
       else: {:error, :unpayable_cost}
   end
@@ -181,10 +169,9 @@ defmodule Preme.Stack.CostFeasibility do
   end
 
   def remaining_activation(state, player_id, pay_ctx, rest) do
-    random_discards =
-      Enum.filter(pay_ctx.ability.cost, &match?({:discard_random, _, _}, &1))
+    remaining = HandPlan.remaining(rest, pay_ctx.ability.cost)
 
-    if rest == [] and random_discards == [] do
+    if remaining == [] do
       :ok
     else
       src_obj = CostCandidates.source(state, pay_ctx.source_oid)
@@ -196,10 +183,9 @@ defmodule Preme.Stack.CostFeasibility do
         state,
         player_id,
         src_obj,
-        rest,
+        remaining,
         {excluded_leave, excluded_tap},
-        chars_map,
-        random_discards
+        chars_map
       )
     end
   end
@@ -344,19 +330,8 @@ defmodule Preme.Stack.CostFeasibility do
   end
 
   defp check_joint_hand_spell_costs(state, player_id, cast_ctx, costs, chars_map) do
-    demands =
-      Enum.flat_map(costs, fn
-        {k, pred, count}
-        when k in [:discard, :discard_random, :reveal_from_hand] and is_integer(count) and
-               count > 0 ->
-          c_kind = if k == :reveal_from_hand, do: :reveal_from_hand, else: :discard
-          [{count, CostCandidates.spell(state, player_id, c_kind, pred, cast_ctx, chars_map)}]
-
-        _ ->
-          []
-      end)
-
-    if CostSolver.disjoint_assignable?(demands), do: :ok, else: {:error, :unpayable_cost}
+    demands = CostDemands.spell_hand(state, player_id, cast_ctx, costs, chars_map)
+    if HandPlan.feasible?(:spell, demands), do: :ok, else: {:error, :unpayable_cost}
   end
 
   defp check_spell_add_counters_other_costs(state, player_id, cast_ctx, costs, chars_map) do
@@ -516,11 +491,10 @@ defmodule Preme.Stack.CostFeasibility do
          obj,
          cost,
          {leaving, tapping},
-         chars,
-         random_discards \\ []
+         chars
        ) do
     with :ok <- check_leaving(state, player_id, obj, cost, leaving, chars),
-         :ok <- check_hand(state, player_id, obj, cost ++ random_discards, leaving, chars),
+         :ok <- check_hand(state, player_id, obj, cost, leaving, chars),
          :ok <- check_graveyard(state, player_id, obj, cost, leaving, chars),
          :ok <- check_add_counters(state, player_id, obj, cost, chars) do
       check_taps(state, player_id, obj, cost, tapping, chars)

@@ -9,6 +9,7 @@ defmodule Preme.Stack.CostAssignment do
   alias Preme.Prompt
   alias Preme.Stack.CostCandidates
   alias Preme.Stack.TapPlan
+  alias Preme.Stack.HandPlan
   alias Preme.Stack.CostDemands
   alias Preme.Stack.CounterRemoval
 
@@ -45,9 +46,14 @@ defmodule Preme.Stack.CostAssignment do
     ordered = reorder_candidates_prefer_non_self(candidates, Keyword.get(opts, :prefer_non_self))
     chars_map = Characteristics.all(state)
 
-    rest_demands = CostDemands.spell(state, player_id, cast_ctx, rest, cost_kind, chars_map)
+    if cost_kind in [:discard, :reveal_from_hand] do
+      remaining = CostDemands.spell_hand(state, player_id, cast_ctx, rest, chars_map)
+      HandPlan.answer(:spell, {cost_kind, count, ordered}, remaining)
+    else
+      rest_demands = CostDemands.spell(state, player_id, cast_ctx, rest, cost_kind, chars_map)
 
-    choose_first([{count, ordered} | rest_demands])
+      choose_first([{count, ordered} | rest_demands])
+    end
   end
 
   def solve(
@@ -117,41 +123,27 @@ defmodule Preme.Stack.CostAssignment do
          state,
          player_id,
          pay_ctx,
-         %{cost_kind: :discard, count: count, candidates: candidates},
+         %{cost_kind: kind, count: count, candidates: candidates},
          rest,
          opts
-       ) do
+       )
+       when kind in [:discard, :reveal_from_hand] do
     ordered = reorder_candidates_prefer_non_self(candidates, Keyword.get(opts, :prefer_non_self))
     src_obj = CostCandidates.source(state, pay_ctx.source_oid)
-    chars_map = Characteristics.all(state)
-    excluded_leave = Map.get(pay_ctx, :selected_cost_oids, MapSet.new())
+    excluded = Map.get(pay_ctx, :selected_cost_oids, MapSet.new())
+    costs = HandPlan.remaining(rest, pay_ctx.ability.cost)
 
-    random_discards =
-      Enum.filter(pay_ctx.ability.cost, &match?({:discard_random, _, _}, &1))
-
-    rest_demands =
-      CostDemands.discards(
+    demands =
+      CostDemands.activation_hand(
         state,
         player_id,
         src_obj,
-        rest ++ random_discards,
-        excluded_leave,
-        chars_map
+        costs,
+        excluded,
+        Characteristics.all(state)
       )
 
-    choose_first([{count, ordered} | rest_demands])
-  end
-
-  defp solve_activation(
-         _state,
-         _player_id,
-         _pay_ctx,
-         %{cost_kind: :reveal_from_hand, count: count, candidates: candidates},
-         _rest,
-         opts
-       ) do
-    ordered = reorder_candidates_prefer_non_self(candidates, Keyword.get(opts, :prefer_non_self))
-    if length(ordered) >= count, do: {:ok, Enum.take(ordered, count)}, else: :error
+    HandPlan.answer(:activation, {kind, count, ordered}, demands)
   end
 
   defp solve_activation(

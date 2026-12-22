@@ -34,17 +34,24 @@ defmodule Preme.Stack.CostDemands do
     end)
   end
 
-  def discards(state, player_id, obj, cost, excluded_leave, chars_map) do
-    Enum.flat_map(cost, fn
-      {k, p, n}
-      when k in [:discard, :discard_random] and is_integer(n) and n > 0 ->
-        [
-          {n, CostCandidates.discard(state, player_id, obj, p, excluded_leave, chars_map)}
-        ]
-
-      _ ->
-        []
+  def activation_hand(state, player_id, obj, costs, excluded, chars) do
+    hand(costs, fn kind, pred ->
+      blocked = if kind == :reveal_from_hand, do: MapSet.new(), else: excluded
+      CostCandidates.discard(state, player_id, obj, pred, blocked, chars)
     end)
+  end
+
+  def spell_hand(state, player_id, ctx, costs, chars) do
+    hand(costs, &CostCandidates.spell(state, player_id, &1, &2, ctx, chars))
+  end
+
+  defp hand(costs, candidates) do
+    for {k, pred, n} <- costs,
+        k in [:discard, :discard_random, :reveal_from_hand],
+        is_integer(n) and n > 0 do
+      kind = if k == :reveal_from_hand, do: k, else: :discard
+      {kind, n, candidates.(kind, pred)}
+    end
   end
 
   def graveyard(state, player_id, obj, cost, excluded_leave, chars_map) do

@@ -1,0 +1,8 @@
+{
+  "source": "lib/preme/quality_predicates.ex",
+  "test": "test/preme/layers/quality_predicates_test.exs",
+  "edits": [
+    {"find":"a < b","replace":{"include_self":"a <= b","swap_operands":"a > b"}},
+    {"find":"@mono {:and, [@colored, {:not, @multi}]}","replace":{"count_colorless":"@mono {:not, @multi}"}}
+  ]
+}

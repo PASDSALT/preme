@@ -1,0 +1,8 @@
+{
+  "source": "lib/preme/templates/normalizer.ex",
+  "test": "test/preme/template_record_test.exs",
+  "edits": [
+    {"find":"String.contains?(type_line, [\"Instant\", \"Sorcery\"])","replace":{"drop_sorcery":"String.contains?(type_line, \"Instant\")"}},
+    {"find":"normalize(text, %{name: name, supertypes: supertypes, type_line: type_line})","replace":{"lose_legendary_context":"normalize(text, %{name: name})"}}
+  ]
+}

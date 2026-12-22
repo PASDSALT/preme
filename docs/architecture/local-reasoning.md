@@ -4,12 +4,14 @@ Card expansion is paused. The immediate priority is to make individual
 rule decisions understandable and verifiable without running a game.
 Keep the independent Oracle and the full engine tests for interactions.
 
-**Current checkpoint.** [Cycles 56–60](cycle-60.md) addressed all 12
-policy overlaps identified by the [decision ownership audit](decision-audit.md).
-The [current report](health-d8594c0.md) lists 51 isolated rule files.
-Keep separate observations when sharing a decision.
+**Current checkpoint.** [Cycles 61–63](cycle-63.md) followed repeated decisions
+inside functions and tables. The [current report](health-742407d.md) lists
+53 isolated rule files. Review the remaining duplication candidates before
+taking on dependency cycles. Keep separate observations when sharing a decision.
 
-**Earlier checkpoints.** See [competing payments and independent review](cycle-54.md),
+**Earlier checkpoints.** [Cycles 56–60](cycle-60.md) addressed all 12 policy
+overlaps identified by the [decision ownership audit](decision-audit.md).
+See [competing payments and independent review](cycle-54.md),
 [turn-face-up costs](cycle-50.md),
 [prevention, payment and targeting](cycle-49.md),
 the [audit](cycle-48.md), [trigger domains](cycle-47.md) and the

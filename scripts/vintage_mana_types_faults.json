@@ -1,0 +1,9 @@
+{
+  "source": "lib/preme/mana_types.ex",
+  "test": "test/preme/stack/mana_types_test.exs",
+  "edits": [
+    {"find":"Enum.any?(@types","replace":{"ignore_colorless":"Enum.any?(@symbols"}},
+    {"find":"&1, 0) > 0","replace":{"allow_zero":"&1, 0) >= 0"}},
+    {"find":"do: unquote(index)","replace":{"reverse_rank":"do: 5 - unquote(index)"}}
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "source": "lib/preme/stack/cost_events.ex",
+  "test": "test/preme/cost_events_test.exs",
+  "edits": [
+    {"find":"CostFeasibility.available_life(state, player_id, ctx)","replace":{"reuse_life":"state.players[player_id].life"}},
+    {"find":"ctx.selected_cost_events ++ [life_ev]","replace":{"prepend_cost":"[life_ev | ctx.selected_cost_events]"}}
+  ]
+}

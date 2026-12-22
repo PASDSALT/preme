@@ -24,6 +24,8 @@ For comparison commands and frozen inputs see [the experiment](README.md).
 | Test target slot dependencies | `TargetSpec.find_reference/2` | Validator checks earlier slots in order. Stack and Targeting use `references_slot?/2` for deferral, feasibility and retargeting. |
 | Check repeated costs | `CostLimits.check/2` | Use `:text` in Slots, `:ir` in Validator and `:locked` for combined spell costs. |
 | Check life available for payment | `LifePayment.payable?/2` | Subtract pending payments in the caller. CostFeasibility delegates here. |
+| Rank mana and recognize typed reductions | `ManaTypes` | ManaCost applies the reduction. Each caller decides whether the effect specifies a policy explicitly. |
+| Reserve life during payment | `Stack.CostEvents.reserve_life/4` | Stack.CostFeasibility subtracts earlier cost losses. Spell and special action handlers resume their own continuations. |
 | Expand hybrid symbols | `HybridMana.expand/2` | ManaCost orders display choices. ManaPool normalizes payment and removes duplicates at each step. |
 | List and execute activations | `Stack` | Both paths use `check_ordinary_activation` or `check_mana_activation`. ActivationCost checks payment in printed order. |
 | Check how to cast | `Stack.CastPlans` | Look up permissions and routes here. Follow `Stack.CastCost` and `Stack.SpellPayment` for payment. |
@@ -51,6 +53,8 @@ For comparison commands and frozen inputs see [the experiment](README.md).
 | Execute an effect | `Effects.VM` | See [cycle 43](cycle-43.md) for synchronous event capture and recipient identity. Under `Effects`, see `Bindings` for [lexical variables and event capture](cycle-39.md), `PlayerBinding` for player scope, `OptionalAction` for may decisions, `Movement` for movement options, `LibraryChoice` for partitions and `Departure` for interrupted choices. |
 | Compute characteristics | `Characteristics` and `Layers` | `Layers.Base` builds initial values. `Layers.Dependency` and `Layers.DependencySolver` determine ordering. `Predicate` prepares live and last-known contexts. `Predicate.Match` evaluates prepared values. |
 | Render player information | `Projection` | Check `Projection.View` and `Projection.Details` for visibility. `RulesText` supplies wording shared with synthesized abilities. |
+| Represent color and type qualities | `QualityPredicates` | Matcher uses the printed vocabulary. Layers.Base extends counter parsing with subtypes and compounds. Slots adds protection phrases. |
+| Read a template report record | `Templates.Normalizer.record/1` | Matcher.card_options sets the whole-card flags. Checker runs its own ambiguity diagnostics. |
 | Compile a template | `Templates.Loader` | Follow `Templates.Decoder` submodules for fields and expressions, `Templates.SubjectGrammar` for subjects and `Templates.Instantiator` for bindings. `IR.Validator` checks the result. |
 | Drive an oracle scenario | `Oracle.StepExecutor` | `Oracle.ManaPlanning` searches explicit payment choices. `Oracle.TriggerAnswers` consumes queued answers and tests illegal choices. `Oracle.TargetSlots` and `Oracle.TargetDivision` handle target shapes. |
 

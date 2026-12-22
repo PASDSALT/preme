@@ -45,6 +45,7 @@ defmodule Preme.Replacements do
   alias Preme.Targeting
   alias Preme.Templates.CreatureTypes
   alias Preme.Zones
+  require Preme.ZoneEntry, as: ZoneEntry
 
   @valid_colors [:white, :blue, :black, :red, :green]
 
@@ -807,12 +808,22 @@ defmodule Preme.Replacements do
   defp lower(state, sctx, %Events.MoveZone{object_id: oid, to: to_zone} = ev) do
     case Map.get(state.objects, oid) do
       # CR 111.8: A token that has left the battlefield can't move to another zone.
-      %GameObject{kind: :token, zone: from_zone}
-      when from_zone != :battlefield and from_zone != to_zone ->
+      %GameObject{kind: kind, zone: from_zone}
+      when ZoneEntry.departed_token(kind, from_zone, to_zone) ->
         {[], :dropped}
 
-      %GameObject{owner_id: owner_id} ->
-        lower_move_zone(state, sctx, ev, oid, owner_id, to_zone)
+      %GameObject{} = obj ->
+        normalized = %{ev | to: ZoneEntry.owner_zone(to_zone, obj.owner_id)}
+
+        case Preme.EventPipeline.Entry.check(
+               state,
+               obj,
+               normalized,
+               &object_chars(state, sctx, &1)
+             ) do
+          :drop -> {[], :dropped}
+          move -> {[new_sub(move)], :none}
+        end
 
       _ ->
         {[new_sub(ev)], :none}
@@ -855,61 +866,8 @@ defmodule Preme.Replacements do
 
   defp lower(_state, _sctx, ev), do: {[new_sub(ev)], :none}
 
-  defp lower_move_zone(state, sctx, ev, oid, owner_id, to_zone) do
-    norm_to = normalize_private_zone(to_zone, owner_id)
-    entering_ctrl = ev.controller_id || owner_id
-
-    cond do
-      # CR 304.4 / CR 307.4 / CR 400.4a / CR 712.11b: An instant or sorcery face can't enter
-      # :battlefield; if resolving from :stack, redirect to owner's graveyard, else drop.
-      norm_to == :battlefield and entering_instant_or_sorcery?(state, sctx, oid, ev) ->
-        if match?(%GameObject{zone: :stack}, Map.get(state.objects, oid)) do
-          {[new_sub(%{ev | to: {:graveyard, owner_id}})], :none}
-        else
-          {[], :dropped}
-        end
-
-      # CR 800.4b: An object can't enter the battlefield or stack under a lost player's control.
-      norm_to in [:battlefield, :stack] and player_lost?(state, entering_ctrl) ->
-        {[], :dropped}
-
-      true ->
-        {[new_sub(%{ev | to: norm_to})], :none}
-    end
-  end
-
-  defp entering_instant_or_sorcery?(_state, _sctx, _oid, %Events.MoveZone{
-         meta: %{face_down?: true}
-       }),
-       do: false
-
-  defp entering_instant_or_sorcery?(state, sctx, oid, %Events.MoveZone{} = ev) do
-    face = Events.MoveZone.meta(ev, :active_face, 1)
-
-    case Map.get(state.objects, oid) do
-      %GameObject{base: %CardDefinition{faces: [_ | _]} = card} ->
-        {eff, _} = CardDefinition.effective_base(card, :battlefield, face || 1)
-        :instant in eff.types or :sorcery in eff.types
-
-      _ ->
-        instant_or_sorcery?(state, sctx, oid)
-    end
-  end
-
   defp player_lost?(state, pid) do
     match?(%Player{lost?: true}, Map.get(state.players, pid))
-  end
-
-  defp normalize_private_zone({kind, _pid}, owner_id) when kind in [:hand, :graveyard, :library],
-    do: {kind, owner_id}
-
-  defp normalize_private_zone(zone, _owner_id), do: zone
-
-  defp instant_or_sorcery?(state, sctx, oid) do
-    case object_chars(state, sctx, oid) do
-      %{types: types} -> :instant in types or :sorcery in types
-      _ -> false
-    end
   end
 
   # --- The CR 616.1 loop for one event ---

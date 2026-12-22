@@ -60,3 +60,5 @@ test/preme/turn_face_up_validation_test.exs
 test/preme/payment_witness_test.exs
 test/preme/stack/departure_plan_test.exs
 test/preme/stack/counter_plan_test.exs
+test/preme/effects/zone_entry_test.exs
+test/preme/zone_entry_review_test.exs

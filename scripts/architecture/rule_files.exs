@@ -9,6 +9,7 @@
   combat/block_requirements
   layers/dependency_solver
   division
+  zone_entry
   turn_face_up_cost
   replacements/prevention_split
   target_spec

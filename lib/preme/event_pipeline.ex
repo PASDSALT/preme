@@ -32,6 +32,7 @@ defmodule Preme.EventPipeline do
   alias Preme.Triggers.Collection
   alias Preme.TurnHistory
   alias Preme.Zones
+  require Preme.ZoneEntry, as: ZoneEntry
 
   @doc """
   Applies a single event through all three stages.
@@ -1063,7 +1064,7 @@ defmodule Preme.EventPipeline do
 
       {:ok, %GameObject{} = old_obj} ->
         # CR 400.3: A card/object going to any hand, graveyard, or library goes to its owner's.
-        to_zone = normalize_owner_zone(raw_to_zone, old_obj.owner_id)
+        to_zone = ZoneEntry.owner_zone(raw_to_zone, old_obj.owner_id)
         execute_move_zone(state, old_obj, to_zone, %{ev | to: to_zone}, pre_lki)
     end
   end
@@ -3210,11 +3211,6 @@ defmodule Preme.EventPipeline do
 
   defp duration_expires?(_eff_dur, _dur, _state), do: false
 
-  defp normalize_owner_zone({kind, _pid}, owner_id) when kind in [:hand, :graveyard, :library],
-    do: {kind, owner_id}
-
-  defp normalize_owner_zone(zone, _owner_id), do: zone
-
   defp execute_move_zone(
          state,
          %GameObject{object_id: oid, zone: from_zone} = old_obj,
@@ -3247,74 +3243,20 @@ defmodule Preme.EventPipeline do
   end
 
   # CR 111.8: A token that has left the battlefield can't move to another zone or return.
-  defp execute_move_zone(
-         state,
-         %GameObject{kind: :token, zone: from_zone},
-         to_zone,
-         _ev,
-         _pre_lki
-       )
-       when from_zone != :battlefield and from_zone != to_zone do
-    {state, []}
-  end
+  defp execute_move_zone(state, %{kind: kind, zone: from}, to, _, _)
+       when ZoneEntry.departed_token(kind, from, to), do: {state, []}
 
-  defp execute_move_zone(
-         state,
-         %GameObject{object_id: _oid, zone: from_zone} = old_obj,
-         to_zone,
-         ev,
-         pre_lki
-       ) do
-    # CR 304.4 / CR 307.4 / CR 400.4a / CR 712.11b: An instant or sorcery face can't enter
-    # the battlefield; if resolving from :stack, redirect to owner's graveyard, else drop.
-    # CR 800.4b: An object that would enter the battlefield or stack under a lost player's
-    # control remains in its current zone.
-    entering_ctrl = ev.controller_id || old_obj.owner_id
-    lost_ctrl? = match?(%Player{lost?: true}, Map.get(state.players, entering_ctrl))
-
-    cond do
-      to_zone == :battlefield and entering_instant_or_sorcery?(state, old_obj, ev) ->
-        if from_zone == :stack do
-          gy = {:graveyard, old_obj.owner_id}
-          do_execute_move_zone(state, old_obj, from_zone, gy, %{ev | to: gy}, pre_lki)
-        else
-          {state, []}
-        end
-
-      to_zone in [:battlefield, :stack] and lost_ctrl? ->
-        {state, []}
-
-      true ->
-        do_execute_move_zone(state, old_obj, from_zone, to_zone, ev, pre_lki)
+  defp execute_move_zone(state, old_obj, _to_zone, ev, pre_lki) do
+    case Preme.EventPipeline.Entry.check(state, old_obj, ev, &current_chars(state, &1)) do
+      :drop -> {state, []}
+      move -> do_execute_move_zone(state, old_obj, old_obj.zone, move.to, move, pre_lki)
     end
   end
 
-  defp entering_instant_or_sorcery?(_state, _old_obj, %Events.MoveZone{
-         meta: %{face_down?: true}
-       }),
-       do: false
-
-  defp entering_instant_or_sorcery?(
-         state,
-         %GameObject{object_id: oid, base: base},
-         %Events.MoveZone{} = ev
-       ) do
-    face = Events.MoveZone.meta(ev, :active_face, 1)
-
-    case base do
-      %CardDefinition{faces: [_ | _]} = card ->
-        {eff, _} = CardDefinition.effective_base(card, :battlefield, face || 1)
-        :instant in eff.types or :sorcery in eff.types
-
-      _ ->
-        instant_or_sorcery_object?(state, oid)
-    end
-  end
-
-  defp instant_or_sorcery_object?(state, oid) do
+  defp current_chars(state, oid) do
     case Characteristics.get(state, oid) do
-      {:ok, %{types: types}} -> :instant in types or :sorcery in types
-      _ -> false
+      {:ok, chars} -> chars
+      _ -> nil
     end
   end
 

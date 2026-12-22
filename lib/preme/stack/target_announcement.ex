@@ -1,10 +1,10 @@
 defmodule Preme.Stack.TargetAnnouncement do
   @moduledoc """
-  Target and division questions for both spells and activated abilities.
-  Read the current board for each question and answer. Stack retains the
-  public callbacks and commits accepted choices to the stack object.
+  Target and division questions for spells, activated abilities, and triggered
+  abilities. Read the current board for each question and answer. Callers retain
+  the serialized callbacks and commit accepted choices to the stack object.
   """
-  alias Preme.{Characteristics, GameState, Prompt, Stack, Targeting, TargetSpec}
+  alias Preme.{Characteristics, GameState, Prompt, Targeting, TargetSpec}
   alias Preme.Stack.TargetPlan
 
   def active_specs(specs, context) do
@@ -31,9 +31,9 @@ defmodule Preme.Stack.TargetAnnouncement do
     end
   end
 
-  def choose(state, pid, [spec | rest], action, events) do
+  def choose_options(state, pid, [spec | rest], action, chars \\ nil) do
     ctx = TargetPlan.context(pid, action)
-    chars = Characteristics.all(state)
+    chars = chars || Characteristics.all(state)
     legal = Targeting.legal_targets(state, spec, ctx, chars)
     {min, max} = Targeting.prompt_count_bounds(state, spec, legal, ctx, rest, chars)
     count = length(TargetPlan.specs(action))
@@ -44,7 +44,7 @@ defmodule Preme.Stack.TargetAnnouncement do
         %{min: lo, max: hi}
       end)
 
-    options = %{
+    %{
       slot_id: spec.id,
       spec: spec,
       min_targets: min,
@@ -54,6 +54,19 @@ defmodule Preme.Stack.TargetAnnouncement do
       remaining_slot_bounds: bounds,
       legal_targets: legal
     }
+  end
+
+  def divide_spec(pid, spec, action) do
+    refs = Map.get(action.chosen_targets, spec.id, [])
+    total = Targeting.divide_total(spec, TargetPlan.context(pid, action))
+
+    if refs == [] or not is_integer(total) or total <= 0,
+      do: :skip,
+      else: {:ok, refs, total}
+  end
+
+  def choose(state, pid, [spec | rest] = specs, action, owner, events) do
+    options = choose_options(state, pid, specs, action)
 
     options =
       if Map.has_key?(action, :spell_id),
@@ -64,6 +77,7 @@ defmodule Preme.Stack.TargetAnnouncement do
       state,
       pid,
       action,
+      owner,
       :choose_targets,
       options,
       %{spec: spec, remaining_specs: rest},
@@ -71,20 +85,19 @@ defmodule Preme.Stack.TargetAnnouncement do
     )
   end
 
-  def divide(state, pid, [spec | rest], action, events) do
-    refs = Map.get(action.chosen_targets, spec.id, [])
-    total = Targeting.divide_total(spec, TargetPlan.context(pid, action))
+  def divide(state, pid, [spec | rest], action, owner, events) do
+    case divide_spec(pid, spec, action) do
+      :skip ->
+        :skip
 
-    if refs == [] or not is_integer(total) or total <= 0 do
-      :skip
-    else
-      options = %{slot_id: spec.id, total: total, targets: refs}
-      saved = %{spec: spec, remaining_specs: rest, total: total, targets: refs}
-      ask(state, pid, action, :divide_among_targets, options, saved, events)
+      {:ok, refs, total} ->
+        options = %{slot_id: spec.id, total: total, targets: refs}
+        saved = %{spec: spec, remaining_specs: rest, total: total, targets: refs}
+        ask(state, pid, action, owner, :divide_among_targets, options, saved, events)
     end
   end
 
-  defp ask(state, pid, action, kind, options, saved, events) do
+  defp ask(state, pid, action, owner, kind, options, saved, events) do
     {source, label, key} = source(action)
 
     {callback, question} =
@@ -102,7 +115,7 @@ defmodule Preme.Stack.TargetAnnouncement do
       message: "#{state.players[pid].name}: #{question} for #{label}.",
       allow_mana_abilities?: false,
       options: Map.merge(source, options),
-      continuation: {Stack, callback, Map.put(saved, key, action)}
+      continuation: {owner, callback, Map.put(saved, key, action)}
     }
 
     {:awaiting_input, pid, prompt, %{state | priority_player_id: nil, pending_prompt: prompt},

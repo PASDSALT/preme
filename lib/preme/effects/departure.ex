@@ -72,6 +72,16 @@ defmodule Preme.Effects.Departure do
   defp skip(_, :handle_choose_and_untap, %{rest_pids: pids, pred: _, orig_max: _, chosen_pairs: _}),
        do: {:untap, pids}
 
+  defp skip(_, :handle_choose_manifest_or_cloak_from_hand, %{
+         kind: kind,
+         more_pids: pids,
+         opts: opts
+       }),
+       do: {:manifest_or_cloak_hand, kind, pids, opts}
+
+  defp skip(_, :handle_choose_manifest_dread, %{more_pids: pids, opts: opts}),
+    do: {:manifest_dread, pids, opts}
+
   defp skip(_, _, _), do: :resume
 
   def remaining(state, pids, departed) do

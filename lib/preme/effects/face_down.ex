@@ -187,11 +187,12 @@ defmodule Preme.Effects.FaceDown do
     end
   end
 
-  defp run_manifest_or_cloak_hand_players(state, _kind, [], _opts, vm) do
+  @doc false
+  def run_manifest_or_cloak_hand_players(state, _kind, [], _opts, vm) do
     {:continue, state, vm.frames, vm.ctx, vm.env, vm.events, vm.on_complete}
   end
 
-  defp run_manifest_or_cloak_hand_players(state, kind, [pid | more_pids], opts, vm) do
+  def run_manifest_or_cloak_hand_players(state, kind, [pid | more_pids], opts, vm) do
     candidates = Zones.card_ids(state, {:hand, pid})
 
     if candidates == [] or not ExecutionContext.live_player?(state, pid) do
@@ -315,68 +316,77 @@ defmodule Preme.Effects.FaceDown do
         events,
         on_complete
       ) do
-    top_oids = state |> Zones.card_ids({:library, pid}) |> Enum.take(2)
+    if not ExecutionContext.live_player?(state, pid) do
+      run_manifest_dread_players(state, more_pids, opts, rest, ctx, env, events, on_complete)
+    else
+      top_oids = state |> Zones.card_ids({:library, pid}) |> Enum.take(2)
 
-    meta = %{
-      pid: pid,
-      looked_oids: top_oids,
-      more_pids: more_pids,
-      opts: opts,
-      frames: rest,
-      ctx: ctx,
-      env: env,
-      on_complete: on_complete
-    }
+      meta = %{
+        pid: pid,
+        looked_oids: top_oids,
+        more_pids: more_pids,
+        opts: opts,
+        frames: rest,
+        ctx: ctx,
+        env: env,
+        on_complete: on_complete
+      }
 
-    case top_oids do
-      [] ->
-        run_manifest_dread_players(state, more_pids, opts, rest, ctx, env, events, on_complete)
+      case top_oids do
+        [] ->
+          run_manifest_dread_players(state, more_pids, opts, rest, ctx, env, events, on_complete)
 
-      [only_oid] ->
-        eid = Map.fetch!(state.objects, only_oid).entity_id
-        look_ev = %Events.CardsShown{entity_ids: [eid], viewers: [pid], reason: :look}
+        [only_oid] ->
+          eid = Map.fetch!(state.objects, only_oid).entity_id
+          look_ev = %Events.CardsShown{entity_ids: [eid], viewers: [pid], reason: :look}
 
-        move_ev = %Events.MoveZone{
-          object_id: only_oid,
-          to: :battlefield,
-          controller_id: pid,
-          reason: :effect,
-          position: :bottom,
-          meta: %{face_down?: true, face_down_kind: :manifest}
-        }
+          move_ev = %Events.MoveZone{
+            object_id: only_oid,
+            to: :battlefield,
+            controller_id: pid,
+            reason: :effect,
+            position: :bottom,
+            meta: %{face_down?: true, face_down_kind: :manifest}
+          }
 
-        EventPipeline.apply_all_with_batch_events(
-          state,
-          [look_ev, move_ev],
-          {Preme.Effects.VM, :resume_after_manifest_dread_entry, meta},
-          events
-        )
+          EventPipeline.apply_all_with_batch_events(
+            state,
+            [look_ev, move_ev],
+            {Preme.Effects.VM, :resume_after_manifest_dread_entry, meta},
+            events
+          )
 
-      [c1, c2] ->
-        eids = [Map.fetch!(state.objects, c1).entity_id, Map.fetch!(state.objects, c2).entity_id]
-        look_ev = %Events.CardsShown{entity_ids: eids, viewers: [pid], reason: :look}
-        {after_look, emitted_look} = EventPipeline.apply_all(state, [look_ev])
-        player = Map.fetch!(after_look.players, pid)
-        {prompt_id, after_alloc} = GameState.allocate_prompt_id(after_look)
+        [c1, c2] ->
+          eids = [
+            Map.fetch!(state.objects, c1).entity_id,
+            Map.fetch!(state.objects, c2).entity_id
+          ]
 
-        prompt = %Prompt{
-          id: prompt_id,
-          player_id: pid,
-          kind: :choose_objects,
-          message: "#{player.name}: Choose a card to manifest (manifest dread).",
-          allow_mana_abilities?: false,
-          options: %{
-            candidates: [c1, c2],
-            min: 1,
-            max: 1,
-            reason: :choose_manifest_dread,
-            zone: {:library, pid}
-          },
-          continuation: {Preme.Effects.VM, :handle_choose_manifest_dread, meta}
-        }
+          look_ev = %Events.CardsShown{entity_ids: eids, viewers: [pid], reason: :look}
+          {after_look, emitted_look} = EventPipeline.apply_all(state, [look_ev])
+          player = Map.fetch!(after_look.players, pid)
+          {prompt_id, after_alloc} = GameState.allocate_prompt_id(after_look)
 
-        {:awaiting_input, pid, prompt,
-         %{after_alloc | priority_player_id: nil, pending_prompt: prompt}, events ++ emitted_look}
+          prompt = %Prompt{
+            id: prompt_id,
+            player_id: pid,
+            kind: :choose_objects,
+            message: "#{player.name}: Choose a card to manifest (manifest dread).",
+            allow_mana_abilities?: false,
+            options: %{
+              candidates: [c1, c2],
+              min: 1,
+              max: 1,
+              reason: :choose_manifest_dread,
+              zone: {:library, pid}
+            },
+            continuation: {Preme.Effects.VM, :handle_choose_manifest_dread, meta}
+          }
+
+          {:awaiting_input, pid, prompt,
+           %{after_alloc | priority_player_id: nil, pending_prompt: prompt},
+           events ++ emitted_look}
+      end
     end
   end
 

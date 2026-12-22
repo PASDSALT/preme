@@ -287,12 +287,12 @@ defmodule Preme.Effects.VM do
   end
 
   @doc false
-  def handle_other_player_departed(state, prompt, :handle_myriad, {pid, meta}, events) do
-    remaining = List.delete(meta.remaining, pid)
+  def handle_other_player_departed(state, prompt, :handle_myriad, {_pid, meta}, events) do
+    remaining = Enum.filter(meta.remaining, &Player.live?(state.players, &1))
     # CR 508.4a. A promised copy still enters when its defender leaves.
     chosen = meta.chosen
 
-    if pid == meta.opponent_id do
+    if not Player.live?(state.players, meta.opponent_id) do
       offer_myriad(%{state | pending_prompt: nil}, remaining, chosen, events, meta)
     else
       updated = %{meta | remaining: remaining, chosen: chosen}
@@ -663,6 +663,18 @@ defmodule Preme.Effects.VM do
     %{prompt | options: Counters.proliferate_options(state)}
   end
 
+  defp refresh_after_departure(
+         state,
+         prompt,
+         fun,
+         departed,
+         %{more_pids: more_pids} = meta
+       )
+       when fun in [:handle_choose_manifest_or_cloak_from_hand, :handle_choose_manifest_dread] do
+    live_more = Departure.remaining(state, more_pids, departed)
+    {:refresh, prompt, %{meta | more_pids: live_more}}
+  end
+
   defp refresh_after_departure(_, prompt, _, _, _), do: prompt
 
   defp resume_departure(_state, _meta, _events, :fallback), do: :fallback
@@ -788,6 +800,32 @@ defmodule Preme.Effects.VM do
       meta.chosen_pairs,
       events,
       departure_context(meta)
+    )
+  end
+
+  defp resume_departure(state, meta, events, {:manifest_or_cloak_hand, kind, pids, opts}) do
+    vm = %{
+      frames: meta.frames,
+      ctx: meta.ctx,
+      env: meta.env,
+      events: events,
+      on_complete: meta.on_complete
+    }
+
+    FaceDown.run_manifest_or_cloak_hand_players(state, kind, pids, opts, vm)
+    |> finish_face_down()
+  end
+
+  defp resume_departure(state, meta, events, {:manifest_dread, pids, opts}) do
+    run_manifest_dread_players(
+      state,
+      pids,
+      opts,
+      meta.frames,
+      meta.ctx,
+      meta.env,
+      events,
+      meta.on_complete
     )
   end
 

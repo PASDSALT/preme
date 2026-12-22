@@ -318,9 +318,9 @@ defmodule Preme.Effects.LibraryActions do
 
   def handle_other_player_departed(
         %GameState{} = state,
-        %Prompt{},
+        %Prompt{} = prompt,
         :handle_reveal_discard_choice,
-        {departed_pid,
+        {_departed_pid,
          %{
            chooser_id: chooser_pid,
            victim_id: victim_pid,
@@ -333,32 +333,45 @@ defmodule Preme.Effects.LibraryActions do
            on_complete: on_complete
          } = meta},
         events
-      )
-      when victim_pid == departed_pid do
-    cont = %{
-      hand_action: hand_action(meta),
-      frames: rest,
-      ctx: ctx,
-      env: env,
-      on_complete: on_complete
-    }
+      ) do
+    live_rest = Enum.filter(rest_victims, &live_player?(state, &1))
 
-    gather_reveal_discard_choices(
-      %{state | pending_prompt: nil},
-      chooser_pid,
-      rest_victims,
-      pred,
-      chosen_pairs,
-      events,
-      cont
-    )
+    if not live_player?(state, victim_pid) do
+      cont = %{
+        hand_action: hand_action(meta),
+        frames: rest,
+        ctx: ctx,
+        env: env,
+        on_complete: on_complete
+      }
+
+      gather_reveal_discard_choices(
+        %{state | pending_prompt: nil},
+        chooser_pid,
+        live_rest,
+        pred,
+        chosen_pairs,
+        events,
+        cont
+      )
+    else
+      updated_meta = %{meta | rest_victims: live_rest}
+
+      updated = %{
+        prompt
+        | continuation: {__MODULE__, :handle_reveal_discard_choice, updated_meta}
+      }
+
+      {:awaiting_input, prompt.player_id, updated,
+       %{state | priority_player_id: nil, pending_prompt: updated}, events}
+    end
   end
 
   def handle_other_player_departed(
         %GameState{} = state,
-        %Prompt{},
+        %Prompt{} = prompt,
         :handle_choose_pile,
-        {departed_pid,
+        {_departed_pid,
          %{
            chooser_id: chooser_pid,
            rest_choosers: rest_choosers,
@@ -367,20 +380,116 @@ defmodule Preme.Effects.LibraryActions do
            ctx: ctx,
            env: env,
            on_complete: on_complete
-         }},
+         } = meta},
         events
+      ) do
+    live_rest = Enum.filter(rest_choosers, &live_player?(state, &1))
+
+    if not live_player?(state, chooser_pid) do
+      run_pile_split_for_choosers(
+        %{state | pending_prompt: nil},
+        live_rest,
+        pile_acc,
+        rest,
+        ctx,
+        env,
+        events,
+        on_complete
       )
-      when chooser_pid == departed_pid do
-    run_pile_split_for_choosers(
-      %{state | pending_prompt: nil},
-      rest_choosers,
-      pile_acc,
-      rest,
-      ctx,
-      env,
-      events,
-      on_complete
-    )
+    else
+      updated_meta = %{meta | rest_choosers: live_rest}
+      updated = %{prompt | continuation: {__MODULE__, :handle_choose_pile, updated_meta}}
+
+      {:awaiting_input, prompt.player_id, updated,
+       %{state | priority_player_id: nil, pending_prompt: updated}, events}
+    end
+  end
+
+  def handle_other_player_departed(
+        %GameState{} = state,
+        %Prompt{} = prompt,
+        :handle_choose_objects,
+        {_departed_pid,
+         %{
+           plan: plan,
+           pending_plans: rest_plans,
+           chosen_picks: chosen_picks,
+           opts: opts,
+           frames: rest_frames,
+           ctx: ctx,
+           env: env,
+           on_complete: on_complete
+         } = meta},
+        events
+      ) do
+    lib_owner = Map.get(plan, :library_owner_id, plan.player_id)
+
+    live_rest_plans =
+      Enum.filter(rest_plans, fn p ->
+        live_player?(state, p.player_id) and
+          live_player?(state, Map.get(p, :library_owner_id, p.player_id))
+      end)
+
+    if not live_player?(state, lib_owner) do
+      cont = %{frames: rest_frames, ctx: ctx, env: env, on_complete: on_complete}
+
+      gather_look_pick_choices(
+        %{state | pending_prompt: nil},
+        live_rest_plans,
+        chosen_picks,
+        opts,
+        events,
+        cont
+      )
+    else
+      updated_meta = %{meta | pending_plans: live_rest_plans}
+      updated = %{prompt | continuation: {__MODULE__, :handle_choose_objects, updated_meta}}
+
+      {:awaiting_input, prompt.player_id, updated,
+       %{state | priority_player_id: nil, pending_prompt: updated}, events}
+    end
+  end
+
+  def handle_other_player_departed(
+        %GameState{} = state,
+        %Prompt{} = prompt,
+        :handle_order_library_cards,
+        {_departed_pid,
+         %{
+           library_owner_id: lib_owner,
+           pending_plans: rest_plans,
+           ordered_entries: ordered_entries,
+           rest_dest: rest_dest,
+           frames: rest_frames,
+           ctx: ctx,
+           env: env,
+           on_complete: on_complete
+         } = meta},
+        events
+      ) do
+    live_rest_plans =
+      Enum.filter(rest_plans, fn p ->
+        live_player?(state, p.player_id) and live_player?(state, p.library_owner_id)
+      end)
+
+    if not live_player?(state, lib_owner) do
+      cont = %{frames: rest_frames, ctx: ctx, env: env, on_complete: on_complete}
+
+      gather_library_order_choices(
+        %{state | pending_prompt: nil},
+        live_rest_plans,
+        ordered_entries,
+        rest_dest,
+        events,
+        cont
+      )
+    else
+      updated_meta = %{meta | pending_plans: live_rest_plans}
+      updated = %{prompt | continuation: {__MODULE__, :handle_order_library_cards, updated_meta}}
+
+      {:awaiting_input, prompt.player_id, updated,
+       %{state | priority_player_id: nil, pending_prompt: updated}, events}
+    end
   end
 
   def handle_other_player_departed(state, %Prompt{} = prompt, _fun, _info, events) do
@@ -1331,7 +1440,12 @@ defmodule Preme.Effects.LibraryActions do
          events,
          %{frames: rest_frames, ctx: ctx, env: env, on_complete: on_complete}
        ) do
-    live_picks = Enum.filter(chosen_picks, &live_player?(state, &1.player_id))
+    live_picks =
+      Enum.filter(chosen_picks, fn pick ->
+        live_player?(state, pick.player_id) and
+          live_player?(state, Map.get(pick, :library_owner_id, pick.player_id))
+      end)
+
     eff = effective_look_top_and_pick_opts(:any, opts)
     reveal? = eff.reveal?
     dest = eff.destination
@@ -1373,9 +1487,10 @@ defmodule Preme.Effects.LibraryActions do
          %{frames: rest_frames, ctx: ctx, env: env, on_complete: on_complete} = cont
        ) do
     pid = plan.player_id
+    lib_owner = Map.get(plan, :library_owner_id, pid)
 
     cond do
-      not live_player?(state, pid) or plan.looked == [] ->
+      not live_player?(state, pid) or not live_player?(state, lib_owner) or plan.looked == [] ->
         gather_look_pick_choices(state, rest_plans, chosen_picks, opts, events, cont)
 
       Map.get(plan, :pure_reorder?, false) ->

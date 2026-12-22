@@ -1460,7 +1460,7 @@ defmodule Preme.Stack do
   end
 
   defp continue_cast_targets(state, pid, specs, action, events),
-    do: TargetAnnouncement.choose(state, pid, specs, action, events)
+    do: TargetAnnouncement.choose(state, pid, specs, action, __MODULE__, events)
 
   defp continue_cast_divisions(state, player_id, [], cast_ctx, events) do
     # CR 601.2c / CR 603.2c (PIE finding #13): Snapshot become-targeted triggers now,
@@ -1479,7 +1479,7 @@ defmodule Preme.Stack do
   end
 
   defp continue_cast_divisions(state, pid, [_ | rest] = specs, action, events) do
-    case TargetAnnouncement.divide(state, pid, specs, action, events) do
+    case TargetAnnouncement.divide(state, pid, specs, action, __MODULE__, events) do
       :skip -> continue_cast_divisions(state, pid, rest, action, events)
       result -> result
     end
@@ -2687,7 +2687,7 @@ defmodule Preme.Stack do
   end
 
   defp continue_activate_targets(state, pid, specs, action, events),
-    do: TargetAnnouncement.choose(state, pid, specs, action, events)
+    do: TargetAnnouncement.choose(state, pid, specs, action, __MODULE__, events)
 
   defp continue_activate_divisions(state, player_id, [], act_ctx, events) do
     mana_cost =
@@ -2714,7 +2714,7 @@ defmodule Preme.Stack do
   end
 
   defp continue_activate_divisions(state, pid, [_ | rest] = specs, action, events) do
-    case TargetAnnouncement.divide(state, pid, specs, action, events) do
+    case TargetAnnouncement.divide(state, pid, specs, action, __MODULE__, events) do
       :skip -> continue_activate_divisions(state, pid, rest, action, events)
       result -> result
     end

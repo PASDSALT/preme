@@ -8,6 +8,9 @@ defmodule Preme.Stack.TargetPlan do
   def specs(%{target_specs: specs}), do: specs
   def specs(%{ability: ability}), do: Map.get(ability, :targets, [])
 
+  def context(_pid, %{base_context: base_ctx, chosen_targets: chosen}),
+    do: Map.put(base_ctx, :chosen_targets, chosen)
+
   def context(pid, action) do
     %{
       controller_id: pid,

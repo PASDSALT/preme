@@ -67,4 +67,14 @@ defmodule Preme.Stack.TargetPlanTest do
                MapSet.new(for refs <- answers, is_list(refs), r <- refs, do: r)
     end
   end
+
+  test "a trigger action with base_context merges chosen_targets and supports rechecks and divisions" do
+    base = %{controller_id: :a, source_object_id: 11, stack_object_id: nil, x_value: 4}
+    action = %{target_specs: @slots, chosen_targets: %{t2: [{:player, :b}]}, base_context: base}
+    ctx = TargetPlan.context(:a, action)
+    assert ctx.source_object_id == 11
+    assert ctx.chosen_targets == %{t2: [{:player, :b}]}
+    assert [{%{id: :t2}, [{:player, :b}], %{}}] = TargetPlan.rechecks(:choose_targets, action)
+    assert [%{id: :t2}] = TargetPlan.divisions(action)
+  end
 end

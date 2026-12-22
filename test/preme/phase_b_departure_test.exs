@@ -1,0 +1,527 @@
+defmodule Preme.PhaseBDepartureTest do
+  use ExUnit.Case, async: true
+
+  alias Preme.{
+    CardDefinition,
+    Combat,
+    Effects.VM,
+    Engine,
+    Events,
+    ModeSpec,
+    PendingTrigger,
+    TargetSpec,
+    Triggers
+  }
+
+  defp card(name, attrs) do
+    struct!(
+      CardDefinition,
+      [oracle_id: name, name: name, layout: "normal", supported?: true] ++ attrs
+    )
+  end
+
+  defp creature(name, p, t, abilities \\ []) do
+    card(name, types: [:creature], power: p, toughness: t, abilities: abilities)
+  end
+
+  describe "Triggers departure refresh unified via TargetPlan / TargetAnnouncement" do
+    test "handle_trigger_choose_targets removes trigger when a prior slot's target departs" do
+      {:ok, state, _} =
+        Engine.from_setup(%{
+          turn_order: [:alice, :bob, :carol],
+          active_player_id: :alice,
+          step: :precombat_main,
+          seed: 11,
+          players: %{
+            alice: %{battlefield: [%{card_def: creature("Src", 1, 1)}]},
+            bob: %{battlefield: [%{card_def: creature("BobBear", 2, 2)}]},
+            carol: %{battlefield: [%{card_def: creature("CarolBear", 2, 2)}]}
+          }
+        })
+
+      [src_oid] = Enum.filter(state.zones[:battlefield], &(state.objects[&1].owner_id == :alice))
+      [bob_oid] = Enum.filter(state.zones[:battlefield], &(state.objects[&1].owner_id == :bob))
+
+      [carol_oid] =
+        Enum.filter(state.zones[:battlefield], &(state.objects[&1].owner_id == :carol))
+
+      slot1 = %TargetSpec{id: :t1, filter: {:type, :creature}, count: 1}
+      slot2 = %TargetSpec{id: :t2, filter: {:type, :creature}, count: 1}
+
+      trig = %PendingTrigger{
+        id: 1,
+        controller_id: :alice,
+        source_object_id: src_oid,
+        source_entity_id: state.objects[src_oid].entity_id,
+        source_name: "Src",
+        ability_id: {:line, 1},
+        line: 1,
+        event: :enters_battlefield,
+        targets: [slot1, slot2],
+        effect: {:change_life, :gain, :controller, 1}
+      }
+
+      {:awaiting_input, :alice, p1, s1, _} =
+        Triggers.flush_pending(
+          %{state | pending_triggers: [trig]},
+          [],
+          {Preme.Turn, :grant_priority_with_sba, %{player_id: :alice}}
+        )
+
+      assert p1.kind == :choose_targets
+      assert p1.options.slot_id == :t1
+
+      # Choose Carol's creature for slot 1 -> prompts for slot 2
+      {:awaiting_input, :alice, p2, s2, _} =
+        Engine.handle_action(s1, :alice, {:respond, p1.id, [{:object, carol_oid}]})
+
+      assert p2.kind == :choose_targets
+      assert p2.options.slot_id == :t2
+      assert {:object, bob_oid} in p2.options.legal_targets
+
+      # Carol concedes during slot 2 -> prior slot 1 is now invalid, trigger MUST be removed
+      assert {:ok, after_concede, evs} = Engine.handle_action(s2, :carol, :concede)
+      assert after_concede.pending_prompt == nil
+      assert after_concede.zones[:stack] == []
+      assert Enum.any?(evs, &match?(%Events.TriggerRemoved{}, &1))
+    end
+
+    test "handle_trigger_divide_among_targets removes trigger when a chosen target departs" do
+      {:ok, state, _} =
+        Engine.from_setup(%{
+          turn_order: [:alice, :bob, :carol],
+          active_player_id: :alice,
+          step: :precombat_main,
+          seed: 12,
+          players: %{
+            alice: %{battlefield: [%{card_def: creature("Src", 1, 1)}]},
+            bob: %{},
+            carol: %{}
+          }
+        })
+
+      [src_oid] = state.zones[:battlefield]
+
+      slot = %TargetSpec{id: :t1, filter: :player, count: {:range, 1, 2}, divide: 3}
+
+      trig = %PendingTrigger{
+        id: 1,
+        controller_id: :alice,
+        source_object_id: src_oid,
+        source_entity_id: state.objects[src_oid].entity_id,
+        source_name: "Src",
+        ability_id: {:line, 1},
+        line: 1,
+        event: :enters_battlefield,
+        targets: [slot],
+        effect: {:deal_damage, :self, {:slot, :t1}, {:divided, :t1}}
+      }
+
+      {:awaiting_input, :alice, p1, s1, _} =
+        Triggers.flush_pending(
+          %{state | pending_triggers: [trig]},
+          [],
+          {Preme.Turn, :grant_priority_with_sba, %{player_id: :alice}}
+        )
+
+      {:awaiting_input, :alice, p2, s2, _} =
+        Engine.handle_action(s1, :alice, {:respond, p1.id, [{:player, :bob}, {:player, :carol}]})
+
+      assert p2.kind == :divide_among_targets
+
+      # Carol concedes during division -> trigger MUST be removed instead of keeping dead Carol
+      assert {:ok, after_concede, evs} = Engine.handle_action(s2, :carol, :concede)
+      assert after_concede.pending_prompt == nil
+      assert after_concede.zones[:stack] == []
+      assert Enum.any?(evs, &match?(%Events.TriggerRemoved{}, &1))
+    end
+
+    test "handle_trigger_choose_modes refreshes options.min and options.max after departure" do
+      {:ok, state, _} =
+        Engine.from_setup(%{
+          turn_order: [:alice, :bob, :carol],
+          active_player_id: :alice,
+          step: :precombat_main,
+          seed: 13,
+          players: %{
+            alice: %{battlefield: [%{card_def: creature("Src", 1, 1)}]},
+            bob: %{battlefield: [%{card_def: creature("BobBear", 2, 2)}]},
+            carol: %{
+              battlefield: [
+                %{card_def: card("CarolRock", types: [:artifact], mana_cost: %{}, mana_value: 0)}
+              ]
+            }
+          }
+        })
+
+      [src_oid] = Enum.filter(state.zones[:battlefield], &(state.objects[&1].owner_id == :alice))
+
+      mode1 = %ModeSpec{
+        id: 1,
+        label: "Destroy creature",
+        targets: [%TargetSpec{id: :t1, filter: {:type, :creature}, count: 1}],
+        effect: {:destroy, {:slot, :t1}}
+      }
+
+      mode2 = %ModeSpec{
+        id: 2,
+        label: "Destroy artifact",
+        targets: [%TargetSpec{id: :t1, filter: {:type, :artifact}, count: 1}],
+        effect: {:destroy, {:slot, :t1}}
+      }
+
+      trig = %PendingTrigger{
+        id: 1,
+        controller_id: :alice,
+        source_object_id: src_oid,
+        source_entity_id: state.objects[src_oid].entity_id,
+        source_name: "Src",
+        ability_id: {:line, 1},
+        line: 1,
+        event: :enters_battlefield,
+        modes: [mode1, mode2],
+        mode_count: {:range, 1, 2},
+        allow_repeat_modes?: false,
+        targets: [],
+        effect: nil
+      }
+
+      {:awaiting_input, :alice, p1, s1, _} =
+        Triggers.flush_pending(
+          %{state | pending_triggers: [trig]},
+          [],
+          {Preme.Turn, :grant_priority_with_sba, %{player_id: :alice}}
+        )
+
+      assert p1.kind == :choose_modes
+      assert p1.options.legal_modes == [1, 2]
+      assert p1.options.min == 1
+      assert p1.options.max == 2
+
+      # Carol concedes, taking the only artifact -> only mode 1 remains legal (bounds follow ModeSpec.offer)
+      assert {:awaiting_input, :alice, p2, s2, _} = Engine.handle_action(s1, :carol, :concede)
+      assert p2.kind == :choose_modes
+      assert p2.options.legal_modes == [1]
+      assert p2.options.min == 1
+      assert p2.options.max == 2
+
+      assert {:error, :invalid_modes} =
+               Engine.handle_action(s2, :alice, {:respond, p2.id, [1, 2]})
+
+      # If mode_count requires 2 distinct modes and Carol concedes leaving only 1, trigger is removed
+      {:awaiting_input, :alice, _p3, s3, _} =
+        Triggers.flush_pending(
+          %{state | pending_triggers: [%{trig | mode_count: 2}]},
+          [],
+          {Preme.Turn, :grant_priority_with_sba, %{player_id: :alice}}
+        )
+
+      assert {:ok, done, evs} = Engine.handle_action(s3, :carol, :concede)
+      assert done.pending_prompt == nil
+      assert Enum.any?(evs, &match?(%Events.TriggerRemoved{reason: :no_legal_modes}, &1))
+    end
+  end
+
+  describe "Effects.Departure FaceDown multi-player more_pids preservation" do
+    test "manifest from hand continues to Bob when Alice concedes" do
+      bear = creature("Bear", 2, 2)
+
+      {:ok, state, _} =
+        Engine.from_setup(%{
+          turn_order: [:alice, :bob, :carol],
+          active_player_id: :alice,
+          step: :precombat_main,
+          seed: 21,
+          players: %{
+            alice: %{hand: [%{card_def: bear}]},
+            bob: %{hand: [%{card_def: bear}]},
+            carol: %{}
+          }
+        })
+
+      {:awaiting_input, :alice, p1, s1, _} =
+        VM.run(state, {:manifest, :each_player, :hand, %{}}, %{
+          controller_id: :alice,
+          source_object_id: nil
+        })
+
+      assert p1.options.reason == :choose_manifest_from_hand
+
+      # Alice concedes -> Bob must still be prompted to manifest from hand
+      assert {:awaiting_input, :bob, p2, _s2, _} = Engine.handle_action(s1, :alice, :concede)
+      assert p2.options.reason == :choose_manifest_from_hand
+      assert p2.player_id == :bob
+    end
+
+    test "manifest dread continues to Bob when Alice concedes" do
+      bear = creature("Bear", 2, 2)
+
+      {:ok, state, _} =
+        Engine.from_setup(%{
+          turn_order: [:alice, :bob, :carol],
+          active_player_id: :alice,
+          step: :precombat_main,
+          seed: 22,
+          players: %{
+            alice: %{library: [%{card_def: bear}, %{card_def: bear}]},
+            bob: %{library: [%{card_def: bear}, %{card_def: bear}]},
+            carol: %{}
+          }
+        })
+
+      {:awaiting_input, :alice, p1, s1, _} =
+        VM.run(state, {:manifest_dread, :each_player, %{}}, %{
+          controller_id: :alice,
+          source_object_id: nil
+        })
+
+      assert p1.options.reason == :choose_manifest_dread
+
+      # Alice concedes -> Bob must still be prompted to manifest dread
+      assert {:awaiting_input, :bob, p2, _s2, _} = Engine.handle_action(s1, :alice, :concede)
+      assert p2.options.reason == :choose_manifest_dread
+      assert p2.player_id == :bob
+    end
+  end
+
+  describe "LibraryActions opponent-library departure refresh" do
+    test "handle_choose_objects and handle_order_library_cards skip cleanly when library owner departs" do
+      bear = creature("Bear", 2, 2)
+
+      {:ok, state, _} =
+        Engine.from_setup(%{
+          turn_order: [:alice, :bob, :carol],
+          active_player_id: :alice,
+          step: :precombat_main,
+          seed: 31,
+          players: %{
+            alice: %{},
+            bob: %{},
+            carol: %{library: [%{card_def: bear}, %{card_def: bear}, %{card_def: bear}]}
+          }
+        })
+
+      op =
+        {:look_top_and_pick, :controller, 3, :card,
+         %{
+           library_owner: {:slot, :t1},
+           max: 1,
+           up_to?: true,
+           reveal?: false,
+           destination: :hand,
+           rest_destination: :bottom_any_order
+         }}
+
+      ctx = %{controller_id: :alice, source_object_id: nil, targets: %{t1: [{:player, :carol}]}}
+
+      # Case 1: Carol concedes during :handle_choose_objects
+      {:awaiting_input, :alice, p1, s1, _} = VM.run(state, op, ctx)
+
+      assert p1.kind == :choose_objects
+      assert {:ok, done1, _} = Engine.handle_action(s1, :carol, :concede)
+      assert done1.pending_prompt == nil
+      assert done1.players.carol.lost?
+
+      # Case 2: Alice picks 1 card -> prompted to order Carol's remaining 2 cards, then Carol concedes
+      [pick | _] = p1.options.candidates
+
+      {:awaiting_input, :alice, p2, s2, _} =
+        Engine.handle_action(s1, :alice, {:respond, p1.id, [pick]})
+
+      assert p2.kind == :order_library_cards
+      assert p2.options.library_owner_id == :carol
+
+      assert {:ok, done2, _} = Engine.handle_action(s2, :carol, :concede)
+      assert done2.pending_prompt == nil
+      assert done2.players.carol.lost?
+    end
+  end
+
+  describe "Combat departure refresh" do
+    test "blocker damage assignment prunes stale attacker assignments when borrowed blocker's owner departs" do
+      {:ok, state, labels} =
+        Engine.from_setup(%{
+          turn_order: [:alice, :bob, :carol],
+          active_player_id: :alice,
+          step: :declare_attackers,
+          seed: 41,
+          players: %{
+            alice: %{
+              battlefield: [
+                %{card_def: creature("BigAttacker", 4, 4), label: "big"},
+                %{card_def: creature("SmallA", 1, 2), label: "sa"},
+                %{card_def: creature("SmallB", 1, 2), label: "sb"}
+              ]
+            },
+            bob: %{
+              battlefield: [
+                %{card_def: creature("BobBlocker", 2, 4), label: "bob_blk"},
+                %{card_def: creature("BobMulti", 3, 3), label: "bob_multi"}
+              ]
+            },
+            carol: %{
+              battlefield: [
+                %{card_def: creature("BorrowedBlk", 2, 2), label: "carol_blk"}
+              ]
+            }
+          }
+        })
+
+      oid = fn label ->
+        eid = Map.fetch!(labels, label)
+        Enum.find_value(state.objects, fn {id, o} -> if o.entity_id == eid, do: id end)
+      end
+
+      big = oid.("big")
+      sa = oid.("sa")
+      sb = oid.("sb")
+      bob_blk = oid.("bob_blk")
+      bob_multi = oid.("bob_multi")
+      carol_blk = oid.("carol_blk")
+
+      # Give Bob control of Carol's blocker so Bob can block BigAttacker with both bob_blk and carol_blk
+      state = put_in(state.objects[carol_blk].controller_id, :bob)
+
+      # Set up combat state directly at combat_damage entry:
+      # - BigAttacker (4/4) blocked by bob_blk (2/4) AND carol_blk (2/2, owned by carol)
+      # - BobMulti (3/3) blocking SmallA and SmallB (so Bob gets a :blockers prompt after Alice)
+      combat = %Preme.CombatState{
+        attackers: %{big => {:player, :bob}, sa => {:player, :bob}, sb => {:player, :bob}},
+        attacker_defenders: %{big => :bob, sa => :bob, sb => :bob},
+        blockers: %{bob_blk => [big], carol_blk => [big], bob_multi => [sa, sb]},
+        blocked_by: %{big => [bob_blk, carol_blk], sa => [bob_multi], sb => [bob_multi]},
+        blocked_attackers: MapSet.new([big, sa, sb]),
+        blockers_declared?: true
+      }
+
+      {:awaiting_input, :alice, p_atk, s1, _} =
+        Combat.enter_combat_damage(%{state | step: :combat_damage, combat: combat}, [])
+
+      assert p_atk.kind == :assign_combat_damage
+
+      # Alice assigns 2 to bob_blk and 2 to carol_blk -> prompts Bob for bob_multi
+      {:awaiting_input, :bob, p_blk, s2, _} =
+        Engine.handle_action(
+          s1,
+          :alice,
+          {:respond, p_atk.id, %{big => %{bob_blk => 2, carol_blk => 2}}}
+        )
+
+      assert p_blk.kind == :assign_combat_damage
+
+      # Carol concedes! carol_blk leaves the game, leaving bob_blk as BigAttacker's ONLY blocker.
+      {:awaiting_input, :bob, p_blk2, s3, _} = Engine.handle_action(s2, :carol, :concede)
+      assert p_blk2.kind == :assign_combat_damage
+
+      # Bob submits blocker damage -> BigAttacker MUST deal all 4 damage to bob_blk (killing it!),
+      # not stale 2 damage!
+      {:ok, after_dmg, _evs} =
+        Engine.handle_action(s3, :bob, {:respond, p_blk2.id, %{bob_multi => %{sa => 2, sb => 1}}})
+
+      # bob_blk was 2/4 and took 4 lethal damage -> moved to Bob's graveyard
+      refute Map.has_key?(after_dmg.objects, bob_blk)
+    end
+
+    test "handle_enlist preserves prompt ID when another player concedes" do
+      enlist_ability = %{
+        id: {:line, 1},
+        line: 1,
+        kind: :triggered,
+        event: :enlist,
+        targets: [],
+        effect: :noop
+      }
+
+      {:ok, state, _} =
+        Engine.from_setup(%{
+          turn_order: [:alice, :bob, :carol],
+          active_player_id: :alice,
+          step: :beginning_of_combat,
+          seed: 42,
+          players: %{
+            alice: %{
+              battlefield: [
+                %{card_def: creature("Enlister", 2, 2, [enlist_ability])},
+                %{card_def: creature("Helper", 2, 2)}
+              ]
+            },
+            bob: %{},
+            carol: %{}
+          }
+        })
+
+      # Advance to declare_attackers
+      {:ok, s1, _} = Engine.handle_action(state, :alice, :pass_priority)
+      {:ok, s2, _} = Engine.handle_action(s1, :bob, :pass_priority)
+      {:awaiting_input, :alice, p_atk, s3, _} = Engine.handle_action(s2, :carol, :pass_priority)
+      assert p_atk.kind == :declare_attackers
+
+      enlister =
+        Enum.find(s3.zones[:battlefield], &(s3.objects[&1].base.name == "Enlister"))
+
+      {:awaiting_input, :alice, p_enlist, s4, _} =
+        Engine.handle_action(s3, :alice, {:respond, p_atk.id, %{enlister => {:player, :bob}}})
+
+      assert p_enlist.kind == :choose_objects
+      orig_id = p_enlist.id
+
+      # Carol concedes during enlist -> rebuilt :declare_attackers prompt preserves orig_id
+      assert {:awaiting_input, :alice, rebuilt, _s5, _} =
+               Engine.handle_action(s4, :carol, :concede)
+
+      assert rebuilt.kind == :declare_attackers
+      assert rebuilt.id == orig_id
+    end
+  end
+
+  describe "Announcement zombie mana-ability :choose_x cancellation" do
+    test "mana ability :choose_x cancels when borrowed tap source leaves even with pre-existing shortage" do
+      x_rock =
+        card("XRock",
+          types: [:artifact],
+          mana_cost: %{},
+          mana_value: 0,
+          abilities: [
+            %{
+              id: {:line, 1},
+              line: 1,
+              kind: :activated,
+              source_zones: [:battlefield],
+              cost: [{:mana, %{X: 1, generic: 2}}, :tap],
+              targets: [],
+              effect: {:add_mana, :C, 1}
+            }
+          ]
+        )
+
+      {:ok, state, labels} =
+        Engine.from_setup(%{
+          turn_order: [:alice, :bob, :carol],
+          active_player_id: :alice,
+          step: :precombat_main,
+          seed: 51,
+          players: %{
+            alice: %{},
+            bob: %{},
+            carol: %{battlefield: [%{card_def: x_rock, label: "xrock"}]}
+          }
+        })
+
+      eid = Map.fetch!(labels, "xrock")
+      xrock_oid = Enum.find_value(state.objects, fn {id, o} -> if o.entity_id == eid, do: id end)
+
+      # Alice controls Carol's XRock with 0 mana available (pre-existing mana shortage for {X}{2}!)
+      state = put_in(state.objects[xrock_oid].controller_id, :alice)
+
+      {:awaiting_input, :alice, p_x, s1, _} =
+        Engine.handle_action(state, :alice, {:activate_mana_ability, xrock_oid, {:line, 1}})
+
+      assert p_x.kind == :choose_x
+
+      # Carol concedes -> XRock leaves the game -> :choose_x MUST cancel cleanly instead of surviving as a zombie!
+      assert {:ok, done, evs} = Engine.handle_action(s1, :carol, :concede)
+      assert done.pending_prompt == nil
+      assert Enum.any?(evs, &match?(%Events.ActionCancelled{}, &1))
+    end
+  end
+end

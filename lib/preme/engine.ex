@@ -358,7 +358,7 @@ defmodule Preme.Engine do
     state = %{
       state
       | passed_priority: MapSet.delete(state.passed_priority, player_id),
-        suspended_prompts: prune_suspended_prompts(state.suspended_prompts, player_id)
+        suspended_prompts: prune_suspended_prompts(state.suspended_prompts, state.players)
     }
 
     surviving_prompt = surviving_prompt(state, k_ctx)
@@ -423,13 +423,13 @@ defmodule Preme.Engine do
     end
   end
 
-  defp prune_suspended_prompts(frames, departed_pid) when is_list(frames) do
+  defp prune_suspended_prompts(frames, players) when is_list(frames) do
     Enum.flat_map(frames, fn
       %Preme.ContinuationFrame{owner_ids: []} = frame ->
         [frame]
 
       %Preme.ContinuationFrame{owner_ids: owners} = frame ->
-        case Enum.reject(owners, &(&1 == departed_pid)) do
+        case Enum.filter(owners, &Player.live?(players, &1)) do
           [] -> []
           remaining -> [%{frame | owner_ids: remaining}]
         end

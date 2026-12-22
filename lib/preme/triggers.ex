@@ -28,6 +28,8 @@ defmodule Preme.Triggers do
   alias Preme.PendingTrigger
   alias Preme.Player
   alias Preme.Prompt
+  alias Preme.Stack.TargetAnnouncement
+  alias Preme.Stack.TargetPlan
   alias Preme.Targeting
   alias Preme.TargetSpec
   alias Preme.Triggers.Collection
@@ -183,21 +185,20 @@ defmodule Preme.Triggers do
     {live_players, live_triggers} =
       prune_departed_trigger_queue(state, departed_pid, rest_players, rest_triggers)
 
-    slot_ctx = Map.put(trigger_target_ctx(trigger), :chosen_targets, chosen_targets)
+    action = trigger_target_action(trigger, chosen_targets)
+    slot_ctx = TargetPlan.context(pid, action)
     chars_map = Characteristics.all(state)
 
-    if Targeting.satisfiable?(state, [spec | rest_specs], slot_ctx, chars_map) do
-      legal = Targeting.legal_targets(state, spec, slot_ctx, chars_map)
-
-      {min_targets, max_targets} =
-        Targeting.prompt_count_bounds(state, spec, legal, slot_ctx, rest_specs, chars_map)
+    if TargetAnnouncement.valid_after_departure?(state, prompt, action) and
+         Targeting.satisfiable?(state, [spec | rest_specs], slot_ctx, chars_map) do
+      slot_opts =
+        TargetAnnouncement.choose_options(state, pid, [spec | rest_specs], action, chars_map)
 
       updated_opts =
-        Map.merge(prompt.options, %{
-          legal_targets: legal,
-          min_targets: min_targets,
-          max_targets: max_targets
-        })
+        Map.merge(
+          prompt.options,
+          Map.take(slot_opts, [:legal_targets, :min_targets, :max_targets])
+        )
 
       updated_ctx = %{
         ctx
@@ -253,38 +254,39 @@ defmodule Preme.Triggers do
         Targeting.satisfiable?(state, specs, t_ctx, chars_map)
       end)
 
-    offer = ModeSpec.offer(trigger.mode_count, modes, trigger.allow_repeat_modes?, legal_modes)
+    case ModeSpec.offer(trigger.mode_count, modes, trigger.allow_repeat_modes?, legal_modes) do
+      {:ok, min_m, max_m} ->
+        legal_mode_ids = Enum.map(legal_modes, & &1.id)
 
-    if offer != :none do
-      legal_mode_ids = Enum.map(legal_modes, & &1.id)
+        updated_ctx = %{
+          ctx
+          | legal_mode_ids: legal_mode_ids,
+            remaining_players: live_players,
+            remaining_triggers: live_triggers
+        }
 
-      updated_ctx = %{
-        ctx
-        | legal_mode_ids: legal_mode_ids,
-          remaining_players: live_players,
-          remaining_triggers: live_triggers
-      }
+        updated = %{
+          prompt
+          | options:
+              Map.merge(prompt.options, %{legal_modes: legal_mode_ids, min: min_m, max: max_m}),
+            continuation: {__MODULE__, :handle_trigger_choose_modes, updated_ctx}
+        }
 
-      updated = %{
-        prompt
-        | options: Map.put(prompt.options, :legal_modes, legal_mode_ids),
-          continuation: {__MODULE__, :handle_trigger_choose_modes, updated_ctx}
-      }
+        {:awaiting_input, pid, updated,
+         %{state | priority_player_id: nil, pending_prompt: updated}, events}
 
-      {:awaiting_input, pid, updated, %{state | priority_player_id: nil, pending_prompt: updated},
-       events}
-    else
-      {next_state, removed_evs} =
-        emit_triggers_removed(%{state | pending_prompt: nil}, [trigger], :no_legal_modes)
+      :none ->
+        {next_state, removed_evs} =
+          emit_triggers_removed(%{state | pending_prompt: nil}, [trigger], :no_legal_modes)
 
-      stack_triggers_one_by_one(
-        next_state,
-        rest_for_player,
-        live_players,
-        live_triggers,
-        events ++ removed_evs,
-        on_complete
-      )
+        stack_triggers_one_by_one(
+          next_state,
+          rest_for_player,
+          live_players,
+          live_triggers,
+          events ++ removed_evs,
+          on_complete
+        )
     end
   end
 
@@ -313,20 +315,45 @@ defmodule Preme.Triggers do
   def handle_other_player_departed(
         %GameState{} = state,
         %Prompt{player_id: pid} = prompt,
-        fun,
+        :handle_trigger_divide_among_targets,
         {departed_pid,
-         %{remaining_players: rest_players, remaining_triggers: rest_triggers} = ctx},
+         %{
+           trigger: trigger,
+           chosen_targets: chosen_targets,
+           remaining_for_player: rest_for_player,
+           remaining_players: rest_players,
+           remaining_triggers: rest_triggers,
+           on_complete: on_complete
+         } = ctx},
         events
-      )
-      when fun == :handle_trigger_divide_among_targets do
+      ) do
     {live_players, live_triggers} =
       prune_departed_trigger_queue(state, departed_pid, rest_players, rest_triggers)
 
-    updated_ctx = %{ctx | remaining_players: live_players, remaining_triggers: live_triggers}
-    updated = %{prompt | continuation: {__MODULE__, fun, updated_ctx}}
+    action = trigger_target_action(trigger, chosen_targets)
 
-    {:awaiting_input, pid, updated, %{state | priority_player_id: nil, pending_prompt: updated},
-     events}
+    if TargetAnnouncement.valid_after_departure?(state, prompt, action) do
+      updated_ctx = %{ctx | remaining_players: live_players, remaining_triggers: live_triggers}
+
+      updated = %{
+        prompt
+        | continuation: {__MODULE__, :handle_trigger_divide_among_targets, updated_ctx}
+      }
+
+      {:awaiting_input, pid, updated, %{state | priority_player_id: nil, pending_prompt: updated},
+       events}
+    else
+      {next_state, removed_evs} = emit_triggers_removed(%{state | pending_prompt: nil}, [trigger])
+
+      stack_triggers_one_by_one(
+        next_state,
+        rest_for_player,
+        live_players,
+        live_triggers,
+        events ++ removed_evs,
+        on_complete
+      )
+    end
   end
 
   def handle_other_player_departed(state, %Prompt{} = prompt, _fun, _info, events) do
@@ -334,15 +361,12 @@ defmodule Preme.Triggers do
      %{state | priority_player_id: nil, pending_prompt: prompt}, events}
   end
 
-  defp prune_departed_trigger_queue(state, departed_pid, rest_players, rest_triggers) do
-    live_players =
-      Enum.filter(rest_players, fn pid ->
-        pid != departed_pid and Player.live?(state.players, pid)
-      end)
+  defp prune_departed_trigger_queue(state, _departed_pid, rest_players, rest_triggers) do
+    live_players = Enum.filter(rest_players, &Player.live?(state.players, &1))
 
     live_triggers =
       Enum.filter(rest_triggers, fn %PendingTrigger{controller_id: ctrl} ->
-        ctrl != departed_pid and Player.live?(state.players, ctrl)
+        Player.live?(state.players, ctrl)
       end)
 
     {live_players, live_triggers}
@@ -496,7 +520,7 @@ defmodule Preme.Triggers do
   @spec handle_trigger_choose_targets(GameState.t(), Prompt.t(), term(), map()) :: step_result()
   def handle_trigger_choose_targets(
         %GameState{} = state,
-        %Prompt{},
+        %Prompt{player_id: pid},
         answer,
         %{
           trigger: trigger,
@@ -509,32 +533,26 @@ defmodule Preme.Triggers do
           on_complete: on_complete
         }
       ) do
-    t_ctx = Map.put(trigger_target_ctx(trigger), :chosen_targets, chosen_targets)
+    action = trigger_target_action(trigger, chosen_targets)
 
-    with {:ok, chosen_refs} <- Targeting.validate_slot_selection(state, spec, answer, t_ctx) do
-      next_chosen = Map.put(chosen_targets, spec.id, chosen_refs)
-
-      # CR 603.3d / CR 601.2c: Reject choices that leave a remaining cross-slot target
-      # unsatisfiable so mandatory triggers can never deadlock on an unanswerable slot.
-      if rest_specs != [] and
-           not Targeting.satisfiable?(
+    with {:ok, next_chosen} <-
+           TargetAnnouncement.select(
              state,
-             rest_specs,
-             Map.put(t_ctx, :chosen_targets, next_chosen)
+             pid,
+             action,
+             %{spec: spec, remaining_specs: rest_specs},
+             answer
            ) do
-        {:error, :no_legal_targets}
-      else
-        cleared = %{state | pending_prompt: nil}
+      cleared = %{state | pending_prompt: nil}
 
-        queue = %{
-          remaining_for_player: rest_for_player,
-          remaining_players: rest_players,
-          remaining_triggers: rest_triggers,
-          on_complete: on_complete
-        }
+      queue = %{
+        remaining_for_player: rest_for_player,
+        remaining_players: rest_players,
+        remaining_triggers: rest_triggers,
+        on_complete: on_complete
+      }
 
-        choose_trigger_targets(cleared, trigger, rest_specs, next_chosen, queue, [])
-      end
+      choose_trigger_targets(cleared, trigger, rest_specs, next_chosen, queue, [])
     end
   end
 
@@ -840,10 +858,7 @@ defmodule Preme.Triggers do
     t_ctx = trigger_target_ctx(trigger)
 
     # CR 601.2d / CR 603.3d: Strip slots resolved to {0, 0} (e.g. optional division with X=0).
-    active_specs =
-      Enum.reject(target_specs, fn spec ->
-        Targeting.effective_count_bounds(spec, t_ctx) == {0, 0}
-      end)
+    active_specs = TargetAnnouncement.active_specs(target_specs, t_ctx)
 
     trigger =
       if length(active_specs) == length(target_specs) do
@@ -891,10 +906,7 @@ defmodule Preme.Triggers do
   end
 
   defp choose_trigger_targets(state, trigger, [], chosen_targets, queue, acc_events) do
-    divide_specs =
-      Enum.filter(trigger.targets, fn spec ->
-        not is_nil(spec.divide) and Map.get(chosen_targets, spec.id, []) != []
-      end)
+    divide_specs = TargetPlan.divisions(trigger_target_action(trigger, chosen_targets))
 
     continue_trigger_divisions(
       state,
@@ -918,13 +930,24 @@ defmodule Preme.Triggers do
     pid = trigger.controller_id
     player = Map.fetch!(state.players, pid)
     {prompt_id, state} = GameState.allocate_prompt_id(state)
+    action = trigger_target_action(trigger, chosen_targets)
+    slot_options = TargetAnnouncement.choose_options(state, pid, [spec | rest_specs], action)
 
-    slot_ctx = Map.put(trigger_target_ctx(trigger), :chosen_targets, chosen_targets)
-    chars_map = Characteristics.all(state)
-    legal = Targeting.legal_targets(state, spec, slot_ctx, chars_map)
-
-    {min_targets, max_targets} =
-      Targeting.prompt_count_bounds(state, spec, legal, slot_ctx, rest_specs, chars_map)
+    source_options = %{
+      source_kind: :triggered_ability,
+      trigger_id: trigger.id,
+      source_object_id: trigger.source_object_id,
+      source_entity_id: trigger.source_entity_id,
+      source_name: trigger.source_name,
+      line: trigger.line,
+      from_object_id: trigger.from_object_id,
+      from_entity_id: trigger.from_entity_id,
+      from_line: trigger.from_line,
+      triggering_object_id: trigger.event_object.object_id,
+      triggering_object_entity_id: trigger.event_object.entity_id,
+      refers_to_event_object?: trigger.event_object.refers?,
+      for_entity_id: for_entity_id(trigger)
+    }
 
     prompt = %Prompt{
       id: prompt_id,
@@ -932,33 +955,7 @@ defmodule Preme.Triggers do
       kind: :choose_targets,
       message: "#{player.name}: Choose target for {SELF}'s trigger.",
       allow_mana_abilities?: false,
-      options: %{
-        source_kind: :triggered_ability,
-        trigger_id: trigger.id,
-        source_object_id: trigger.source_object_id,
-        source_entity_id: trigger.source_entity_id,
-        source_name: trigger.source_name,
-        line: trigger.line,
-        from_object_id: trigger.from_object_id,
-        from_entity_id: trigger.from_entity_id,
-        from_line: trigger.from_line,
-        triggering_object_id: trigger.event_object.object_id,
-        triggering_object_entity_id: trigger.event_object.entity_id,
-        refers_to_event_object?: trigger.event_object.refers?,
-        for_entity_id: for_entity_id(trigger),
-        slot_id: spec.id,
-        spec: spec,
-        min_targets: min_targets,
-        max_targets: max_targets,
-        slot_index: length(trigger.targets) - length(rest_specs),
-        total_slots: length(trigger.targets),
-        remaining_slot_bounds:
-          Enum.map(rest_specs, fn %TargetSpec{} = s ->
-            {mn, mx} = TargetSpec.count_bounds(s)
-            %{min: mn, max: mx}
-          end),
-        legal_targets: legal
-      },
+      options: Map.merge(source_options, slot_options),
       continuation:
         {__MODULE__, :handle_trigger_choose_targets,
          %{
@@ -1002,67 +999,76 @@ defmodule Preme.Triggers do
   defp continue_trigger_divisions(
          state,
          trigger,
-         [%TargetSpec{id: sid, divide: div_spec} | rest_specs],
+         [%TargetSpec{id: sid} = spec | rest_specs],
          chosen_targets,
          chosen_divisions,
          queue,
          acc_events
        ) do
-    chosen_refs = Map.get(chosen_targets, sid, [])
-    total = if div_spec == :x, do: trigger.x_value || 0, else: div_spec
+    pid = trigger.controller_id
+    action = trigger_target_action(trigger, chosen_targets)
 
-    if chosen_refs == [] or not is_integer(total) or total <= 0 do
-      continue_trigger_divisions(
-        state,
-        trigger,
-        rest_specs,
-        chosen_targets,
-        chosen_divisions,
-        queue,
-        acc_events
-      )
-    else
-      pid = trigger.controller_id
-      player = Map.fetch!(state.players, pid)
-      {prompt_id, state} = GameState.allocate_prompt_id(state)
+    case TargetAnnouncement.divide_spec(pid, spec, action) do
+      :skip ->
+        continue_trigger_divisions(
+          state,
+          trigger,
+          rest_specs,
+          chosen_targets,
+          chosen_divisions,
+          queue,
+          acc_events
+        )
 
-      prompt = %Prompt{
-        id: prompt_id,
-        player_id: pid,
-        kind: :divide_among_targets,
-        message: "#{player.name}: Divide #{total} among targets for {SELF}'s trigger.",
-        allow_mana_abilities?: false,
-        options: %{
-          source_kind: :triggered_ability,
-          trigger_id: trigger.id,
-          source_object_id: trigger.source_object_id,
-          source_entity_id: trigger.source_entity_id,
-          source_name: trigger.source_name,
-          line: trigger.line,
-          slot_id: sid,
-          total: total,
-          targets: chosen_refs
-        },
-        continuation:
-          {__MODULE__, :handle_trigger_divide_among_targets,
-           %{
-             trigger: trigger,
-             slot_id: sid,
-             total: total,
-             chosen_refs: chosen_refs,
-             remaining_specs: rest_specs,
-             chosen_targets: chosen_targets,
-             chosen_divisions: chosen_divisions,
-             remaining_for_player: queue.remaining_for_player,
-             remaining_players: queue.remaining_players,
-             remaining_triggers: queue.remaining_triggers,
-             on_complete: queue.on_complete
-           }}
-      }
+      {:ok, chosen_refs, total} ->
+        player = Map.fetch!(state.players, pid)
+        {prompt_id, state} = GameState.allocate_prompt_id(state)
 
-      paused = %{state | priority_player_id: nil, pending_prompt: prompt}
-      {:awaiting_input, pid, prompt, paused, acc_events}
+        prompt = %Prompt{
+          id: prompt_id,
+          player_id: pid,
+          kind: :divide_among_targets,
+          message: "#{player.name}: Divide #{total} among targets for {SELF}'s trigger.",
+          allow_mana_abilities?: false,
+          options: %{
+            source_kind: :triggered_ability,
+            trigger_id: trigger.id,
+            source_object_id: trigger.source_object_id,
+            source_entity_id: trigger.source_entity_id,
+            source_name: trigger.source_name,
+            line: trigger.line,
+            slot_id: sid,
+            total: total,
+            targets: chosen_refs
+          },
+          continuation:
+            {__MODULE__, :handle_trigger_divide_among_targets,
+             %{
+               trigger: trigger,
+               slot_id: sid,
+               total: total,
+               chosen_refs: chosen_refs,
+               remaining_specs: rest_specs,
+               chosen_targets: chosen_targets,
+               chosen_divisions: chosen_divisions,
+               remaining_for_player: queue.remaining_for_player,
+               remaining_players: queue.remaining_players,
+               remaining_triggers: queue.remaining_triggers,
+               on_complete: queue.on_complete
+             }}
+        }
+
+        paused = %{state | priority_player_id: nil, pending_prompt: prompt}
+        {:awaiting_input, pid, prompt, paused, acc_events}
     end
+  end
+
+  defp trigger_target_action(%PendingTrigger{} = t, chosen_targets) do
+    %{
+      target_specs: t.targets,
+      chosen_targets: chosen_targets,
+      base_context: trigger_target_ctx(t)
+    }
   end
 
   defp trigger_target_ctx(%PendingTrigger{} = t) do

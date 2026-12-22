@@ -61,10 +61,11 @@ defmodule Preme.Prompt.Announcement do
       TargetAnnouncement.valid_after_departure?(state, prompt, action)
   end
 
-  # A pre-existing mana shortage cannot excuse a newly missing tap source.
+  # A pre-existing mana shortage cannot excuse a newly missing source on any
+  # Stack announcement prompt (including :choose_x / :choose_hybrid / :pay_mana).
   defp payment_source_available?(
          state,
-         %Prompt{kind: :pay_mana, player_id: pid, continuation: {Stack, _, _}},
+         %Prompt{player_id: pid, continuation: {Stack, _, _}},
          action
        ),
        do: Stack.payment_source_available?(state, pid, action)

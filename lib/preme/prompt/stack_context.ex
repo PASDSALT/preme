@@ -54,6 +54,36 @@ defmodule Preme.Prompt.StackContext do
   @by_function for {key, funs} <- @locations, fun <- funs, into: %{}, do: {fun, key}
   @nested Keyword.keys(@locations) -- [:direct]
 
+  # Reserve a serial at activation start so an interrupted parent and all
+  # its children have distinct identities. Only continuations carry the
+  # high-water mark. In particular it survives a nested snapshot restore.
+  def next_activation_id(%Prompt{continuation: {_, _, %{activation_serial: n}}}), do: n + 1
+  def next_activation_id(_), do: 1
+
+  def carry_serial(
+        {:awaiting_input, pid, %Prompt{continuation: {m, f, ctx}} = p, state, events},
+        n
+      )
+      when n > 0 and is_map(ctx) do
+    # Cancelling the reserved activation before it completed (and before
+    # any child completed) restores the exact outer prompt.
+    unused =
+      n == next_activation_id(p) and
+        Enum.any?(
+          events,
+          &match?(%Preme.Events.ActionCancelled{action: {:mana_ability, _, _}}, &1)
+        )
+
+    if unused or n < next_activation_id(p) do
+      {:awaiting_input, pid, p, state, events}
+    else
+      updated = %{p | continuation: {m, f, Map.put(ctx, :activation_serial, n)}}
+      {:awaiting_input, pid, updated, %{state | pending_prompt: updated}, events}
+    end
+  end
+
+  def carry_serial(result, _), do: result
+
   def cancellable?(fun, ctx) when is_map(ctx) do
     action =
       case Map.fetch(@by_function, fun) do

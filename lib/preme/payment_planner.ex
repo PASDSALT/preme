@@ -130,16 +130,10 @@ defmodule Preme.PaymentPlanner do
 
   @doc "Execute a verified automatic payment. Only a proven shortage is insufficient mana."
   def auto_pay(state, pid, opts) do
-    {result, _} = auto_pay_with_activations(state, pid, opts)
-    result
-  end
-
-  @doc false
-  def auto_pay_with_activations(state, pid, opts) do
     case plan_and_verify(state, pid, opts) do
-      {:ok, plan, verified} -> {verified, plan.activations}
-      {:error, :cannot_pay} -> {{:error, :insufficient_mana}, []}
-      {:error, _} = error -> {error, []}
+      {:ok, _, verified} -> verified
+      {:error, :cannot_pay} -> {:error, :insufficient_mana}
+      {:error, _} = error -> error
     end
   end
 
@@ -1113,10 +1107,9 @@ defmodule Preme.PaymentPlanner do
       end
 
     choice = act_ctx.chosen_mana || default_choice
-    {mod, fun, ctx} = pr.continuation
 
-    mod
-    |> apply(fun, [mid_state, pr, choice, ctx])
+    mid_state
+    |> Engine.handle_action(pid, {:respond, pr.id, choice})
     |> continue_planned_activation(pid, act_ctx, acc_events ++ mid_events)
   end
 
@@ -1129,10 +1122,9 @@ defmodule Preme.PaymentPlanner do
          acc_events
        ) do
     choice = Map.get(act_ctx.detail, :hybrid_choice) || List.first(alts)
-    {mod, fun, ctx} = pr.continuation
 
-    mod
-    |> apply(fun, [mid_state, pr, choice, ctx])
+    mid_state
+    |> Engine.handle_action(pid, {:respond, pr.id, choice})
     |> continue_planned_activation(pid, act_ctx, acc_events ++ mid_events)
   end
 
@@ -1144,10 +1136,8 @@ defmodule Preme.PaymentPlanner do
        ) do
     case resolve_inner_mana_payment(act_ctx) do
       {:ok, pay_answer} ->
-        {mod, fun, ctx} = inner_pr.continuation
-
-        mod
-        |> apply(fun, [mid_state, inner_pr, pay_answer, ctx])
+        mid_state
+        |> Engine.handle_action(pid, {:respond, inner_pr.id, pay_answer})
         |> continue_planned_activation(pid, act_ctx, acc_events ++ mid_events)
 
       :cannot_pay ->

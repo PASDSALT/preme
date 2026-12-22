@@ -154,13 +154,24 @@ defmodule Preme.Stack.ManaRollback do
       undo_diff: undo_diff,
       after_state: if(reversible?, do: nil, else: state)
     }
+    |> Map.put(:activation_id, activation_id(fin_ctx))
     |> Map.merge(Map.take(fin_ctx, [:damage_pairs]))
   end
 
+  defp activation_id(%{mode: {:prompt, outer}}),
+    do: Preme.Prompt.StackContext.next_activation_id(outer)
+
+  defp activation_id(_), do: nil
+
   defp public_reversed_entry(%{prefix_of: _}), do: []
 
-  defp public_reversed_entry(%{object_id: oid, ability_id: ab_id}) do
-    [%{object_id: oid, ability_id: ab_id, reversible?: true}]
+  defp public_reversed_entry(%{object_id: oid, ability_id: ab_id} = entry) do
+    [
+      Map.merge(
+        %{object_id: oid, ability_id: ab_id, reversible?: true},
+        Map.take(entry, [:activation_id])
+      )
+    ]
   end
 
   @doc """
@@ -231,27 +242,10 @@ defmodule Preme.Stack.ManaRollback do
   end
 
   defp reversed_activations(indexed, kept_indices) do
-    # Session visits completed children newest first. Count retained siblings
-    # too, including children of interrupted payments, but never prefix diffs.
-    {reversed_public, _} =
-      Enum.reduce(Enum.reverse(indexed), {[], %{}}, fn {entry, index}, {rev, counts} ->
-        case public_reversed_entry(entry) do
-          [] ->
-            {rev, counts}
-
-          [activation] ->
-            skip = Map.get(counts, activation, 0)
-
-            if MapSet.member?(kept_indices, index) do
-              {rev, Map.put(counts, activation, skip + 1)}
-            else
-              item = if skip == 0, do: activation, else: Map.put(activation, :skip_newer, skip)
-              {[item | rev], Map.delete(counts, activation)}
-            end
-        end
-      end)
-
-    reversed_public
+    for {entry, index} <- indexed,
+        not MapSet.member?(kept_indices, index),
+        activation <- public_reversed_entry(entry),
+        do: activation
   end
 
   # A snapshot excludes its entire suffix. Only use it if none of those

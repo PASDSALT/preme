@@ -54,7 +54,7 @@ defmodule Preme.Stack.ManaRollbackTest do
     assert {:full_rollback, restored, reversed, []} = reverse(ctx, [ctx.newer, ctx.older])
     assert restored == ctx.before
     assert Enum.map(reversed, & &1.object_id) == [ctx.older.object_id, ctx.newer.object_id]
-    assert Enum.all?(reversed, &(map_size(&1) == 3))
+    assert Enum.map(reversed, & &1.activation_id) == [1, 2]
   end
 
   test "the saved state already excludes a later activation without an undo diff", ctx do

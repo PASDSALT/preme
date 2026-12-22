@@ -103,6 +103,53 @@ defmodule Preme.PartialUndoTest do
     end
   end
 
+  test "nested auto-payment cannot take credit for an earlier manual discard" do
+    :rand.seed(:exsss, {701, 6, 11})
+
+    for _ <- 1..8 do
+      {state, i} =
+        game(
+          [elf: "Skyshroud Elf", fam: "Skirge Familiar"],
+          [
+            spell: "Big Score",
+            dc: "Darksteel Colossus",
+            dc2: "Darksteel Colossus",
+            one: "Island",
+            two: "Island"
+          ],
+          %{library: entries(top: "Forest", other: "Island", last: "Forest")}
+        )
+
+      fam = {:activate_mana_ability, i.fam, {:line, 2}}
+      land = Enum.random([i.one, i.two])
+      colossus = Enum.random([i.dc, i.dc2])
+
+      steps = [
+        {:cast_spell, i.spell},
+        fam,
+        {:respond, [land]},
+        fam,
+        {:respond, [colossus]},
+        :auto_pay_all_sources,
+        {:respond, :cancel}
+      ]
+
+      {final, session} =
+        Enum.reduce(steps, {state, Preme.Playtest.Session.new()}, fn action, {s, t} ->
+          {{:ok, next, _}, _, updated} =
+            Preme.Playtest.Session.run(t, s, :alice, action, card_store: TestCardStore.default!())
+
+          {next, updated}
+        end)
+
+      assert land in final.zones[{:hand, :alice}]
+      refute colossus in final.zones[{:hand, :alice}]
+
+      assert session.last.outcome ==
+               {:cancelled, %{root_attempt: 1, rolled_back_attempts: [1, 2, 3, 6]}}
+    end
+  end
+
   defp entries(cards) do
     store = TestCardStore.default!()
 

@@ -225,9 +225,8 @@ defmodule Preme.Events do
   defmodule ActionCancelled do
     @moduledoc """
     CR 734.1 rollback of a pending cast or activation. Reversed mana abilities
-    are chronological. Reading newest first, an optional `skip_newer` counts
-    retained activations of the same object and ability before this reversal
-    since the previous match (default zero).
+    are chronological. Private activation IDs identify completed payments
+    within the enclosing announcement, including interrupted payments.
     """
     @enforce_keys [:player_id, :reason]
     defstruct [:player_id, :reason, :entity_id, :action, reversed_mana_abilities: []]

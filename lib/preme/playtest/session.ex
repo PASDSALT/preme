@@ -46,9 +46,9 @@ defmodule Preme.Playtest.Session do
     }
 
     emit(session, start)
-    {result, activations} = Attempt.run_with_activations(state, pid, action, opts)
-    frames = track_payment_sources(session.frames, activations)
-    {record, frames, cancelled_actions} = complete(frames, start, result)
+    result = Attempt.run(state, pid, action, opts)
+    serial = StackContext.next_activation_id(prompt)
+    {record, frames, cancelled_actions} = complete(session.frames, start, result, serial)
     emit(session, record)
 
     {result, record,
@@ -74,21 +74,7 @@ defmodule Preme.Playtest.Session do
   defp emit(%{sink: nil}, _), do: :ok
   defp emit(%{sink: sink}, record), do: sink.(record)
 
-  # Each automatic activation occupies a position in ManaRollback, but
-  # has no attempt of its own. The payment attempt stays with its parent.
-  defp track_payment_sources([], _), do: []
-  defp track_payment_sources(frames, []), do: frames
-
-  defp track_payment_sources([top | rest], activations) do
-    children =
-      Enum.reduce(activations, top.children, fn {oid, aid, _}, acc ->
-        [%{mana: {oid, aid}, ids: [], children: []} | acc]
-      end)
-
-    [%{top | children: children} | rest]
-  end
-
-  defp complete(frames, r, {:ok, next, events}) do
+  defp complete(frames, r, {:ok, next, events}, serial) do
     r = %{r | step_after: r.step_before + 1, outcome: :ok}
     prompt = next.pending_prompt
     open = StackContext.announcement_open?(prompt)
@@ -96,21 +82,21 @@ defmodule Preme.Playtest.Session do
 
     {r, frames, cancelled_actions} =
       case cancels do
-        [] -> {r, track(frames, r, prompt), []}
+        [] -> {r, track(frames, r, prompt, serial), []}
         [_ | _] -> apply_cancellations(frames, r, cancels)
       end
 
     {r, if(open, do: frames, else: []), cancelled_actions}
   end
 
-  defp complete(frames, r, result),
+  defp complete(frames, r, result, _),
     do: {%{r | outcome: Attempt.outcome(result)}, frames, []}
 
   # Keep completed mana sub-actions separate until the enclosing payment
   # is committed. Only the reversals reported by the engine belong to its undo.
-  defp track(frames, %{action: :concede}, _), do: frames
+  defp track(frames, %{action: :concede}, _, _), do: frames
 
-  defp track(frames, r, prompt) do
+  defp track(frames, r, prompt, serial) do
     mana =
       case r.action do
         {:activate_mana_ability, oid, aid} -> {oid, aid}
@@ -128,7 +114,7 @@ defmodule Preme.Playtest.Session do
     frames =
       cond do
         frames == [] or mana != nil ->
-          [new_frame(r, frame_action_id, mana) | frames]
+          [new_frame(r, frame_action_id, mana && serial) | frames]
 
         opens_nested_announcement?(frames, after_action_id) ->
           [new_frame(r, after_action_id, nil) | frames]
@@ -148,7 +134,7 @@ defmodule Preme.Playtest.Session do
       return_to: r.prompt_id,
       mana: mana,
       ids: [r.attempt_index],
-      children: []
+      children: %{}
     }
   end
 
@@ -192,12 +178,12 @@ defmodule Preme.Playtest.Session do
   defp fold_into_parent(%{mana: nil} = f, outer),
     do: %{outer | ids: all_frame_ids(f) ++ outer.ids}
 
-  defp fold_into_parent(f, outer),
-    do: %{outer | children: [f | outer.children]}
-
-  defp all_frame_ids(%{ids: ids, children: children}) do
-    Enum.reduce(children, ids, fn child, acc -> all_frame_ids(child) ++ acc end)
+  defp fold_into_parent(f, outer) do
+    completed = Map.put(f.children, f.mana, f.ids)
+    %{outer | children: Map.merge(outer.children, completed)}
   end
+
+  defp all_frame_ids(f), do: f.ids ++ List.flatten(Map.values(f.children))
 
   defp apply_cancellations(frames, r, cancels) do
     {record, remaining_frames, actions} =
@@ -232,7 +218,7 @@ defmodule Preme.Playtest.Session do
              root: if(r.prompt_id == nil, do: r.attempt_index),
              action: r.action,
              ids: [],
-             children: []
+             children: %{}
            }, []}
 
         [f | rest] ->
@@ -243,18 +229,15 @@ defmodule Preme.Playtest.Session do
   end
 
   defp unwind_frame(f, rest, r, event) do
-    reversed =
-      Enum.group_by(
-        Enum.reverse(event.reversed_mana_abilities),
-        &{&1.object_id, &1.ability_id},
-        &Map.get(&1, :skip_newer, 0)
-      )
-
-    {ids, _, kept} = undo(f.children, reversed, f.ids, [])
+    # Automatic payments belong to the enclosing attempt. Only manual
+    # activations have independent attempts to add to the cancellation.
+    keys = Enum.map(event.reversed_mana_abilities, & &1.activation_id)
+    {undone, kept} = Map.split(f.children, keys)
+    ids = f.ids ++ List.flatten(Map.values(undone))
 
     rest =
       case rest do
-        [parent | tail] -> [%{parent | children: kept ++ parent.children} | tail]
+        [parent | tail] -> [%{parent | children: Map.merge(parent.children, kept)} | tail]
         [] -> []
       end
 
@@ -287,24 +270,4 @@ defmodule Preme.Playtest.Session do
   end
 
   defp do_fold_to_matching_frame(_current, [], _action_id), do: :none
-
-  defp undo([], rev, ids, kept), do: {ids, rev, Enum.reverse(kept)}
-
-  defp undo([f | rest], rev, ids, kept) do
-    # Consume one countdown per reversal, visiting completed activations
-    # newest first, even inside a retained payment.
-    {reversed?, rev} =
-      case Map.get(rev, f.mana, []) do
-        [] -> {false, rev}
-        [0 | tail] -> {true, Map.put(rev, f.mana, tail)}
-        [n | tail] -> {false, Map.put(rev, f.mana, [n - 1 | tail])}
-      end
-
-    if reversed? do
-      undo(f.children ++ rest, rev, f.ids ++ ids, kept)
-    else
-      {ids2, rev2, kept_children} = undo(f.children, rev, ids, [])
-      undo(rest, rev2, ids2, [%{f | children: kept_children} | kept])
-    end
-  end
 end

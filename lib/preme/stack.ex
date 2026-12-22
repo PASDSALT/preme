@@ -3173,7 +3173,18 @@ defmodule Preme.Stack do
           continue_mana_ability_hybrid(state, player_id, mana_ctx)
         end
 
-      prepend_step_events(result, reveal_events)
+      result = prepend_step_events(result, reveal_events)
+
+      case mode do
+        {:prompt, outer} ->
+          Preme.Prompt.StackContext.carry_serial(
+            result,
+            Preme.Prompt.StackContext.next_activation_id(outer)
+          )
+
+        :priority ->
+          result
+      end
     end
   end
 

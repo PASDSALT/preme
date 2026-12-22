@@ -191,6 +191,9 @@ defmodule Preme.Engine do
       # clear a carried-over tracker only after a non-pass, non-cancelled action succeeds.
       state
       |> dispatch_action(player_id, action, opts)
+      |> Preme.Prompt.StackContext.carry_serial(
+        Preme.Prompt.StackContext.next_activation_id(state.pending_prompt) - 1
+      )
       |> maybe_clear_loop_tracker(state.mandatory_loop_tracker, action)
     end
   end

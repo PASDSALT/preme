@@ -39,9 +39,9 @@
       }
     },
     {
-      "find": "if interchangeable?(sctx, kind, many) do",
+      "find": "if interchangeable?(many) do",
       "replace": {
-        "skip_damage_order": "if kind == :damage or interchangeable?(sctx, kind, many) do"
+        "skip_damage_order": "if kind == :damage or interchangeable?(many) do"
       }
     }
   ]

@@ -15,9 +15,9 @@
       }
     },
     {
-      "find": "if interchangeable?(sctx, kind, many) do",
+      "find": "if interchangeable?(many) do",
       "replace": {
-        "automatic_first_redirect": "if kind == :zone_move or interchangeable?(sctx, kind, many) do"
+        "automatic_first_redirect": "if kind == :zone_move or interchangeable?(many) do"
       }
     },
     {

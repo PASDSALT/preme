@@ -365,7 +365,7 @@ defmodule Preme.ManaCost do
     else
       hybrids
       |> Enum.sort()
-      |> Enum.reduce([base], &expand_hybrid_entry/2)
+      |> Enum.reduce([base], &Preme.HybridMana.expand/2)
       |> Enum.uniq()
     end
   end
@@ -394,29 +394,10 @@ defmodule Preme.ManaCost do
     else
       hybrids2
       |> Enum.sort()
-      |> Enum.reduce([base], &expand_hybrid_entry/2)
+      |> Enum.reduce([base], &Preme.HybridMana.expand/2)
       |> Enum.uniq()
     end
   end
-
-  defp expand_hybrid_entry({{:hybrid, a, b}, count}, acc) do
-    for acc_map <- acc, k <- 0..count do
-      acc_map
-      |> add_opt_mana(a, count - k)
-      |> add_opt_mana(b, k)
-    end
-  end
-
-  defp expand_hybrid_entry({{:hybrid_2, c}, count}, acc) do
-    for acc_map <- acc, k <- 0..count do
-      acc_map
-      |> add_opt_mana(c, count - k)
-      |> add_opt_mana(:generic, 2 * k)
-    end
-  end
-
-  defp add_opt_mana(map, _key, 0), do: map
-  defp add_opt_mana(map, key, n) when n > 0, do: Map.update(map, key, n, &(&1 + n))
 
   defp canonicalize_hybrid(a, b) when a in @mana_colors and b in @mana_colors and a != b do
     if Map.fetch!(@color_rank, a) <= Map.fetch!(@color_rank, b) do

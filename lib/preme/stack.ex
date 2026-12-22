@@ -2328,19 +2328,11 @@ defmodule Preme.Stack do
     target_specs = Map.get(ability, :targets, [])
 
     with :ok <- ensure_no_split_second(state),
-         :ok <- ensure_ability_in_zone(obj, ability),
-         :ok <- ensure_controller(chars, player_id),
-         :ok <- ensure_not_blocked_by_name(state, chars),
-         :ok <- ensure_not_unpayable_cost(ability.cost),
+         :ok <- check_non_mana_source(state, player_id, obj, chars, ability),
          {:ok, mana_cost} <- resolve_ability_mana_cost(ability.cost, chars),
          has_mana_cost? = not is_nil(mana_cost) and not ManaCost.zero?(mana_cost),
          :ok <- ensure_can_cycle(state, player_id, ability),
-         :ok <- ensure_can_activate_ninjutsu(state, player_id, obj, ability),
-         :ok <- check_activation_timing(state, player_id, ability),
-         :ok <- check_activation_condition(state, player_id, obj, ability),
-         :ok <- check_loyalty_limit(state, obj, ability),
-         :ok <- check_max_per_turn(state, obj, ability),
-         :ok <- check_activation_tap_legality(obj, chars, ability.cost),
+         :ok <- check_ordinary_activation(state, player_id, obj, chars, ability, nil),
          :ok <-
            if(has_mana_cost?,
              do: :ok,
@@ -3142,12 +3134,7 @@ defmodule Preme.Stack do
          {:ok, obj} <- GameState.fetch_object(state, object_id),
          {:ok, chars} <- Characteristics.get(state, object_id),
          {:ok, ability} <- find_mana_ability(chars, ability_id),
-         :ok <- ensure_ability_in_zone(obj, ability),
-         :ok <- ensure_controller(chars, player_id),
-         :ok <- check_mana_ability_timing(state, player_id, ability, mode),
-         :ok <- check_activation_condition(state, player_id, obj, ability),
-         :ok <- check_max_per_turn(state, obj, ability),
-         :ok <- check_activation_tap_legality(obj, chars, ability.cost),
+         :ok <- check_mana_activation(state, player_id, obj, chars, ability, mode),
          {:ok, mana_cost} <- resolve_ability_mana_cost(ability.cost, chars),
          has_mana_cost? = not is_nil(mana_cost) and not ManaCost.zero?(mana_cost),
          :ok <-
@@ -4887,17 +4874,9 @@ defmodule Preme.Stack do
         ) :: boolean()
   def quick_non_mana_ability_eligible?(state, player_id, obj, chars, ability, snapshot) do
     with :ok <- ensure_no_split_second(state, snapshot.chars),
-         :ok <- ensure_ability_in_zone(obj, ability),
-         :ok <- ensure_controller(chars, player_id),
-         false <- RuleEffects.non_mana_name_blocked?(snapshot.rules, chars.names || [chars.name]),
-         :ok <- ensure_not_unpayable_cost(ability.cost),
-         :ok <- ensure_can_activate_ninjutsu(state, player_id, obj, ability, snapshot.chars),
-         :ok <- check_activation_timing(state, player_id, ability),
-         :ok <- check_activation_condition(state, player_id, obj, ability),
-         :ok <- check_loyalty_limit(state, obj, ability),
-         :ok <- check_max_per_turn(state, obj, ability),
-         :ok <- check_activation_tap_legality(obj, chars, ability.cost),
-         false <- :tap in ability.cost and obj.tapped? do
+         :ok <- check_non_mana_source(snapshot, player_id, obj, chars, ability),
+         :ok <- check_ordinary_activation(state, player_id, obj, chars, ability, snapshot.chars),
+         :ok <- ActivationCost.check_tap(obj, ability.cost) do
       true
     else
       _ -> false
@@ -4916,25 +4895,60 @@ defmodule Preme.Stack do
         ) :: boolean()
   def quick_mana_ability_eligible?(state, player_id, obj, chars, ability, mode, _snapshot) do
     with :ok <- check_not_locked_mana_ability(state, obj.object_id, ability.id),
-         :ok <- ensure_ability_in_zone(obj, ability),
-         :ok <- ensure_controller(chars, player_id),
-         :ok <- check_mana_ability_timing(state, player_id, ability, mode),
-         :ok <- check_activation_condition(state, player_id, obj, ability),
-         :ok <- check_max_per_turn(state, obj, ability),
-         :ok <- check_activation_tap_legality(obj, chars, ability.cost),
-         false <- :tap in ability.cost and obj.tapped? do
+         :ok <- check_mana_activation(state, player_id, obj, chars, ability, mode),
+         :ok <- ActivationCost.check_tap(obj, ability.cost) do
       true
     else
       _ -> false
     end
   end
 
-  defp ensure_not_blocked_by_name(state, %Characteristics{name: name, names: names}) do
-    if RuleEffects.non_mana_name_blocked?(Characteristics.rule_effects(state), names || [name]) do
-      {:error, :ability_blocked_by_name}
-    else
-      :ok
+  # Listing has a snapshot already. During execution, fetch rules only
+  # after the source and controller have passed their checks.
+  defp check_non_mana_source(state, player_id, obj, chars, ability) do
+    with :ok <- check_activation_source(player_id, obj, chars, ability),
+         :ok <- ensure_not_blocked_by_name(state, chars),
+         do: ensure_not_unpayable_cost(ability.cost)
+  end
+
+  defp check_activation_source(player_id, obj, chars, ability) do
+    with :ok <- ensure_ability_in_zone(obj, ability), do: ensure_controller(chars, player_id)
+  end
+
+  defp ensure_not_blocked_by_name(source, %Characteristics{name: name, names: names}) do
+    rules =
+      case source do
+        %GameState{} -> Characteristics.rule_effects(source)
+        %{rules: rules} -> rules
+      end
+
+    if RuleEffects.non_mana_name_blocked?(rules, names || [name]),
+      do: {:error, :ability_blocked_by_name},
+      else: :ok
+  end
+
+  # A full activation resolves the mana cost and checks cycling before
+  # this point. The quick filter leaves those decisions to execution.
+  defp check_ordinary_activation(state, player_id, obj, chars, ability, chars_map) do
+    with :ok <- ensure_can_activate_ninjutsu(state, player_id, obj, ability, chars_map),
+         :ok <- check_activation_timing(state, player_id, ability),
+         :ok <- check_activation_condition(state, player_id, obj, ability),
+         :ok <- check_loyalty_limit(state, obj, ability) do
+      check_activation_limits(state, obj, chars, ability)
     end
+  end
+
+  defp check_mana_activation(state, player_id, obj, chars, ability, mode) do
+    with :ok <- check_activation_source(player_id, obj, chars, ability),
+         :ok <- check_mana_ability_timing(state, player_id, ability, mode),
+         :ok <- check_activation_condition(state, player_id, obj, ability) do
+      check_activation_limits(state, obj, chars, ability)
+    end
+  end
+
+  defp check_activation_limits(state, obj, chars, ability) do
+    with :ok <- check_max_per_turn(state, obj, ability),
+         do: check_activation_tap_legality(obj, chars, ability.cost)
   end
 
   defp check_mana_ability_window(
@@ -5042,7 +5056,7 @@ defmodule Preme.Stack do
 
   defp ensure_not_unpayable_cost(_), do: :ok
 
-  defp ensure_can_activate_ninjutsu(state, player_id, _obj, ability, chars_map \\ nil) do
+  defp ensure_can_activate_ninjutsu(state, player_id, _obj, ability, chars_map) do
     if Map.get(ability, :ninjutsu?, false) do
       case CostCandidates.unblocked_attackers(state, player_id, MapSet.new(), chars_map) do
         [_ | _] -> :ok

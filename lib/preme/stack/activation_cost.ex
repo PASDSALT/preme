@@ -50,6 +50,11 @@ defmodule Preme.Stack.ActivationCost do
     end
   end
 
+  @doc "The prefilter checks the tap symbol early. Payment checks it in printed order."
+  def check_tap(obj, cost) do
+    if :tap in cost, do: check_element(:tap, %{obj: obj}), else: :ok
+  end
+
   defp check_elements(cost, ctx) do
     Enum.reduce_while(cost, :ok, fn elem, :ok ->
       case check_element(elem, ctx) do

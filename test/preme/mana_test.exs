@@ -99,4 +99,22 @@ defmodule Preme.ManaTest do
     assert ManaPool.type_combinations([:G, :U, :C], 2) ==
              [[:G, :G], [:G, :U], [:G, :C], [:U, :U], [:U, :C], [:C, :C]]
   end
+
+  test "overlapping hybrids retain the first occurrence of each payment" do
+    cost = %{{:hybrid, :W, :U} => 1, {:hybrid, :U, :B} => 1, {:hybrid, :W, :B} => 1}
+    # ManaCost orders the three groups by their symbol tuples.
+    choices = for x <- [:U, :B], y <- [:W, :B], z <- [:W, :U], do: Enum.frequencies([x, y, z])
+    actual = ManaCost.expand_hybrid_costs(cost)
+    assert actual == Enum.uniq(choices)
+    assert length(actual) == 7
+
+    for payment <- actual do
+      assert ManaPool.can_pay?(ManaPool.from_map(payment), cost)
+    end
+
+    refute ManaPool.can_pay?(ManaPool.from_map(%{W: 3}), cost)
+
+    assert ManaCost.expand_hybrid_2_costs(%{{:hybrid, :W, :U} => 1, {:hybrid_2, :W} => 1}) ==
+             [%{{:hybrid, :W, :U} => 1, W: 1}, %{{:hybrid, :W, :U} => 1, generic: 2}]
+  end
 end

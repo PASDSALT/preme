@@ -1009,30 +1009,16 @@ defmodule Preme.ManaPool do
           _ -> false
         end)
 
-      expanded = Enum.reduce(hybrids, [Map.new(base_pairs)], &expand_hybrid_symbol/2)
+      expanded =
+        Enum.reduce(hybrids, [Map.new(base_pairs)], fn entry, acc ->
+          entry |> Preme.HybridMana.expand(acc) |> Enum.uniq()
+        end)
+
       {:ok, expanded}
     end
   end
 
   defp do_expand_payable_costs(other), do: {:error, {:invalid_mana_cost, other}}
-
-  defp expand_hybrid_symbol({{:hybrid, a, b}, count}, acc) do
-    for c <- acc, take_a <- count..0//-1 do
-      c
-      |> add_if_positive(a, take_a)
-      |> add_if_positive(b, count - take_a)
-    end
-    |> Enum.uniq()
-  end
-
-  defp expand_hybrid_symbol({{:hybrid_2, color}, count}, acc) do
-    for c <- acc, take_color <- count..0//-1 do
-      c
-      |> add_if_positive(color, take_color)
-      |> add_if_positive(:generic, 2 * (count - take_color))
-    end
-    |> Enum.uniq()
-  end
 
   defp reject_unsubstituted_x(norm) do
     if Map.get(norm, :X, 0) > 0 do

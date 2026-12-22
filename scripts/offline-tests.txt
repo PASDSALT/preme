@@ -64,3 +64,4 @@ test/preme/effects/zone_entry_test.exs
 test/preme/zone_entry_review_test.exs
 test/preme/stack/slot_reference_test.exs
 test/preme/stack/cost_limits_test.exs
+test/preme/stack/hybrid_mana_test.exs

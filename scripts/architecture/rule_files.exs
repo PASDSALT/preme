@@ -12,6 +12,7 @@
   zone_entry
   cost_limits
   life_payment
+  hybrid_mana
   turn_face_up_cost
   replacements/prevention_split
   target_spec

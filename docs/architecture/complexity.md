@@ -93,6 +93,8 @@ For each change, record the decision and owner in [OWNERSHIP.md](OWNERSHIP.md)
 and link the evidence in the [roadmap](local-reasoning.md) or a cycle note.
 
 1. What independent paths previously answered the question? Which still do?
+   Name the shared fact and the decision each consumer makes. Which consumers
+   count different units or observe the fact at a different time?
 2. What facts are needed and at what instant? Does the decision need an
    unrestricted state, a narrow snapshot or only ordinary values?
 3. What can be checked in isolation? Record the bounds, independent model

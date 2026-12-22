@@ -4,8 +4,8 @@ Card expansion is paused. The immediate priority is to make individual
 rule decisions understandable and verifiable without running a game.
 Keep the independent Oracle and the full engine tests for interactions.
 
-**Current checkpoint.** See [trigger domains](cycle-47.md) and the
-[current report](health-cfccda4.md). Compare the [pre-review report](health-8f94e7d.md)
+**Current checkpoint.** See the [cross-engine audit and payment model](cycle-48.md),
+[trigger domains](cycle-47.md) and the [current report](health-ff84382.md). Compare the [pre-review report](health-8f94e7d.md)
 and the [initial report](health-587a0b1.md). Use the
 [review questions](decision-review.md#questions-for-an-independent-review)
 and read the [independent findings and repairs](decision-review.md#independent-review-of-1035a71).
@@ -53,6 +53,7 @@ implementations.
 | Can we offer a move? Who controls the result? | [ZonePlan](../../lib/preme/effects/zone_plan.ex) | [ZoneMove](../../lib/preme/effects/zone_move.ex) checks live players and source zones, follows tracked references and builds events. Mandatory moves may reposition within a zone. |
 | Which earlier targets must survive a departure? | [TargetPlan](../../lib/preme/stack/target_plan.ex) | [TargetAnnouncement](../../lib/preme/stack/target_announcement.ex) checks prior slots against the current board and builds questions for spells and activated abilities. Stack commits the answer and owns cancellation. |
 | Is this division valid? | [Division](../../lib/preme/division.ex) | Targeting delegates allocation checks. Effects supply surviving references at resolution. Retargeting has separate positional rules in Targeting. |
+| Can fixed taps and crew both be paid? | [TapPlan](../../lib/preme/stack/tap_plan.ex) | CostDemands supplies the pending offer and remaining demands. Matching assigns each permanent at most once. |
 | Must an ability source survive payment? | [PaymentSource](../../lib/preme/stack/payment_source.ex) | PaymentConstraints reserves the object. ActivationCost checks its existence and controller again after mana abilities and on departure. |
 | Can payment resume or a snapshot be restored? | [PaymentRecovery](../../lib/preme/stack/payment_recovery.ex) | Announcement supplies reachability checks. ManaRollback tests retained activations. [Cancellation](../../lib/preme/stack/cancellation.ex) restores the announcement and reports the reversal. |
 | Which activations survive a partial rollback? | [RollbackPlan](../../lib/preme/stack/rollback_plan.ex) | ManaRollback checks each candidate against [ObjectDependencies](../../lib/preme/stack/object_dependencies.ex), [ResourcePlan](../../lib/preme/stack/resource_plan.ex) for life and energy, and [ManaReplay](../../lib/preme/stack/mana_replay.ex) for mana. |
@@ -109,6 +110,7 @@ It covers selected restrictions. Always validate the whole answer.
 | Movement | Check 36 combinations of owner, chooser and effect controller under each control mode, 25 zone pairs per object kind, and three rotations of owner order. |
 | Announcement | For each of two action types, enumerate 27 combinations of unanswered, empty and selected slots. Verify the earlier choices visible at each step, division order and distinct recipients. |
 | Division | Compare 486 pairs of proposed shares against positive integer splits of totals one through six. Check every surviving subset of each valid pair. |
+| Tap and crew | Compare feasibility and both first answers with 32,000 brute-force plans over three objects. Check every subset for 750 crew offers. |
 | Payment source | Enumerate 2,744 ordered triples of 14 cost elements. A control requirement takes precedence over mere presence, which takes precedence over last known information. |
 | Payment recovery | Check six combinations of old and new payment feasibility and 96 combinations of retained activations, reversibility and departure. |
 | Rollback selection | Compare 64 possible dependency graphs of four ordered activations and all 16 keep requests with a separate recursive search for prerequisites. Check interrupted groups and snapshot suffixes separately. |
@@ -299,6 +301,10 @@ compare Runner and the stepper on one seeded game. Downstream drivers
 should verify their own traces before replacing their loops.
 
 ## Remaining work
+
+Start with the [prevention split counterexample](cycle-48.md#prevention-splits).
+Then take hand costs and target groups in separate slices. Keep the
+following checks in place across those changes.
 
 1. **Rollback.** Keep the bounded dependency models and cancellation
    comparisons when changing undo storage. Check shared changes and

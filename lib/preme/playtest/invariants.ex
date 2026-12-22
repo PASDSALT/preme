@@ -566,6 +566,38 @@ defmodule Preme.Playtest.Invariants do
     end)
   end
 
+  @doc """
+  Fork a reversible announcement at any prompt. The caller supplies the
+  state at its start, even after intermediate answers and mana payments.
+  """
+  def check_checkpoint(before, %GameState{pending_prompt: %Prompt{} = prompt} = state, step, opts) do
+    findings = check_serialization_roundtrip([], state, step)
+
+    if Prompt.cancellable?(prompt) do
+      run_cancel_probe(state, prompt, :cancel, step, opts, {:exact, before}, nil, findings)
+    else
+      findings
+    end
+  end
+
+  @doc "Compare everything visible to a player in two otherwise indistinguishable games."
+  def check_hidden_swap(state, swapped, viewer, step) do
+    observe = fn s ->
+      {Projection.for_player(s, viewer), Projection.describe_prompt(s, viewer),
+       Engine.legal_actions(s, viewer)}
+    end
+
+    if observe.(state) == observe.(swapped) do
+      []
+    else
+      [
+        finding(:hidden_card_leak, step, state, "Hidden cards changed a player observation", %{
+          viewer: viewer
+        })
+      ]
+    end
+  end
+
   defp check_shadow_rollback(
          before_state,
          %GameState{pending_prompt: %Prompt{} = prompt} = state,
@@ -812,6 +844,16 @@ defmodule Preme.Playtest.Invariants do
 
         {:awaiting_input, _pid, _next_p, rolled_state, _evs} ->
           acc
+          |> then(
+            &check_rollback_fingerprint(
+              rolled_state,
+              expected_fp,
+              prompt.kind,
+              source_action,
+              step,
+              &1
+            )
+          )
           |> then(&check_zone_bijection(rolled_state, step, &1))
           |> then(&check_projections(rolled_state, step, &1))
 
@@ -884,6 +926,22 @@ defmodule Preme.Playtest.Invariants do
            }}
         end)
     }
+  end
+
+  defp check_rollback_fingerprint(state, {:exact, before}, kind, _, step, acc) do
+    if state == before do
+      acc
+    else
+      keys = for {k, v} <- Map.from_struct(before), Map.fetch!(state, k) != v, do: k
+
+      [
+        finding(:rollback_state_leak, step, state, "Cancel did not restore the announcement", %{
+          prompt_kind: kind,
+          diff_keys: keys
+        })
+        | acc
+      ]
+    end
   end
 
   defp check_rollback_fingerprint(_rolled_state, nil, _kind, _src, _step, acc), do: acc

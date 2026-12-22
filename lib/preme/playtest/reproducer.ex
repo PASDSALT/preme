@@ -60,6 +60,7 @@ defmodule Preme.Playtest.Reproducer do
              :projection_crash,
              :rollback_crash,
              :rollback_state_leak,
+             :hidden_card_leak,
              :shadow_confirmed_legal_cancelled,
              :shadow_confirmed_legal_rejected,
              :shadow_legal_action_crash,

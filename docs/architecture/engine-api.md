@@ -73,6 +73,9 @@ supplied digest. Treat ETF bundles as trusted private inputs.
   integer ranges with a nil maximum have no fixed upper bound. Custom
   questions carry the projected options for context-specific formats such
   as payment, damage allocation, counter removal, naming and retargeting.
+* Submit the advertised plan ID, even when it differs from the plan's
+  current list position. An open casting question can lose options after
+  a departure. The surviving answers keep their IDs and gaps are valid.
 * For combat, feed the offer, a prefix and an unassigned ID to
   `Combat.legal_next_assignments/3`. Record `:skip` in the prefix and omit
   those keys on submission. Block assignments are lists in attacker order.
@@ -92,7 +95,8 @@ supplied digest. Treat ETF bundles as trusted private inputs.
   observation. Discard the branch on error. Never substitute the true
   hidden state. Search options use canonical ID order. Scry and surveil
   preserve known top positions. The first answering seat can sample a
-  simultaneous scry or surveil. Pending seats receive the corresponding
+  simultaneous scry or surveil. Empty libraries do not count as private
+  answers. Pending seats receive the corresponding
   top slots from the sample. Reply to each prompt in that branch. After a
   private answer, starting another sample from a later seat returns
   `{:error, :batched_private_choices}`. Reusing that answer would disclose

@@ -4,10 +4,10 @@ Card expansion is paused. The immediate priority is to make individual
 rule decisions understandable and verifiable without running a game.
 Keep the independent Oracle and the full engine tests for interactions.
 
-**Current checkpoint.** Compare the [current report](health-8f94e7d.md)
+**Current checkpoint.** Compare the [pre-review report](health-8f94e7d.md)
 and the [initial report](health-587a0b1.md). Use the
 [review questions](decision-review.md#questions-for-an-independent-review)
-to assess the measured extractions.
+and read the [independent findings and repairs](decision-review.md#independent-review-of-1035a71).
 Trigger observations and occurrence ordering now have local witnesses.
 The [driver contract](engine-api.md#driver-guide) covers partial rollback
 and the first private decision in simultaneous scry and surveil batches.
@@ -223,7 +223,8 @@ need independent transition tests.
 | Object costs | Already selected cost events whose objects still exist | Feasibility of the unpaid suffix including the current cost |
 | Mana payment | Announced targets even if one has left | Source availability, pool and applicable payment options |
 
-The refreshed question keeps its ID. Rebuilding must not emit the original
+The refreshed question keeps its ID. A casting plan that disappears
+leaves an unused slot. A newly available plan gets a fresh slot. Rebuilding must not emit the original
 events twice. A failed check routes through the original cancellation
 callback. Test the special case of a payment shortfall separately.
 If the player can still reach payment, a shortfall that already prevented

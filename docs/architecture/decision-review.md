@@ -178,3 +178,36 @@ each answer before checking this explanation.
 Identify one plausible defect that would pass the local tests. Explain
 which integration witness would detect it or propose a missing witness.
 Report specific paths and affected behavior before considering any metric.
+
+## Independent review of 1035a71
+
+A fresh reviewer traced the code and ran small engine examples before
+reading the explanation above. The five mode availability paths did
+share one decision. Two failures came from information lost before the
+rule ran. A third came from assuming an unfamiliar saved format was safe.
+
+| Decision | What the reviewer reproduced | Repair and evidence |
+| --- | --- | --- |
+| Retain an activation | An initially tapped artifact required a one-life untap, then tapped and sacrificed itself for mana. Keeping it refunded the life because the final board had no tap to compare. | Stack passes successful tap events to ManaRollback before applying the remaining costs. [Payment tests](../../test/preme/mana_prerequisite_test.exs) cover uninterrupted sacrifice and a pause to order the graveyard. |
+| Rebuild a pending plan | A conditional one-life alternative disappeared. The same question and answer could now buy a four-life plan. | CastChoice retains one slot per surviving plan and never reuses a retired slot. [Local tests](../../test/preme/stack/cast_choice_test.exs) cover duplicate costs and successive refreshes. [Engine tests](../../test/preme/announcement_refresh_test.exs) check tagged and numeric replies, life paid and activated mode refresh. |
+| Sample a library choice | An empty library counted as a private answer. A renamed pending field could retain the real hidden cards and a malformed entry could crash. | LibraryChoice owns the decoder. It distinguishes automatic empty completions from private choices and rejects unknown shapes. [Driver tests](../../test/preme/engine_api_test.exs) exercise both effects across three seats and incompatible saved formats. |
+
+A full response comparison also caught the tap record appearing in
+standalone mana prompts. Only activations during payment need that record.
+The original cost event fixture matched once this distinction was made.
+The [rollback replay](../../scripts/architecture/rollback_parity.exs) loads
+the historical Stack alongside the historical ManaRollback so both sides
+of the old recording call agree.
+
+A separate probe found an open question about damage. A single combat
+hit can match both a source total and an individual recipient in one
+`any_of` ability. The two scans each queue a trigger. With a creature
+recipient they even name different subjects. Occurrences.union only
+combines arms within one scan. The validator currently accepts this
+combination. No published card was identified as affected.
+
+The follow-up report at `7a539e1` has the same 25 standalone files and
+the same dependency groups. The repairs changed the facts reaching the
+rules. For the next review, follow one fact through a pause, a disappearing
+object or an invalidated choice before deciding whether its contract is
+sufficient. A graph cannot show a missing event or a reassigned reply ID.

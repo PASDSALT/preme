@@ -1,6 +1,7 @@
 # PREME module guide
 
 This guide started at revision E. See the [local rule contracts](local-reasoning.md) for current decision boundaries. Names omit the `Preme.` prefix.
+For examples of missing inputs and stale answers see the [independent review](decision-review.md#independent-review-of-1035a71).
 For rule decisions and history see [Core Design](../CORE.md).
 For comparison commands and frozen inputs see [the experiment](README.md).
 
@@ -15,7 +16,7 @@ For comparison commands and frozen inputs see [the experiment](README.md).
 | Move objects | `Effects.ZoneMove` | `ZonePlan` decides which moves to offer, entry control and owner order. `Movement` interprets options. The event pipeline applies replacements and changes object identity. |
 | Check how to cast | `Stack.CastPlans` | Look up permissions and routes here. Follow `Stack.CastCost` and `Stack.SpellPayment` for payment. |
 | Offer or validate modes | `ModeSpec` | Stack and Triggers supply targetable modes. Use `offer/4` to check availability and `validate_selection/5` for the submitted IDs. |
-| Answer a cast plan or additional cost | `Stack.CastChoice` | Stack saves candidates and handles cancellation. A plan uses a position, a payable option retains its original index. |
+| Answer a cast plan or additional cost | `Stack.CastChoice` | Stack saves candidates and handles cancellation. Plans keep stable slots across refreshes. Payable options retain their original indices. |
 | Choose targets and divide amounts | `Stack.TargetAnnouncement` | `Stack.TargetPlan` supplies source identity, prior slots to recheck and division order. `Targeting` evaluates legality and delegates share validation to `Division`. `Stack` retains serialized callbacks. |
 | Select cost objects | `Stack.CostFeasibility` | `CostDemands` and `CostCandidates` under `Stack` describe requirements and options. `Stack.CostAssignment` checks combinations. `Stack.CostEvents` builds events. |
 | Resume or undo a payment | `Prompt.PaymentSpec` and `Prompt.PaymentResume` | Follow `PaymentPlanner` for proposed actions and `Stack.ManaRollback` for reversal history. `Stack.UndoDiff` restores state and transfers responsibility for undoing shared damage to a retained activation. See [cycle 41](cycle-41.md). |

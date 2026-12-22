@@ -3581,7 +3581,7 @@ defmodule Preme.Replacements do
     candidates =
       state
       |> Zones.ids(:battlefield)
-      |> Enum.reject(&(&1 == ev.object_id or MapSet.member?(reserved, &1)))
+      |> Enum.reject(&(&1 == Map.get(ev, :object_id) or MapSet.member?(reserved, &1)))
       |> Enum.filter(fn oid ->
         with %GameObject{} = obj <- Map.get(state.objects, oid),
              %{} = chars <- Map.get(chars_map, oid) do

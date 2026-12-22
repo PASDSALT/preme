@@ -3928,6 +3928,10 @@ defmodule Preme.EventPipeline do
     pending_idx = Map.get(plan, :pending)
     items = Map.get(plan, :items, %{})
 
+    no_prior_splits? =
+      Map.get(plan, :shield_splits, %{}) == %{} and
+        MapSet.size(Map.get(plan, :split_decided, MapSet.new())) == 0
+
     other_items_clean? =
       Enum.all?(items, fn
         {^pending_idx, _item} ->
@@ -3943,7 +3947,7 @@ defmodule Preme.EventPipeline do
             )
       end)
 
-    other_items_clean? and not plan_references_moved_oid?(plan, moves)
+    no_prior_splits? and other_items_clean? and not plan_references_moved_oid?(plan, moves)
   end
 
   defp plan_references_moved_oid?(_term, moves) when map_size(moves) == 0, do: false
@@ -3963,10 +3967,27 @@ defmodule Preme.EventPipeline do
       struct
       |> Map.from_struct()
       |> Enum.any?(fn
-        {:object_id, oid} when is_integer(oid) -> MapSet.member?(moved, oid)
-        {:target, {:object, oid}} when is_integer(oid) -> MapSet.member?(moved, oid)
-        {:move, %{} = m} -> term_contains_moved_oid?(m, moved)
-        _ -> false
+        {:object_id, oid} when is_integer(oid) ->
+          MapSet.member?(moved, oid)
+
+        {:revealed_card_id, oid} when is_integer(oid) ->
+          MapSet.member?(moved, oid)
+
+        {:target, {:object, oid}} when is_integer(oid) ->
+          MapSet.member?(moved, oid)
+
+        {field, oids}
+        when field in [:top, :bottom, :graveyard, :object_ids] and is_list(oids) ->
+          Enum.any?(oids, &(is_integer(&1) and MapSet.member?(moved, &1)))
+
+        {:move, %{} = m} ->
+          term_contains_moved_oid?(m, moved)
+
+        {:moves, ms} when is_list(ms) ->
+          Enum.any?(ms, &term_contains_moved_oid?(&1, moved))
+
+        _ ->
+          false
       end)
     else
       false
@@ -3979,9 +4000,9 @@ defmodule Preme.EventPipeline do
   defp term_contains_moved_oid?(list, moved) when is_list(list),
     do: Enum.any?(list, &term_contains_moved_oid?(&1, moved))
 
-  defp term_contains_moved_oid?({:optional_reveal_or_tapped, _key, _src, cands}, moved)
+  defp term_contains_moved_oid?({:optional_reveal_or_tapped, _pid, cands, _pred, _src_oid}, moved)
        when is_list(cands),
-       do: Enum.any?(cands, &MapSet.member?(moved, &1))
+       do: Enum.any?(cands, &(is_integer(&1) and MapSet.member?(moved, &1)))
 
   defp term_contains_moved_oid?(tuple, moved) when is_tuple(tuple),
     do: tuple |> Tuple.to_list() |> Enum.any?(&term_contains_moved_oid?(&1, moved))

@@ -76,6 +76,7 @@ defmodule Preme.ArchitectureRatchetsTest do
                                   :double_power,
                                   :draw_cards,
                                   :encore_create_tokens,
+                                  :end_turn,
                                   :exile_and_suspend,
                                   :exile_top,
                                   :exile_until,
@@ -91,6 +92,7 @@ defmodule Preme.ArchitectureRatchetsTest do
                                   :look_top_and_pick,
                                   :look_top_and_pile_split,
                                   :lose_game,
+                                  :lose_unspent_mana,
                                   :manifest,
                                   :manifest_dread,
                                   :may,
@@ -108,6 +110,8 @@ defmodule Preme.ArchitectureRatchetsTest do
                                   :remove_counter_if_you_do,
                                   :retarget,
                                   :reveal_hand,
+                                  :reveal_hand_and_choose_discard,
+                                  :reveal_hand_and_choose_exile,
                                   :reveal_until_and_move,
                                   :sacrifice,
                                   :sacrifice_by,
@@ -122,6 +126,7 @@ defmodule Preme.ArchitectureRatchetsTest do
                                   :station_add_charge_counters,
                                   :surveil,
                                   :tap,
+                                  :tap_mana_lands,
                                   :unearth_return,
                                   :unless_player_acts,
                                   :untap,
@@ -149,13 +154,20 @@ defmodule Preme.ArchitectureRatchetsTest do
 
       assert extra == [],
              "Stale IR effect op(s) in EffectScope classification ratchet: #{inspect(extra)}"
+
+      effect_scope_tags = discover_effect_scope_classify_tags()
+
+      for op <- MapSet.union(@effect_scope_nested_ability_ops, @effect_scope_isolated_ops) do
+        assert MapSet.member?(effect_scope_tags, op),
+               "#{inspect(op)} is listed as a boundary op in ratchet but has no clause in EffectScope.classify/1"
+      end
     end
   end
 
   describe "Playtest finding-kind exhaustiveness ratchet" do
-    test "every finding kind emitted in Playtest.Invariants and Playtest.Runner is classified by Reproducer.classify_finding/1" do
+    test "every finding kind emitted in Playtest.Invariants, Runner, and Attempt.crash_kind is classified by Reproducer.classify_finding/1" do
       kinds = discover_playtest_finding_kinds()
-      assert MapSet.size(kinds) > 20
+      assert MapSet.size(kinds) > 25
 
       unclassified =
         kinds
@@ -168,12 +180,16 @@ defmodule Preme.ArchitectureRatchetsTest do
   end
 
   defp discover_playtest_finding_kinds do
-    for path <- ["lib/preme/playtest/invariants.ex", "lib/preme/playtest/runner.ex"],
-        reduce: MapSet.new() do
-      acc ->
-        ast = Code.string_to_quoted!(File.read!(path))
-        collect_finding_kinds(ast, acc)
-    end
+    base =
+      for path <- ["lib/preme/playtest/invariants.ex", "lib/preme/playtest/runner.ex"],
+          reduce: MapSet.new() do
+        acc ->
+          ast = Code.string_to_quoted!(File.read!(path))
+          collect_finding_kinds(ast, acc)
+      end
+
+    attempt_ast = Code.string_to_quoted!(File.read!("lib/preme/playtest/attempt.ex"))
+    collect_crash_kinds(attempt_ast, base)
   end
 
   defp collect_finding_kinds(ast, acc) do
@@ -185,20 +201,31 @@ defmodule Preme.ArchitectureRatchetsTest do
         {:add_finding, _, [_acc, kind | _]} = node, a when is_atom(kind) ->
           {node, MapSet.put(a, kind)}
 
-        {:duplicate_move_zone_event, _} = node, a ->
-          {node, MapSet.put(a, :duplicate_move_zone_event)}
+        {:=, _, [{:checks, _, _}, list]} = node, a when is_list(list) ->
+          extracted =
+            Enum.reduce(list, a, fn
+              {kind, _}, set when is_atom(kind) -> MapSet.put(set, kind)
+              _, set -> set
+            end)
 
-        {:duplicate_counter_event, _} = node, a ->
-          {node, MapSet.put(a, :duplicate_counter_event)}
+          {node, extracted}
 
-        {:duplicate_cast_spell_event, _} = node, a ->
-          {node, MapSet.put(a, :duplicate_cast_spell_event)}
+        node, a ->
+          {node, a}
+      end)
 
-        {:duplicate_resolve_spell_event, _} = node, a ->
-          {node, MapSet.put(a, :duplicate_resolve_spell_event)}
+    kinds
+  end
 
-        {:duplicate_resolve_ability_event, _} = node, a ->
-          {node, MapSet.put(a, :duplicate_resolve_ability_event)}
+  defp collect_crash_kinds(ast, acc) do
+    {_, kinds} =
+      Macro.prewalk(ast, acc, fn
+        {:def, _, [{:when, _, [{:crash_kind, _, _}, _]}, [do: kind]]} = node, a
+        when is_atom(kind) ->
+          {node, MapSet.put(a, kind)}
+
+        {:def, _, [{:crash_kind, _, _}, [do: kind]]} = node, a when is_atom(kind) ->
+          {node, MapSet.put(a, kind)}
 
         node, a ->
           {node, a}
@@ -212,11 +239,12 @@ defmodule Preme.ArchitectureRatchetsTest do
 
     {_, tags} =
       Macro.prewalk(ast, MapSet.new(), fn
-        {:defp, _, [{:when, _, [{:do_validate_effect, _, [arg1, _, _]}, _]}, _]} = node, acc ->
-          {node, maybe_put_op_tag(arg1, acc)}
+        {:defp, _, [{:when, _, [{:do_validate_effect, _, [arg1, _, _]}, guard]}, _]} = node,
+        acc ->
+          {node, maybe_put_op_tag(arg1, guard, acc)}
 
         {:defp, _, [{:do_validate_effect, _, [arg1, _, _]}, _]} = node, acc ->
-          {node, maybe_put_op_tag(arg1, acc)}
+          {node, maybe_put_op_tag(arg1, nil, acc)}
 
         node, acc ->
           {node, acc}
@@ -225,10 +253,58 @@ defmodule Preme.ArchitectureRatchetsTest do
     tags
   end
 
-  defp maybe_put_op_tag({:=, _, [lhs, _]}, acc), do: maybe_put_op_tag(lhs, acc)
-  defp maybe_put_op_tag({:{}, _, [tag | _]}, acc) when is_atom(tag), do: MapSet.put(acc, tag)
-  defp maybe_put_op_tag({tag, _}, acc) when is_atom(tag), do: MapSet.put(acc, tag)
-  defp maybe_put_op_tag(_, acc), do: acc
+  defp maybe_put_op_tag({:=, _, [lhs, _]}, guard, acc), do: maybe_put_op_tag(lhs, guard, acc)
+
+  defp maybe_put_op_tag(tag, _guard, acc) when is_atom(tag) and not is_nil(tag),
+    do: MapSet.put(acc, tag)
+
+  defp maybe_put_op_tag({:{}, _, [tag | _]}, _guard, acc) when is_atom(tag),
+    do: MapSet.put(acc, tag)
+
+  defp maybe_put_op_tag({tag, _}, _guard, acc) when is_atom(tag), do: MapSet.put(acc, tag)
+
+  defp maybe_put_op_tag({:{}, _, [{var, _, _} | _]}, guard, acc) when is_atom(var) do
+    extract_guard_atom_list(guard, var, acc)
+  end
+
+  defp maybe_put_op_tag({{var, _, _}, _}, guard, acc) when is_atom(var) do
+    extract_guard_atom_list(guard, var, acc)
+  end
+
+  defp maybe_put_op_tag(_, _guard, acc), do: acc
+
+  defp extract_guard_atom_list(nil, _var, acc), do: acc
+
+  defp extract_guard_atom_list(guard, var, acc) do
+    {_, found} =
+      Macro.prewalk(guard, acc, fn
+        {:in, _, [{^var, _, _}, atoms]} = node, a when is_list(atoms) ->
+          {node, Enum.reduce(atoms, a, &if(is_atom(&1), do: MapSet.put(&2, &1), else: &2))}
+
+        node, a ->
+          {node, a}
+      end)
+
+    found
+  end
+
+  defp discover_effect_scope_classify_tags do
+    ast = Code.string_to_quoted!(File.read!("lib/preme/ir/effect_scope.ex"))
+
+    {_, tags} =
+      Macro.prewalk(ast, MapSet.new(), fn
+        {:def, _, [{:when, _, [{:classify, _, [arg1]}, guard]}, _]} = node, acc ->
+          {node, maybe_put_op_tag(arg1, guard, acc)}
+
+        {:def, _, [{:classify, _, [arg1]}, _]} = node, acc ->
+          {node, maybe_put_op_tag(arg1, nil, acc)}
+
+        node, acc ->
+          {node, acc}
+      end)
+
+    tags
+  end
 
   describe "prompt owner and determinize_prompt/3 exhaustiveness ratchet" do
     test "every module constructing a %Prompt{} with a literal continuation owner is registered and exports determinize_prompt/3" do

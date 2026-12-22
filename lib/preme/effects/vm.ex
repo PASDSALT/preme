@@ -9756,8 +9756,6 @@ defmodule Preme.Effects.VM do
 
   def determinize_prompt(_state, _prompt, _moves), do: {:error, :incompatible_checkpoint}
 
-  defp single_seat_branch_acc?(nil), do: true
-
   defp single_seat_branch_acc?(%{
          more_pids: [],
          paid_pids: [],

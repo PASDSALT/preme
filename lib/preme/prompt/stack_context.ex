@@ -90,6 +90,47 @@ defmodule Preme.Prompt.StackContext do
   def interrupted(ctx) when is_map(ctx), do: interrupted(nested(ctx))
   def interrupted(_), do: :none
 
+  @enclosing_prompt_keys [
+    :mode,
+    :on_complete,
+    :k,
+    :on_illegal_filtered_discard,
+    :cast_ctx,
+    :act_ctx,
+    :mana_ctx,
+    :pay_ctx,
+    :action_ctx,
+    :ctx
+  ]
+
+  @doc """
+  Returns true when `prompt` is itself cancellable or wraps a live cancellable
+  enclosing prompt (such as a non-cancellable VM/replacement prompt raised
+  during an outer announcement).
+  """
+  def announcement_open?(%Prompt{continuation: {_mod, _fun, ctx}} = prompt) do
+    Prompt.cancellable?(prompt) or has_cancellable_enclosing?(ctx)
+  end
+
+  def announcement_open?(_), do: false
+
+  defp has_cancellable_enclosing?(%Prompt{} = prompt), do: announcement_open?(prompt)
+  defp has_cancellable_enclosing?({:prompt, %Prompt{} = prompt}), do: announcement_open?(prompt)
+
+  defp has_cancellable_enclosing?({_m, _f, next_ctx}) when is_map(next_ctx),
+    do: has_cancellable_enclosing?(next_ctx)
+
+  defp has_cancellable_enclosing?(%{} = map) when not is_struct(map) do
+    Enum.any?(@enclosing_prompt_keys, fn key ->
+      case Map.fetch(map, key) do
+        {:ok, val} -> has_cancellable_enclosing?(val)
+        :error -> false
+      end
+    end)
+  end
+
+  defp has_cancellable_enclosing?(_), do: false
+
   @doc """
   Identifies the announcement represented by a prompt or continuation context so
   an enclosing cancellation after commit can be distinguished from cancelling this action.

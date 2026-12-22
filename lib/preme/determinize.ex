@@ -115,6 +115,7 @@ defmodule Preme.Determinize do
   defp prepare_nested_prompt(_state, prompt, _moves), do: prompt
 
   @nested_context_keys [:cast_ctx, :act_ctx, :mana_ctx, :pay_ctx, :action_ctx]
+  @nested_callback_keys [:on_complete, :k, :on_illegal_filtered_discard]
 
   defp prepare_nested_in_map(state, map, moves) when is_map(map) and not is_struct(map) do
     map =
@@ -127,17 +128,15 @@ defmodule Preme.Determinize do
       end
 
     map =
-      case Map.get(map, :on_complete) do
-        {oc_mod, oc_fun, oc_arg} when is_map(oc_arg) and not is_struct(oc_arg) ->
-          Map.put(
-            map,
-            :on_complete,
-            {oc_mod, oc_fun, prepare_nested_in_map(state, oc_arg, moves)}
-          )
+      Enum.reduce(@nested_callback_keys, map, fn key, acc ->
+        case Map.get(acc, key) do
+          {cb_mod, cb_fun, cb_arg} when is_map(cb_arg) and not is_struct(cb_arg) ->
+            Map.put(acc, key, {cb_mod, cb_fun, prepare_nested_in_map(state, cb_arg, moves)})
 
-        _ ->
-          map
-      end
+          _ ->
+            acc
+        end
+      end)
 
     Enum.reduce(@nested_context_keys, map, fn key, acc ->
       case Map.get(acc, key) do

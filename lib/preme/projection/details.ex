@@ -282,8 +282,17 @@ defmodule Preme.Projection.Details do
         opts \\ []
       ) do
     case Map.fetch(state.objects, oid) do
-      {:ok, %GameObject{zone: :exile, face_down?: true, owner_id: owner_id, controller_id: ctrl}} ->
-        entering_battlefield?(state, oid) or viewer_id == owner_id or viewer_id == ctrl
+      {:ok,
+       %GameObject{
+         zone: :exile,
+         face_down?: true,
+         owner_id: owner_id,
+         meta: %{face_down_kind: :foretold}
+       }} ->
+        entering_battlefield?(state, oid) or viewer_id == owner_id
+
+      {:ok, %GameObject{zone: :exile, face_down?: true}} ->
+        entering_battlefield?(state, oid)
 
       {:ok, %GameObject{zone: zone}} ->
         if entering_battlefield?(state, oid) do

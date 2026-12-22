@@ -4,7 +4,7 @@ defmodule Preme.Playtest.Session do
   attempt. The synchronous sink receives :started before execution and a
   second record with the same index after execution. Persist both in order.
   """
-  alias Preme.{Events, GameState, Player, Prompt}
+  alias Preme.{Events, GameState, Player}
   alias Preme.Playtest.Attempt
   alias Preme.Prompt.StackContext
 
@@ -47,25 +47,25 @@ defmodule Preme.Playtest.Session do
 
     emit(session, start)
     result = Attempt.run(state, pid, action, opts)
-    {record, frames, cancelled_action} = complete(session.frames, start, prompt, result)
+    {record, frames, cancelled_actions} = complete(session.frames, start, prompt, result)
     emit(session, record)
 
     {result, record,
      %{
        session
        | last: record,
-         cancelled: cancelled(session, record, result, cancelled_action),
+         cancelled: cancelled(session, record, result, cancelled_actions),
          index: record.attempt_index,
          step: record.step_after,
          frames: frames
      }}
   end
 
-  defp cancelled(_, %{outcome: {:cancelled, _}}, {:ok, %{pending_prompt: nil}, _}, nil),
+  defp cancelled(_, %{outcome: {:cancelled, _}}, {:ok, %{pending_prompt: nil}, _}, []),
     do: MapSet.new()
 
-  defp cancelled(session, %{outcome: {:cancelled, _}}, _, action) when not is_nil(action),
-    do: MapSet.put(session.cancelled, action)
+  defp cancelled(session, %{outcome: {:cancelled, _}}, _, actions) when actions != [],
+    do: Enum.reduce(actions, session.cancelled, &MapSet.put(&2, &1))
 
   defp cancelled(_, _, {:ok, %{pending_prompt: nil}, _}, _), do: MapSet.new()
   defp cancelled(session, _, _, _), do: session.cancelled
@@ -76,19 +76,20 @@ defmodule Preme.Playtest.Session do
   defp complete(frames, r, before_prompt, {:ok, next, events}) do
     r = %{r | step_after: r.step_before + 1, outcome: :ok}
     prompt = next.pending_prompt
-    open = prompt && Prompt.cancellable?(prompt)
+    open = StackContext.announcement_open?(prompt)
+    cancels = Enum.filter(events, &match?(%Events.ActionCancelled{}, &1))
 
-    {r, frames, cancelled_action} =
-      case Enum.find(events, &match?(%Events.ActionCancelled{}, &1)) do
-        nil -> {r, track(frames, r, prompt), nil}
-        event -> cancel(frames, r, before_prompt, event)
+    {r, frames, cancelled_actions} =
+      case cancels do
+        [] -> {r, track(frames, r, prompt), []}
+        [_ | _] -> apply_cancellations(frames, r, before_prompt, cancels)
       end
 
-    {r, if(open, do: frames, else: []), cancelled_action}
+    {r, if(open, do: frames, else: []), cancelled_actions}
   end
 
   defp complete(frames, r, _before_prompt, result),
-    do: {%{r | outcome: Attempt.outcome(result)}, frames, nil}
+    do: {%{r | outcome: Attempt.outcome(result)}, frames, []}
 
   # Keep completed mana sub-actions separate until the enclosing payment
   # is committed. Only the reversals reported by the engine belong to its undo.
@@ -139,71 +140,102 @@ defmodule Preme.Playtest.Session do
     end
   end
 
-  defp cancel(frames, r, before_prompt, event) do
+  defp apply_cancellations(frames, r, before_prompt, cancels) do
     active_action_id = StackContext.action_id(before_prompt)
 
-    enclosing_cancel? =
-      not is_nil(active_action_id) and not is_nil(event.action) and
-        event.action != active_action_id
+    {record, remaining_frames, actions} =
+      Enum.reduce(cancels, {r, frames, []}, fn event, {acc_r, acc_frames, acc_actions} ->
+        enclosing_cancel? =
+          not is_nil(active_action_id) and not is_nil(event.action) and
+            event.action != active_action_id
 
-    if enclosing_cancel? do
-      # The active nested announcement committed; an enclosing announcement cancelled on resume.
-      case pop_matching_frame(frames, event.action) do
-        {f, rest} ->
-          reversed = Enum.map(event.reversed_mana_abilities, &{&1.object_id, &1.ability_id})
-          {ids, _, kept} = undo(f.children, reversed, f.ids, [])
+        {next_r, next_frames, cancelled_action} =
+          if enclosing_cancel? do
+            cancel_enclosing(acc_frames, acc_r, event)
+          else
+            cancel_top(acc_frames, acc_r, event)
+          end
 
-          rest =
-            case rest do
-              [parent | tail] -> [%{parent | children: kept ++ parent.children} | tail]
-              [] -> []
-            end
+        next_actions =
+          if is_nil(cancelled_action), do: acc_actions, else: [cancelled_action | acc_actions]
 
-          {%{
-             r
-             | outcome:
-                 {:cancelled, %{root_attempt: f.root, rolled_back_attempts: Enum.sort(ids)}}
-           }, rest, f.action}
+        {next_r, next_frames, next_actions}
+      end)
 
-        :none ->
-          {r, [], nil}
-      end
-    else
-      {f, rest} =
-        case frames do
-          [] ->
-            {%{
-               root: if(r.prompt_id == nil, do: r.attempt_index),
-               action: r.action,
-               ids: [],
-               children: []
-             }, []}
+    {record, remaining_frames, Enum.reverse(actions)}
+  end
 
-          [f | rest] ->
-            {f, rest}
-        end
-
-      reversed = Enum.map(event.reversed_mana_abilities, &{&1.object_id, &1.ability_id})
-      {ids, _, kept} = undo(f.children, reversed, f.ids, [])
-
-      rest =
-        case rest do
-          [parent | tail] -> [%{parent | children: kept ++ parent.children} | tail]
-          [] -> []
-        end
-
-      ids = if f.root == r.attempt_index, do: [r.attempt_index], else: Enum.sort(ids)
-
-      {%{r | outcome: {:cancelled, %{root_attempt: f.root, rolled_back_attempts: ids}}}, rest,
-       f.action}
+  defp cancel_enclosing(frames, r, event) do
+    # The active nested announcement committed on attempt `r`; fold any inner
+    # committed frames into the enclosing frame's children before unwinding.
+    case fold_to_matching_frame(frames, event.action, r.attempt_index, []) do
+      {f, rest} -> unwind_frame(f, rest, r, event)
+      :none -> {r, [], nil}
     end
   end
 
-  defp pop_matching_frame([], _action_id), do: :none
+  defp cancel_top(frames, r, event) do
+    {f, rest} =
+      case frames do
+        [] ->
+          {%{
+             root: if(r.prompt_id == nil, do: r.attempt_index),
+             action: r.action,
+             ids: [],
+             children: []
+           }, []}
 
-  defp pop_matching_frame([%{action_id: action_id} = f | rest], action_id), do: {f, rest}
+        [f | rest] ->
+          {f, rest}
+      end
 
-  defp pop_matching_frame([_inner | rest], action_id), do: pop_matching_frame(rest, action_id)
+    unwind_frame(f, rest, r, event)
+  end
+
+  defp unwind_frame(f, rest, r, event) do
+    reversed = Enum.map(event.reversed_mana_abilities, &{&1.object_id, &1.ability_id})
+    {ids, _, kept} = undo(f.children, reversed, f.ids, [])
+
+    rest =
+      case rest do
+        [parent | tail] -> [%{parent | children: kept ++ parent.children} | tail]
+        [] -> []
+      end
+
+    ids = if f.root == r.attempt_index, do: [r.attempt_index], else: Enum.sort(ids)
+
+    outcome =
+      case r.outcome do
+        {:cancelled, %{rolled_back_attempts: prior_ids}} ->
+          {:cancelled,
+           %{root_attempt: f.root, rolled_back_attempts: Enum.sort(Enum.uniq(prior_ids ++ ids))}}
+
+        _ ->
+          {:cancelled, %{root_attempt: f.root, rolled_back_attempts: ids}}
+      end
+
+    {%{r | outcome: outcome}, rest, f.action}
+  end
+
+  defp fold_to_matching_frame([], _action_id, _attempt_index, _inner), do: :none
+
+  defp fold_to_matching_frame(
+         [%{action_id: action_id} = f | rest],
+         action_id,
+         _attempt_index,
+         inner
+       ) do
+    {%{f | children: Enum.reverse(inner) ++ f.children}, rest}
+  end
+
+  defp fold_to_matching_frame([inner_frame | rest], action_id, attempt_index, []) do
+    inner_frame = %{inner_frame | ids: [attempt_index | inner_frame.ids]}
+    fold_to_matching_frame(rest, action_id, attempt_index, [inner_frame])
+  end
+
+  defp fold_to_matching_frame([inner_frame | rest], action_id, attempt_index, inner) do
+    fold_to_matching_frame(rest, action_id, attempt_index, [inner_frame | inner])
+  end
 
   defp undo([], rev, ids, kept), do: {ids, rev, Enum.reverse(kept)}
 

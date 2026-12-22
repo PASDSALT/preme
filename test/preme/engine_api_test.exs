@@ -817,5 +817,122 @@ defmodule Preme.EngineApiTest do
 
     assert {:error, :batched_private_choices} ==
              Preme.EventPipeline.determinize_prompt(s, rep_prompt, %{})
+
+    # 5. EventPipeline.determinize_prompt catches 5-tuple optional_reveal_or_tapped, SurveilCompleted moved OIDs, and prior prevention splits
+    reveal_plan = %{
+      pending: 0,
+      items: %{
+        0 => %{
+          finished?: false,
+          side_done: [],
+          side_subs: [],
+          subs: [
+            %{applied: MapSet.new(), pending: {:optional_reveal_or_tapped, :bob, [42], :any, 1}}
+          ]
+        }
+      }
+    }
+
+    reveal_prompt = %{
+      rep_prompt
+      | continuation: {Preme.EventPipeline, :handle_replacement_choice, %{plan: reveal_plan}}
+    }
+
+    assert {:error, :batched_private_choices} ==
+             Preme.EventPipeline.determinize_prompt(s, reveal_prompt, %{42 => 43, 43 => 42})
+
+    surveil_plan = %{
+      pending: 0,
+      items: %{
+        0 => %{
+          finished?: false,
+          side_done: [],
+          side_subs: [],
+          lower: %Preme.Events.SurveilCompleted{player_id: :bob, top: [42], graveyard: []},
+          subs: [%{applied: MapSet.new()}]
+        }
+      }
+    }
+
+    surveil_prompt = %{
+      rep_prompt
+      | continuation: {Preme.EventPipeline, :handle_replacement_choice, %{plan: surveil_plan}}
+    }
+
+    assert {:error, :batched_private_choices} ==
+             Preme.EventPipeline.determinize_prompt(s, surveil_prompt, %{42 => 43, 43 => 42})
+
+    split_plan = %{
+      pending: {:prevention_split, %{}},
+      shield_splits: %{1 => %{0 => 1}},
+      split_decided: MapSet.new([1]),
+      items: %{
+        0 => %{finished?: false, side_done: [], side_subs: [], subs: [%{applied: MapSet.new()}]}
+      }
+    }
+
+    split_prompt = %{
+      rep_prompt
+      | continuation: {Preme.EventPipeline, :handle_replacement_choice, %{plan: split_plan}}
+    }
+
+    assert {:error, :batched_private_choices} ==
+             Preme.EventPipeline.determinize_prompt(s, split_prompt, %{})
+
+    # 6. EventPipeline prompt pausing via :k over a batched VM prompt rejects in Determinize.sample
+    k_prompt = %Preme.Prompt{
+      id: 100,
+      player_id: :alice,
+      kind: :choose_replacement,
+      message: "Choose",
+      options: %{choices: []},
+      continuation:
+        {Preme.EventPipeline, :handle_replacement_choice,
+         %{
+           plan: %{
+             pending: 0,
+             items: %{
+               0 => %{
+                 finished?: false,
+                 side_done: [],
+                 side_subs: [],
+                 subs: [%{applied: MapSet.new()}]
+               }
+             }
+           },
+           k:
+             {Preme.Stack, :after_mana_ability_costs,
+              %{mode: {:prompt, sn_branch.pending_prompt}}}
+         }}
+    }
+
+    assert {:error, :batched_private_choices} =
+             Determinize.sample(%{sn | pending_prompt: k_prompt}, :alice, 1)
+
+    # 7. Non-foretold face-down exiled cards are hidden even from owner/controller in Details.object_visible_to_viewer?
+    [exile_oid | _] = Zones.ids(s, {:hand, :alice})
+
+    s_exiled =
+      s
+      |> put_in([Access.key(:zones), {:hand, :alice}], tl(Zones.ids(s, {:hand, :alice})))
+      |> put_in([Access.key(:zones), :exile], [exile_oid])
+      |> update_in([Access.key(:objects), exile_oid], fn obj ->
+        %{obj | zone: :exile, face_down?: true, meta: %{obj.meta | face_down_kind: :exile}}
+      end)
+
+    rules = Preme.Characteristics.rule_effects(s_exiled)
+    refute Preme.Projection.Details.object_visible_to_viewer?(s_exiled, rules, exile_oid, :alice)
+    refute Preme.Projection.Details.object_visible_to_viewer?(s_exiled, rules, exile_oid, :bob)
+
+    s_foretold = put_in(s_exiled.objects[exile_oid].meta.face_down_kind, :foretold)
+
+    assert Preme.Projection.Details.object_visible_to_viewer?(
+             s_foretold,
+             rules,
+             exile_oid,
+             :alice
+           )
+
+    refute Preme.Projection.Details.object_visible_to_viewer?(s_foretold, rules, exile_oid, :bob)
   end
 end

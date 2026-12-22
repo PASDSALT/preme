@@ -317,18 +317,21 @@ defmodule Preme.AnnouncementRefreshTest do
       | mana_pool: Preme.ManaPool.add(state.players.alice.mana_pool, :C, 1)
     }
 
-    state = %{state | players: %{state.players | alice: alice}}
+    start_state = %{state | players: %{state.players | alice: alice}}
 
     oid = fn label ->
       eid = Map.fetch!(labels, label)
-      Enum.find_value(state.objects, fn {id, o} -> if o.entity_id == eid, do: id end)
+      Enum.find_value(start_state.objects, fn {id, o} -> if o.entity_id == eid, do: id end)
     end
 
+    outer_oid = oid.("outer")
+    caster_oid = oid.("caster")
+
     {:awaiting_input, :alice, _outer_p, state, _} =
-      Engine.handle_action(state, :alice, {:activate_mana_ability, oid.("outer"), {:line, 1}})
+      Engine.handle_action(start_state, :alice, {:activate_mana_ability, outer_oid, {:line, 1}})
 
     {:awaiting_input, :alice, cast_choice, state, _} =
-      Engine.handle_action(state, :alice, {:activate_mana_ability, oid.("caster"), {:line, 1}})
+      Engine.handle_action(state, :alice, {:activate_mana_ability, caster_oid, {:line, 1}})
 
     [taxed_oid] = cast_choice.options.cards
 
@@ -343,8 +346,6 @@ defmodule Preme.AnnouncementRefreshTest do
     assert id == taxed_p.id
 
     # Auto-paying Taxed commits Taxed before outer_rig refreshes and cancels on resume.
-    outer_oid = oid.("outer")
-
     assert {:ok, done, events} = Engine.handle_action(live, :alice, {:respond, :auto_pay})
     assert done.players.carol.lost?
     assert Enum.any?(events, &match?(%Preme.Events.CastSpell{}, &1))
@@ -357,14 +358,42 @@ defmodule Preme.AnnouncementRefreshTest do
              )
            )
 
-    # Playtest.Session unwinds the enclosing cancelled frame rather than blacklisting the committed Taxed response
+    # Full Playtest.Session run from priority tracks nested frames and attributes cancellation to OuterRig
     session = Preme.Playtest.Session.new()
-    {_, _, session} = Preme.Playtest.Session.run(session, state, :carol, :concede)
+
+    {{:ok, s1, _}, _, session} =
+      Preme.Playtest.Session.run(
+        session,
+        start_state,
+        :alice,
+        {:activate_mana_ability, outer_oid, {:line, 1}}
+      )
+
+    {{:ok, s2, _}, _, session} =
+      Preme.Playtest.Session.run(
+        session,
+        s1,
+        :alice,
+        {:activate_mana_ability, caster_oid, {:line, 1}}
+      )
+
+    [t_oid] = s2.pending_prompt.options.cards
+
+    {{:ok, s3, _}, _, session} =
+      Preme.Playtest.Session.run(
+        session,
+        s2,
+        :alice,
+        {:respond, s2.pending_prompt.id, {:cast, t_oid}}
+      )
+
+    {{:ok, s4, _}, _, session} = Preme.Playtest.Session.run(session, s3, :carol, :concede)
 
     {{:ok, _, _}, rec, session} =
-      Preme.Playtest.Session.run(session, live, :alice, {:respond, taxed_p.id, :auto_pay})
+      Preme.Playtest.Session.run(session, s4, :alice, {:respond, s4.pending_prompt.id, :auto_pay})
 
-    assert rec.outcome == :ok
-    assert MapSet.size(session.cancelled) == 0
+    assert {:cancelled, %{root_attempt: 1, rolled_back_attempts: [1, 2, 3, 5]}} = rec.outcome
+    assert MapSet.member?(session.cancelled, {:activate_mana_ability, outer_oid, {:line, 1}})
+    refute MapSet.member?(session.cancelled, {:respond, s4.pending_prompt.id, :auto_pay})
   end
 end

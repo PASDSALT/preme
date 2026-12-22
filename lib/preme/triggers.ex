@@ -189,8 +189,8 @@ defmodule Preme.Triggers do
     slot_ctx = TargetPlan.context(pid, action)
     chars_map = Characteristics.all(state)
 
-    if TargetAnnouncement.valid_after_departure?(state, prompt, action) and
-         Targeting.satisfiable?(state, [spec | rest_specs], slot_ctx, chars_map) do
+    # CR 603.3d and 608.2b: only outstanding choices must still be possible.
+    if Targeting.satisfiable?(state, [spec | rest_specs], slot_ctx, chars_map) do
       slot_opts =
         TargetAnnouncement.choose_options(state, pid, [spec | rest_specs], action, chars_map)
 
@@ -317,43 +317,22 @@ defmodule Preme.Triggers do
         %Prompt{player_id: pid} = prompt,
         :handle_trigger_divide_among_targets,
         {departed_pid,
-         %{
-           trigger: trigger,
-           chosen_targets: chosen_targets,
-           remaining_for_player: rest_for_player,
-           remaining_players: rest_players,
-           remaining_triggers: rest_triggers,
-           on_complete: on_complete
-         } = ctx},
+         %{remaining_players: rest_players, remaining_triggers: rest_triggers} = ctx},
         events
       ) do
     {live_players, live_triggers} =
       prune_departed_trigger_queue(state, departed_pid, rest_players, rest_triggers)
 
-    action = trigger_target_action(trigger, chosen_targets)
+    # Preserve the original division, including shares that will be lost at resolution.
+    updated_ctx = %{ctx | remaining_players: live_players, remaining_triggers: live_triggers}
 
-    if TargetAnnouncement.valid_after_departure?(state, prompt, action) do
-      updated_ctx = %{ctx | remaining_players: live_players, remaining_triggers: live_triggers}
+    updated = %{
+      prompt
+      | continuation: {__MODULE__, :handle_trigger_divide_among_targets, updated_ctx}
+    }
 
-      updated = %{
-        prompt
-        | continuation: {__MODULE__, :handle_trigger_divide_among_targets, updated_ctx}
-      }
-
-      {:awaiting_input, pid, updated, %{state | priority_player_id: nil, pending_prompt: updated},
-       events}
-    else
-      {next_state, removed_evs} = emit_triggers_removed(%{state | pending_prompt: nil}, [trigger])
-
-      stack_triggers_one_by_one(
-        next_state,
-        rest_for_player,
-        live_players,
-        live_triggers,
-        events ++ removed_evs,
-        on_complete
-      )
-    end
+    {:awaiting_input, pid, updated, %{state | priority_player_id: nil, pending_prompt: updated},
+     events}
   end
 
   def handle_other_player_departed(state, %Prompt{} = prompt, _fun, _info, events) do

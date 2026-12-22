@@ -13,6 +13,40 @@ defmodule Preme.PartialUndoTest do
   alias Preme.Templates
   alias Preme.TestCardStore
 
+  test "partial cancellation identifies the first Crawler activation even inside a retained payment" do
+    {state, ids} =
+      game(
+        [witch: "Bog Witch", crawler: "Crystalline Crawler"],
+        [dragon: "Shivan Dragon", colossus: "Darksteel Colossus"],
+        %{library: entries(land: "Forest")}
+      )
+
+    state = put_in(state.objects[ids.crawler].counters, %{"+1/+1" => 3})
+    crawler = {:activate_mana_ability, ids.crawler, {:line, 2}}
+    witch = {:activate_mana_ability, ids.witch, {:line, 1}}
+
+    for payment <- [[crawler, {:respond, :B}, witch], [witch, crawler, {:respond, :B}]] do
+      actions =
+        [{:cast_spell, ids.dragon}, crawler, {:respond, :W}] ++
+          payment ++
+          [{:respond, %{pay: %{B: 1}}}, {:respond, [ids.colossus]}, {:respond, :cancel}]
+
+      {final, _, result} =
+        Enum.reduce(actions, {state, Preme.Playtest.Session.new(), nil}, fn action,
+                                                                            {s, session, _} ->
+          {{:ok, next, _}, record, session} =
+            Preme.Playtest.Session.run(session, s, :alice, action,
+              card_store: TestCardStore.default!()
+            )
+
+          {next, session, record.outcome}
+        end)
+
+      assert final.players.alice.mana_pool.mana[:B] == 3
+      assert result == {:cancelled, %{root_attempt: 1, rolled_back_attempts: [1, 2, 3]}}
+    end
+  end
+
   defp entries(cards) do
     store = TestCardStore.default!()
 
@@ -845,6 +879,48 @@ defmodule Preme.PartialUndoTest do
     assert restored.zones[{:hand, :alice}] == [ids.spell]
   end
 
+  test "sampling rejects an optional counter payment while another seat is still to answer" do
+    {state, ids} = game([], spell: "Dark Ritual")
+    state = put_in(state.players.alice.mana_pool, ManaPool.from_map(%{B: 1}))
+    cast = state |> act({:cast_spell, ids.spell}) |> pay(:B)
+
+    op =
+      {:counter_unless_pays, :each_player, [{:mana, %{generic: 1}}], {:objects_in, :stack, :any}}
+
+    {:awaiting_input, :alice, prompt, next, _} =
+      VM.run(cast, op, %{controller_id: :alice, source_object_id: nil})
+
+    assert {VM, :handle_pay_optional_cost, _} = prompt.continuation
+    assert {:error, :batched_private_choices} = Preme.Determinize.sample(next, :alice, 42)
+  end
+
+  test "a mana prompt rechecks additional counter costs after the only recipient leaves" do
+    {state, ids} = game([bear: "Bear Cub"], spell: "Shivan Dragon")
+    paying = act(state, {:cast_spell, ids.spell})
+    {mod, fun, ctx} = paying.pending_prompt.continuation
+    costs = [{:add_counters_other, {:type, :creature}, "+1/+1", 1}]
+    ctx = put_in(ctx.cast_ctx.non_mana_costs, costs)
+    prompt = %{paying.pending_prompt | continuation: {mod, fun, ctx}}
+    assert :ok = Preme.Stack.CostFeasibility.before_mana(paying, :alice, prompt, nil)
+    {gone, _} = Preme.Phasing.phase_out(paying, %Preme.Events.PhaseOut{object_id: ids.bear})
+
+    assert {:error, :unpayable_cost} =
+             Preme.Stack.CostFeasibility.before_mana(gone, :alice, prompt, nil)
+  end
+
+  test "an effect choice on the way to finish_mana_ability belongs to its activation" do
+    {state, ids} = game([crawler: "Crystalline Crawler"], spell: "Shivan Dragon")
+    ready = put_in(state.objects[ids.crawler].counters, %{"+1/+1" => 1})
+
+    choosing =
+      ready
+      |> act({:cast_spell, ids.spell})
+      |> act({:activate_mana_ability, ids.crawler, {:line, 2}})
+
+    {_, _, ctx} = choosing.pending_prompt.continuation
+    assert Preme.Prompt.StackContext.action_id(ctx) == {:mana_ability, ids.crawler, {:line, 2}}
+  end
+
   test "a payment to prevent countering a departed spell closes when it leaves" do
     {state, ids} = game([], spell: "Dark Ritual")
     state = put_in(state.players.alice.mana_pool, ManaPool.from_map(%{B: 1}))
@@ -1381,7 +1457,36 @@ defmodule Preme.PartialUndoTest do
     refute Map.has_key?(restored_departed.phased_out, ids.bear)
   end
 
-  test "UndoDiff skips departed ReplacementEffects and preserves non-prevent_up_to modifications" do
+  test "cancelling after the shield controller leaves refunds a painland hit" do
+    {s, ids} = game([pain: "Karplusan Forest", mountain: "Mountain"], bolt: "Lightning Bolt")
+
+    shield = %Preme.ReplacementEffect{
+      id: 101,
+      controller_id: :bob,
+      kind: :prevention,
+      pattern: {:damage, %{recipient: {:player, :alice}}},
+      modification: {:prevent_up_to, 3},
+      remaining: 3
+    }
+
+    casting =
+      %{s | replacement_effects: [shield]}
+      |> act({:cast_spell, ids.bolt})
+      |> act({:respond, [{:player, :carol}]})
+      |> act({:activate_mana_ability, ids.pain, {:line, 2}})
+
+    paid =
+      if casting.pending_prompt.kind == :choose_mana,
+        do: act(casting, {:respond, :R}),
+        else: casting
+
+    assert [%{remaining: 2}] = paid.replacement_effects
+    restored = paid |> act(:concede, :bob) |> act({:respond, :cancel})
+    assert [^shield] = restored.replacement_effects
+    refute restored.objects[ids.pain].tapped?
+  end
+
+  test "UndoDiff refunds prevention after the controller leaves and preserves non-prevent_up_to modifications" do
     {state, _ids} = game([], [])
 
     bob_shield = %Preme.ReplacementEffect{
@@ -1412,9 +1517,36 @@ defmodule Preme.PartialUndoTest do
     post_concede = put_in(after_s.players.bob.lost?, true)
     restored = Preme.Stack.UndoDiff.restore(post_concede, diff)
 
-    # Bob's shield must NOT be resurrected; Alice's shield regains remaining=4 keeping its modification
-    assert [%{id: 102, remaining: 4, modification: {:prevent_and_gain_life, :amount}}] =
+    assert [
+             ^bob_shield,
+             %{id: 102, remaining: 4, modification: {:prevent_and_gain_life, :amount}}
+           ] =
              restored.replacement_effects
+  end
+
+  defp activation(before, after_state, oid) do
+    Preme.Stack.ManaRollback.entry(
+      after_state,
+      oid,
+      {:line, 1},
+      %{before_self_state: before, after_cost_pools: nil, player_id: :alice},
+      []
+    )
+  end
+
+  test "a retained source cannot have its phase-in undone" do
+    {state, ids} = game([land: "Forest", bear: "Hill Giant"], [])
+    {before, _} = Preme.Phasing.phase_out(state, %Preme.Events.PhaseOut{object_id: ids.bear})
+    {live, _} = Preme.Phasing.phase_in(before, %Preme.Events.PhaseIn{object_id: ids.bear})
+    entries = [activation(live, live, ids.bear), activation(before, live, ids.land)]
+
+    assert {:partial_rollback, restored, [], [_, _]} =
+             Preme.Stack.ManaRollback.reverse(live, before, %{
+               mana_abilities_activated: entries,
+               keep_mana: [ids.bear]
+             })
+
+    assert ids.bear in restored.zones.battlefield
   end
 
   test "UndoDiff.transfer_field_changes rebases later retained field writes across partial rollback" do
@@ -1433,6 +1565,17 @@ defmodule Preme.PartialUndoTest do
 
     diff1 = UndoDiff.between(s0, s1)
     diff2 = UndoDiff.between(s1, s2)
+
+    entries = [activation(s1, s2, 102), activation(s0, s1, 101)]
+
+    assert {:partial_rollback, partial, [_], [kept]} =
+             Preme.Stack.ManaRollback.reverse(s2, s0, %{
+               mana_abilities_activated: entries,
+               keep_mana: [102]
+             })
+
+    assert partial.objects[ids.bear].choices == %{color: :G}
+    assert UndoDiff.restore(partial, kept.undo_diff).objects[ids.bear].choices == %{}
 
     # Undoing diff1 while keeping entry2 rebases entry2's original values to s0
     {rebased_diff1, [rebased_entry2]} =

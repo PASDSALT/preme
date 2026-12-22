@@ -39,6 +39,9 @@ core runtime cycle.
     rebasing across partial rollback. Added an AST-backed
     `GameState`/`GameObject`/`Meta` field-partition ratchet to
     [architecture_ratchets_test.exs](../../test/preme/architecture_ratchets_test.exs).
+    It checks field names for `GameState` and exercises undo round trips for
+    `GameObject` and `Meta`. It does not enumerate the fields of `Player`,
+    `CombatState` or `TurnHistory`.
 - **Unified `Triggers` targeting & departure handler fixes (`b6a1870`, `54361df`).**
   - Generalized [Stack.TargetPlan.context/2](../../lib/preme/stack/target_plan.ex)
     for trigger action maps and decoupled

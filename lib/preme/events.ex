@@ -223,7 +223,12 @@ defmodule Preme.Events do
   end
 
   defmodule ActionCancelled do
-    @moduledoc "Uniform CR 734.1 rollback event emitted when a pending cast/activation is cancelled."
+    @moduledoc """
+    CR 734.1 rollback of a pending cast or activation. Reversed mana abilities
+    are chronological. Reading newest first, an optional `skip_newer` counts
+    retained activations of the same object and ability before this reversal
+    since the previous match (default zero).
+    """
     @enforce_keys [:player_id, :reason]
     defstruct [:player_id, :reason, :entity_id, :action, reversed_mana_abilities: []]
   end

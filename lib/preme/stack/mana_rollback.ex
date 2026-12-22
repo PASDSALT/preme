@@ -219,7 +219,7 @@ defmodule Preme.Stack.ManaRollback do
 
     {restored, kept} = build_partially_restored_state(rev_ctx, kept_indices)
 
-    reversed_public = Enum.flat_map(reversed_indexed, fn {e, _} -> public_reversed_entry(e) end)
+    reversed_public = reversed_activations(indexed, kept_indices)
 
     kept_newest_first =
       kept_indexed
@@ -228,6 +228,30 @@ defmodule Preme.Stack.ManaRollback do
       |> refresh_snapshots(reversed_indexed, restored)
 
     {:partial_rollback, restored, reversed_public, kept_newest_first}
+  end
+
+  defp reversed_activations(indexed, kept_indices) do
+    # Session visits completed children newest first. Count retained siblings
+    # too, including children of interrupted payments, but never prefix diffs.
+    {reversed_public, _} =
+      Enum.reduce(Enum.reverse(indexed), {[], %{}}, fn {entry, index}, {rev, counts} ->
+        case public_reversed_entry(entry) do
+          [] ->
+            {rev, counts}
+
+          [activation] ->
+            skip = Map.get(counts, activation, 0)
+
+            if MapSet.member?(kept_indices, index) do
+              {rev, Map.put(counts, activation, skip + 1)}
+            else
+              item = if skip == 0, do: activation, else: Map.put(activation, :skip_newer, skip)
+              {[item | rev], Map.delete(counts, activation)}
+            end
+        end
+      end)
+
+    reversed_public
   end
 
   # A snapshot excludes its entire suffix. Only use it if none of those

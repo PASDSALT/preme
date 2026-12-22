@@ -25,7 +25,7 @@ defmodule Preme.PhaseBDepartureTest do
   end
 
   describe "Triggers departure refresh unified via TargetPlan / TargetAnnouncement" do
-    test "handle_trigger_choose_targets removes trigger when a prior slot's target departs" do
+    test "handle_trigger_choose_targets keeps trigger when a prior slot's target departs" do
       {:ok, state, _} =
         Engine.from_setup(%{
           turn_order: [:alice, :bob, :carol],
@@ -79,14 +79,19 @@ defmodule Preme.PhaseBDepartureTest do
       assert p2.options.slot_id == :t2
       assert {:object, bob_oid} in p2.options.legal_targets
 
-      # Carol concedes during slot 2 -> prior slot 1 is now invalid, trigger MUST be removed
-      assert {:ok, after_concede, evs} = Engine.handle_action(s2, :carol, :concede)
-      assert after_concede.pending_prompt == nil
-      assert after_concede.zones[:stack] == []
-      assert Enum.any?(evs, &match?(%Events.TriggerRemoved{}, &1))
+      assert {:awaiting_input, :alice, refreshed, next, evs} =
+               Engine.handle_action(s2, :carol, :concede)
+
+      assert refreshed.id == p2.id
+      refute Enum.any?(evs, &match?(%Events.TriggerRemoved{}, &1))
+
+      assert {:ok, stacked, _} =
+               Engine.handle_action(next, :alice, {:respond, refreshed.id, [{:object, bob_oid}]})
+
+      assert [_] = stacked.zones.stack
     end
 
-    test "handle_trigger_divide_among_targets removes trigger when a chosen target departs" do
+    test "handle_trigger_divide_among_targets keeps trigger when a chosen target departs" do
       {:ok, state, _} =
         Engine.from_setup(%{
           turn_order: [:alice, :bob, :carol],
@@ -129,11 +134,20 @@ defmodule Preme.PhaseBDepartureTest do
 
       assert p2.kind == :divide_among_targets
 
-      # Carol concedes during division -> trigger MUST be removed instead of keeping dead Carol
-      assert {:ok, after_concede, evs} = Engine.handle_action(s2, :carol, :concede)
-      assert after_concede.pending_prompt == nil
-      assert after_concede.zones[:stack] == []
-      assert Enum.any?(evs, &match?(%Events.TriggerRemoved{}, &1))
+      assert {:awaiting_input, :alice, refreshed, next, evs} =
+               Engine.handle_action(s2, :carol, :concede)
+
+      assert refreshed.id == p2.id
+      refute Enum.any?(evs, &match?(%Events.TriggerRemoved{}, &1))
+
+      assert {:ok, stacked, _} =
+               Engine.handle_action(
+                 next,
+                 :alice,
+                 {:respond, refreshed.id, %{{:player, :bob} => 2, {:player, :carol} => 1}}
+               )
+
+      assert [_] = stacked.zones.stack
     end
 
     test "handle_trigger_choose_modes refreshes options.min and options.max after departure" do
@@ -197,6 +211,9 @@ defmodule Preme.PhaseBDepartureTest do
       assert p1.options.legal_modes == [1, 2]
       assert p1.options.min == 1
       assert p1.options.max == 2
+
+      # Simulate a checkpoint carrying stale offer bounds.
+      s1 = put_in(s1.pending_prompt.options, %{p1.options | min: 0, max: 9})
 
       # Carol concedes, taking the only artifact -> only mode 1 remains legal (bounds follow ModeSpec.offer)
       assert {:awaiting_input, :alice, p2, s2, _} = Engine.handle_action(s1, :carol, :concede)
@@ -277,6 +294,21 @@ defmodule Preme.PhaseBDepartureTest do
 
       assert p1.options.reason == :choose_manifest_dread
 
+      # A resumed queue can still have cards for a seat marked lost.
+      lost = put_in(state.players.alice.lost?, true)
+
+      assert {:awaiting_input, :bob, _, _, _} =
+               Preme.Effects.FaceDown.run_manifest_dread_players(
+                 lost,
+                 [:alice, :bob],
+                 %{},
+                 [],
+                 %{controller_id: :bob},
+                 %{},
+                 [],
+                 nil
+               )
+
       # Alice concedes -> Bob must still be prompted to manifest dread
       assert {:awaiting_input, :bob, p2, _s2, _} = Engine.handle_action(s1, :alice, :concede)
       assert p2.options.reason == :choose_manifest_dread
@@ -334,6 +366,30 @@ defmodule Preme.PhaseBDepartureTest do
       assert {:ok, done2, _} = Engine.handle_action(s2, :carol, :concede)
       assert done2.pending_prompt == nil
       assert done2.players.carol.lost?
+
+      # A later plan can belong to a live chooser but a departed library owner.
+      for prompt <- [p1, p2] do
+        {owner, handler, meta} = prompt.continuation
+
+        later = [
+          %{player_id: :alice, library_owner_id: :bob},
+          %{player_id: :alice, library_owner_id: :carol}
+        ]
+
+        lost = put_in(state.players.bob.lost?, true)
+
+        assert {:awaiting_input, :alice, fresh, _, _} =
+                 owner.handle_other_player_departed(
+                   lost,
+                   prompt,
+                   handler,
+                   {:bob, %{meta | pending_plans: later}},
+                   []
+                 )
+
+        {_, _, updated} = fresh.continuation
+        assert updated.pending_plans == [List.last(later)]
+      end
     end
   end
 
@@ -864,6 +920,8 @@ defmodule Preme.PhaseBDepartureTest do
       # Alice's prompt ID stays stable, and Bob's pending item is pruned so dead Bob is never prompted!
       {:awaiting_input, :alice, p2, s2, _} = Engine.handle_action(s1, :bob, :concede)
       assert p2.id == p1.id
+      {_, _, %{plan: plan}} = p2.continuation
+      assert %{finished?: true, subs: []} = Map.fetch!(plan.items, 1)
 
       assert {:ok, done_s, _} = Engine.handle_action(s2, :alice, {:respond, p2.id, :red})
       assert done_s.pending_prompt == nil

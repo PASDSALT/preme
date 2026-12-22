@@ -228,7 +228,13 @@ defmodule Preme.Playtest.Session do
   end
 
   defp unwind_frame(f, rest, r, event) do
-    reversed = Enum.map(event.reversed_mana_abilities, &{&1.object_id, &1.ability_id})
+    reversed =
+      Enum.group_by(
+        Enum.reverse(event.reversed_mana_abilities),
+        &{&1.object_id, &1.ability_id},
+        &Map.get(&1, :skip_newer, 0)
+      )
+
     {ids, _, kept} = undo(f.children, reversed, f.ids, [])
 
     rest =
@@ -270,8 +276,17 @@ defmodule Preme.Playtest.Session do
   defp undo([], rev, ids, kept), do: {ids, rev, Enum.reverse(kept)}
 
   defp undo([f | rest], rev, ids, kept) do
-    if f.mana in rev do
-      undo(f.children ++ rest, List.delete(rev, f.mana), f.ids ++ ids, kept)
+    # Consume one countdown per reversal, visiting completed activations
+    # newest first, even inside a retained payment.
+    {reversed?, rev} =
+      case Map.get(rev, f.mana, []) do
+        [] -> {false, rev}
+        [0 | tail] -> {true, Map.put(rev, f.mana, tail)}
+        [n | tail] -> {false, Map.put(rev, f.mana, [n - 1 | tail])}
+      end
+
+    if reversed? do
+      undo(f.children ++ rest, rev, f.ids ++ ids, kept)
     else
       {ids2, rev2, kept_children} = undo(f.children, rev, ids, [])
       undo(rest, rev2, ids2, [%{f | children: kept_children} | kept])

@@ -216,12 +216,12 @@ defmodule Preme.Stack.UndoDiff do
     end
   end
 
-  defp undo_replacements(effects, players, diff) do
+  # CR 800.4a does not end prevention effects when their controller leaves.
+  defp undo_replacements(effects, diff) do
     existing = Enum.reject(effects, &MapSet.member?(diff.added_re_ids, &1.id))
 
     diff
     |> Map.get(:consumed_effects, [])
-    |> Enum.filter(fn {_index, effect, _delta} -> Player.live?(players, effect.controller_id) end)
     |> Enum.reduce(existing, &restore_effect/2)
   end
 
@@ -1111,7 +1111,7 @@ defmodule Preme.Stack.UndoDiff do
         delayed_triggers: state.delayed_triggers -- diff.added_delayed_triggers,
         continuous_effects:
           Enum.reject(state.continuous_effects, &MapSet.member?(diff.added_ce_ids, &1.id)),
-        replacement_effects: undo_replacements(state.replacement_effects, state.players, diff),
+        replacement_effects: undo_replacements(state.replacement_effects, diff),
         exile_links: state.exile_links -- diff.added_exile_links,
         in_flight_state_triggers:
           restore_set(state.in_flight_state_triggers, Map.get(diff, :state_trigger_changes)),

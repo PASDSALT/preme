@@ -588,6 +588,20 @@ defmodule Preme.AnnouncementRefreshTest do
                MapSet.new([{:activate_mana_ability, rig_oid, {:line, 1}}])
     end
 
+    test "cancelling Tax before activating any mana rolls back only the cast" do
+      {state, store, rig, caster} = rig_caster_fixture(1)
+
+      {_, session, _, _} =
+        run_actions(state, store, [
+          {:a, {:activate_mana_ability, rig, {:line, 1}}},
+          {:a, {:activate_mana_ability, caster, {:line, 1}}},
+          {:a, :cast},
+          {:a, :cancel}
+        ])
+
+      assert {:cancelled, %{root_attempt: 3, rolled_back_attempts: [3]}} = session.last.outcome
+    end
+
     test "cancelling inner Tax directly attributes root 3 and keeps Caster and Rig open" do
       {state, store, rig_oid, caster_oid} = rig_caster_fixture(1)
 

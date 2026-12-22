@@ -543,8 +543,36 @@ defmodule Preme.Templates.Loader do
   # --- File Loading & Digest ---
 
   defp read_all_files(dir) do
-    with {:ok, required} <- read_required_files(dir) do
+    with {:ok, required} <- read_required_files(dir),
+         :ok <- verify_generated(dir, required, "abilities.yaml"),
+         :ok <- verify_generated(dir, required, "clauses.yaml") do
       read_optional_subject_parts_file(dir, required)
+    end
+  end
+
+  defp verify_generated(dir, required, name) do
+    path = Path.join(dir, name)
+
+    case File.read(path <> ".in") do
+      # Standalone template libraries can consist entirely of authored YAML.
+      {:error, :enoent} ->
+        :ok
+
+      {:error, reason} ->
+        {:error, {:template_file_read_error, path <> ".in", reason}}
+
+      {:ok, source} ->
+        stamp =
+          :crypto.hash(:sha256, [source, 0, Map.fetch!(required, name)])
+          |> Base.encode16(case: :lower)
+
+        if File.read(path <> ".sha256") == {:ok, stamp} do
+          :ok
+        else
+          {:error,
+           {:stale_template, path,
+            "Move generated YAML aside and run elixir scripts/import_patterns.exs data/scryfall/oracle-cards-*.jsonl.gz"}}
+        end
     end
   end
 

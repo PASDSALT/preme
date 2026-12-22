@@ -60,11 +60,13 @@ defmodule Preme.PatternImport do
         if File.exists?(path) and File.read!(path) != rendered,
           do: raise("Move #{path} aside before regenerating")
 
-        {path, rendered}
+        stamp = :crypto.hash(:sha256, [source, 0, rendered]) |> Base.encode16(case: :lower)
+        {path, rendered, stamp}
       end
 
-    for {path, rendered} <- outputs, not File.exists?(path) do
-      File.write!(path, rendered, [:exclusive])
+    for {path, rendered, stamp} <- outputs do
+      unless File.exists?(path), do: File.write!(path, rendered, [:exclusive])
+      File.write!(path <> ".sha256", stamp)
     end
 
     IO.puts("Resolved #{map_size(found)} local grammar patterns")

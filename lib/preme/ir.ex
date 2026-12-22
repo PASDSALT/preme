@@ -1,6 +1,7 @@
 defmodule Preme.IR do
   @moduledoc "Name-free features for policy code. Never execute this lossy representation."
 
+  @spec mechanical_abilities([map()]) :: [map()]
   def mechanical_abilities(abilities) when is_list(abilities), do: clean(abilities)
 
   defp clean({kind, _}) when kind in [:name, :set_name, :any_number_in_deck],

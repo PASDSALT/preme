@@ -2668,6 +2668,130 @@ defmodule Preme.Effects.LibraryActions do
 
   # --- Helpers ---
 
+  @doc false
+  @spec determinize_prompt(GameState.t(), Prompt.t(), map()) ::
+          {:ok, Prompt.t()} | {:error, :batched_private_choices | :incompatible_checkpoint}
+  def determinize_prompt(state, %Prompt{continuation: {__MODULE__, :handle_surveil, _}} = p, m) do
+    LibraryChoice.resample(state, p, m)
+  end
+
+  def determinize_prompt(
+        _state,
+        %Prompt{
+          continuation: {__MODULE__, :handle_discard, %{pending_players: [], chosen_discards: []}}
+        } = p,
+        _m
+      ),
+      do: {:ok, p}
+
+  def determinize_prompt(
+        _state,
+        %Prompt{continuation: {__MODULE__, :handle_discard, %{}}},
+        _m
+      ),
+      do: {:error, :batched_private_choices}
+
+  def determinize_prompt(
+        _state,
+        %Prompt{
+          options: %{library: lib, candidates: cands} = opts,
+          continuation:
+            {__MODULE__, :handle_search_library, %{pending_plans: [], chosen_searches: []}}
+        } = p,
+        _m
+      ) do
+    {:ok, %{p | options: %{opts | library: Enum.sort(lib), candidates: Enum.sort(cands)}}}
+  end
+
+  def determinize_prompt(
+        _state,
+        %Prompt{continuation: {__MODULE__, :handle_search_library, %{}}},
+        _m
+      ),
+      do: {:error, :batched_private_choices}
+
+  def determinize_prompt(
+        _state,
+        %Prompt{
+          continuation:
+            {__MODULE__, :handle_choose_objects, %{pending_plans: [], chosen_picks: []}}
+        } = p,
+        _m
+      ),
+      do: {:ok, p}
+
+  def determinize_prompt(
+        _state,
+        %Prompt{continuation: {__MODULE__, :handle_choose_objects, %{}}},
+        _m
+      ),
+      do: {:error, :batched_private_choices}
+
+  def determinize_prompt(
+        _state,
+        %Prompt{
+          continuation:
+            {__MODULE__, :handle_order_library_cards, %{pending_plans: [], ordered_entries: []}}
+        } = p,
+        _m
+      ),
+      do: {:ok, p}
+
+  def determinize_prompt(
+        _state,
+        %Prompt{continuation: {__MODULE__, :handle_order_library_cards, %{}}},
+        _m
+      ),
+      do: {:error, :batched_private_choices}
+
+  def determinize_prompt(
+        _state,
+        %Prompt{
+          continuation: {__MODULE__, fun, %{rest_choosers: [], pile_acc: %{pending_moves: []}}}
+        } = p,
+        _m
+      )
+      when fun in [:handle_separate_piles, :handle_choose_pile_opponent],
+      do: {:ok, p}
+
+  def determinize_prompt(
+        _state,
+        %Prompt{continuation: {__MODULE__, fun, %{}}},
+        _m
+      )
+      when fun in [:handle_separate_piles, :handle_choose_pile_opponent],
+      do: {:error, :batched_private_choices}
+
+  def determinize_prompt(
+        _state,
+        %Prompt{
+          continuation:
+            {__MODULE__, :handle_choose_pile,
+             %{rest_choosers: [], pile_acc: %{pending_moves: []}, face_down: fd} = ctx}
+        } = p,
+        m
+      )
+      when is_list(fd) do
+    updated_ctx = %{ctx | face_down: Enum.map(fd, &Map.get(m, &1, &1))}
+    {:ok, %{p | continuation: {__MODULE__, :handle_choose_pile, updated_ctx}}}
+  end
+
+  def determinize_prompt(
+        _state,
+        %Prompt{continuation: {__MODULE__, :handle_choose_pile, %{}}},
+        _m
+      ),
+      do: {:error, :batched_private_choices}
+
+  def determinize_prompt(
+        _state,
+        %Prompt{continuation: {__MODULE__, :handle_reveal_discard_choice, %{}}} = p,
+        _m
+      ),
+      do: {:ok, p}
+
+  def determinize_prompt(_state, _prompt, _moves), do: {:error, :incompatible_checkpoint}
+
   defp live_player?(state, pid) do
     Player.live?(state.players, pid)
   end

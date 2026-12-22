@@ -32,6 +32,7 @@ defmodule Preme.Engine do
   alias Preme.Zones
 
   @doc "Rollout stopping condition outside combat with an empty stack and no pending choice."
+  @spec quiescent?(GameState.t()) :: boolean()
   def quiescent?(%GameState{status: :in_progress, pending_prompt: nil, phase: phase} = s),
     do: phase != :combat and Zones.ids(s, :stack) == []
 
@@ -330,6 +331,7 @@ defmodule Preme.Engine do
   end
 
   @doc false
+  @spec after_concede_event(GameState.t(), map(), [Events.event()]) :: result()
   def after_concede_event(%GameState{} = state, %{} = k_ctx, concede_events) do
     {state, all_events} = SBA.check_game_end(state, concede_events)
     finish_concede(state, k_ctx, all_events)
@@ -645,6 +647,7 @@ defmodule Preme.Engine do
   end
 
   @doc false
+  @spec rebuild_announcement(GameState.t(), Prompt.t(), atom(), map()) :: result()
   def rebuild_announcement(state, prompt, :handle_choose_play_permission, ctx) do
     pid = prompt.player_id
 
@@ -717,6 +720,7 @@ defmodule Preme.Engine do
   def cancellable_continuation?(_fun, _ctx), do: false
 
   @doc false
+  @spec handle_choose_play_permission(GameState.t(), Prompt.t(), term(), map()) :: result()
   def handle_choose_play_permission(
         %GameState{} = state,
         %Prompt{player_id: player_id},
@@ -782,6 +786,7 @@ defmodule Preme.Engine do
   end
 
   @doc false
+  @spec after_play_land(GameState.t(), map(), [Events.event()]) :: result()
   def after_play_land(state, %{player_id: player_id} = ctx, events) do
     state = %{state | frozen_library_tops: Map.get(ctx, :prior_frozen_tops, %{})}
     Turn.grant_priority_with_sba(state, player_id, events)
@@ -1251,4 +1256,9 @@ defmodule Preme.Engine do
 
     do_topo_sort(next_ready, next_indegree, dependents, index_of, [oid | acc], expected_count)
   end
+
+  @doc false
+  @spec determinize_prompt(GameState.t(), Prompt.t(), map()) :: {:ok, Prompt.t()}
+  def determinize_prompt(_state, %Prompt{continuation: {__MODULE__, _, %{}}} = p, _m),
+    do: {:ok, p}
 end

@@ -589,4 +589,76 @@ defmodule Preme.EngineApiTest do
     assert done.objects[attacker].counters["+1/+1"] == 2
     assert done.players.bob.counters["poison"] == 2
   end
+
+  test "determinization fails closed on batched discards, unless-choices, hand moves, suspended prompts and unknown owners" do
+    s = game()
+
+    # 1. Simultaneous discard: after Alice chooses privately, Bob must not sample
+    {:awaiting_input, :alice, p1, after_start, _} =
+      VM.run(s, {:discard_cards, :each_player, 1}, %{controller_id: :alice, source_object_id: nil})
+
+    assert {:error, :batched_private_choices} = Determinize.sample(after_start, :alice, 1)
+
+    [alice_card | _] = Zones.ids(after_start, {:hand, :alice})
+
+    {:awaiting_input, :bob, _, bob_turn, _} =
+      Engine.handle_action(after_start, :alice, {:respond, p1.id, [alice_card]})
+
+    assert {:error, :batched_private_choices} = Determinize.sample(bob_turn, :bob, 1)
+
+    # 2. Simultaneous choose-and-move from hand: after Alice picks, Bob must not sample
+    move_op = {:choose_and_move, :each_player, :your_hand, :any, :exile, %{count: 1}}
+
+    {:awaiting_input, :alice, mp1, move_start, _} =
+      VM.run(s, move_op, %{controller_id: :alice, source_object_id: nil})
+
+    assert {:error, :batched_private_choices} = Determinize.sample(move_start, :alice, 1)
+    [mc | _] = Zones.ids(move_start, {:hand, :alice})
+
+    {:awaiting_input, :bob, _, move_bob, _} =
+      Engine.handle_action(move_start, :alice, {:respond, mp1.id, [mc]})
+
+    assert {:error, :batched_private_choices} = Determinize.sample(move_bob, :bob, 1)
+
+    # 3. Simultaneous unless-discard: after Alice picks discard, Bob must not sample
+    unless_op =
+      {:unless_player_acts, :each_player, %{option: :lose_life, kind: :lose_life, amount: 2},
+       [%{kind: :discard, count: 1, filter: :any, option: :discard}]}
+
+    {:awaiting_input, :alice, up1, u_start, _} =
+      VM.run(s, unless_op, %{controller_id: :alice, source_object_id: nil})
+
+    assert {:error, :batched_private_choices} = Determinize.sample(u_start, :alice, 1)
+
+    {:awaiting_input, :alice, up2, u_alice_pick, _} =
+      Engine.handle_action(u_start, :alice, {:respond, up1.id, :discard})
+
+    [uc | _] = Zones.ids(u_alice_pick, {:hand, :alice})
+
+    {:awaiting_input, :bob, _, u_bob, _} =
+      Engine.handle_action(u_alice_pick, :alice, {:respond, up2.id, [uc]})
+
+    assert {:error, :batched_private_choices} = Determinize.sample(u_bob, :bob, 1)
+
+    # 4. Non-empty suspended_prompts fails closed
+    frame = Preme.ContinuationFrame.new({Preme.Turn, :after_priority_sba, %{player_id: :alice}})
+
+    assert {:error, :suspended_prompts} =
+             Determinize.sample(%{s | suspended_prompts: [frame]}, :alice, 1)
+
+    # 5. Unknown prompt continuation module or handler fails closed
+    {:awaiting_input, :alice, _, pro_state, _} =
+      VM.run(
+        put_in(s.players.bob.counters, %{"poison" => 1}),
+        {:proliferate},
+        %{controller_id: :alice, source_object_id: nil}
+      )
+
+    bad_mod =
+      put_in(pro_state.pending_prompt.continuation, {__MODULE__, :handle_proliferate, %{}})
+
+    bad_fun = put_in(pro_state.pending_prompt.continuation, {VM, :unknown_handler, %{}})
+    assert {:error, :incompatible_checkpoint} = Determinize.sample(bad_mod, :alice, 1)
+    assert {:error, :incompatible_checkpoint} = Determinize.sample(bad_fun, :alice, 1)
+  end
 end

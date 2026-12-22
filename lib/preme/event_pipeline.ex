@@ -3846,4 +3846,30 @@ defmodule Preme.EventPipeline do
   end
 
   defp affected_object_live?(_, _), do: true
+
+  @doc false
+  @spec determinize_prompt(GameState.t(), Prompt.t(), map()) ::
+          {:ok, Prompt.t()} | {:error, :batched_private_choices | :incompatible_checkpoint}
+  def determinize_prompt(
+        _state,
+        %Prompt{continuation: {__MODULE__, :handle_graveyard_order, %{pending_plans: []}}} = p,
+        _m
+      ),
+      do: {:ok, p}
+
+  def determinize_prompt(
+        _state,
+        %Prompt{continuation: {__MODULE__, :handle_graveyard_order, %{}}},
+        _m
+      ),
+      do: {:error, :batched_private_choices}
+
+  def determinize_prompt(
+        _state,
+        %Prompt{continuation: {__MODULE__, :handle_replacement_choice, %{}}} = p,
+        _m
+      ),
+      do: {:ok, p}
+
+  def determinize_prompt(_state, _prompt, _moves), do: {:error, :incompatible_checkpoint}
 end

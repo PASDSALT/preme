@@ -60,4 +60,33 @@ defmodule Preme.ZoneEntryReviewTest do
     assert is_integer(done.objects[two].meta.move_batch_id)
     assert done.objects[one] == state.objects[one]
   end
+
+  test "replacements normalize foreign private zones before checking departed tokens" do
+    token_card = %CardDefinition{
+      name: "Soldier",
+      oracle_id: "soldier-token",
+      layout: "token",
+      types: [:creature],
+      subtypes: ["Soldier"],
+      supported?: true
+    }
+
+    {:ok, state, _} =
+      Engine.from_setup(%{
+        turn_order: [:a, :b],
+        active_player_id: :a,
+        step: :precombat_main,
+        players: %{a: %{graveyard: [%{card_def: token_card, kind: :token}]}, b: %{}}
+      })
+
+    [tok] = state.zones[{:graveyard, :a}]
+    mv = %MoveZone{object_id: tok, to: {:graveyard, :b}}
+
+    assert {:done, [%MoveZone{object_id: ^tok, to: {:graveyard, :a}}]} =
+             Preme.Replacements.plan_batch(state, [mv])
+
+    # Moving to a genuinely different zone is still dropped at planning.
+    diff = %MoveZone{object_id: tok, to: {:hand, :b}}
+    assert {:done, []} = Preme.Replacements.plan_batch(state, [diff])
+  end
 end

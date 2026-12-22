@@ -807,22 +807,24 @@ defmodule Preme.Replacements do
 
   defp lower(state, sctx, %Events.MoveZone{object_id: oid, to: to_zone} = ev) do
     case Map.get(state.objects, oid) do
-      # CR 111.8: A token that has left the battlefield can't move to another zone.
-      %GameObject{kind: kind, zone: from_zone}
-      when ZoneEntry.departed_token(kind, from_zone, to_zone) ->
-        {[], :dropped}
+      %GameObject{kind: kind, zone: from_zone, owner_id: owner_id} = obj ->
+        norm_to = ZoneEntry.owner_zone(to_zone, owner_id)
 
-      %GameObject{} = obj ->
-        normalized = %{ev | to: ZoneEntry.owner_zone(to_zone, obj.owner_id)}
+        # CR 111.8: A token that has left the battlefield can't move to another zone.
+        if ZoneEntry.departed_token(kind, from_zone, norm_to) do
+          {[], :dropped}
+        else
+          normalized = %{ev | to: norm_to}
 
-        case Preme.EventPipeline.Entry.check(
-               state,
-               obj,
-               normalized,
-               &object_chars(state, sctx, &1)
-             ) do
-          :drop -> {[], :dropped}
-          move -> {[new_sub(move)], :none}
+          case Preme.EventPipeline.Entry.check(
+                 state,
+                 obj,
+                 normalized,
+                 &object_chars(state, sctx, &1)
+               ) do
+            :drop -> {[], :dropped}
+            move -> {[new_sub(move)], :none}
+          end
         end
 
       _ ->

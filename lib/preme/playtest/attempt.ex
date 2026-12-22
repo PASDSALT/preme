@@ -3,7 +3,7 @@ defmodule Preme.Playtest.Attempt do
   Execute one recorded operation identically in live play and replay.
   Rejected attempts and crashes do not advance the completed-step count.
   """
-  alias Preme.{Engine, PaymentPlanner}
+  alias Preme.{CardStore, Engine, Events, GameState, PaymentPlanner, Player}
 
   @type t :: %{
           attempt_index: pos_integer(),
@@ -26,6 +26,7 @@ defmodule Preme.Playtest.Attempt do
             | {:cancelled, map()}
         }
 
+  @spec new_game(CardStore.t(), map(), [Player.id()], GameState.seed()) :: Engine.result()
   def new_game(store, decks, turn_order, seed) do
     Engine.new_game(%{
       turn_order: turn_order,
@@ -36,8 +37,13 @@ defmodule Preme.Playtest.Attempt do
     })
   end
 
+  @spec confirmed?(term(), [term()], %{unsure_actions: [term()]}) :: boolean()
   def confirmed?(action, legal, stats), do: action in legal and action not in stats.unsure_actions
 
+  @spec run(GameState.t(), Player.id(), term(), keyword()) ::
+          {:ok, GameState.t(), [Events.event()]}
+          | {:error, term()}
+          | {:crash, Exception.t(), Exception.stacktrace()}
   def run(state, pid, action, opts) do
     result =
       case action do
@@ -68,10 +74,16 @@ defmodule Preme.Playtest.Attempt do
     )
   end
 
+  @spec outcome(
+          {:ok, GameState.t(), [Events.event()]}
+          | {:error, term()}
+          | {:crash, Exception.t(), Exception.stacktrace()}
+        ) :: :ok | {:error, term()} | {:crash, String.t(), String.t()}
   def outcome({:ok, _, _}), do: :ok
   def outcome({:error, reason}), do: {:error, reason}
   def outcome({:crash, e, _}), do: {:crash, inspect(e.__struct__), Exception.message(e)}
 
+  @spec crash_kind(term()) :: :payment_planner_crash | :engine_crash
   def crash_kind(action)
       when action in [:auto_pay_mana, :auto_pay_all_sources, :auto_pay_optional],
       do: :payment_planner_crash

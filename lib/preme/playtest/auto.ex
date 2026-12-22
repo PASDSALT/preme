@@ -4,11 +4,29 @@ defmodule Preme.Playtest.Auto do
   Use advance/3 with a Session to retain numbering and rollback attribution
   across policy calls. Only the decision map belongs in policy code.
   """
-  alias Preme.{Engine, GameState, Projection, Prompt}
-  alias Preme.Playtest.Session
+  alias Preme.{Engine, Events, GameState, Player, Projection, Prompt}
+  alias Preme.Playtest.{Attempt, Session}
 
+  @type decision :: %{
+          kind: :priority | :prompt,
+          player_id: Player.id(),
+          step: non_neg_integer(),
+          legal_actions: [Engine.legal_action()] | nil,
+          unsure_actions: [Engine.legal_action()],
+          prompt: map() | nil,
+          prompt_spec: map() | nil
+        }
+
+  @type stop ::
+          {:decision_needed, decision(), GameState.t(), [Attempt.t()], [Events.event()]}
+          | {:finished, GameState.t(), [Attempt.t()], [Events.event()]}
+          | {:stalled, term(), GameState.t(), [Attempt.t()], [Events.event()]}
+          | {:crashed, term(), GameState.t(), [Attempt.t()], [Events.event()]}
+
+  @spec advance(GameState.t(), keyword()) :: stop()
   def advance(state, opts \\ []), do: elem(advance(state, Session.new(opts), opts), 0)
 
+  @spec advance(GameState.t(), Session.t(), keyword()) :: {stop(), Session.t()}
   def advance(state, %Session{} = session, opts) do
     loop(state, session, opts, Keyword.get(opts, :max_steps, 900), [], [])
   end
@@ -41,6 +59,7 @@ defmodule Preme.Playtest.Auto do
     do: {{status, reason, s, Enum.reverse(rs), Enum.reverse(es)}, t}
 
   @doc false
+  @spec prompt_action(Prompt.t(), boolean()) :: :payment | {:ok, term()} | :none
   def prompt_action(%Prompt{kind: :pay_mana}, true), do: :payment
   def prompt_action(p, _), do: Prompt.Choices.trivial_answer(p)
 
@@ -93,6 +112,7 @@ defmodule Preme.Playtest.Auto do
   end
 
   @doc false
+  @spec payment(Session.t(), GameState.t(), keyword()) :: {term(), [Attempt.t()], Session.t()}
   def payment(t, %{pending_prompt: p} = s, opts) do
     actions =
       [:auto_pay_mana, :auto_pay_all_sources] ++
@@ -116,6 +136,8 @@ defmodule Preme.Playtest.Auto do
   end
 
   @doc false
+  @spec pass_source(GameState.t(), Player.id(), [Engine.legal_action()], boolean() | nil) ::
+          :auto_pass | :smart_pass | nil
   def pass_source(state, pid, legal, smart) do
     cond do
       should_auto_pass?(legal) -> :auto_pass

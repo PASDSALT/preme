@@ -1414,4 +1414,9 @@ defmodule Preme.Triggers do
   defp backup_ability_to_mods(ab) when is_map(ab) do
     [{:layer6, {:grant_ability, Map.put(ab, :preserve_line?, true)}}]
   end
+
+  @doc false
+  @spec determinize_prompt(GameState.t(), Prompt.t(), map()) :: {:ok, Prompt.t()}
+  def determinize_prompt(_state, %Prompt{continuation: {__MODULE__, _, %{}}} = p, _m),
+    do: {:ok, p}
 end

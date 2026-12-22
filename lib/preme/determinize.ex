@@ -25,7 +25,8 @@ defmodule Preme.Determinize do
   end
 
   defp sample_world(state, viewer, seed) do
-    check_prompt(state.pending_prompt, viewer)
+    check_suspended(state)
+    check_prompt_viewer(state.pending_prompt, viewer)
     snapshot = Characteristics.snapshot(state)
     before = Projection.for_player_with_snapshot(state, snapshot, viewer)
     revealed = get_in(before, [:pending_prompt, :revealed_cards]) || []
@@ -50,7 +51,7 @@ defmodule Preme.Determinize do
           Map.merge(acc, Map.new(Enum.zip(free, shuffled)))
       end
 
-    state = resample_library_choice(state, moves)
+    state = prepare_prompt(state, moves)
     sampled = apply_moves(state, moves, random_seed({:play, seed}))
 
     if Projection.for_player(sampled, viewer) == before,
@@ -68,43 +69,38 @@ defmodule Preme.Determinize do
   defp search?(%{kind: :search_library}), do: true
   defp search?(_), do: false
 
-  defp check_prompt(nil, _), do: :ok
+  defp check_suspended(%GameState{suspended_prompts: []}), do: :ok
+  defp check_suspended(%GameState{}), do: throw({:unsupported, :suspended_prompts})
 
-  defp check_prompt(%{kind: k}, _)
+  defp check_prompt_viewer(nil, _), do: :ok
+
+  defp check_prompt_viewer(%{kind: k}, _)
        when k in [:declare_attackers, :declare_blockers, :assign_combat_damage], do: :ok
 
-  defp check_prompt(%Prompt{kind: kind, player_id: viewer}, viewer)
-       when kind in [:scry, :surveil], do: :ok
+  defp check_prompt_viewer(%Prompt{player_id: viewer}, viewer), do: :ok
+  defp check_prompt_viewer(_, _), do: throw({:unsupported, :other_player_choice})
 
-  defp check_prompt(%Prompt{player_id: viewer, continuation: {_, _, ctx}}, viewer) do
-    # A submitted private decision cannot be inferred from the new cards.
-    if Enum.any?(
-         [
-           :pending_players,
-           :pending_plans,
-           :chosen_scries,
-           :chosen_surveils,
-           :chosen_picks,
-           :chosen_searches
-         ],
-         &(Map.get(ctx, &1, []) != [])
-       ) or
-         (get_in(ctx, [:pile_acc, :pending_moves]) || []) != [] do
-      throw({:unsupported, :batched_private_choices})
+  # Ask the prompt's continuation owner to reject batched/unsupported private
+  # state and remap any owner-private hidden card references. Unknown owners
+  # or shapes fail closed.
+  defp prepare_prompt(%GameState{pending_prompt: nil} = state, _moves), do: state
+
+  defp prepare_prompt(
+         %GameState{pending_prompt: %Prompt{continuation: {mod, _, _}} = prompt} = state,
+         moves
+       )
+       when is_atom(mod) do
+    if Code.ensure_loaded?(mod) and function_exported?(mod, :determinize_prompt, 3) do
+      case mod.determinize_prompt(state, prompt, moves) do
+        {:ok, %Prompt{} = updated} -> %{state | pending_prompt: updated}
+        {:error, reason} -> throw({:unsupported, reason})
+      end
+    else
+      throw({:unsupported, :incompatible_checkpoint})
     end
   end
 
-  defp check_prompt(_, _), do: throw({:unsupported, :other_player_choice})
-
-  defp resample_library_choice(%{pending_prompt: %Prompt{kind: kind} = prompt} = state, moves)
-       when kind in [:scry, :surveil] do
-    case Preme.Effects.LibraryChoice.resample(state, prompt, moves) do
-      {:ok, updated} -> %{state | pending_prompt: updated}
-      {:error, reason} -> throw({:unsupported, reason})
-    end
-  end
-
-  defp resample_library_choice(state, _moves), do: state
+  defp prepare_prompt(_, _), do: throw({:unsupported, :incompatible_checkpoint})
 
   # A cancellation must restore the sampled cards too. Apply the identical
   # slot permutation to every checkpoint or reject incompatible histories.
@@ -146,28 +142,8 @@ defmodule Preme.Determinize do
 
   defp rewrite(%GameState{} = s, m, seed), do: apply_moves(s, m, seed)
 
-  defp rewrite(%Prompt{} = p, m, seed) do
-    {mod, fun, ctx} = p.continuation
-    ctx = rewrite(ctx, m, seed)
-
-    {options, ctx} =
-      case p.kind do
-        :search_library ->
-          {%{
-             p.options
-             | library: Enum.sort(p.options.library),
-               candidates: Enum.sort(p.options.candidates)
-           }, ctx}
-
-        :choose_pile ->
-          {p.options,
-           Map.update!(ctx, :face_down, fn ids -> Enum.map(ids, &Map.get(m, &1, &1)) end)}
-
-        _ ->
-          {p.options, ctx}
-      end
-
-    %{p | continuation: {mod, fun, ctx}, options: options}
+  defp rewrite(%Prompt{continuation: {mod, fun, ctx}} = p, m, seed) do
+    %{p | continuation: {mod, fun, rewrite(ctx, m, seed)}}
   end
 
   defp rewrite(t, m, s) when is_tuple(t),

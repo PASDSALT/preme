@@ -4,12 +4,25 @@ defmodule Preme.Playtest.Session do
   attempt. The synchronous sink receives :started before execution and a
   second record with the same index after execution. Persist both in order.
   """
-  alias Preme.{Events, Prompt}
+  alias Preme.{Events, GameState, Player, Prompt}
   alias Preme.Playtest.Attempt
+
+  @type t :: %__MODULE__{
+          index: non_neg_integer(),
+          step: non_neg_integer(),
+          frames: [map()],
+          cancelled: MapSet.t(),
+          sink: (Attempt.t() -> term()) | nil,
+          last: Attempt.t() | nil
+        }
+
   defstruct index: 0, step: 0, frames: [], cancelled: MapSet.new(), sink: nil, last: nil
 
+  @spec new(keyword()) :: t()
   def new(opts \\ []), do: %__MODULE__{sink: opts[:on_attempt]}
 
+  @spec run(t(), GameState.t(), Player.id(), term(), keyword()) ::
+          {term(), Attempt.t(), t()}
   def run(session, state, pid, action, opts \\ []) do
     prompt = state.pending_prompt
     prev = session.last

@@ -675,4 +675,9 @@ defmodule Preme.GameStart do
   end
 
   defp validate_predefined_tokens(_), do: {:error, :invalid_predefined_tokens}
+
+  @doc false
+  @spec determinize_prompt(GameState.t(), Prompt.t(), map()) :: {:ok, Prompt.t()}
+  def determinize_prompt(_state, %Prompt{continuation: {__MODULE__, _, %{}}} = p, _m),
+    do: {:ok, p}
 end

@@ -104,6 +104,7 @@ defmodule Preme.CardStore do
   end
 
   @doc "Exact card names win. Ambiguous face aliases have no unique lookup."
+  @spec fetch_face_abilities(t(), String.t()) :: {:ok, [map()]} | :error
   def fetch_face_abilities(store, name) do
     case store.by_name[name] do
       nil ->
@@ -126,6 +127,7 @@ defmodule Preme.CardStore do
   end
 
   @doc "SHA-256 of the compiled store, independent of map traversal and insertion order."
+  @spec snapshot_digest(t()) :: String.t()
   def snapshot_digest(store) do
     ctx = :crypto.hash_update(:crypto.hash_init(:sha256), "preme-card-store-v1")
 
@@ -263,6 +265,7 @@ defmodule Preme.CardStore do
   end
 
   @doc false
+  @spec valid_names_from_options(keyword()) :: MapSet.t(String.t()) | nil
   def valid_names_from_options(opts) do
     case Keyword.get(opts, :valid_card_names) do
       %MapSet{} = names ->

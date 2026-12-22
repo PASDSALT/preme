@@ -13,6 +13,7 @@ defmodule Preme.Playtest.Reproducer do
 
   alias Preme.Playtest.Session
 
+  @spec classify_finding(map() | atom()) :: :engine_defect | :policy_mistake | :unknown
   def classify_finding(%{outcome: {:crash, _, _}}), do: :engine_defect
 
   def classify_finding(%{outcome: {kind, _}, confirmed_legal?: true})

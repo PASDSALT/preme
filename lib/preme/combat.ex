@@ -719,4 +719,9 @@ defmodule Preme.Combat do
 
   @doc "Explicitly complete or repair a declaration. Record substitutions separately in the driver."
   defdelegate repair_partial_plan(offer, plan), to: Preme.Combat.Offer
+
+  @doc false
+  @spec determinize_prompt(GameState.t(), Prompt.t(), map()) :: {:ok, Prompt.t()}
+  def determinize_prompt(_state, %Prompt{continuation: {__MODULE__, _, %{}}} = p, _m),
+    do: {:ok, p}
 end

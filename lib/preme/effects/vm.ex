@@ -9563,4 +9563,153 @@ defmodule Preme.Effects.VM do
       )
     end
   end
+
+  @single_seat_prompt_handlers [
+    :handle_choose_manifest_or_cloak_from_hand,
+    :handle_choose_manifest_dread,
+    :handle_proliferate,
+    :handle_explore_may_graveyard,
+    :handle_choose_color_for_protection,
+    :handle_choose_exile_and_plot,
+    :handle_may_pay_cost,
+    :handle_retarget_stack_object,
+    :handle_choose_mana,
+    :handle_choose_opponent_for_control,
+    :handle_may_pay_branch,
+    :handle_choose_objects_to_play,
+    :handle_choose_cast_from_exile,
+    :handle_optional_discard_cost,
+    :handle_optional_sacrifice_cost,
+    :handle_optional_named_cost,
+    :handle_choose_attach_host,
+    :handle_optional_named_move,
+    :handle_new_targets,
+    :handle_pay_optional_cost,
+    :handle_myriad
+  ]
+
+  @doc false
+  @spec determinize_prompt(GameState.t(), Prompt.t(), map()) ::
+          {:ok, Prompt.t()} | {:error, :batched_private_choices | :incompatible_checkpoint}
+  def determinize_prompt(state, %Prompt{continuation: {__MODULE__, :handle_scry, _}} = p, m) do
+    LibraryChoice.resample(state, p, m)
+  end
+
+  def determinize_prompt(
+        _state,
+        %Prompt{
+          continuation:
+            {__MODULE__, :handle_sacrifice_objects, %{pending_players: [], chosen_oids: []}}
+        } = p,
+        _m
+      ),
+      do: {:ok, p}
+
+  def determinize_prompt(
+        _state,
+        %Prompt{continuation: {__MODULE__, :handle_sacrifice_objects, %{}}},
+        _m
+      ),
+      do: {:error, :batched_private_choices}
+
+  def determinize_prompt(
+        _state,
+        %Prompt{
+          continuation: {__MODULE__, :handle_choose_and_move, %{remaining_pids: [], acc_oids: []}}
+        } = p,
+        _m
+      ),
+      do: {:ok, p}
+
+  def determinize_prompt(
+        _state,
+        %Prompt{continuation: {__MODULE__, :handle_choose_and_move, %{}}},
+        _m
+      ),
+      do: {:error, :batched_private_choices}
+
+  def determinize_prompt(
+        _state,
+        %Prompt{
+          continuation: {__MODULE__, :handle_choose_and_untap, %{rest_pids: [], chosen_pairs: []}}
+        } = p,
+        _m
+      ),
+      do: {:ok, p}
+
+  def determinize_prompt(
+        _state,
+        %Prompt{continuation: {__MODULE__, :handle_choose_and_untap, %{}}},
+        _m
+      ),
+      do: {:error, :batched_private_choices}
+
+  def determinize_prompt(
+        _state,
+        %Prompt{
+          continuation: {__MODULE__, fun, %{pending_players: [], decisions: []}}
+        } = p,
+        _m
+      )
+      when fun in [:handle_unless_option, :handle_unless_objects],
+      do: {:ok, p}
+
+  def determinize_prompt(
+        _state,
+        %Prompt{continuation: {__MODULE__, fun, %{}}},
+        _m
+      )
+      when fun in [:handle_unless_option, :handle_unless_objects],
+      do: {:error, :batched_private_choices}
+
+  def determinize_prompt(
+        _state,
+        %Prompt{continuation: {__MODULE__, :handle_confirm_may, ctx}} = p,
+        _m
+      )
+      when is_map(ctx) do
+    if Map.get(ctx, :pending_players, []) == [],
+      do: {:ok, p},
+      else: {:error, :batched_private_choices}
+  end
+
+  def determinize_prompt(
+        _state,
+        %Prompt{
+          continuation:
+            {__MODULE__, :handle_owner_library_position, %{remaining_items: [], chosen: []}}
+        } = p,
+        _m
+      ),
+      do: {:ok, p}
+
+  def determinize_prompt(
+        _state,
+        %Prompt{continuation: {__MODULE__, :handle_owner_library_position, %{}}},
+        _m
+      ),
+      do: {:error, :batched_private_choices}
+
+  def determinize_prompt(
+        _state,
+        %Prompt{
+          continuation:
+            {__MODULE__, :handle_choose_keep_per_type, %{remaining_players: [], sac_oids: []}}
+        } = p,
+        _m
+      ),
+      do: {:ok, p}
+
+  def determinize_prompt(
+        _state,
+        %Prompt{continuation: {__MODULE__, :handle_choose_keep_per_type, %{}}},
+        _m
+      ),
+      do: {:error, :batched_private_choices}
+
+  def determinize_prompt(_state, %Prompt{continuation: {__MODULE__, fun, %{}}} = p, _m)
+      when fun in @single_seat_prompt_handlers,
+      do: {:ok, p}
+
+  def determinize_prompt(_state, _prompt, _moves), do: {:error, :incompatible_checkpoint}
 end

@@ -10,6 +10,7 @@ defmodule Preme.Effects.VM do
   in `%Preme.GameState{}` and without re-emitting pre-pause events on resume.
   """
 
+  @card_colors Preme.ManaTypes.colors()
   alias Preme.CardDefinition
   alias Preme.Characteristics
   alias Preme.ContinuousEffect
@@ -9046,7 +9047,7 @@ defmodule Preme.Effects.VM do
           on_complete: on_complete
         }
       )
-      when color in [:white, :blue, :black, :red, :green] do
+      when color in @card_colors do
     cleared = %{state | pending_prompt: nil}
 
     frame =
@@ -9114,7 +9115,7 @@ defmodule Preme.Effects.VM do
 
   defp resolve_chosen_in_pred({:color, {:chosen, :color}}, choices) do
     case Map.get(choices, :color) do
-      c when c in [:white, :blue, :black, :red, :green] -> {:color, c}
+      c when c in @card_colors -> {:color, c}
       _ -> {:unchosen, :color}
     end
   end

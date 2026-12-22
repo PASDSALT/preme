@@ -66,4 +66,6 @@ test/preme/stack/slot_reference_test.exs
 test/preme/stack/cost_limits_test.exs
 test/preme/stack/hybrid_mana_test.exs
 test/preme/stack/mana_types_test.exs
+test/preme/layers/quality_predicates_test.exs
+test/preme/quality_vocabulary_test.exs
 test/preme/player_status_test.exs

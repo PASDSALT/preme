@@ -47,7 +47,7 @@ defmodule Preme.Replacements do
   alias Preme.Zones
   require Preme.ZoneEntry, as: ZoneEntry
 
-  @valid_colors [:white, :blue, :black, :red, :green]
+  @valid_colors Preme.ManaTypes.colors()
 
   @type plan :: map()
   @type result ::

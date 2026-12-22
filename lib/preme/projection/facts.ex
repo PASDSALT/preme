@@ -4,8 +4,9 @@ defmodule Preme.Projection.Facts do
   never units of mana. A five-color choice also counts once in :any.
   These estimates do not check spending restrictions or prove payability.
   """
+  @mana_types Preme.ManaTypes.types()
   alias Preme.Characteristics
-  @colors [:W, :U, :B, :R, :G]
+  @colors Preme.ManaTypes.colored_symbols()
   @zero %{
     total_lands: 0,
     untapped_lands: 0,
@@ -61,7 +62,7 @@ defmodule Preme.Projection.Facts do
   defp mana({op, map}) when op in [:add_mana, :add_mana_tracked] and is_map(map),
     do: Map.keys(map)
 
-  defp mana({:add_mana, c}) when c in [:W, :U, :B, :R, :G, :C], do: [c]
+  defp mana({:add_mana, c}) when c in @mana_types, do: [c]
   defp mana({:seq, ops}), do: Enum.flat_map(ops, &mana/1)
   defp mana(_), do: []
 

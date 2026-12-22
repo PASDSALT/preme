@@ -51,36 +51,7 @@ defmodule Preme.Layers.Base do
   }
 
   # CR 122.1b / CR 702.11d: Quality predicates for "hexproof from [quality]" keyword counters.
-  @all_colors [:white, :blue, :black, :red, :green]
-  @colored_pred {:or, Enum.map(@all_colors, &{:color, &1})}
-  @multicolored_pred {:or,
-                      for(
-                        c1 <- @all_colors,
-                        c2 <- @all_colors,
-                        c1 < c2,
-                        do: {:and, [{:color, c1}, {:color, c2}]}
-                      )}
-
-  @hexproof_from_qualities %{
-    "white" => {:color, :white},
-    "blue" => {:color, :blue},
-    "black" => {:color, :black},
-    "red" => {:color, :red},
-    "green" => {:color, :green},
-    "colorless" => {:not, @colored_pred},
-    "colored" => @colored_pred,
-    "monocolored" => {:and, [@colored_pred, {:not, @multicolored_pred}]},
-    "multicolored" => @multicolored_pred,
-    "instants" => {:type, :instant},
-    "sorceries" => {:type, :sorcery},
-    "artifacts" => {:type, :artifact},
-    "enchantments" => {:type, :enchantment},
-    "creatures" => {:type, :creature},
-    "planeswalkers" => {:type, :planeswalker},
-    "lands" => {:type, :land},
-    "battles" => {:type, :battle},
-    "kindred" => {:type, :kindred}
-  }
+  @hexproof_from_qualities Preme.QualityPredicates.hexproof(:counter)
 
   @doc """
   CR 702.103b / CR 702.103d: Returns `chars` transformed into its bestowed Aura
@@ -674,15 +645,8 @@ defmodule Preme.Layers.Base do
   end
 
   defp parse_hexproof_from_quality(quality) do
-    case Map.fetch(@hexproof_from_qualities, String.downcase(quality)) do
-      {:ok, pred} -> {:ok, pred}
-      :error -> parse_hexproof_from_subtype_or_compound(quality)
-    end
-  end
-
-  defp parse_hexproof_from_subtype_or_compound(quality) do
     case String.split(quality, ~r/\s+and\s+(?:from\s+)?/i) do
-      [single] -> parse_hexproof_from_subtype(single)
+      [single] -> parse_single_hexproof_quality(single)
       parts -> parse_compound_hexproof_qualities(parts)
     end
   end

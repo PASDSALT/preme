@@ -102,7 +102,7 @@ defmodule Preme.Prompt.Choices do
     do: {:integer_range, %{min: o[:min] || 0, max: o[:max]}}
 
   defp spec(:choose_color, o),
-    do: one(o[:colors] || o[:allowed] || [:white, :blue, :black, :red, :green], :color)
+    do: one(o[:colors] || o[:allowed] || Preme.ManaTypes.colors(), :color)
 
   defp spec(:choose_mana, %{any_combination?: true, allowed: xs, amount: n}),
     do: subset(xs, :mana, n, n, true, true)

@@ -1,5 +1,6 @@
 defmodule Preme.Predicate.Match do
   @moduledoc "Normalizes and evaluates predicates on prepared data without looking up game objects."
+  @card_colors Preme.ManaTypes.colors()
   alias Preme.CardDefinition
   alias Preme.Player
   alias Preme.Zones
@@ -438,7 +439,7 @@ defmodule Preme.Predicate.Match do
 
   def matches_object?(%{colors: colors}, {:color, {:chosen, key}}, ctx) when is_list(colors) do
     case get_in(ctx, [:choices, key]) do
-      c when c in [:white, :blue, :black, :red, :green] -> c in colors
+      c when c in @card_colors -> c in colors
       _ -> false
     end
   end

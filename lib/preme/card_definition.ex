@@ -110,7 +110,7 @@ defmodule Preme.CardDefinition do
     unsupported_reason: nil
   ]
 
-  @color_order [:white, :blue, :black, :red, :green]
+  @color_order Preme.ManaTypes.colors()
 
   @doc """
   Returns the 1-based face map for multi-face cards (`1` or `2`), or a face view

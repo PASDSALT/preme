@@ -56,30 +56,7 @@ defmodule Preme.Templates.Matcher do
       :op_subject_is_controller?
     ]
 
-  @all_colors [:white, :blue, :black, :red, :green]
-  @colored_pred {:or, Enum.map(@all_colors, &{:color, &1})}
-  @multicolored_pred {:or,
-                      for c1 <- @all_colors, c2 <- @all_colors, c1 < c2 do
-                        {:and, [{:color, c1}, {:color, c2}]}
-                      end}
-
-  @hexproof_from_qualities %{
-    "white" => {:color, :white},
-    "blue" => {:color, :blue},
-    "black" => {:color, :black},
-    "red" => {:color, :red},
-    "green" => {:color, :green},
-    "colorless" => {:not, @colored_pred},
-    "colored" => @colored_pred,
-    "monocolored" => {:and, [@colored_pred, {:not, @multicolored_pred}]},
-    "multicolored" => @multicolored_pred,
-    "instants" => {:type, :instant},
-    "sorceries" => {:type, :sorcery},
-    "artifacts" => {:type, :artifact},
-    "enchantments" => {:type, :enchantment},
-    "creatures" => {:type, :creature},
-    "planeswalkers" => {:type, :planeswalker}
-  }
+  @hexproof_from_qualities Preme.QualityPredicates.hexproof(:printed)
 
   @object_yielding_trigger_events [
     :enters_battlefield,

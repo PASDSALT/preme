@@ -13,6 +13,7 @@
   cost_limits
   life_payment
   mana_types
+  quality_predicates
   hybrid_mana
   turn_face_up_cost
   replacements/prevention_split

@@ -7,6 +7,7 @@ defmodule Preme.PaymentPlanner.Prober do
   production. Other effects run through the actual activation continuations.
   """
 
+  @mana_types Preme.ManaTypes.types()
   alias Preme.Characteristics
   alias Preme.Effects.VM
   alias Preme.Events
@@ -794,7 +795,7 @@ defmodule Preme.PaymentPlanner.Prober do
         {ManaPool.add_special(pool, :C, n, snow_source?: true),
          Map.update(alloc, :C, n, &(&1 + n))}
 
-      {mt, n}, {pool, alloc} when mt in [:W, :U, :B, :R, :G, :C] and is_integer(n) and n > 0 ->
+      {mt, n}, {pool, alloc} when mt in @mana_types and is_integer(n) and n > 0 ->
         {ManaPool.add(pool, mt, n), Map.update(alloc, mt, n, &(&1 + n))}
 
       _, acc ->

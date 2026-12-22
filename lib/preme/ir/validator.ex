@@ -15,7 +15,6 @@ defmodule Preme.IR.Validator do
 
   alias Preme.Characteristics
   alias Preme.IR.TriggerReferences
-  alias Preme.ManaPool
   alias Preme.ModeSpec
   alias Preme.TargetSpec
 
@@ -34,8 +33,8 @@ defmodule Preme.IR.Validator do
     include: [TriggerReferences],
     prefixes: ["do_validate_", "validate_"]
 
-  @mana_types ManaPool.mana_types()
-  @card_colors [:white, :blue, :black, :red, :green]
+  @mana_types Preme.ManaTypes.types()
+  @card_colors Preme.ManaTypes.colors()
   @card_types [
     :artifact,
     :battle,

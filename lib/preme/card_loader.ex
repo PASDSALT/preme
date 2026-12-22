@@ -58,7 +58,7 @@ defmodule Preme.CardLoader do
     "G" => :green
   }
 
-  @color_order [:white, :blue, :black, :red, :green]
+  @color_order Preme.ManaTypes.colors()
 
   @doc """
   Finds and loads the Scryfall `oracle-cards-*.jsonl.gz` snapshot under `root`

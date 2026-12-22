@@ -244,7 +244,7 @@ defmodule Preme.Layers do
       TermIdentity.same?(s.turn_order, to2)
   end
 
-  @all_colors [:white, :blue, :black, :red, :green]
+  @all_colors Preme.ManaTypes.colors()
   defdelegate apply_bestow_characteristics(chars), to: Base
   defdelegate fast_characteristics(obj), to: Base
   defdelegate ability_keywords(ability), to: Base

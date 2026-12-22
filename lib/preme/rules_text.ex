@@ -13,22 +13,12 @@ defmodule Preme.RulesText do
           divide: pos_integer() | nil
         }
 
-  @all_colors [:white, :blue, :black, :red, :green]
-  @all_colors_set MapSet.new(@all_colors)
-  @colored_pred {:or, Enum.map(@all_colors, &{:color, &1})}
-  @multicolored_pred {:or,
-                      for(
-                        c1 <- @all_colors,
-                        c2 <- @all_colors,
-                        c1 < c2,
-                        do: {:and, [{:color, c1}, {:color, c2}]}
-                      )}
+  @colored_pred Preme.QualityPredicates.colored()
+  @multicolored_pred Preme.QualityPredicates.multicolored()
+  @monocolored_pred Preme.QualityPredicates.monocolored()
 
-  @multicolored_pairs MapSet.new(
-                        for c1 <- @all_colors, c2 <- @all_colors, c1 < c2 do
-                          MapSet.new([c1, c2])
-                        end
-                      )
+  @all_colors_set MapSet.new(Preme.ManaTypes.colors())
+  @multicolored_pairs MapSet.new(Preme.QualityPredicates.color_pairs(), &MapSet.new/1)
 
   @pure_mana_regex ~r/\A(?:\{(?:0|[1-9][0-9]*|[WUBRGCSX]|2\/[WUBRG]|W\/U|W\/B|U\/B|U\/R|B\/R|B\/G|R\/G|R\/W|G\/W|G\/U)\})+\z/
 
@@ -202,15 +192,13 @@ defmodule Preme.RulesText do
   def describe_hexproof_quality({:and, [:spell, @colored_pred]}), do: "colored spells"
   def describe_hexproof_quality({:and, [:spell, @multicolored_pred]}), do: "multicolored spells"
 
-  def describe_hexproof_quality(
-        {:and, [:spell, {:and, [@colored_pred, {:not, @multicolored_pred}]}]}
-      ),
-      do: "monocolored spells"
+  def describe_hexproof_quality({:and, [:spell, @monocolored_pred]}),
+    do: "monocolored spells"
 
   def describe_hexproof_quality({:not, @colored_pred}), do: "colorless"
   def describe_hexproof_quality(@colored_pred), do: "colored"
 
-  def describe_hexproof_quality({:and, [@colored_pred, {:not, @multicolored_pred}]}),
+  def describe_hexproof_quality(@monocolored_pred),
     do: "monocolored"
 
   def describe_hexproof_quality(@multicolored_pred), do: "multicolored"

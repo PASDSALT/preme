@@ -167,16 +167,8 @@ defmodule Preme.Templates.Slots do
     :copy_permanent_filter
   ]
 
-  @all_colors [:white, :blue, :black, :red, :green]
-  @colored_pred {:or, Enum.map(@all_colors, &{:color, &1})}
-  @multicolored_pred {:or,
-                      for(
-                        c1 <- @all_colors,
-                        c2 <- @all_colors,
-                        c1 < c2,
-                        do: {:and, [{:color, c1}, {:color, c2}]}
-                      )}
-  @monocolored_pred {:and, [@colored_pred, {:not, @multicolored_pred}]}
+  @colored_pred Preme.QualityPredicates.colored()
+  @multicolored_pred Preme.QualityPredicates.multicolored()
 
   @cycling_type_card_types %{
     "Artifact" => :artifact,
@@ -202,52 +194,27 @@ defmodule Preme.Templates.Slots do
     "sorcery" => :sorcery
   }
 
-  @protection_quality_map %{
-    "white" => [{:color, :white}],
-    "blue" => [{:color, :blue}],
-    "black" => [{:color, :black}],
-    "red" => [{:color, :red}],
-    "green" => [{:color, :green}],
-    "each color" => Enum.map(@all_colors, &{:color, &1}),
-    "all colors" => Enum.map(@all_colors, &{:color, &1}),
-    "colorless" => [{:not, @colored_pred}],
-    "colored" => [@colored_pred],
-    "monocolored" => [@monocolored_pred],
-    "multicolored" => [@multicolored_pred],
-    "instants" => [{:type, :instant}],
-    "sorceries" => [{:type, :sorcery}],
-    "artifacts" => [{:type, :artifact}],
-    "enchantments" => [{:type, :enchantment}],
-    "creatures" => [{:type, :creature}],
-    "planeswalkers" => [{:type, :planeswalker}],
-    "lands" => [{:type, :land}],
-    "battles" => [{:type, :battle}],
-    "kindred" => [{:type, :kindred}],
-    "spells" => [:spell],
-    "tokens" => [:token],
-    "instant spells" => [{:and, [:spell, {:type, :instant}]}],
-    "sorcery spells" => [{:and, [:spell, {:type, :sorcery}]}],
-    "artifact spells" => [{:and, [:spell, {:type, :artifact}]}],
-    "creature spells" => [{:and, [:spell, {:type, :creature}]}],
-    "enchantment spells" => [{:and, [:spell, {:type, :enchantment}]}],
-    "planeswalker spells" => [{:and, [:spell, {:type, :planeswalker}]}],
-    "noncreature spells" => [{:and, [:spell, {:not, {:type, :creature}}]}],
-    "colored spells" => [{:and, [:spell, @colored_pred]}],
-    "colorless spells" => [{:and, [:spell, {:not, @colored_pred}]}],
-    "monocolored spells" => [{:and, [:spell, @monocolored_pred]}],
-    "multicolored spells" => [{:and, [:spell, @multicolored_pred]}],
-    "white spells" => [{:and, [:spell, {:color, :white}]}],
-    "blue spells" => [{:and, [:spell, {:color, :blue}]}],
-    "black spells" => [{:and, [:spell, {:color, :black}]}],
-    "red spells" => [{:and, [:spell, {:color, :red}]}],
-    "green spells" => [{:and, [:spell, {:color, :green}]}],
-    "instant and sorcery spells" => [
-      {:and, [:spell, {:or, [{:type, :instant}, {:type, :sorcery}]}]}
-    ],
-    "artifact creatures" => [{:and, [{:type, :artifact}, {:type, :creature}]}],
-    "legendary creatures" => [{:and, [{:supertype, :legendary}, {:type, :creature}]}],
-    "snow permanents" => [{:and, [:permanent, {:supertype, :snow}]}]
-  }
+  @protection_quality_map Map.merge(Preme.QualityPredicates.protection(), %{
+                            "spells" => [:spell],
+                            "tokens" => [:token],
+                            "instant spells" => [{:and, [:spell, {:type, :instant}]}],
+                            "sorcery spells" => [{:and, [:spell, {:type, :sorcery}]}],
+                            "artifact spells" => [{:and, [:spell, {:type, :artifact}]}],
+                            "creature spells" => [{:and, [:spell, {:type, :creature}]}],
+                            "enchantment spells" => [{:and, [:spell, {:type, :enchantment}]}],
+                            "planeswalker spells" => [{:and, [:spell, {:type, :planeswalker}]}],
+                            "noncreature spells" => [{:and, [:spell, {:not, {:type, :creature}}]}],
+                            "instant and sorcery spells" => [
+                              {:and, [:spell, {:or, [{:type, :instant}, {:type, :sorcery}]}]}
+                            ],
+                            "artifact creatures" => [
+                              {:and, [{:type, :artifact}, {:type, :creature}]}
+                            ],
+                            "legendary creatures" => [
+                              {:and, [{:supertype, :legendary}, {:type, :creature}]}
+                            ],
+                            "snow permanents" => [{:and, [:permanent, {:supertype, :snow}]}]
+                          })
 
   @slot_type_by_str Map.new(@slot_types, &{Atom.to_string(&1), &1})
 
@@ -626,13 +593,7 @@ defmodule Preme.Templates.Slots do
     "a nonland card" => {:and, [:card, {:not, {:type, :land}}]}
   }
 
-  @card_color_map %{
-    "white" => :white,
-    "blue" => :blue,
-    "black" => :black,
-    "red" => :red,
-    "green" => :green
-  }
+  @card_color_map Map.new(Preme.ManaTypes.colors(), &{Atom.to_string(&1), &1})
 
   @mode_count_map %{
     "one" => 1,
@@ -3961,7 +3922,8 @@ defmodule Preme.Templates.Slots do
   def sample_value(:plural_number, idx), do: idx + 2
 
   def sample_value(:mana_symbol, idx) do
-    Enum.at([:W, :U, :B, :R, :G, :C], rem(idx, 6))
+    types = Preme.ManaTypes.types()
+    Enum.at(types, rem(idx, length(types)))
   end
 
   def sample_value(:mana_symbols, idx) do

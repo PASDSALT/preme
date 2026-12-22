@@ -8,6 +8,7 @@ defmodule Preme.Stack.ActivationCost do
   alias Preme.Characteristics
   alias Preme.GameObject
   alias Preme.Stack.CostCandidates
+  alias Preme.Stack.TapPlan
   alias Preme.Stack.CostFeasibility
   alias Preme.Stack.PaymentSource
   alias Preme.Zones
@@ -100,13 +101,10 @@ defmodule Preme.Stack.ActivationCost do
        when is_integer(n) and n >= 0 do
     excluded = CostFeasibility.excluded_taps(obj.object_id, ability)
 
-    max_power =
-      state
-      |> CostCandidates.crew(player_id, obj.object_id, excluded, chars_map)
-      |> Enum.map(&max(&1.power, 0))
-      |> Enum.sum()
-
-    if max_power >= n, do: :ok, else: {:error, :unpayable_cost}
+    state
+    |> CostCandidates.crew(player_id, obj.object_id, excluded, chars_map)
+    |> TapPlan.crew(n)
+    |> TapPlan.check_crew()
   end
 
   defp check_element({kind, :self}, %{obj: obj}) when kind in [:return_to_hand, :exile] do

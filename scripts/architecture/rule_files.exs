@@ -11,6 +11,8 @@
   division
   target_spec
   mode_spec
+  cost_solver/matching
+  stack/tap_plan
   stack/target_plan
   stack/cast_choice
   stack/payment_source

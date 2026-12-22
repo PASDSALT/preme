@@ -1,0 +1,27 @@
+{
+  "source": "lib/preme/stack/tap_plan.ex",
+  "test": "test/preme/stack/tap_plan_test.exs",
+  "edits": [
+    {
+      "find": "max(0, power)",
+      "replace": {"force_negative": "power"}
+    },
+    {
+      "find": "Enum.sum_by(ids, &Map.fetch!(powers, &1))",
+      "replace": {"ignore_negative": "Enum.sum_by(ids, &max(Map.fetch!(powers, &1), 0))"}
+    },
+    {
+      "find": "length(Enum.uniq(ids)) == length(ids)",
+      "replace": {"reuse_crew": "true"}
+    },
+    {
+      "find": "build([first | taps], crew, :tap)",
+      "replace": {"forget_future_taps": "build([first | Enum.take(taps, 0)], crew, :tap)"}
+    },
+    {
+      "source": "lib/preme/cost_solver/matching.ex",
+      "find": "weight = max(Map.get(crew_powers, cand, 0), 0)",
+      "replace": {"spend_high_power": "weight = -max(Map.get(crew_powers, cand, 0), 0)"}
+    }
+  ]
+}

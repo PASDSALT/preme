@@ -8,6 +8,7 @@ defmodule Preme.Stack.CostAssignment do
   alias Preme.CostSolver
   alias Preme.Prompt
   alias Preme.Stack.CostCandidates
+  alias Preme.Stack.TapPlan
   alias Preme.Stack.CostDemands
   alias Preme.Stack.CounterRemoval
 
@@ -187,97 +188,36 @@ defmodule Preme.Stack.CostAssignment do
   defp solve_activation(
          state,
          player_id,
-         pay_ctx,
-         %{
-           cost_kind: :tap,
-           mode: :min_total_power,
-           min_power: min_power,
-           candidate_powers: powers
-         },
+         ctx,
+         %{cost_kind: :tap, mode: :min_total_power, min_power: _, candidate_powers: _} = crew,
          rest,
          _opts
        ) do
-    src_obj = CostCandidates.source(state, pay_ctx.source_oid)
-    chars_map = Characteristics.all(state)
-    excluded_tap = Map.get(pay_ctx, :selected_tap_oids, MapSet.new())
-
-    rest_tap_demands = CostDemands.taps(state, player_id, src_obj, rest, excluded_tap, chars_map)
-
-    has_extra_crew? =
-      Enum.any?(rest, fn
-        {:tap_creatures_total_power, n} when is_integer(n) and n > 0 -> true
-        _ -> false
-      end)
-
-    if has_extra_crew? do
-      :error
-    else
-      case CostSolver.find_tap_with_crew_assignment(rest_tap_demands, powers, min_power) do
-        {:ok, _tap_assigns, crew_oids} ->
-          {:ok, trim_crew_oids_to_power(crew_oids, powers, min_power)}
-
-        :error ->
-          :error
-      end
-    end
+    solve_taps(state, player_id, ctx, rest, crew)
   end
 
   defp solve_activation(
          state,
          player_id,
-         pay_ctx,
+         ctx,
          %{cost_kind: :tap, count: count, candidates: candidates},
          rest,
          opts
        ) do
     ordered = reorder_candidates_prefer_non_self(candidates, Keyword.get(opts, :prefer_non_self))
-    src_obj = CostCandidates.source(state, pay_ctx.source_oid)
-    chars_map = Characteristics.all(state)
-    excluded_tap = Map.get(pay_ctx, :selected_tap_oids, MapSet.new())
-
-    rest_tap_demands = CostDemands.taps(state, player_id, src_obj, rest, excluded_tap, chars_map)
-
-    all_demands = [{count, ordered} | rest_tap_demands]
-
-    solve_tap_with_optional_crew(
-      state,
-      player_id,
-      pay_ctx.source_oid,
-      excluded_tap,
-      chars_map,
-      all_demands,
-      rest
-    )
+    solve_taps(state, player_id, ctx, rest, {count, ordered})
   end
 
   defp solve_activation(_state, _player_id, _pay_ctx, _cont, _rest, _opts), do: :error
 
-  defp solve_tap_with_optional_crew(
-         state,
-         player_id,
-         source_oid,
-         excluded_tap,
-         chars_map,
-         demands,
-         rest
-       ) do
-    case CostDemands.crew_power(rest) do
-      {:ok, nil} ->
-        choose_first(demands)
+  defp solve_taps(state, player_id, ctx, rest, current) do
+    source = CostCandidates.source(state, ctx.source_oid)
+    excluded = Map.get(ctx, :selected_tap_oids, MapSet.new())
+    chars = Characteristics.all(state)
 
-      {:ok, crew_power} ->
-        crew_powers =
-          state
-          |> CostCandidates.crew(player_id, source_oid, excluded_tap, chars_map)
-          |> Map.new(&{&1.object_id, &1.power})
-
-        case CostSolver.find_tap_with_crew_assignment(demands, crew_powers, crew_power) do
-          {:ok, [chosen | _], _crew} -> {:ok, chosen}
-          :error -> :error
-        end
-
-      :multiple ->
-        :error
+    case CostDemands.tap_plan(state, player_id, source, rest, excluded, chars, current) do
+      :multiple -> :error
+      plan -> TapPlan.answer(plan)
     end
   end
 
@@ -286,23 +226,6 @@ defmodule Preme.Stack.CostAssignment do
   defp reorder_candidates_prefer_non_self(cands, oid) do
     {self_list, non_self} = Enum.split_with(cands, &(&1 == oid))
     non_self ++ self_list
-  end
-
-  defp trim_crew_oids_to_power(_oids, _powers, min_power) when min_power <= 0, do: []
-
-  defp trim_crew_oids_to_power(oids, powers, min_power) do
-    {chosen, _sum} =
-      Enum.reduce_while(oids, {[], 0}, fn oid, {acc, sum} ->
-        p = Map.get(powers, oid, 0)
-        next_acc = [oid | acc]
-        next_sum = sum + p
-
-        if next_sum >= min_power,
-          do: {:halt, {next_acc, next_sum}},
-          else: {:cont, {next_acc, next_sum}}
-      end)
-
-    Enum.reverse(chosen)
   end
 
   defp counter_buckets_to_prompt_answer(bucket_alloc) do

@@ -7,6 +7,7 @@ defmodule Preme.Stack.ObjectCostPrompt do
   alias Preme.GameState
   alias Preme.Prompt
   alias Preme.Stack.CostCandidates
+  alias Preme.Stack.TapPlan
   alias Preme.Stack.CostEvents
 
   def interactive(costs, mode) do
@@ -74,20 +75,12 @@ defmodule Preme.Stack.ObjectCostPrompt do
   # Crew permits any number of distinct creatures meeting a power threshold.
   defp choice(state, player_id, {:tap_creatures_total_power, min_power}, ctx, _label) do
     excluded = Map.get(ctx, :selected_tap_oids, MapSet.new())
-    candidates = CostCandidates.crew(state, player_id, ctx.source_oid, excluded)
-    max_power = candidates |> Enum.map(&max(&1.power, 0)) |> Enum.sum()
 
-    if max_power < min_power do
-      {:error, :unpayable_cost}
-    else
-      fields = %{
-        cost_kind: :tap,
-        mode: :min_total_power,
-        min_power: min_power,
-        candidates: Enum.map(candidates, & &1.object_id),
-        candidate_powers: Map.new(candidates, &{&1.object_id, &1.power})
-      }
+    crew =
+      state |> CostCandidates.crew(player_id, ctx.source_oid, excluded) |> TapPlan.crew(min_power)
 
+    with :ok <- TapPlan.check_crew(crew) do
+      fields = Map.merge(crew, %{cost_kind: :tap, mode: :min_total_power})
       message = "Tap creatures with total power #{min_power} or greater for #{ctx.source_name}."
       {:ok, message, fields, fields}
     end

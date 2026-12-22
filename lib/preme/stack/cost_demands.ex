@@ -5,6 +5,7 @@ defmodule Preme.Stack.CostDemands do
   """
 
   alias Preme.Stack.CostCandidates
+  alias Preme.Stack.TapPlan
 
   def leaves(state, player_id, obj, cost, excluded_leave, chars_map) do
     Enum.flat_map(cost, fn
@@ -52,7 +53,31 @@ defmodule Preme.Stack.CostDemands do
     end
   end
 
-  def taps(state, player_id, obj, cost, excluded_tap, chars_map) do
+  @doc """
+  Gather outstanding taps on one board. A pending offer already has its
+  candidates and powers frozen. Rebuild only the remaining demands.
+  """
+  def tap_plan(state, player_id, obj, cost, excluded, chars, current \\ nil) do
+    taps = taps(state, player_id, obj, cost, excluded, chars)
+
+    case crew_power(cost) do
+      {:ok, nil} ->
+        TapPlan.new(taps, nil, current)
+
+      {:ok, n} ->
+        crew =
+          state
+          |> CostCandidates.crew(player_id, obj.object_id, excluded, chars)
+          |> TapPlan.crew(n)
+
+        TapPlan.new(taps, crew, current)
+
+      :multiple ->
+        :multiple
+    end
+  end
+
+  defp taps(state, player_id, obj, cost, excluded_tap, chars_map) do
     for {:tap_objects, pred, count} <- cost, is_integer(count) and count > 0 do
       {count, CostCandidates.tap(state, player_id, obj, pred, excluded_tap, chars_map)}
     end
@@ -77,7 +102,7 @@ defmodule Preme.Stack.CostDemands do
     end)
   end
 
-  def crew_power(cost) do
+  defp crew_power(cost) do
     case for({:tap_creatures_total_power, n} <- cost, is_integer(n) and n > 0, do: n) do
       [] -> {:ok, nil}
       [crew_power] -> {:ok, crew_power}

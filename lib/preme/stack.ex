@@ -44,6 +44,7 @@ defmodule Preme.Stack do
   alias Preme.Stack.ObjectCostPrompt
   alias Preme.Stack.PaymentResources
   alias Preme.Stack.SpellPayment
+  alias Preme.Stack.TapPlan
   alias Preme.Stack.TargetAnnouncement
   alias Preme.Stack.TargetPlan
   alias Preme.Stack.UndoDiff
@@ -2925,23 +2926,14 @@ defmodule Preme.Stack do
           pay_ctx: _,
           cost_kind: :tap,
           mode: :min_total_power,
-          min_power: min_power,
-          candidates: candidates,
-          candidate_powers: cand_powers,
+          min_power: _,
+          candidates: _,
+          candidate_powers: _,
           remaining_costs: _
         } = meta
       )
       when is_list(oids) do
-    distinct_and_legal? = valid_distinct_candidates?(oids, candidates)
-
-    total_power =
-      if distinct_and_legal? do
-        Enum.reduce(oids, 0, fn oid, acc -> acc + Map.fetch!(cand_powers, oid) end)
-      else
-        -1
-      end
-
-    if distinct_and_legal? and total_power >= min_power and (min_power == 0 or oids != []) do
+    if TapPlan.valid_crew?(meta, oids) do
       accept_activation_objects(state, player_id, oids, meta, :ordinary)
     else
       {:error, :invalid_cost_objects}
@@ -2960,14 +2952,6 @@ defmodule Preme.Stack do
 
   def handle_activate_pay_cost_objects(_state, _prompt, _answer, _ctx) do
     {:error, :invalid_cost_objects}
-  end
-
-  defp valid_distinct_candidates?(oids, candidates) do
-    cand_set = MapSet.new(candidates)
-
-    not List.improper?(oids) and
-      length(Enum.uniq(oids)) == length(oids) and
-      Enum.all?(oids, &MapSet.member?(cand_set, &1))
   end
 
   defp check_activation_objects(state, player_id, oids, meta, mode) do

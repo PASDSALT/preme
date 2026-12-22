@@ -111,6 +111,45 @@ defmodule Preme.Stack.CostAssignmentTest do
     assert {:error, :unpayable_cost} == check.(5)
   end
 
+  test "the automatic answer leaves a completable second prompt in both tap orders", %{
+    state: state,
+    source: source
+  } do
+    [^source, left, right] = state.zones.battlefield
+    taps = {:tap_objects, :any, 2}
+    crew = {:tap_creatures_total_power, 2}
+
+    for costs <- [[taps, crew], [crew, taps]] do
+      ctx = %{
+        source_oid: source,
+        source_entity_id: state.objects[source].entity_id,
+        source_name: "Creature",
+        stack_oid: 999,
+        ability: %{cost: costs},
+        selected_cost_events: [],
+        selected_tap_oids: MapSet.new()
+      }
+
+      callback = {Stack, :handle_activate_pay_cost_objects}
+
+      assert {:awaiting_input, :alice, first, pending, []} =
+               Stack.ObjectCostPrompt.request(state, :alice, costs, ctx, :ordinary, callback, [])
+
+      # Either prompt alone permits both helpers. The remaining cost then fails.
+      assert {:error, :invalid_cost_objects} =
+               Preme.Engine.handle_action(pending, :alice, {:respond, [left, right]})
+
+      assert {:ok, chosen} = Stack.solve_pending_cost_prompt(pending, first)
+
+      assert {:awaiting_input, :alice, second, next, []} =
+               Preme.Engine.handle_action(pending, :alice, {:respond, chosen})
+
+      assert {:ok, remaining} = Stack.solve_pending_cost_prompt(next, second)
+      assert Enum.sort(chosen ++ remaining) == Enum.sort([source, left, right])
+      assert Enum.sort(second.options.candidates) == Enum.sort(remaining)
+    end
+  end
+
   defp prompt(fun, ctx, kind \\ :pay_cost_objects) do
     struct(Prompt, player_id: :alice, kind: kind, continuation: {Stack, fun, ctx})
   end

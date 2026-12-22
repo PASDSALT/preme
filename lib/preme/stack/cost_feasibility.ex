@@ -11,6 +11,7 @@ defmodule Preme.Stack.CostFeasibility do
   alias Preme.LKI
   alias Preme.Prompt
   alias Preme.Stack.CostCandidates
+  alias Preme.Stack.TapPlan
   alias Preme.Stack.CostDemands
   alias Preme.Stack.CounterRemoval
 
@@ -140,24 +141,9 @@ defmodule Preme.Stack.CostFeasibility do
   end
 
   defp check_taps(state, player_id, obj, cost, excluded_tap, chars_map) do
-    tap_demands = CostDemands.taps(state, player_id, obj, cost, excluded_tap, chars_map)
-
-    case CostDemands.crew_power(cost) do
-      {:ok, nil} ->
-        if CostSolver.disjoint_assignable?(tap_demands), do: :ok, else: {:error, :unpayable_cost}
-
-      {:ok, crew_power} ->
-        crew_powers =
-          state
-          |> CostCandidates.crew(player_id, obj.object_id, excluded_tap, chars_map)
-          |> Map.new(&{&1.object_id, &1.power})
-
-        if CostSolver.tap_with_crew_assignable?(tap_demands, crew_powers, crew_power),
-          do: :ok,
-          else: {:error, :unpayable_cost}
-
-      :multiple ->
-        {:error, {:unsupported_cost_element, :multiple_tap_creatures_total_power}}
+    case CostDemands.tap_plan(state, player_id, obj, cost, excluded_tap, chars_map) do
+      :multiple -> {:error, {:unsupported_cost_element, :multiple_tap_creatures_total_power}}
+      plan -> if TapPlan.feasible?(plan), do: :ok, else: {:error, :unpayable_cost}
     end
   end
 

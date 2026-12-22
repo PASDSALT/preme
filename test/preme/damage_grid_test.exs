@@ -2,6 +2,80 @@ defmodule Preme.DamageGridTest do
   use ExUnit.Case, async: true
   alias Preme.{Engine, Events, Characteristics, Projection}
 
+  defp simultaneous(shields, extra, second) do
+    {s, ids} =
+      game(%{alice: %{battlefield: [a1: "Hill Giant", a2: "Hill Giant"] ++ extra}}, [:alice, :bob])
+
+    effects =
+      for {id, n} <- shields do
+        %Preme.ReplacementEffect{
+          id: id,
+          timestamp: id,
+          controller_id: :bob,
+          source_name: "shield",
+          kind: :prevention,
+          duration: :until_end_of_turn,
+          pattern: {:damage, %{combat: :any, recipient: {:player, :bob}}},
+          modification: {:prevent_up_to, n},
+          remaining: n
+        }
+      end
+
+    hits =
+      for {source, n} <- [{ids.a1, 3}, {ids.a2, second}] do
+        %Events.DealDamage{source_id: source, target: {:player, :bob}, amount: n, combat?: true}
+      end
+
+    {%{s | replacement_effects: effects}, ids, hits}
+  end
+
+  test "E23 both shields must be spent whichever source deals the last point" do
+    {s, ids, hits} = simultaneous([{9001, 3}, {9002, 1}], [], 2)
+    results = shield_results(s, Preme.Replacements.plan_batch(s, hits))
+
+    assert MapSet.new(results) ==
+             MapSet.new(for id <- [ids.a1, ids.a2], do: {[{id, 1}], %{9001 => 0, 9002 => 0}})
+  end
+
+  defp shield_results(s, {:done, events}) do
+    damage = for %Events.DealDamage{source_id: id, amount: n} <- events, n > 0, do: {id, n}
+    initial = Map.new(s.replacement_effects, &{&1.id, &1.remaining})
+
+    left =
+      for %Events.UpdatePreventionShield{effect_id: id, remaining: n} <- events,
+          into: initial,
+          do: {id, n}
+
+    [{damage, left}]
+  end
+
+  defp shield_results(s, {:choose, :bob, kind, opts, plan}) do
+    for answer <- answers(s, %{kind: kind, options: opts}, %{cell: %{}}),
+        result <- shield_results(s, Preme.Replacements.resume(s, plan, answer)),
+        do: result
+  end
+
+  test "Furnace options identify their live hits in both described rounds" do
+    {s, ids, hits} = simultaneous([{9001, 3}], [f: "Furnace of Rath"], 3)
+
+    {:awaiting_input, :bob, _, first, _} =
+      Preme.EventPipeline.apply_all_and_continue(s, hits, {__MODULE__, :done, %{}}, [])
+
+    one = Projection.describe_prompt(first, :bob).options
+    a = %{kind: :damage, source_id: ids.a1, target: {:player, :bob}, amount: 3, combat?: true}
+    b = %{a | source_id: ids.a2}
+    assert one.event == %{kind: :damage, hits: [a, b]}
+    assert [x, y] = Enum.filter(one.candidates, &(&1.source_object_id == ids.f))
+    assert [x.hit, y.hit] == [a, b]
+    second = r(first, x.id, :bob)
+    two = Projection.describe_prompt(second, :bob).options
+    assert two.event == %{kind: :damage, hits: [%{a | amount: 6}, b]}
+    assert [z] = Enum.filter(two.candidates, &(&1.source_object_id == ids.f))
+    assert z.hit == b
+  end
+
+  def done(s, _, events), do: {:ok, s, events}
+
   # Generated with scripts/damage_fixture.py from an independent model.
   test "all and only the predicted damage outcomes are reachable" do
     for line <- File.stream!(Path.expand("../fixtures/damage.jsonl", __DIR__)) do

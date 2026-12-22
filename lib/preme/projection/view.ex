@@ -1326,7 +1326,18 @@ defmodule Preme.Projection.View do
     sanitized =
       Enum.map(
         cands,
-        &Details.render_replacement_candidate(state, chars_map, rules, &1, viewer_id, shown)
+        fn cand ->
+          rendered =
+            Details.render_replacement_candidate(state, chars_map, rules, cand, viewer_id, shown)
+
+          case cand do
+            %{hit: hit} ->
+              Map.put(rendered, :hit, sanitize_event(hit, state, chars_map, rules, viewer_id))
+
+            _ ->
+              rendered
+          end
+        end
       )
 
     opts
@@ -1644,24 +1655,29 @@ defmodule Preme.Projection.View do
   defp replacement_inspection(_, _, _), do: nil
 
   defp normalize_replacement_event_summary(
-         %{event: %{kind: k} = ev} = opts,
+         %{event: %{kind: _} = ev} = opts,
          state,
          chars_map,
          rules,
          viewer_id
        ) do
-    sanitized_ev =
-      ev
-      |> Map.put(:kind, Descriptions.normalize_event_kind(k))
-      |> sanitize_event_oid_field(:source_id, state, chars_map, rules, viewer_id)
-      |> sanitize_event_oid_field(:object_id, state, chars_map, rules, viewer_id)
-      |> sanitize_event_target_field(state, chars_map, rules, viewer_id)
-
-    Map.put(opts, :event, sanitized_ev)
+    %{opts | event: sanitize_event(ev, state, chars_map, rules, viewer_id)}
   end
 
   defp normalize_replacement_event_summary(opts, _state, _chars_map, _rules, _viewer_id),
     do: opts
+
+  defp sanitize_event(%{hits: hits} = ev, state, cm, rules, viewer) do
+    %{ev | hits: Enum.map(hits, &sanitize_event(&1, state, cm, rules, viewer))}
+  end
+
+  defp sanitize_event(%{kind: k} = ev, state, chars_map, rules, viewer_id) do
+    ev
+    |> Map.put(:kind, Descriptions.normalize_event_kind(k))
+    |> sanitize_event_oid_field(:source_id, state, chars_map, rules, viewer_id)
+    |> sanitize_event_oid_field(:object_id, state, chars_map, rules, viewer_id)
+    |> sanitize_event_target_field(state, chars_map, rules, viewer_id)
+  end
 
   defp sanitize_event_oid_field(ev, key, state, chars_map, rules, viewer_id) do
     case Map.fetch(ev, key) do

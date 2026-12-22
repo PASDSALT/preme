@@ -366,24 +366,7 @@ defmodule Preme.Replacements do
       end)
 
     if hits do
-      # A multiplier changes one source at a time. Prevention applies
-      # across matching sources (CR 615.7, 615.10).
-      candidates =
-        hits
-        |> Enum.flat_map(fn {j, hit, cs} ->
-          Enum.map(cs, fn
-            %{modification: {:multiply_amount, _}} = c ->
-              %{c | key: {:damage, hit.event.source_id, j, c.key}}
-
-            c ->
-              c
-          end)
-        end)
-        |> Enum.uniq_by(& &1.key)
-        |> Enum.sort_by(fn
-          %{modification: {:prevent_up_to, n}} = c -> {1, -n, cand_order(c)}
-          c -> {0, 0, cand_order(c)}
-        end)
+      candidates = damage_candidates(hits)
 
       chosen =
         cond do
@@ -407,7 +390,14 @@ defmodule Preme.Replacements do
 
         apply_damage_effect(state, base, plan, pid, %{chosen | key: key}, matching)
       else
-        {:choose, _, _, opts, _} = prompt_replacement_order(sub, pid, candidates)
+        opts = %{
+          event: %{
+            kind: :damage,
+            hits: Enum.map(hits, fn {_, hit, _} -> event_summary(hit.event) end)
+          },
+          candidates: Enum.map(candidates, &candidate_summary/1),
+          round: sub.round
+        }
 
         {:choose, pid, :choose_replacement, opts,
          Map.put(plan, :pending, {:damage_order, idx, Enum.map(candidates, & &1.key)})}
@@ -415,6 +405,31 @@ defmodule Preme.Replacements do
     else
       run_item(state, base, ctx, plan, idx)
     end
+  end
+
+  # A multiplier changes one hit. A shared shield allocates points across
+  # hits (CR 615.7). Per-source prevention (CR 615.10) is applied separately
+  # to each matching hit by apply_damage_effect.
+  defp damage_candidates(hits) do
+    hits
+    |> Enum.flat_map(fn {j, hit, cs} ->
+      Enum.map(cs, fn
+        %{modification: {:multiply_amount, _}} = c ->
+          Map.put(
+            %{c | key: {:damage, hit.event.source_id, j, c.key}},
+            :hit,
+            event_summary(hit.event)
+          )
+
+        c ->
+          c
+      end)
+    end)
+    |> Enum.uniq_by(& &1.key)
+    |> Enum.sort_by(fn
+      %{modification: {:prevent_up_to, n}} = c -> {1, -n, cand_order(c)}
+      c -> {0, 0, cand_order(c)}
+    end)
   end
 
   # Identical coverage and enough damage to exhaust all the shields:
@@ -3894,7 +3909,7 @@ defmodule Preme.Replacements do
 
   defp candidate_summary(cand) do
     cand
-    |> Map.take([:kind, :source_object_id, :source_entity_id, :source_name, :line, :text])
+    |> Map.take([:kind, :source_object_id, :source_entity_id, :source_name, :line, :text, :hit])
     |> Map.put(:id, cand.key)
   end
 

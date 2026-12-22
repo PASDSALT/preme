@@ -334,7 +334,7 @@ defmodule Preme.Playtest.Runner do
 
   defp handle_policy_prompt(state, %Prompt{id: _prompt_id, player_id: pid} = prompt, acc) do
     proj = Projection.for_player(state, pid)
-    proj_prompt = proj.pending_prompt
+    proj_prompt = Projection.describe_prompt(state, pid)
     recent = Map.get(acc.recent_events_by_player, pid, [])
 
     {pmod, pctx} = Map.fetch!(acc.policies, pid)

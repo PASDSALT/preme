@@ -306,16 +306,27 @@ defmodule Preme.EngineApiTest do
     assert restored.rng == expected.rng
   end
 
+  defmodule RecordingPolicy do
+    alias Preme.Playtest.Policy.Heuristic
+    defdelegate choose_action(view, legal, events, ctx), to: Heuristic
+
+    def answer_prompt(view, prompt, events, ctx) do
+      send(self(), {:policy_prompt, prompt})
+      Heuristic.answer_prompt(view, prompt, events, ctx)
+    end
+  end
+
   test "the shared driver matches Runner on a seeded game" do
     land = card("Forest", types: [:land], subtypes: ["Forest"])
     bear = %{creature("Bear", [:vigilance]) | mana_cost: %{G: 1}, mana_value: 1}
     deck = List.duplicate(land, 8) ++ List.duplicate(bear, 9)
     decks = %{"seat1" => deck, "seat2" => deck}
     store = CardStore.new([land, bear])
-    result = Runner.play_game(%{store: store}, decks, seed: 12)
+    result = Runner.play_game(%{store: store}, decks, seed: 12, policy_mod: RecordingPolicy)
     {:awaiting_input, _, _, s, _} = Attempt.new_game(store, decks, result.turn_order, 12)
     {records, final} = drive(s, Session.new(), result.attempts, [])
     assert result.auto_pays > 0 and result.auto_passes > 0
+    refute_received {:policy_prompt, _}
     assert final.outcome == result.outcome
     assert records == result.attempts
   end
@@ -329,6 +340,11 @@ defmodule Preme.EngineApiTest do
         record = Enum.at(expected, session.index)
         assert d.player_id == record.player_id
 
+        if state.pending_prompt do
+          expected_prompt = Projection.describe_prompt(state, d.player_id)
+          assert_received {:policy_prompt, ^expected_prompt}
+        end
+
         {{:ok, next, _}, r, t} =
           Session.run(session, state, d.player_id, record.action,
             decision_ref: record.decision_ref,
@@ -336,6 +352,24 @@ defmodule Preme.EngineApiTest do
           )
 
         drive(next, t, expected, acc ++ rs ++ [r])
+    end
+  end
+
+  test "sampling rejects unfinished multi-player reflexive payments and permanent choices" do
+    state = game()
+    [source | _] = state.zones.battlefield
+    ctx = %{controller_id: :alice, source_object_id: source}
+    body = %{targets: [], effect: {:change_life, :gain, :controller, 1}}
+
+    for {handler, op} <- [
+          {:handle_may_pay_cost,
+           {:may_pay_cost, :each_player, [{:mana, %{X: 1}}, {:pay_life, 2}],
+            {:reflexive_trigger, body}}},
+          {:handle_choose_keep_per_type, {:choose_keep_per_type_and_sacrifice, :each_player}}
+        ] do
+      assert {:awaiting_input, :alice, prompt, next, _} = VM.run(state, op, ctx)
+      assert {VM, ^handler, _} = prompt.continuation
+      assert {:error, :batched_private_choices} = Determinize.sample(next, :alice, 41)
     end
   end
 

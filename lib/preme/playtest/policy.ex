@@ -14,6 +14,11 @@ defmodule Preme.Playtest.Policy do
               ctx :: ctx()
             ) :: {Engine.action(), ctx()}
 
+  @doc """
+  Answers the player's redacted `Preme.Projection.describe_prompt/2` result.
+  The prompt includes the projected pending prompt fields plus `stage`,
+  `trivial_answer` and `choice_spec` (including combat offers).
+  """
   @callback answer_prompt(
               proj :: map(),
               prompt :: map(),

@@ -45,7 +45,13 @@ defmodule Preme.Playtest.Attempt do
           | {:error, term()}
           | {:crash, Exception.t(), Exception.stacktrace()}
   def run(state, pid, action, opts) do
-    result =
+    {result, _} = run_with_activations(state, pid, action, opts)
+    result
+  end
+
+  @doc false
+  def run_with_activations(state, pid, action, opts) do
+    {result, activations} =
       case action do
         :auto_pay_mana ->
           pay(state, pid, :auto, opts)
@@ -54,21 +60,21 @@ defmodule Preme.Playtest.Attempt do
           pay(state, pid, :all_sources, opts)
 
         _ ->
-          Engine.handle_action(state, pid, action, opts)
+          {Engine.handle_action(state, pid, action, opts), []}
       end
 
     case result do
-      {:awaiting_input, _, _, next, events} -> {:ok, next, events}
-      other -> other
+      {:awaiting_input, _, _, next, events} -> {{:ok, next, events}, activations}
+      other -> {other, activations}
     end
   rescue
-    ex -> {:crash, ex, __STACKTRACE__}
+    ex -> {{:crash, ex, __STACKTRACE__}, []}
   end
 
   defp pay(state, pid, sources, opts) do
     excluded = opts[:manland_exclude_oid]
 
-    PaymentPlanner.auto_pay(state, pid,
+    PaymentPlanner.auto_pay_with_activations(state, pid,
       sources: sources,
       source_filter: fn obj, _, _ -> obj.object_id != excluded end
     )

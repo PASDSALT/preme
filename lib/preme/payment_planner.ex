@@ -130,10 +130,16 @@ defmodule Preme.PaymentPlanner do
 
   @doc "Execute a verified automatic payment. Only a proven shortage is insufficient mana."
   def auto_pay(state, pid, opts) do
+    {result, _} = auto_pay_with_activations(state, pid, opts)
+    result
+  end
+
+  @doc false
+  def auto_pay_with_activations(state, pid, opts) do
     case plan_and_verify(state, pid, opts) do
-      {:ok, _, verified} -> verified
-      {:error, :cannot_pay} -> {:error, :insufficient_mana}
-      {:error, _} = error -> error
+      {:ok, plan, verified} -> {verified, plan.activations}
+      {:error, :cannot_pay} -> {{:error, :insufficient_mana}, []}
+      {:error, _} = error -> {error, []}
     end
   end
 

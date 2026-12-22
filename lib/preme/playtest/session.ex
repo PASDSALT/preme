@@ -46,8 +46,9 @@ defmodule Preme.Playtest.Session do
     }
 
     emit(session, start)
-    result = Attempt.run(state, pid, action, opts)
-    {record, frames, cancelled_actions} = complete(session.frames, start, result)
+    {result, activations} = Attempt.run_with_activations(state, pid, action, opts)
+    frames = track_payment_sources(session.frames, activations)
+    {record, frames, cancelled_actions} = complete(frames, start, result)
     emit(session, record)
 
     {result, record,
@@ -72,6 +73,20 @@ defmodule Preme.Playtest.Session do
 
   defp emit(%{sink: nil}, _), do: :ok
   defp emit(%{sink: sink}, record), do: sink.(record)
+
+  # Each automatic activation occupies a position in ManaRollback, but
+  # has no attempt of its own. The payment attempt stays with its parent.
+  defp track_payment_sources([], _), do: []
+  defp track_payment_sources(frames, []), do: frames
+
+  defp track_payment_sources([top | rest], activations) do
+    children =
+      Enum.reduce(activations, top.children, fn {oid, aid, _}, acc ->
+        [%{mana: {oid, aid}, ids: [], children: []} | acc]
+      end)
+
+    [%{top | children: children} | rest]
+  end
 
   defp complete(frames, r, {:ok, next, events}) do
     r = %{r | step_after: r.step_before + 1, outcome: :ok}

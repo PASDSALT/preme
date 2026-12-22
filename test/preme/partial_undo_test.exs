@@ -47,6 +47,62 @@ defmodule Preme.PartialUndoTest do
     end
   end
 
+  test "seeded partial rollback matches manual attempts around retained manual and automatic activations" do
+    # Only black can pay the Witch. Discarding Colossus makes that payment
+    # irreversible. Every white activation, on either side of black, is undone.
+    {state, ids} =
+      game(
+        [witch: "Bog Witch", crawler: "Crystalline Crawler"],
+        [dragon: "Shivan Dragon", colossus: "Darksteel Colossus"],
+        %{library: entries(land: "Forest")}
+      )
+
+    state = put_in(state.objects[ids.crawler].counters, %{"+1/+1" => 9})
+    crawler = {:activate_mana_ability, ids.crawler, {:line, 2}}
+    witch = {:activate_mana_ability, ids.witch, {:line, 1}}
+    :rand.seed(:exsss, {7, 11, 13})
+
+    for mode <- [:automatic, :nested, :sibling], _ <- 1..12 do
+      before = List.duplicate(:W, :rand.uniform(3))
+      later = List.duplicate(:W, :rand.uniform(4) - 1)
+
+      white = fn colors ->
+        Enum.flat_map(colors, fn color -> [{crawler, true}, {{:respond, color}, true}] end)
+      end
+
+      black = [{crawler, false}, {{:respond, :B}, false}]
+      pay = {{:respond, %{pay: %{B: 1}}}, false}
+
+      payment =
+        case mode do
+          :automatic -> [{witch, false}, {:auto_pay_all_sources, false}]
+          :nested -> [{witch, false}] ++ black ++ white.(later) ++ [pay]
+          :sibling -> black ++ white.(later) ++ [{witch, false}, pay]
+        end
+
+      steps =
+        [{{:cast_spell, ids.dragon}, true}] ++
+          white.(before) ++
+          payment ++
+          [{{:respond, [ids.colossus]}, false}, {{:respond, :cancel}, false}]
+
+      expected = for {{_, true}, i} <- Enum.with_index(steps, 1), do: i
+
+      {final, session} =
+        Enum.reduce(steps, {state, Preme.Playtest.Session.new()}, fn {action, _}, {s, t} ->
+          {{:ok, next, _}, _, updated} =
+            Preme.Playtest.Session.run(t, s, :alice, action, card_store: TestCardStore.default!())
+
+          {next, updated}
+        end)
+
+      assert final.objects[ids.crawler].counters == %{"+1/+1" => 8}
+
+      assert session.last.outcome ==
+               {:cancelled, %{root_attempt: 1, rolled_back_attempts: expected}}
+    end
+  end
+
   defp entries(cards) do
     store = TestCardStore.default!()
 
@@ -892,6 +948,56 @@ defmodule Preme.PartialUndoTest do
 
     assert {VM, :handle_pay_optional_cost, _} = prompt.continuation
     assert {:error, :batched_private_choices} = Preme.Determinize.sample(next, :alice, 42)
+  end
+
+  test "last optional payer cannot sample after either payments or declines" do
+    {state, ids} = game([], spell: "Dark Ritual")
+    state = put_in(state.players.alice.mana_pool, ManaPool.from_map(%{B: 1}))
+    cast = state |> act({:cast_spell, ids.spell}) |> pay(:B)
+    op = {:counter_unless_pays, :each_player, [{:pay_life, 1}], {:objects_in, :stack, :any}}
+
+    {:awaiting_input, :alice, _, first, _} =
+      VM.run(cast, op, %{controller_id: :alice, source_object_id: nil})
+
+    for answer <- [:decline, %{pay: %{}}] do
+      last = first |> act({:respond, answer}) |> act({:respond, answer}, :bob)
+      assert {VM, :handle_pay_optional_cost, %{gather: gather}} = last.pending_prompt.continuation
+      assert gather.remaining_pids == []
+      assert gather.any_declined? == (answer == :decline)
+      assert length(gather.payments) == if(answer == :decline, do: 0, else: 2)
+      assert {:error, :batched_private_choices} = Preme.Determinize.sample(last, :carol, 42)
+    end
+  end
+
+  test "turning face up rechecks the sacrifice before paying mana" do
+    {state, ids} = game([bear: "Bear Cub", forest: "Forest"], [])
+
+    morph = %{
+      id: {:line, 1},
+      line: 1,
+      kind: :morph,
+      megamorph?: false,
+      cost: [{:mana, %{generic: 1}}, {:sacrifice, {:type, :land}, 1}]
+    }
+
+    hidden =
+      update_in(state.objects[ids.bear], fn obj ->
+        %{
+          obj
+          | base: %{obj.base | abilities: [morph]},
+            face_down?: true,
+            meta: %{obj.meta | face_down_kind: :morph}
+        }
+      end)
+
+    paying = act(hidden, {:special_action, ids.bear, :turn_face_up})
+    prompt = paying.pending_prompt
+    assert {Preme.SpecialActions, :handle_pay_mana, _} = prompt.continuation
+    assert :ok = Preme.Stack.CostFeasibility.before_mana(paying, :alice, prompt, nil)
+    {gone, _} = Preme.Phasing.phase_out(paying, %Preme.Events.PhaseOut{object_id: ids.forest})
+
+    assert {:error, :unpayable_cost} =
+             Preme.Stack.CostFeasibility.before_mana(gone, :alice, prompt, nil)
   end
 
   test "a mana prompt rechecks additional counter costs after the only recipient leaves" do

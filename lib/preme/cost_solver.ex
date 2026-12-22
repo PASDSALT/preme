@@ -21,7 +21,7 @@ defmodule Preme.CostSolver do
     green: :G
   }
 
-  @non_generic_mana_types [:W, :U, :B, :R, :G, :C]
+  @non_generic_mana_types Preme.ManaTypes.types()
 
   @doc """
   CR 702.51a / CR 702.126a / CR 702.66a / CR 601.2h: Validates whether the given
@@ -457,7 +457,6 @@ defmodule Preme.CostSolver do
   defp expand_all_hybrids(cost) do
     cost
     |> ManaCost.expand_hybrid_costs()
-    |> Enum.flat_map(&ManaCost.expand_hybrid_2_costs/1)
     |> Enum.uniq()
   end
 

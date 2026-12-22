@@ -240,16 +240,11 @@ defmodule Preme.RuleEffects do
         cost
       )
       when is_map(cost) do
-    case Map.get(map, {:ninjutsu, player_id}, []) do
-      [] ->
-        cost
-
-      reductions ->
-        Enum.reduce(reductions, cost, fn red, acc ->
-          reduces_colored? = Enum.any?([:W, :U, :B, :R, :G, :C], &(Map.get(red, &1, 0) > 0))
-          Preme.ManaCost.subtract(acc, red, reduces_colored?)
-        end)
-    end
+    Enum.reduce(
+      Map.get(map, {:ninjutsu, player_id}, []),
+      cost,
+      &Preme.ManaCost.apply_reduction(&2, &1)
+    )
   end
 
   @doc """
@@ -276,16 +271,7 @@ defmodule Preme.RuleEffects do
         cost
       )
       when is_map(cost) do
-    case Map.get(map, {:buyback, :all}, []) do
-      [] ->
-        cost
-
-      reductions ->
-        Enum.reduce(reductions, cost, fn red, acc ->
-          reduces_colored? = Enum.any?([:W, :U, :B, :R, :G, :C], &(Map.get(red, &1, 0) > 0))
-          Preme.ManaCost.subtract(acc, red, reduces_colored?)
-        end)
-    end
+    Enum.reduce(Map.get(map, {:buyback, :all}, []), cost, &Preme.ManaCost.apply_reduction(&2, &1))
   end
 
   @doc """
@@ -300,16 +286,11 @@ defmodule Preme.RuleEffects do
         cost
       )
       when is_map(cost) do
-    case Map.get(map, {:dash, player_id}, []) do
-      [] ->
-        cost
-
-      reductions ->
-        Enum.reduce(reductions, cost, fn red, acc ->
-          reduces_colored? = Enum.any?([:W, :U, :B, :R, :G, :C], &(Map.get(red, &1, 0) > 0))
-          Preme.ManaCost.subtract(acc, red, reduces_colored?)
-        end)
-    end
+    Enum.reduce(
+      Map.get(map, {:dash, player_id}, []),
+      cost,
+      &Preme.ManaCost.apply_reduction(&2, &1)
+    )
   end
 
   @doc """
@@ -345,16 +326,7 @@ defmodule Preme.RuleEffects do
         cost
       )
       when is_map(cost) do
-    case Map.get(map, player_id, []) do
-      [] ->
-        cost
-
-      reductions ->
-        Enum.reduce(reductions, cost, fn red, acc ->
-          reduces_colored? = Enum.any?([:W, :U, :B, :R, :G, :C], &(Map.get(red, &1, 0) > 0))
-          Preme.ManaCost.subtract(acc, red, reduces_colored?)
-        end)
-    end
+    Enum.reduce(Map.get(map, player_id, []), cost, &Preme.ManaCost.apply_reduction(&2, &1))
   end
 
   @doc """

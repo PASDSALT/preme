@@ -1963,7 +1963,7 @@ defmodule Preme.Layers do
       mana ->
         %{players: players, ctrl: ctrl, source_oid: source_oid, state: state} = ctx
         filter = spec |> Map.get(:filter, :any) |> resolve_chosen_in_filter(state, source_oid)
-        reduces_colored? = Enum.any?([:W, :U, :B, :R, :G, :C], &(Map.get(mana, &1, 0) > 0))
+        reduces_colored? = Preme.ManaTypes.typed_reduction?(mana)
 
         entry = %{
           kind: :reduce,

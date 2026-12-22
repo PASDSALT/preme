@@ -7,8 +7,7 @@ defmodule Preme.ManaCost do
   cost use `:white | :blue | :black | :red | :green` (CR 105.1 vs CR 106.1b).
   """
 
-  @mana_colors [:W, :U, :B, :R, :G]
-  @color_rank %{W: 0, U: 1, B: 2, R: 3, G: 4}
+  @mana_colors Preme.ManaTypes.colored_symbols()
   # CR 107.4 canonical hybrid mana symbol order and notation.
   @cr107_hybrid_symbols %{
     {:W, :U} => {0, "W/U"},
@@ -22,18 +21,12 @@ defmodule Preme.ManaCost do
     {:W, :G} => {8, "G/W"},
     {:U, :G} => {9, "G/U"}
   }
-  @mana_types [:W, :U, :B, :R, :G, :C]
+  @mana_types Preme.ManaTypes.types()
   @concrete_keys [:generic, :S | @mana_types]
 
-  @mana_to_card_color %{
-    W: :white,
-    U: :blue,
-    B: :black,
-    R: :red,
-    G: :green
-  }
+  @mana_to_card_color Preme.ManaTypes.by_symbol()
 
-  @card_color_order [:white, :blue, :black, :red, :green]
+  @card_color_order Preme.ManaTypes.colors()
 
   @symbol_map %{
     "W" => :W,
@@ -345,62 +338,38 @@ defmodule Preme.ManaCost do
   `cost` into the deduplicated list of concrete nonhybrid equivalent mana costs.
   """
   @spec expand_hybrid_costs(t()) :: [normalized()]
-  def expand_hybrid_costs(nil), do: [%{}]
-
-  def expand_hybrid_costs(cost) when is_map(cost) do
-    {hybrids, base_pairs} =
-      Enum.split_with(cost, fn
-        {{:hybrid, _, _}, v} when is_integer(v) and v > 0 -> true
-        {{:hybrid_2, _}, v} when is_integer(v) and v > 0 -> true
-        _ -> false
-      end)
-
-    base =
-      base_pairs
-      |> Enum.filter(fn {_k, v} -> is_integer(v) and v > 0 end)
-      |> Map.new()
-
-    if hybrids == [] do
-      [base]
-    else
-      hybrids
-      |> Enum.sort()
-      |> Enum.reduce([base], &Preme.HybridMana.expand/2)
-      |> Enum.uniq()
-    end
-  end
+  def expand_hybrid_costs(cost), do: expand_cost(cost, :all)
 
   @doc """
   Expands only `{:hybrid_2, c}` symbols in `cost` into `{c}` vs `{generic: 2}` branches,
   preserving any two-color `{:hybrid, a, b}` symbols for fixed-demand flow solvers.
   """
   @spec expand_hybrid_2_costs(t()) :: [normalized()]
-  def expand_hybrid_2_costs(nil), do: [%{}]
+  def expand_hybrid_2_costs(cost), do: expand_cost(cost, :hybrid_2)
 
-  def expand_hybrid_2_costs(cost) when is_map(cost) do
-    {hybrids2, base_pairs} =
-      Enum.split_with(cost, fn
-        {{:hybrid_2, _}, v} when is_integer(v) and v > 0 -> true
+  defp expand_cost(nil, _mode), do: [%{}]
+
+  defp expand_cost(cost, mode) when is_map(cost) do
+    {groups, base} =
+      cost
+      |> Enum.filter(fn {_, n} -> is_integer(n) and n > 0 end)
+      |> Enum.split_with(fn
+        {{:hybrid, _, _}, _} -> mode == :all
+        {{:hybrid_2, _}, _} -> true
         _ -> false
       end)
 
-    base =
-      base_pairs
-      |> Enum.filter(fn {_k, v} -> is_integer(v) and v > 0 end)
-      |> Map.new()
-
-    if hybrids2 == [] do
-      [base]
-    else
-      hybrids2
-      |> Enum.sort()
-      |> Enum.reduce([base], &Preme.HybridMana.expand/2)
-      |> Enum.uniq()
-    end
+    groups
+    |> Enum.sort()
+    |> Enum.reduce([Map.new(base)], &Preme.HybridMana.expand/2)
+    |> Enum.uniq()
   end
 
+  def apply_reduction(cost, delta),
+    do: subtract(cost, delta, Preme.ManaTypes.typed_reduction?(delta))
+
   defp canonicalize_hybrid(a, b) when a in @mana_colors and b in @mana_colors and a != b do
-    if Map.fetch!(@color_rank, a) <= Map.fetch!(@color_rank, b) do
+    if Preme.ManaTypes.rank(a) <= Preme.ManaTypes.rank(b) do
       {:ok, {:hybrid, a, b}}
     else
       {:ok, {:hybrid, b, a}}

@@ -65,4 +65,5 @@ test/preme/zone_entry_review_test.exs
 test/preme/stack/slot_reference_test.exs
 test/preme/stack/cost_limits_test.exs
 test/preme/stack/hybrid_mana_test.exs
+test/preme/stack/mana_types_test.exs
 test/preme/player_status_test.exs

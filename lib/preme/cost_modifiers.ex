@@ -24,8 +24,6 @@ defmodule Preme.CostModifiers do
   alias Preme.Player
   alias Preme.Predicate
 
-  @typed_mana [:W, :U, :B, :R, :G, :C]
-
   @type total_cost_result :: %{
           mana: ManaCost.normalized(),
           non_mana: [term()],
@@ -140,8 +138,7 @@ defmodule Preme.CostModifiers do
     cond do
       is_map(Map.get(red, :mana)) ->
         delta = normalize_concrete(red.mana)
-        reduces_colored? = has_typed_mana?(delta)
-        subtract_mana(acc_mana, delta, reduces_colored?)
+        ManaCost.apply_reduction(acc_mana, delta)
 
       not is_nil(Map.get(red, :amount)) ->
         # CR 107.1b: Dynamic X cost reduction cannot be negative.
@@ -198,8 +195,6 @@ defmodule Preme.CostModifiers do
       true -> %{}
     end
   end
-
-  defp has_typed_mana?(map), do: Enum.any?(@typed_mana, &(Map.get(map, &1, 0) > 0))
 
   defp normalize_concrete(nil), do: %{}
 

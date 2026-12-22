@@ -90,4 +90,36 @@ defmodule Preme.Stack.CostEventsTest do
     assert rest == [fixed_counter, counter, fixed_move, move]
     refute counter.from_effect?
   end
+
+  test "life reservations count only this player's earlier cost losses", %{state: state} do
+    life = state.players.alice.life
+
+    previous = [
+      %Events.LifeChange{player_id: :bob, delta: -4, reason: :cost, new_life: 16},
+      %Events.LifeChange{player_id: :alice, delta: -2, reason: :damage, new_life: 18}
+    ]
+
+    ctx = %{selected_cost_events: previous, other: :preserved}
+    assert {:ok, first} = CostEvents.reserve_life(state, :alice, ctx, 3)
+    assert {:error, :unpayable_cost} = CostEvents.reserve_life(state, :alice, first, life - 2)
+    assert {:ok, last} = CostEvents.reserve_life(state, :alice, first, life - 3)
+    assert last.other == :preserved
+
+    assert last.selected_cost_events ==
+             previous ++
+               [
+                 %Events.LifeChange{
+                   player_id: :alice,
+                   delta: -3,
+                   reason: :cost,
+                   new_life: life - 3
+                 },
+                 %Events.LifeChange{
+                   player_id: :alice,
+                   delta: 3 - life,
+                   reason: :cost,
+                   new_life: 0
+                 }
+               ]
+  end
 end

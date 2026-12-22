@@ -11,7 +11,7 @@ defmodule Preme.ManaPool do
   alias Preme.Predicate
   alias Preme.Predicate.Match
 
-  @mana_types [:W, :U, :B, :R, :G, :C]
+  @mana_types Preme.ManaTypes.types()
   @max_payment_choices 16
 
   @type mana_type :: ManaCost.mana_type()
@@ -161,7 +161,7 @@ defmodule Preme.ManaPool do
       end)
 
     Enum.sort_by(all_classes, fn {{type, pred, snow?}, _count} ->
-      {is_nil(pred), mana_type_rank(type), pred, snow?}
+      {is_nil(pred), Preme.ManaTypes.rank(type), pred, snow?}
     end)
   end
 
@@ -225,17 +225,10 @@ defmodule Preme.ManaPool do
 
     restricted_entries =
       restricted_by_type
-      |> Enum.sort_by(fn {{type, pred}, _count} -> {mana_type_rank(type), pred} end)
+      |> Enum.sort_by(fn {{type, pred}, _count} -> {Preme.ManaTypes.rank(type), pred} end)
 
     restricted_entries ++ unrestricted_entries
   end
-
-  defp mana_type_rank(:W), do: 0
-  defp mana_type_rank(:U), do: 1
-  defp mana_type_rank(:B), do: 2
-  defp mana_type_rank(:R), do: 3
-  defp mana_type_rank(:G), do: 4
-  defp mana_type_rank(:C), do: 5
 
   @doc """
   CR 106.6: Returns the concrete mana counts in `pool` usable under `spend_context`

@@ -23,7 +23,7 @@ defmodule Preme.PaymentPlanner.D1Solver do
   alias Preme.PaymentPlanner.Flow
   alias Preme.PaymentPlanner.Prober
 
-  @mana_types [:W, :U, :B, :R, :G, :C]
+  @mana_types Preme.ManaTypes.types()
   @max_bundle_combinations 64
   @choice_budget 4096
   @fallback_attempts 64
@@ -1177,8 +1177,11 @@ defmodule Preme.PaymentPlanner.D1Solver do
     end)
   end
 
-  defp demand_sort_key({mt, _}) when mt in @mana_types, do: {0, mana_type_rank(mt)}
-  defp demand_sort_key({{:hybrid, a, b}, _}), do: {1, {mana_type_rank(a), mana_type_rank(b)}}
+  defp demand_sort_key({mt, _}) when mt in @mana_types, do: {0, Preme.ManaTypes.rank(mt)}
+
+  defp demand_sort_key({{:hybrid, a, b}, _}),
+    do: {1, {Preme.ManaTypes.rank(a), Preme.ManaTypes.rank(b)}}
+
   defp demand_sort_key({:S, _}), do: {2, 0}
   defp demand_sort_key({:generic, _}), do: {3, 0}
   defp demand_sort_key({other, _}), do: {4, other}
@@ -1517,13 +1520,6 @@ defmodule Preme.PaymentPlanner.D1Solver do
   defp unit_usable?(_type, restriction, ctx) do
     ManaPool.restriction_allows?(restriction, ctx)
   end
-
-  defp mana_type_rank(:W), do: 0
-  defp mana_type_rank(:U), do: 1
-  defp mana_type_rank(:B), do: 2
-  defp mana_type_rank(:R), do: 3
-  defp mana_type_rank(:G), do: 4
-  defp mana_type_rank(:C), do: 5
 
   # --- Plan Extraction (Filter-First Topological Ordering) ---
 

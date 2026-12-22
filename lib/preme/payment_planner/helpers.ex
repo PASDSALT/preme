@@ -36,7 +36,6 @@ defmodule Preme.PaymentPlanner.Helpers do
 
         spec.cost
         |> ManaCost.expand_hybrid_costs()
-        |> Enum.flat_map(&ManaCost.expand_hybrid_2_costs/1)
         |> Enum.all?(&short?(&1, limits, spec.any_type?))
     end
   end
@@ -66,7 +65,6 @@ defmodule Preme.PaymentPlanner.Helpers do
     costs =
       spec.cost
       |> ManaCost.expand_hybrid_costs()
-      |> Enum.flat_map(&ManaCost.expand_hybrid_2_costs/1)
 
     Enum.reduce(picks, costs, fn pick, costs ->
       symbols = symbols(spec, pick)

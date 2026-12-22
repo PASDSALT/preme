@@ -1754,25 +1754,8 @@ defmodule Preme.Stack do
          events
        )
        when is_integer(amount) and amount > 0 do
-    player = Map.fetch!(state.players, player_id)
-    already_paid = CostFeasibility.paid_life(cast_ctx.selected_cost_events, player_id)
-
-    unless CostFeasibility.can_pay_life?(player.life - already_paid, amount) do
-      {:error, :unpayable_cost}
-    else
-      life_ev = %Events.LifeChange{
-        player_id: player_id,
-        delta: -amount,
-        new_life: player.life - already_paid - amount,
-        reason: :cost
-      }
-
-      updated_ctx = %{
-        cast_ctx
-        | selected_cost_events: cast_ctx.selected_cost_events ++ [life_ev]
-      }
-
-      continue_cast_non_mana_costs(state, player_id, rest, updated_ctx, events)
+    with {:ok, updated} <- CostEvents.reserve_life(state, player_id, cast_ctx, amount) do
+      continue_cast_non_mana_costs(state, player_id, rest, updated, events)
     end
   end
 

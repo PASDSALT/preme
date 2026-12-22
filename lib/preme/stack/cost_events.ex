@@ -11,6 +11,28 @@ defmodule Preme.Stack.CostEvents do
   alias Preme.Stack.CostFeasibility
   alias Preme.Zones
 
+  def reserve_life(state, player_id, ctx, amount) when is_integer(amount) and amount > 0 do
+    available = CostFeasibility.available_life(state, player_id, ctx)
+
+    unless CostFeasibility.can_pay_life?(available, amount) do
+      {:error, :unpayable_cost}
+    else
+      life_ev = %Events.LifeChange{
+        player_id: player_id,
+        delta: -amount,
+        new_life: available - amount,
+        reason: :cost
+      }
+
+      updated_ctx = %{
+        ctx
+        | selected_cost_events: ctx.selected_cost_events ++ [life_ev]
+      }
+
+      {:ok, updated_ctx}
+    end
+  end
+
   def activation(state, player_id, obj, ability, selected, fixed_events) do
     excluded =
       for %Events.DiscardCard{object_id: oid} <- selected,

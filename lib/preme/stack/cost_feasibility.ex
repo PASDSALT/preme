@@ -306,10 +306,9 @@ defmodule Preme.Stack.CostFeasibility do
     if needed == 0 do
       :ok
     else
-      player = Map.fetch!(state.players, player_id)
-      already_paid = paid_life(cast_ctx.selected_cost_events, player_id)
+      available = available_life(state, player_id, cast_ctx)
 
-      if can_pay_life?(player.life - already_paid, needed),
+      if can_pay_life?(available, needed),
         do: :ok,
         else: {:error, :unpayable_cost}
     end
@@ -439,6 +438,10 @@ defmodule Preme.Stack.CostFeasibility do
   end
 
   def before_mana(_state, _player_id, _prompt, _snapshot), do: :ok
+
+  def available_life(state, player_id, ctx) do
+    Map.fetch!(state.players, player_id).life - paid_life(ctx.selected_cost_events, player_id)
+  end
 
   def paid_life(selected_events, player_id) do
     Enum.reduce(selected_events, 0, fn

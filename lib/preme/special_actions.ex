@@ -893,24 +893,7 @@ defmodule Preme.SpecialActions do
 
   defp continue_non_mana_costs(state, player_id, [{:pay_life, amount} | rest], action_ctx)
        when is_integer(amount) and amount > 0 do
-    player = Map.fetch!(state.players, player_id)
-    already_paid = CostFeasibility.paid_life(action_ctx.selected_cost_events, player_id)
-
-    unless CostFeasibility.can_pay_life?(player.life - already_paid, amount) do
-      {:error, :unpayable_cost}
-    else
-      life_ev = %Events.LifeChange{
-        player_id: player_id,
-        delta: -amount,
-        new_life: player.life - already_paid - amount,
-        reason: :cost
-      }
-
-      updated = %{
-        action_ctx
-        | selected_cost_events: action_ctx.selected_cost_events ++ [life_ev]
-      }
-
+    with {:ok, updated} <- CostEvents.reserve_life(state, player_id, action_ctx, amount) do
       continue_non_mana_costs(state, player_id, rest, updated)
     end
   end
@@ -1232,7 +1215,6 @@ defmodule Preme.SpecialActions do
 
   def check_non_mana_costs(state, player_id, action_ctx, costs, chars_map) do
     chars_map = chars_map || Characteristics.all(state)
-    player = Map.fetch!(state.players, player_id)
 
     life_needed =
       Enum.reduce(costs, 0, fn
@@ -1240,9 +1222,9 @@ defmodule Preme.SpecialActions do
         _, acc -> acc
       end)
 
-    already_paid = CostFeasibility.paid_life(action_ctx.selected_cost_events, player_id)
+    available = CostFeasibility.available_life(state, player_id, action_ctx)
 
-    if CostFeasibility.can_pay_life?(player.life - already_paid, life_needed),
+    if CostFeasibility.can_pay_life?(available, life_needed),
       do: CostFeasibility.special_objects(state, player_id, action_ctx, costs, chars_map),
       else: {:error, :unpayable_cost}
   end

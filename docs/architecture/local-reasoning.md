@@ -4,10 +4,11 @@ Card expansion is paused. The immediate priority is to make individual
 rule decisions understandable and verifiable without running a game.
 Keep the independent Oracle and the full engine tests for interactions.
 
-**Current checkpoint.** See [turn-face-up costs](cycle-50.md),
+**Current checkpoint.** See [competing payments and independent review](cycle-54.md),
+[turn-face-up costs](cycle-50.md),
 [prevention, payment and targeting](cycle-49.md),
 the [audit](cycle-48.md), [trigger domains](cycle-47.md) and the
-[current report](health-88aa575.md). Compare the [pre-review report](health-8f94e7d.md)
+[current report](health-a6fd47e.md). Compare the [pre-review report](health-8f94e7d.md)
 and the [initial report](health-587a0b1.md). Use the
 [review questions](decision-review.md#questions-for-an-independent-review)
 and read the [independent findings and repairs](decision-review.md#independent-review-of-1035a71).
@@ -119,6 +120,8 @@ It covers selected restrictions. Always validate the whole answer.
 | Prevention | Two hit amounts from one to four, all capacities through total plus one, allocations from −1 to five per hit. Check sparse answers and stable indices. |
 | Hand costs | Enumerate all 512 triples of candidate pools for two discards and one reveal over three cards. Check feasibility and two first choices. |
 | Target groups | Check 512 assignments of four keys across two constraints, including missing values. Compare maximum size, incremental admission and one target at resolution. |
+| Battlefield departures | Check all 512 triples of pools over three IDs against complete assignments. |
+| Counter removal | Check 6,912 plans over three object and kind pairs against enumerated allocations. |
 | Tap and crew | Compare feasibility and both first answers with 32,000 brute-force plans over three objects. Check every subset for 750 crew offers. |
 | Payment source | Enumerate 2,744 ordered triples of 14 cost elements. A control requirement takes precedence over mere presence, which takes precedence over last known information. |
 | Payment recovery | Check six combinations of old and new payment feasibility and 96 combinations of retained activations, reversibility and departure. |
@@ -314,7 +317,9 @@ should verify their own traces before replacing their loops.
 The [cycle 48 audit](cycle-48.md) led to three local owners and a
 [departure comparison](cycle-49.md#departure-and-layers). [Cycle 50](cycle-50.md) aligned
 turn-face-up cost validation with the special action payment path.
-Keep the following checks in place.
+[Cycles 51–54](cycle-54.md) aligned departure and counter assignments and
+closed two gaps at spell cost lock and mana activation. Keep the following
+checks in place.
 
 1. **Rollback.** Keep the bounded dependency models and cancellation
    comparisons when changing undo storage. Check shared changes and

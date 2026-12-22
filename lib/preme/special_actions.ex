@@ -33,6 +33,7 @@ defmodule Preme.SpecialActions do
   alias Preme.Stack.CostFeasibility
   alias Preme.Stack.ObjectCostPrompt
   alias Preme.Turn
+  require Preme.TurnFaceUpCost, as: TurnFaceUpCost
   alias Preme.Zones
 
   @type action_kind :: :turn_face_up | :suspend | :foretell | :plot
@@ -915,14 +916,8 @@ defmodule Preme.SpecialActions do
   end
 
   defp continue_non_mana_costs(state, player_id, [{cost_kind, pred, count} | rest], action_ctx)
-       when cost_kind in [
-              :sacrifice,
-              :discard,
-              :return_to_hand,
-              :exile_from_graveyard,
-              :exile_permanent,
-              :reveal_from_hand
-            ] and is_integer(count) and count >= 0 do
+       when (TurnFaceUpCost.hand(cost_kind) or TurnFaceUpCost.leaving(cost_kind)) and
+              is_integer(count) and count >= 0 do
     if count == 0 do
       continue_non_mana_costs(state, player_id, rest, action_ctx)
     else

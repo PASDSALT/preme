@@ -6,6 +6,7 @@ defmodule Preme.Stack.CostDemands do
 
   alias Preme.Stack.CostCandidates
   alias Preme.Stack.TapPlan
+  require Preme.TurnFaceUpCost, as: TurnFaceUpCost
 
   def leaves(state, player_id, obj, cost, excluded_leave, chars_map) do
     Enum.flat_map(cost, fn
@@ -39,12 +40,12 @@ defmodule Preme.Stack.CostDemands do
       {:pay_life, _}, acc ->
         {:cont, acc}
 
-      {kind, pred, n}, {:ok, hand, leaves} when kind in [:discard, :reveal_from_hand] ->
+      {kind, pred, n}, {:ok, hand, leaves} when TurnFaceUpCost.hand(kind) ->
         ids = CostCandidates.special_action(state, player_id, kind, pred, ctx, chars)
         {:cont, {:ok, [{kind, n, ids} | hand], leaves}}
 
       {kind, pred, n}, {:ok, hand, leaves}
-      when kind in [:sacrifice, :return_to_hand, :exile_permanent, :exile_from_graveyard] ->
+      when TurnFaceUpCost.leaving(kind) ->
         ids = CostCandidates.special_action(state, player_id, kind, pred, ctx, chars)
         {:cont, {:ok, hand, [{n, ids} | leaves]}}
 

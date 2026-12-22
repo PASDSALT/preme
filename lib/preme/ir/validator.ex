@@ -494,13 +494,13 @@ defmodule Preme.IR.Validator do
     megamorph? = Map.get(ab, :megamorph?, false)
 
     with true <- is_boolean(megamorph?) || {:error, {:invalid_megamorph_flag, megamorph?, ab}},
-         :ok <- validate_spell_cost_list(cost) do
+         :ok <- check_turn_face_up_cost(cost) do
       validate_trigger_referents(cost, @no_trigger_refs, ab)
     end
   end
 
   defp do_validate_ability(%{kind: :disguise, cost: cost} = ab, _allow_grantor?) do
-    with :ok <- validate_spell_cost_list(cost) do
+    with :ok <- check_turn_face_up_cost(cost) do
       validate_trigger_referents(cost, @no_trigger_refs, ab)
     end
   end
@@ -1598,6 +1598,12 @@ defmodule Preme.IR.Validator do
   end
 
   def validate_spell_cost_list(other), do: {:error, {:invalid_spell_cost_list, other}}
+
+  defp check_turn_face_up_cost(cost) do
+    with :ok <- validate_spell_cost_list(cost) do
+      validate_list(cost, &Preme.TurnFaceUpCost.check/1)
+    end
+  end
 
   defp validate_non_x_spell_cost_list(costs) when is_list(costs) and costs != [] do
     with :ok <- validate_spell_cost_list(costs) do

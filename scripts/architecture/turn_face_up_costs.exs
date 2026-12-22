@@ -1,4 +1,4 @@
-# Diagnostic for the gap between IR admission and special action execution.
+# Verify the validator and runtime guard agree even for manually constructed cards.
 alias Preme.{CardDefinition, Engine, IR.Validator}
 
 for kind <- [:morph, :disguise],
@@ -44,5 +44,7 @@ for kind <- [:morph, :disguise],
 
   state = put_in(state.objects[second].counters, %{"+1/+1" => 1})
   result = Engine.handle_action(state, :a, {:special_action, oid, :turn_face_up, %{using: kind}})
-  IO.inspect({kind, Validator.validate_ability(ability), result}, limit: 14)
+  {:error, {:unsupported_cost_element, ^cost}} = Validator.validate_ability(ability)
+  {:error, {:unsupported_cost_element, ^cost}} = result
+  IO.inspect({kind, cost, :rejected})
 end

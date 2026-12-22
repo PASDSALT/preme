@@ -144,6 +144,7 @@ defmodule Preme.Effects.VM do
           player_id: pid,
           reason: :cancelled,
           entity_id: Map.get(ctx, :source_entity_id),
+          action: {:choose_mana, Map.get(ctx, :source_entity_id)},
           reversed_mana_abilities: []
         }
 

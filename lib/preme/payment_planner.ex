@@ -27,6 +27,7 @@ defmodule Preme.PaymentPlanner do
   alias Preme.Player
   alias Preme.Prompt
   alias Preme.Prompt.PaymentSpec
+  alias Preme.Prompt.StackContext
   alias Preme.Stack
   alias Preme.Stack.CostFeasibility
   alias Preme.Triggers.Collection
@@ -966,28 +967,29 @@ defmodule Preme.PaymentPlanner do
         plan = Map.merge(plan, Map.get(spec, :helper_payment, %{}))
         plan = select_tags(paid_state, pid, plan, spec)
         answer = build_payment_answer(spec.pay_kind, plan)
+        target = StackContext.action_id(paid_state.pending_prompt)
 
         paid_state
         |> Engine.handle_action(pid, {:respond, answer})
-        |> classify_verify_result(plan, act_events)
+        |> classify_verify_result(plan, act_events, target)
 
       {:error, _} ->
         :verify_failed
     end
   end
 
-  defp classify_verify_result({:error, reason}, _plan, _act_events) do
+  defp classify_verify_result({:error, reason}, _plan, _act_events, _target) do
     if mana_payment_error?(reason), do: :verify_failed, else: {:engine_error, reason}
   end
 
-  defp classify_verify_result(res, plan, act_events) do
+  defp classify_verify_result(res, plan, act_events, target) do
     events =
       case res do
         {:ok, _, events} -> events
         {:awaiting_input, _, _, _, events} -> events
       end
 
-    if Events.cancelled?(events),
+    if Events.cancelled?(events, target),
       do: {:engine_error, :action_cancelled},
       else: {:ok, plan, prepend_events(act_events, res)}
   end

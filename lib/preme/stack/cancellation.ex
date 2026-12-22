@@ -6,7 +6,7 @@ defmodule Preme.Stack.Cancellation do
   emitting zone-change events. Nested payments resume without priority.
   """
   alias Preme.{Events, GameObject, GameState, Prompt, Turn}
-  alias Preme.Prompt.PaymentResume
+  alias Preme.Prompt.{PaymentResume, StackContext}
   alias Preme.Stack.{ManaRollback, UndoDiff}
 
   def cast(state, player_id, cast_ctx, opts \\ []) do
@@ -24,14 +24,28 @@ defmodule Preme.Stack.Cancellation do
 
     before = cast_ctx.pre_action_state
 
-    case reverse(state, before, player_id, cast_ctx.entity_id, cancel_ctx) do
+    case reverse(
+           state,
+           before,
+           player_id,
+           cast_ctx.entity_id,
+           {:spell, cast_ctx.spell_id},
+           cancel_ctx
+         ) do
       {:full_rollback, restored, event, _} -> PaymentResume.full_rollback(restored, event)
       {:partial_rollback, restored, event, _} -> restore_cast(restored, before, cast_ctx, event)
     end
   end
 
   def activation(state, pid, ctx) do
-    case reverse(state, ctx.pre_action_state, pid, ctx.source_entity_id, ctx) do
+    case reverse(
+           state,
+           ctx.pre_action_state,
+           pid,
+           ctx.source_entity_id,
+           {:ability, ctx.stack_oid},
+           ctx
+         ) do
       {:full_rollback, restored, event, _} ->
         {:ok, restored, [event]}
 
@@ -41,14 +55,21 @@ defmodule Preme.Stack.Cancellation do
   end
 
   def special(state, before, pid, eid, ctx) do
-    case reverse(state, before, pid, eid, ctx) do
+    case reverse(state, before, pid, eid, {:special, eid}, ctx) do
       {:full_rollback, restored, event, _} -> {:ok, restored, [event]}
       {:partial_rollback, restored, event, _} -> priority(restored, event)
     end
   end
 
   def mana(state, pid, ctx) do
-    case reverse(state, ctx.pre_action_state, pid, ctx.source_entity_id, ctx) do
+    case reverse(
+           state,
+           ctx.pre_action_state,
+           pid,
+           ctx.source_entity_id,
+           StackContext.action_id(ctx),
+           ctx
+         ) do
       {:full_rollback, restored, event, _} ->
         PaymentResume.full_rollback(restored, event)
 
@@ -67,6 +88,8 @@ defmodule Preme.Stack.Cancellation do
 
     mana(before_costs || meta.pre_action_state, player_id, %{
       pre_action_state: meta.pre_action_state,
+      source_oid: fin_ctx.object_id,
+      ability_id: fin_ctx.ability_id,
       source_entity_id: fin_ctx.entity_id,
       mode: fin_ctx.mode,
       keep_mana: Map.get(meta, :keep_mana, []),
@@ -74,13 +97,14 @@ defmodule Preme.Stack.Cancellation do
     })
   end
 
-  defp reverse(state, before, pid, eid, ctx) do
+  defp reverse(state, before, pid, eid, action, ctx) do
     {rollback, restored, reversed, kept} = ManaRollback.reverse(state, before, ctx)
 
     event = %Events.ActionCancelled{
       player_id: pid,
       reason: :cancelled,
       entity_id: eid,
+      action: action,
       reversed_mana_abilities: reversed
     }
 

@@ -27,6 +27,7 @@ defmodule Preme.LegalActions do
   alias Preme.Prompt
   alias Preme.Prompt.ActionFacts
   alias Preme.Prompt.PaymentSpec
+  alias Preme.Prompt.StackContext
   alias Preme.SpecialActions
   alias Preme.Stack
   alias Preme.Targeting
@@ -79,7 +80,8 @@ defmodule Preme.LegalActions do
       unsure_count: 0,
       unsure_actions: [],
       remaining: @answer_budget,
-      payment_attempts: 0
+      payment_attempts: 0,
+      cancel_target: nil
     }
   end
 
@@ -272,16 +274,35 @@ defmodule Preme.LegalActions do
 
   @doc "Keep an announcement unless every continuation fails before the requested stage."
   def can_reach?(result, player_id, stage) when stage in [:payment, :commit] do
-    acc = Map.put(init_acc(), :stage, stage)
-    {verdict, _} = drive_to_commit(result, player_id, nil, 0, acc)
+    {outer_id, target} =
+      case result do
+        {:awaiting_input, _, %Prompt{id: id} = prompt, _, _} ->
+          {id - 1, StackContext.action_id(prompt)}
+
+        _ ->
+          {nil, nil}
+      end
+
+    acc = Map.merge(init_acc(), %{stage: stage, cancel_target: target})
+    {verdict, _} = drive_to_commit(result, player_id, outer_id, 0, acc)
     not match?({:no, _, _}, verdict)
   end
 
   defp completable_action?(state, player_id, action, outer_prompt_id, acc) do
+    target =
+      case action do
+        {:activate_mana_ability, oid, ab_id} -> {:mana_ability, oid, ab_id}
+        _ -> nil
+      end
+
     {answer, next} =
       state
       |> Engine.handle_action(player_id, action)
-      |> drive_to_commit(player_id, outer_prompt_id, 0, %{acc | remaining: @answer_budget})
+      |> drive_to_commit(player_id, outer_prompt_id, 0, %{
+        acc
+        | remaining: @answer_budget,
+          cancel_target: target
+      })
 
     case answer do
       {:yes, _} ->
@@ -304,15 +325,15 @@ defmodule Preme.LegalActions do
     do: {{:unknown, :depth}, acc}
 
   defp drive_to_commit({:ok, _state, events}, _player_id, _outer_id, _depth, acc),
-    do: {if(Events.cancelled?(events), do: @rejected, else: @accepted), acc}
+    do: {if(Events.cancelled?(events, acc.cancel_target), do: @rejected, else: @accepted), acc}
 
   defp drive_to_commit({:error, _reason}, _player_id, _outer_id, _depth, acc),
     do: {@rejected, acc}
 
   defp drive_to_commit({:awaiting_input, owner, prompt, state, events}, pid, outer_id, depth, acc) do
     cond do
-      Events.cancelled?(events) -> {@rejected, acc}
-      owner != pid or (outer_id != nil and prompt.id == outer_id) -> {@accepted, acc}
+      Events.cancelled?(events, acc.cancel_target) -> {@rejected, acc}
+      owner != pid or (outer_id != nil and prompt.id <= outer_id) -> {@accepted, acc}
       true -> drive_prompt(state, pid, prompt, outer_id, depth + 1, acc)
     end
   end

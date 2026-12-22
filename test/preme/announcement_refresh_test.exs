@@ -232,4 +232,129 @@ defmodule Preme.AnnouncementRefreshTest do
     assert {:ok, paid, _} = Engine.handle_action(live, :alice, {:respond, id, 0})
     assert paid.players.alice.life == 20
   end
+
+  test "refreshing a nested spell payment stops at its own commit instead of paying the outer prompt" do
+    outer_rig =
+      card("OuterRig",
+        types: [:artifact],
+        mana_cost: %{},
+        mana_value: 0,
+        abilities: [
+          %{
+            id: {:line, 1},
+            line: 1,
+            kind: :activated,
+            source_zones: [:battlefield],
+            cost: [{:mana, %{generic: 3}}, :tap],
+            targets: [],
+            effect: {:add_mana, :C, 1}
+          }
+        ]
+      )
+
+    caster_rig =
+      card("CasterRig",
+        types: [:artifact],
+        mana_cost: %{},
+        mana_value: 0,
+        abilities: [
+          %{
+            id: {:line, 1},
+            line: 1,
+            kind: :activated,
+            source_zones: [:battlefield],
+            cost: [:tap],
+            targets: [],
+            effect:
+              {:seq,
+               [
+                 {:cast_from_objects, :controller, {:objects_in, :your_hand, :card},
+                  %{from_zone: :hand, without_paying?: true, max_casts: 1}},
+                 {:add_mana, :C, 1}
+               ]}
+          }
+        ]
+      )
+
+    taxed =
+      card("Taxed",
+        types: [:sorcery],
+        mana_cost: %{generic: 2},
+        mana_value: 2,
+        abilities: [
+          %{id: {:line, 1}, line: 1, kind: :additional_cost, cost: [{:mana, %{generic: 1}}]},
+          %{
+            id: {:line, 2},
+            line: 2,
+            kind: :spell,
+            targets: [],
+            effect: {:change_life, :gain, :controller, 1}
+          }
+        ]
+      )
+
+    {:ok, state, labels} =
+      Engine.from_setup(%{
+        turn_order: [:alice, :bob, :carol],
+        active_player_id: :alice,
+        step: :precombat_main,
+        seed: 17,
+        players: %{
+          alice: %{
+            battlefield: [
+              %{card_def: outer_rig, label: "outer"},
+              %{card_def: caster_rig, label: "caster"}
+            ],
+            hand: [%{card_def: taxed}]
+          },
+          bob: %{},
+          carol: %{}
+        }
+      })
+
+    alice = %{
+      state.players.alice
+      | mana_pool: Preme.ManaPool.add(state.players.alice.mana_pool, :C, 1)
+    }
+
+    state = %{state | players: %{state.players | alice: alice}}
+
+    oid = fn label ->
+      eid = Map.fetch!(labels, label)
+      Enum.find_value(state.objects, fn {id, o} -> if o.entity_id == eid, do: id end)
+    end
+
+    {:awaiting_input, :alice, _outer_p, state, _} =
+      Engine.handle_action(state, :alice, {:activate_mana_ability, oid.("outer"), {:line, 1}})
+
+    {:awaiting_input, :alice, cast_choice, state, _} =
+      Engine.handle_action(state, :alice, {:activate_mana_ability, oid.("caster"), {:line, 1}})
+
+    [taxed_oid] = cast_choice.options.cards
+
+    {:awaiting_input, :alice, taxed_p, state, _} =
+      Engine.handle_action(state, :alice, {:respond, {:cast, taxed_oid}})
+
+    # Alice has {C: 1}, enough to commit Taxed, though outer_rig needs {3}.
+    # Carol conceding must keep Taxed's payment open rather than failing on outer_rig.
+    assert {:awaiting_input, :alice, %{id: id, kind: :pay_mana}, live, _} =
+             Engine.handle_action(state, :carol, :concede)
+
+    assert id == taxed_p.id
+
+    # Auto-paying Taxed commits Taxed before outer_rig refreshes and cancels on resume.
+    outer_oid = oid.("outer")
+
+    assert {:ok, done, events} = Engine.handle_action(live, :alice, {:respond, :auto_pay})
+    assert done.players.carol.lost?
+    assert Enum.any?(events, &match?(%Preme.Events.CastSpell{}, &1))
+
+    assert Enum.any?(
+             events,
+             &match?(
+               %Preme.Events.ActionCancelled{action: {:mana_ability, ^outer_oid, {:line, 1}}},
+               &1
+             )
+           )
+  end
 end

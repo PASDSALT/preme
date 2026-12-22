@@ -225,7 +225,7 @@ defmodule Preme.Events do
   defmodule ActionCancelled do
     @moduledoc "Uniform CR 734.1 rollback event emitted when a pending cast/activation is cancelled."
     @enforce_keys [:player_id, :reason]
-    defstruct [:player_id, :reason, :entity_id, reversed_mana_abilities: []]
+    defstruct [:player_id, :reason, :entity_id, :action, reversed_mana_abilities: []]
   end
 
   defmodule ResolveSpell do
@@ -740,6 +740,14 @@ defmodule Preme.Events do
 
   @doc "CR 734.1: a successful engine transition can be a rollback."
   def cancelled?(events), do: Enum.any?(events, &match?(%ActionCancelled{}, &1))
+
+  @doc "CR 734.1: whether `events` cancelled the specific announcement `action`."
+  def cancelled?(events, nil), do: cancelled?(events)
+  def cancelled?(_events, :none), do: false
+
+  def cancelled?(events, action) do
+    Enum.any?(events, &match?(%ActionCancelled{action: ^action}, &1))
+  end
 
   @doc """
   CR 734.1: Returns `true` if any event in `events` moved cards to a library,

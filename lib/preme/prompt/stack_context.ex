@@ -89,4 +89,54 @@ defmodule Preme.Prompt.StackContext do
   def interrupted(%{on_complete: {_, _, _} = callback}), do: {:on_complete, callback}
   def interrupted(ctx) when is_map(ctx), do: interrupted(nested(ctx))
   def interrupted(_), do: :none
+
+  @doc """
+  Identifies the announcement represented by a prompt or continuation context so
+  an enclosing cancellation after commit can be distinguished from cancelling this action.
+  """
+  def action_id(%Prompt{kind: :pay_optional_cost}), do: :none
+
+  def action_id(%Prompt{continuation: {_mod, :handle_choose_play_permission, %{entity_id: eid}}}),
+    do: {:play_permission, eid}
+
+  def action_id(%Prompt{
+        continuation:
+          {_mod, :handle_choose_mana,
+           %{on_complete: {_m, :finish_mana_ability, %{object_id: oid, ability_id: ab_id}}}}
+      }),
+      do: {:mana_ability, oid, ab_id}
+
+  def action_id(%Prompt{continuation: {_mod, _fun, ctx}}) when is_map(ctx),
+    do: action_id(ctx)
+
+  def action_id(%{} = ctx) do
+    act = action(ctx)
+
+    cond do
+      is_integer(act[:spell_id]) ->
+        {:spell, act.spell_id}
+
+      is_integer(act[:stack_oid]) ->
+        {:ability, act.stack_oid}
+
+      is_integer(act[:source_oid]) and is_map(act[:ability]) and
+          Map.has_key?(act.ability, :id) ->
+        {:mana_ability, act.source_oid, act.ability.id}
+
+      is_integer(act[:source_oid]) and Map.has_key?(act, :ability_id) ->
+        {:mana_ability, act.source_oid, act.ability_id}
+
+      Map.has_key?(ctx, :action_ctx) or
+          act[:kind] in [:turn_face_up, :foretell, :plot, :suspend] ->
+        case ctx[:entity_id] || act[:entity_id] do
+          eid when not is_nil(eid) -> {:special, eid}
+          _ -> nil
+        end
+
+      true ->
+        nil
+    end
+  end
+
+  def action_id(_), do: nil
 end

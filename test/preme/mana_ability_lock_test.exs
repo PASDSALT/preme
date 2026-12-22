@@ -192,15 +192,14 @@ defmodule Preme.ManaAbilityLockTest do
   defp context(%GameState{pending_prompt: %Prompt{id: id}}), do: id
   defp context(%GameState{}), do: :priority
 
-  # An activation is over when play is back at the context it was made from.
-  defp settle(open, state) do
-    here = context(state)
+  # An activation is over once play returns to (or unwinds past) the context it was made from.
+  defp settle(_open, %GameState{pending_prompt: nil}), do: []
 
-    case Enum.split_while(open, fn {_ability, from} -> from != here end) do
-      {_all, []} when here != :priority -> open
-      {_all, []} -> []
-      {_inner, [_resolved | outer]} -> outer
-    end
+  defp settle(open, %GameState{pending_prompt: %Prompt{id: here}}) do
+    Enum.drop_while(open, fn
+      {_ability, :priority} -> false
+      {_ability, from} -> from >= here
+    end)
   end
 
   defp open_abilities(open), do: MapSet.new(open, &elem(&1, 0))
@@ -582,5 +581,75 @@ defmodule Preme.ManaAbilityLockTest do
     assert back.id == outer.id
     locked!(state, :alice, rig, 1)
     assert {:activate_mana_ability, rig, {:line, 2}} in Engine.legal_actions(state, :alice)
+  end
+
+  test "nested spell stays open after departure and auto_pay commits even if enclosing ability cancels" do
+    {state, labels} =
+      build(%{
+        rigs: [
+          %{
+            owner: :alice,
+            counters: 1,
+            abilities: [{[@counter], {:seq, [part(:cast), part(:add)]}}]
+          },
+          %{
+            owner: :alice,
+            counters: 1,
+            abilities: [
+              {[@counter], {:seq, [part(:pay_each), part(:add)]}},
+              {[@one, @counter], part(:add)}
+            ]
+          }
+        ],
+        players: [:alice, :bob, :carol],
+        pool: 1
+      })
+
+    rig0 = oid(state, labels, "rig0")
+    rig1 = oid(state, labels, "rig1")
+
+    {state, %Prompt{kind: :pay_mana}} =
+      act!(state, :alice, {:activate_mana_ability, rig1, {:line, 2}})
+
+    {state, %Prompt{kind: :choose_cast_from_exile} = choice} =
+      act!(state, :alice, {:activate_mana_ability, rig0, {:line, 1}})
+
+    taxed =
+      Enum.find(choice.options.cards, &(Characteristics.get!(state, &1).name == "Taxed"))
+
+    {state, %Prompt{kind: :pay_mana} = taxed_prompt} =
+      act!(state, :alice, {:respond, {:cast, taxed}})
+
+    # Removes rig1's last counter so the outer rig1:2 announcement can no longer commit.
+    {state, %Prompt{kind: :pay_optional_cost}} =
+      act!(state, :alice, {:activate_mana_ability, rig1, {:line, 1}})
+
+    assert {:awaiting_input, :alice, %Prompt{kind: :pay_optional_cost}, state, _} =
+             Engine.handle_action(state, :carol, :concede)
+
+    assert {:awaiting_input, :bob, %Prompt{kind: :pay_optional_cost}, state, _} =
+             Engine.handle_action(state, :alice, {:respond, true})
+
+    # Finishing rig1:1 resumes Taxed with {G: 2, C: 1}. Taxed itself can commit, so refresh
+    # keeps Taxed open and unlocks rig1:1 even though committing Taxed will cancel outer rig1:2.
+    assert {:awaiting_input, :alice, %Prompt{id: id, kind: :pay_mana}, state, _} =
+             Engine.handle_action(state, :bob, {:respond, false})
+
+    assert id == taxed_prompt.id
+    {:ok, spec} = PaymentSpec.from_state(state, :alice, [])
+    assert spec.locked_abilities == MapSet.new([{rig0, {:line, 1}}, {rig1, {:line, 2}}])
+
+    # Auto-paying Taxed commits Taxed (CastSpell) before outer rig1:2 cancels on resume.
+    assert {:ok, done, events} = Engine.handle_action(state, :alice, {:respond, :auto_pay})
+    assert done.players.carol.lost?
+    assert Enum.any?(events, &match?(%Preme.Events.CastSpell{}, &1))
+
+    assert Enum.any?(
+             events,
+             &match?(
+               %Preme.Events.ActionCancelled{action: {:mana_ability, ^rig1, {:line, 2}}},
+               &1
+             )
+           )
   end
 end

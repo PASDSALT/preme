@@ -731,6 +731,7 @@ defmodule Preme.Engine do
       player_id: player_id,
       reason: :cancelled,
       entity_id: eid,
+      action: {:play_permission, eid},
       reversed_mana_abilities: []
     }
 

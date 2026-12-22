@@ -53,27 +53,16 @@ defmodule Preme.Triggers.DamageBatch do
   Select candidate observations once per ability. Collection checks each
   subject and its filter, including the combat condition on source totals.
   """
-  @spec candidates(t(), term()) :: [query()]
-  def candidates(batch, {:any_of, arms}) when is_list(arms) do
-    arms |> Enum.flat_map(&candidates(batch, &1)) |> Enum.uniq()
+  @spec candidates(t(), [atom()]) :: [query()]
+  def candidates(_, []), do: []
+
+  def candidates(batch, units) do
+    for key <- Map.keys(batch.groups), requested?(key, units), do: key
   end
 
-  # Route to the observation unit. Only Damage checks which hits qualify.
-  def candidates(batch, matcher) do
-    case Preme.Triggers.Definition.lookup(matcher) do
-      {Preme.Triggers.Damage, :recipient} ->
-        for {:received, _} = key <- Map.keys(batch.groups), do: key
-
-      {Preme.Triggers.Damage, :source} ->
-        for {:dealt, _, _} = key <- Map.keys(batch.groups), do: key
-
-      {Preme.Triggers.Damage, unit} when unit in [:player_hit, :creature_hit, :opponent_hit] ->
-        for i <- Map.keys(batch.hits), do: {:hit, i}
-
-      _ ->
-        []
-    end
-  end
+  defp requested?({:received, _}, units), do: :recipient in units
+  defp requested?({:dealt, _, _}, units), do: :source in units
+  defp requested?({:hit, _}, units), do: :hit in units or :opponent_hit in units
 
   @doc "Return the ordered constituent hits, including repeated identical hits."
   @spec hits(t(), query()) :: [hit()]

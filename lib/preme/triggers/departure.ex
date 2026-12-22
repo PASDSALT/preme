@@ -46,9 +46,9 @@ defmodule Preme.Triggers.Departure do
     %{moves: moves, groups: groups}
   end
 
-  def candidates(batch, arms) do
-    individual = if Enum.any?(arms, &(&1 != :sacrificed_batch)), do: batch.moves, else: []
-    if :sacrificed_batch in arms, do: individual ++ batch.groups, else: individual
+  def candidates(batch, units) do
+    individual = if :object in units, do: batch.moves, else: []
+    if :sacrificer in units, do: individual ++ batch.groups, else: individual
   end
 
   def schedule(batch, work, matches) do

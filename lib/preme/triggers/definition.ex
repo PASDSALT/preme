@@ -19,8 +19,8 @@ defmodule Preme.Triggers.Definition do
   @definitions %{
     deals_damage: {Damage, :source},
     deals_combat_damage: {Damage, :source},
-    deals_combat_damage_to_player: {Damage, :player_hit},
-    deals_combat_damage_to_creature: {Damage, :creature_hit},
+    deals_combat_damage_to_player: {Damage, :hit},
+    deals_combat_damage_to_creature: {Damage, :hit},
     deals_noncombat_damage_to_opponent: {Damage, :opponent_hit},
     is_dealt_damage: {Damage, :recipient},
     discards_card: {Discard, :card},
@@ -66,6 +66,19 @@ defmodule Preme.Triggers.Definition do
   def lookup({tag, _}), do: lookup(tag)
   def lookup(matcher), do: Map.get(@definitions, matcher)
 
+  @doc "Which units must this domain observe for the ability?"
+  @spec units(term(), module()) :: [atom()]
+  def units({:any_of, arms}, domain) when is_list(arms) do
+    for arm <- arms, {^domain, unit} <- [lookup(arm)], uniq: true, do: unit
+  end
+
+  def units(matcher, domain) do
+    case lookup(matcher) do
+      {^domain, unit} -> [unit]
+      _ -> []
+    end
+  end
+
   # Cycling ruling, 2017-04-18. The discard is the occurrence even
   # when its cycling cost also produced a CardCycled notification.
   def predicates(arms) do
@@ -75,8 +88,7 @@ defmodule Preme.Triggers.Definition do
   # A single alternative cannot give the same fact incompatible units
   # or payloads. Opposite directions of a combat pair are independent.
   @conflicts [
-    {Damage, :source, :player_hit},
-    {Damage, :source, :creature_hit},
+    {Damage, :source, :hit},
     {Departure, :object, :sacrificer},
     {Combat, :blocker, :block_pair},
     {Combat, :blocked, :blocked_pair},

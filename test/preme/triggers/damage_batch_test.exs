@@ -2,6 +2,11 @@ defmodule Preme.Triggers.DamageBatchTest do
   use ExUnit.Case, async: true
   alias Preme.Triggers.DamageBatch
 
+  defp queries(batch, matcher) do
+    units = Preme.Triggers.Definition.units(matcher, Preme.Triggers.Damage)
+    DamageBatch.candidates(batch, units)
+  end
+
   defp hit(source, target, combat?, n),
     do: %{source_id: source, target: target, combat?: combat?, amount: n}
 
@@ -17,7 +22,7 @@ defmodule Preme.Triggers.DamageBatchTest do
           amount <- [0, 1, 2],
           do: hit(source, target, combat?, amount)
 
-    assert DamageBatch.candidates(batch([]), :deals_damage) == []
+    assert queries(batch([]), :deals_damage) == []
 
     for a <- alphabet,
         b <- alphabet,
@@ -43,7 +48,7 @@ defmodule Preme.Triggers.DamageBatchTest do
       end
 
       keys =
-        DamageBatch.candidates(
+        queries(
           batch,
           {:any_of, [:deals_damage, :is_dealt_damage, :deals_combat_damage]}
         )
@@ -81,14 +86,14 @@ defmodule Preme.Triggers.DamageBatchTest do
   test "distinct positions survive identical hits and unrelated intervening events" do
     hit = hit(2, {:player, :a}, true, 3)
     batch = DamageBatch.new([{1, hit}, {4, hit}])
-    keys = DamageBatch.candidates(batch, :deals_combat_damage_to_player)
+    keys = queries(batch, :deals_combat_damage_to_player)
     assert Enum.sort(keys) == [hit: 1, hit: 4]
     assert DamageBatch.hits(batch, {:dealt, 2, true}) == [hit, hit]
     matches = for observer <- [:a, :b], key <- keys, do: {key, observer}
     assert DamageBatch.schedule(batch, matches) == {%{1 => [:a, :b], 4 => [:a, :b]}, []}
     # All hit predicates see the same positions. Damage tests qualification.
-    assert DamageBatch.candidates(batch, :deals_noncombat_damage_to_opponent) == keys
-    assert DamageBatch.candidates(batch, :deals_combat_damage_to_creature) == keys
-    assert DamageBatch.candidates(batch, :dies) == []
+    assert queries(batch, :deals_noncombat_damage_to_opponent) == keys
+    assert queries(batch, :deals_combat_damage_to_creature) == keys
+    assert queries(batch, :dies) == []
   end
 end

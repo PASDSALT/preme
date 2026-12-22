@@ -43,7 +43,7 @@ defmodule Preme.Triggers.DefinitionTest do
     batch = DamageBatch.new(Enum.with_index(hits, &{&2, &1}))
 
     select = fn arms ->
-      for key <- DamageBatch.candidates(batch, {:any_of, arms}),
+      for key <- DamageBatch.candidates(batch, Definition.units({:any_of, arms}, Damage)),
           match <- Occurrences.select(arms, Damage.payload(batch, key), %{}),
           do: match
     end
@@ -98,7 +98,7 @@ defmodule Preme.Triggers.DefinitionTest do
       controllers = %{1 => a, 2 => b, 3 => c}
       chars = Map.new(controllers, fn {id, pid} -> {id, %{controller_id: pid}} end)
       batch = Departure.index(order, %{objects: %{}}, chars)
-      groups = Departure.candidates(batch, [:sacrificed_batch])
+      groups = Departure.candidates(batch, Definition.units(:sacrificed_batch, Departure))
       pids = Enum.uniq(Enum.map(order, &controllers[&1.object_id]))
       assert Enum.map(groups, &elem(&1, 0)) == Enum.map(pids, &{:group, &1})
 
@@ -108,7 +108,10 @@ defmodule Preme.Triggers.DefinitionTest do
         assert group.object_ids == Enum.map(expected, & &1.object_id)
       end
 
-      assert Enum.map(Departure.candidates(batch, [:sacrificed]), &elem(&1, 1)) == order
+      assert Enum.map(
+               Departure.candidates(batch, Definition.units(:sacrificed, Departure)),
+               &elem(&1, 1)
+             ) == order
     end
   end
 

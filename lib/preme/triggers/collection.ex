@@ -26,7 +26,6 @@ defmodule Preme.Triggers.Collection do
     Madness
   }
 
-  import Preme.Triggers.Observation, only: [expand_matchers_for_pass: 2]
   import Preme.Triggers.Source
   import Preme.Triggers.Queue, only: [maybe_queue_trigger: 5]
 
@@ -97,9 +96,9 @@ defmodule Preme.Triggers.Collection do
       batch = Departure.index(work, before, chars)
 
       visit = fn source, ab, acc ->
-        arms = expand_matchers_for_pass(ab.event, true)
+        units = Definition.units(ab.event, Departure)
 
-        Enum.reduce(Departure.candidates(batch, arms), acc, fn {slot, payload}, found ->
+        Enum.reduce(Departure.candidates(batch, units), acc, fn {slot, payload}, found ->
           case subjects_for(before, chars, source, ab, payload) do
             [] -> found
             subjects -> [{slot, {source, ab, subjects}} | found]
@@ -127,7 +126,9 @@ defmodule Preme.Triggers.Collection do
 
       matches =
         reduce_observers(state, state, chars, false, [], fn source, ab, acc ->
-          Enum.reduce(DamageBatch.candidates(batch, ab.event), acc, fn query, found ->
+          units = Definition.units(ab.event, Damage)
+
+          Enum.reduce(DamageBatch.candidates(batch, units), acc, fn query, found ->
             payload = Damage.payload(batch, query)
             subjects = subjects_for(state, chars, source, ab, payload)
 

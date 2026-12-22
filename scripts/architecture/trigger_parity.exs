@@ -3,10 +3,11 @@
 # inputs to Collection, so the executor does not need to produce every ordering.
 revision = "569870802f8549b6f3f897ee8e9e5a2c85bbc3da"
 
-for file <- ["occurrences", "collection"] do
+for file <- ["damage_batch", "occurrences", "collection"] do
   {src, 0} = System.cmd("git", ["show", "#{revision}:lib/preme/triggers/#{file}.ex"])
 
   src
+  |> String.replace("Preme.Triggers.DamageBatch", "Prior.DamageBatch")
   |> String.replace("Preme.Triggers.Occurrences", "Prior.Occurrences")
   |> String.replace("defmodule Preme.Triggers.Collection", "defmodule Prior.Collection")
   |> Code.compile_string()

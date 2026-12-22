@@ -1,0 +1,24 @@
+{
+  "source": "lib/preme/stack/target_group.ex",
+  "test": "test/preme/stack/target_group_test.exs",
+  "edits": [
+    {
+      "find": "Map.delete(nil)",
+      "replace": {
+        "include_missing": "Map.delete(:missing)"
+      }
+    },
+    {
+      "find": "is_nil(peer) or",
+      "replace": {
+        "reject_missing_peer": "not is_nil(peer) and"
+      }
+    },
+    {
+      "find": "when is_map_key(used, key)",
+      "replace": {
+        "allow_repeat": "when not is_map_key(used, key)"
+      }
+    }
+  ]
+}

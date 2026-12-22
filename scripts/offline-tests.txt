@@ -49,3 +49,8 @@ test/preme/trigger_order_test.exs
 test/preme/vintage_enlist_review_test.exs
 test/preme/vintage_token_afterlife_review_test.exs
 test/preme/vintage_umbra_armor_review_test.exs
+test/preme/offer_refresh_test.exs
+test/preme/prevention_overlap_test.exs
+test/preme/replacements/prevention_split_test.exs
+test/preme/stack/target_group_test.exs
+test/preme/stack/hand_plan_test.exs

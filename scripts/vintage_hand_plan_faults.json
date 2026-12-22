@@ -1,0 +1,18 @@
+{
+  "source": "lib/preme/stack/hand_plan.ex",
+  "test": "test/preme/stack/hand_plan_test.exs",
+  "edits": [
+    {
+      "find": "route == :activation",
+      "replace": {
+        "swap_routes": "route == :spell"
+      }
+    },
+    {
+      "find": "interactive ++ Enum.filter(original",
+      "replace": {
+        "drop_random": "interactive ++ Enum.filter(Enum.take(original, 0)"
+      }
+    }
+  ]
+}

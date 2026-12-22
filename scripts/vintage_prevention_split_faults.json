@@ -1,0 +1,24 @@
+{
+  "source": "lib/preme/replacements/prevention_split.ex",
+  "test": "test/preme/replacements/prevention_split_test.exs",
+  "edits": [
+    {
+      "find": "&match?({_, ^sub, []}, &1)",
+      "replace": {
+        "lose_identity": "fn {_, other, keys} -> other.applied == sub.applied and keys == [] end"
+      }
+    },
+    {
+      "find": "sum == expected_total",
+      "replace": {
+        "underspend": "sum <= expected_total"
+      }
+    },
+    {
+      "find": "val <= entry.amount",
+      "replace": {
+        "exceed_hit": "val <= entry.amount + 1"
+      }
+    }
+  ]
+}

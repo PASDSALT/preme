@@ -38,6 +38,7 @@ defmodule Preme.Replacements do
   alias Preme.Player
   alias Preme.Predicate
   alias Preme.ReplacementEffect
+  alias Preme.Replacements.PreventionSplit
   alias Preme.Replacements.Devour
   alias Preme.Replacements.Plan
   alias Preme.RuleEffects
@@ -91,7 +92,7 @@ defmodule Preme.Replacements do
       |> build_ctx()
       |> Map.put(:valid_card_names, Keyword.get(opts, :valid_card_names))
 
-    case validate_prevention_split_answer(split_meta, answer) do
+    case PreventionSplit.validate(split_meta, answer) do
       {:error, _} = err ->
         err
 
@@ -347,13 +348,12 @@ defmodule Preme.Replacements do
          [%{key: {:floating, eff_id}, remaining: rem} = shield | rest]
        ) do
     matching = matching_simultaneous_damage_items(state, sctx, plan, pid, shield)
-    total_damage = Enum.reduce(matching, 0, fn {_j, ev}, acc -> acc + ev.amount end)
 
-    cond do
-      length(matching) < 2 or total_damage <= rem ->
+    case PreventionSplit.decision(matching, rem) do
+      :skip ->
         evaluate_shields_for_split(state, sctx, plan, pid, rest)
 
-      interchangeable_damage_events?(state, sctx, matching, shield.key) ->
+      :automatic ->
         marked =
           Map.update(
             plan,
@@ -364,7 +364,7 @@ defmodule Preme.Replacements do
 
         evaluate_shields_for_split(state, sctx, marked, pid, rest)
 
-      true ->
+      :choose ->
         build_prevention_split_prompt(state, sctx, plan, pid, shield, matching)
     end
   end
@@ -380,47 +380,16 @@ defmodule Preme.Replacements do
         subs: [%{event: %Events.DealDamage{amount: amt, unpreventable?: false} = ev} = sub_j | _]
       }
       when amt > 0 ->
-        if damage_item_uses_shield?(state, sctx, pid, shield, sub_j, ev), do: [{j, ev}], else: []
+        if affected_player(state, sctx, :damage, ev) == pid do
+          keys = Enum.map(applicable(state, sctx, :damage, sub_j), & &1.key)
+          if shield.key in keys, do: [{j, sub_j, List.delete(keys, shield.key)}], else: []
+        else
+          []
+        end
 
       _ ->
         []
     end
-  end
-
-  defp damage_item_uses_shield?(state, sctx, pid, shield, sub_j, ev) do
-    affected_player(state, sctx, :damage, ev) == pid and
-      shield.key not in sub_j.applied and
-      Enum.any?(applicable(state, sctx, :damage, sub_j), &(&1.key == shield.key))
-  end
-
-  defp interchangeable_damage_events?(state, sctx, [{_j, first_ev} | rest], shield_key) do
-    first_sig = damage_event_interchange_sig(state, sctx, first_ev, shield_key)
-
-    Enum.all?(rest, fn {_j, ev} ->
-      damage_event_interchange_sig(state, sctx, ev, shield_key) == first_sig
-    end)
-  end
-
-  defp damage_event_interchange_sig(state, sctx, %Events.DealDamage{} = ev, shield_key) do
-    src = source_characteristics_for_split(state, sctx, ev)
-
-    other_keys =
-      applicable(state, sctx, :damage, new_sub(ev))
-      |> Enum.reject(&(&1.key == shield_key))
-      |> Enum.map(& &1.key)
-      |> Enum.sort()
-
-    {
-      ev.target,
-      ev.combat?,
-      src && src.controller_id,
-      src && src.types,
-      src && src.subtypes,
-      src && src.colors,
-      src && src.keywords |> MapSet.to_list() |> Enum.sort(),
-      src && Enum.map(src.abilities, &{&1.kind, Map.get(&1, :event), Map.get(&1, :text)}),
-      other_keys
-    }
   end
 
   defp source_characteristics_for_split(state, sctx, %Events.DealDamage{source_id: sid})
@@ -450,7 +419,7 @@ defmodule Preme.Replacements do
     entries =
       matching
       |> Enum.with_index()
-      |> Enum.map(fn {{item_idx, ev}, entry_idx} ->
+      |> Enum.map(fn {{item_idx, %{event: ev}, _}, entry_idx} ->
         src = source_characteristics_for_split(state, sctx, ev)
 
         keywords =
@@ -472,8 +441,7 @@ defmodule Preme.Replacements do
       end)
 
     public_entries = Enum.map(entries, &Map.delete(&1, :item_idx))
-    total_damage = Enum.reduce(entries, 0, &(&1.amount + &2))
-    total_to_prevent = min(rem, total_damage)
+    total_to_prevent = rem
 
     opts = %{
       shield: candidate_summary(shield),
@@ -491,37 +459,6 @@ defmodule Preme.Replacements do
 
     {:choose, pid, :choose_prevention_split, opts,
      Map.put(plan, :pending, {:prevention_split, split_meta})}
-  end
-
-  defp validate_prevention_split_answer(
-         %{eff_id: eff_id, total_to_prevent: expected_total, entries: entries},
-         answer
-       )
-       when is_map(answer) do
-    valid_indices = MapSet.new(entries, & &1.index)
-
-    with true <- Enum.all?(Map.keys(answer), &MapSet.member?(valid_indices, &1)),
-         {:ok, splits, sum} <- collect_prevention_split_allocations(entries, eff_id, answer),
-         true <- sum == expected_total do
-      {:ok, splits}
-    else
-      _ -> {:error, {:invalid_prevention_split, answer}}
-    end
-  end
-
-  defp validate_prevention_split_answer(_meta, answer),
-    do: {:error, {:invalid_prevention_split, answer}}
-
-  defp collect_prevention_split_allocations(entries, eff_id, answer) do
-    Enum.reduce_while(entries, {:ok, %{}, 0}, fn entry, {:ok, acc, sum} ->
-      val = Map.get(answer, entry.index, 0)
-
-      if is_integer(val) and val >= 0 and val <= entry.amount do
-        {:cont, {:ok, Map.put(acc, {eff_id, entry.item_idx}, val), sum + val}}
-      else
-        {:halt, :error}
-      end
-    end)
   end
 
   defp pop_active_sub(%{subs: [sub | rest]} = item), do: {:primary, sub, %{item | subs: rest}}

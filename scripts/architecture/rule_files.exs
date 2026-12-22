@@ -9,6 +9,7 @@
   combat/block_requirements
   layers/dependency_solver
   division
+  replacements/prevention_split
   target_spec
   mode_spec
   cost_solver/matching

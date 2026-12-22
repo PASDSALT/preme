@@ -144,7 +144,8 @@ defmodule Preme.Stack do
 
   def rebuild_announcement(state, prompt, :handle_choose_cast_plan, cast) do
     with {:ok, updated} <- refresh_cast_plans(state, prompt.player_id, cast) do
-      prompt_cast_plan(state, prompt.player_id, updated, [])
+      slots = CastChoice.refresh(cast.plans, updated.plans)
+      prompt_cast_plan(state, prompt.player_id, %{updated | plans: slots}, [])
     end
   end
 
@@ -700,7 +701,7 @@ defmodule Preme.Stack do
     {prompt_id, state} = GameState.allocate_prompt_id(state)
 
     plan_entries =
-      Enum.with_index(plans, fn plan, idx ->
+      for {plan, idx} <- Enum.with_index(plans), not is_nil(plan) do
         %{
           id: idx,
           using: plan.using,
@@ -712,7 +713,7 @@ defmodule Preme.Stack do
           flash_source: Map.get(plan, :flash_source),
           cast_with_self_flash_sac?: Map.get(plan, :cast_with_self_flash_sac?, false)
         }
-      end)
+      end
 
     prompt = %Prompt{
       id: prompt_id,

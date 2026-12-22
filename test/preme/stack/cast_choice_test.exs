@@ -24,6 +24,26 @@ defmodule Preme.Stack.CastChoiceTest do
     end
   end
 
+  test "repeated refresh never retargets retired positions or conflates duplicates" do
+    a = %{using: :alternative, life: 1}
+    b = %{using: :alternative, life: 4}
+    c = %{using: :normal}
+    slots = CastChoice.refresh([a, b, a], [c, a, b])
+    assert slots == [a, b, nil, c]
+    assert CastChoice.plan(slots, :alternative) == {:error, :ambiguous_cast_plan}
+    slots = CastChoice.refresh(slots, [c, b])
+    assert slots == [nil, b, nil, c]
+    assert CastChoice.plan(slots, :alternative) == {:ok, b}
+    slots = CastChoice.refresh(slots, [b, a, c])
+    assert slots == [nil, b, nil, c, a]
+
+    for reply <- [0, 2, {:alternative, 0}, {:alternative, 2}] do
+      assert CastChoice.plan(slots, reply) == {:error, :invalid_cast_plan}
+    end
+
+    assert CastChoice.plan(slots, 4) == {:ok, a}
+  end
+
   test "filtered additional options retain original indices and first matching names" do
     all = [%{id: :decline, index: 0}, %{id: :pay, index: 1}, %{id: :pay, index: 2}]
 

@@ -176,6 +176,26 @@ defmodule Preme.AnnouncementRefreshTest do
       effect: {:change_life, :gain, :controller, 1}
     }
 
+    other = %{alt | id: {:line, 3}, line: 3, cost: [{:pay_life, 4}]} |> Map.delete(:condition)
+    state = announcement([alt, other, spell])
+    %{id: id, choice_spec: {:one_of, plans}} = Prompt.describe(state, :alice)
+    assert Enum.map(plans, & &1.value) == [0, 1, 2]
+    assert {:awaiting_input, :alice, _, live, _} = Engine.handle_action(state, :carol, :concede)
+
+    # The second alternative cannot inherit a cheaper plan's stale answer.
+    for stale <- [1, {:alternative, 1}] do
+      assert {:error, :invalid_cast_plan} =
+               Engine.handle_action(live, :alice, {:respond, id, stale})
+    end
+
+    assert %{id: ^id, choice_spec: {:one_of, [%{value: 0}, %{value: 2}]}} =
+             Prompt.describe(live, :alice)
+
+    for valid <- [2, {:alternative, 2}, :alternative] do
+      assert {:ok, paid, _} = Engine.handle_action(live, :alice, {:respond, id, valid})
+      assert paid.players.alice.life == 16
+    end
+
     state = announcement([alt, spell])
 
     assert %{id: id, kind: :choose_cast_plan, choice_spec: {:one_of, [%{value: 0}, %{value: 1}]}} =

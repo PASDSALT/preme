@@ -11,13 +11,30 @@ defmodule Preme.Stack.CastChoice do
           optional(atom()) => term()
         }
 
-  @doc "Plans use list positions. A name alone must identify exactly one plan."
-  @spec plan([plan()], term()) ::
+  @doc """
+  Preserve the IDs of surviving plans while a question stays open. Retire
+  missing positions permanently and append new plans. Each matching plan
+  consumes one occurrence, even when two plans have identical costs.
+  """
+  @spec refresh([plan() | nil], [plan()]) :: [plan() | nil]
+  def refresh(previous, current) do
+    {slots, added} =
+      Enum.map_reduce(previous, current, fn plan, remaining ->
+        if plan in remaining,
+          do: {plan, List.delete(remaining, plan)},
+          else: {nil, remaining}
+      end)
+
+    slots ++ added
+  end
+
+  @doc "Plans use stable slots. A name alone must identify exactly one live plan."
+  @spec plan([plan() | nil], term()) ::
           {:ok, plan()} | {:error, :invalid_cast_plan | :ambiguous_cast_plan}
   def plan(plans, index) when is_integer(index) and index >= 0 do
     case Enum.fetch(plans, index) do
-      {:ok, plan} -> {:ok, plan}
-      :error -> {:error, :invalid_cast_plan}
+      {:ok, %{} = plan} -> {:ok, plan}
+      _ -> {:error, :invalid_cast_plan}
     end
   end
 
@@ -29,7 +46,7 @@ defmodule Preme.Stack.CastChoice do
   end
 
   def plan(plans, using) when is_atom(using) do
-    case Enum.filter(plans, &(&1.using == using)) do
+    case Enum.filter(plans, &match?(%{using: ^using}, &1)) do
       [plan] -> {:ok, plan}
       [] -> {:error, :invalid_cast_plan}
       _ -> {:error, :ambiguous_cast_plan}

@@ -2178,7 +2178,8 @@ defmodule Preme.Stack do
          player_id: player_id,
          deferred_target_triggers: cast_ctx.deferred_target_triggers,
          on_complete: cast_ctx.on_complete,
-         prior_frozen_tops: cast_ctx.pre_action_state.frozen_library_tops
+         prior_frozen_tops: cast_ctx.pre_action_state.frozen_library_tops,
+         non_reversible?: Map.get(cast_ctx, :non_reversible?, false)
        }},
       prior_events,
       on_illegal_filtered_discard:
@@ -2206,6 +2207,11 @@ defmodule Preme.Stack do
     {state, deferred_evs} = Triggers.enqueue_deferred(state, deferred)
     all_events = events ++ deferred_evs
 
+    on_complete =
+      if Map.get(ctx, :non_reversible?, false),
+        do: mark_on_complete_effect_non_reversible(on_complete),
+        else: on_complete
+
     case on_complete do
       {mod, fun, cb_ctx} ->
         # CR 608.2g: Resolution-time cast returns directly to the resolving effect
@@ -2216,6 +2222,19 @@ defmodule Preme.Stack do
         Turn.grant_priority_with_sba(state, player_id, all_events)
     end
   end
+
+  # CR 734.1: If a spell cast during a mana ability's resolution invoked an
+  # irreversible mana ability while paying its costs, the enclosing mana
+  # ability's resolution is also non-reversible.
+  defp mark_on_complete_effect_non_reversible({__MODULE__, :finish_mana_ability, %{} = fin_ctx}) do
+    {__MODULE__, :finish_mana_ability, Map.put(fin_ctx, :effect_non_reversible?, true)}
+  end
+
+  defp mark_on_complete_effect_non_reversible({mod, fun, %{on_complete: inner} = cb_ctx}) do
+    {mod, fun, %{cb_ctx | on_complete: mark_on_complete_effect_non_reversible(inner)}}
+  end
+
+  defp mark_on_complete_effect_non_reversible(other), do: other
 
   @doc false
   @spec spell_spend_context(

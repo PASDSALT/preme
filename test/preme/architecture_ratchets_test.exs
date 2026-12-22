@@ -179,6 +179,237 @@ defmodule Preme.ArchitectureRatchetsTest do
     end
   end
 
+  describe "GameState / GameObject / Meta field-partition ratchet (UndoDiff & from_binary)" do
+    @game_state_undo_diff_tracked MapSet.new([
+                                    :players,
+                                    :zones,
+                                    :objects,
+                                    :phased_out,
+                                    :lki,
+                                    :pending_triggers,
+                                    :in_flight_state_triggers,
+                                    :delayed_triggers,
+                                    :replacement_effects,
+                                    :continuous_effects,
+                                    :turn_history,
+                                    :exile_links,
+                                    :combat,
+                                    :turn_schedule
+                                  ])
+
+    @game_state_caller_or_rollback MapSet.new([
+                                     :frozen_library_tops,
+                                     :pending_prompt,
+                                     :suspended_prompts,
+                                     :priority_player_id,
+                                     :passed_priority,
+                                     :rng,
+                                     :counters,
+                                     :mandatory_loop_tracker
+                                   ])
+
+    @game_state_immutable_or_turn_frame MapSet.new([
+                                          :format_version,
+                                          :seed,
+                                          :status,
+                                          :outcome,
+                                          :turn_number,
+                                          :turn_order,
+                                          :active_player_id,
+                                          :phase,
+                                          :step,
+                                          :predefined_tokens
+                                        ])
+
+    @game_object_delta_diffed MapSet.new([
+                                :tapped?,
+                                :counters,
+                                :counter_timestamps,
+                                :damage_marked,
+                                :damaged_by_deathtouch?,
+                                :activations,
+                                :attached_to,
+                                :linked_exiled_ids
+                              ])
+
+    @game_object_value_diffed MapSet.new([
+                                :controller_id,
+                                :observed_controller_id,
+                                :controlled_since_turn_start,
+                                :control_acquired_at_upkeep,
+                                :face_down?,
+                                :active_face,
+                                :chosen_modes,
+                                :choices,
+                                :base,
+                                :stack_data,
+                                :bestowed?
+                              ])
+
+    @game_object_meta_diffed MapSet.new([:meta])
+
+    @game_object_identity_or_move_only MapSet.new([
+                                         :object_id,
+                                         :entity_id,
+                                         :kind,
+                                         :definition_id,
+                                         :owner_id,
+                                         :zone,
+                                         :timestamp,
+                                         :entered_turn,
+                                         :previous_object_id,
+                                         :kicked?,
+                                         :unearthed?
+                                       ])
+
+    test "every GameState field is partitioned for UndoDiff and referenced in UndoDiff.between/2" do
+      actual_fields =
+        Preme.GameState.__struct__()
+        |> Map.keys()
+        |> List.delete(:__struct__)
+        |> MapSet.new()
+
+      buckets = [
+        @game_state_undo_diff_tracked,
+        @game_state_caller_or_rollback,
+        @game_state_immutable_or_turn_frame
+      ]
+
+      partitioned = Enum.reduce(buckets, MapSet.new(), &MapSet.union/2)
+
+      assert MapSet.difference(actual_fields, partitioned) == MapSet.new(),
+             "Unclassified GameState fields added without updating UndoDiff/from_binary ratchet: " <>
+               inspect(MapSet.to_list(MapSet.difference(actual_fields, partitioned)))
+
+      assert MapSet.difference(partitioned, actual_fields) == MapSet.new(),
+             "Stale GameState fields in ratchet: " <>
+               inspect(MapSet.to_list(MapSet.difference(partitioned, actual_fields)))
+
+      assert Enum.sum(Enum.map(buckets, &MapSet.size/1)) == MapSet.size(partitioned)
+
+      undo_src = File.read!("lib/preme/stack/undo_diff.ex")
+
+      for field <- @game_state_undo_diff_tracked do
+        assert String.contains?(undo_src, ".#{field}") or
+                 String.contains?(undo_src, ":#{field}"),
+               "GameState field #{inspect(field)} is marked undo_diff_tracked but not referenced in UndoDiff"
+      end
+    end
+
+    test "every GameObject and GameObject.Meta field is partitioned and undone by UndoDiff" do
+      actual_obj_fields =
+        Preme.GameObject.__struct__()
+        |> Map.keys()
+        |> List.delete(:__struct__)
+        |> MapSet.new()
+
+      buckets = [
+        @game_object_delta_diffed,
+        @game_object_value_diffed,
+        @game_object_meta_diffed,
+        @game_object_identity_or_move_only
+      ]
+
+      partitioned = Enum.reduce(buckets, MapSet.new(), &MapSet.union/2)
+
+      assert MapSet.difference(actual_obj_fields, partitioned) == MapSet.new(),
+             "Unclassified GameObject fields added without updating UndoDiff: " <>
+               inspect(MapSet.to_list(MapSet.difference(actual_obj_fields, partitioned)))
+
+      assert MapSet.difference(partitioned, actual_obj_fields) == MapSet.new(),
+             "Stale GameObject fields in ratchet: " <>
+               inspect(MapSet.to_list(MapSet.difference(partitioned, actual_obj_fields)))
+
+      assert Enum.sum(Enum.map(buckets, &MapSet.size/1)) == MapSet.size(partitioned)
+
+      actual_meta_fields =
+        Preme.GameObject.Meta.__struct__()
+        |> Map.keys()
+        |> List.delete(:__struct__)
+        |> MapSet.new()
+
+      card =
+        struct!(Preme.CardDefinition,
+          oracle_id: "ratchet-obj",
+          name: "Ratchet Bear",
+          layout: "normal",
+          types: [:creature],
+          power: 2,
+          toughness: 2,
+          supported?: true
+        )
+
+      {:ok, before_s, _} =
+        Preme.Engine.from_setup(%{
+          turn_order: [:alice, :bob],
+          active_player_id: :alice,
+          step: :precombat_main,
+          seed: 9,
+          players: %{alice: %{battlefield: [%{card_def: card}]}, bob: %{}}
+        })
+
+      [oid] = before_s.zones[:battlefield]
+      orig = before_s.objects[oid]
+      alt_base = %{card | name: "Transformed Bear"}
+
+      mutated_meta = %Preme.GameObject.Meta{
+        move_reason: :cast,
+        move_batch_id: 7,
+        turned_face_up_batch_id: 8,
+        face_down_kind: :morph,
+        on_adventure_for: :alice,
+        convoked_by: [99],
+        renowned?: true,
+        dashed?: true,
+        foretold_turn: 2,
+        foretold_cost: %{generic: 1},
+        plotted_turn: 3,
+        copy_base: alt_base,
+        snow_mana_spent: 2
+      }
+
+      for field <- actual_meta_fields do
+        refute Map.fetch!(mutated_meta, field) == Map.fetch!(orig.meta, field),
+               "Test fixture failed to mutate GameObject.Meta.#{field}"
+      end
+
+      mutated_obj = %{
+        orig
+        | tapped?: true,
+          counters: %{"+1/+1" => 2},
+          counter_timestamps: %{"+1/+1" => 42},
+          damage_marked: 1,
+          damaged_by_deathtouch?: true,
+          activations: %{{:line, 1} => 1},
+          attached_to: {:player, :bob},
+          linked_exiled_ids: [77],
+          controller_id: :bob,
+          observed_controller_id: :bob,
+          controlled_since_turn_start: :bob,
+          control_acquired_at_upkeep: %{bob: 2},
+          face_down?: true,
+          active_face: 2,
+          chosen_modes: %{{:line, 1} => MapSet.new([1])},
+          choices: %{color: :G},
+          base: alt_base,
+          stack_data: %{cast_method: :normal},
+          bestowed?: true,
+          meta: mutated_meta
+      }
+
+      after_s = put_in(before_s.objects[oid], mutated_obj)
+      diff = Preme.Stack.UndoDiff.between(before_s, after_s)
+      restored = Preme.Stack.UndoDiff.restore(after_s, diff)
+
+      assert restored.objects[oid] == orig
+
+      assert {:ok, decoded} =
+               after_s |> Preme.GameState.to_binary() |> Preme.GameState.from_binary()
+
+      assert decoded.objects[oid] == mutated_obj
+    end
+  end
+
   defp discover_playtest_finding_kinds do
     base =
       for path <- ["lib/preme/playtest/invariants.ex", "lib/preme/playtest/runner.ex"],

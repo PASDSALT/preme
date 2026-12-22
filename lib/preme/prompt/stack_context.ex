@@ -179,6 +179,13 @@ defmodule Preme.Prompt.StackContext do
           _ -> nil
         end
 
+      match?(
+        {_mod, :finish_mana_ability, %{object_id: oid, ability_id: _}} when is_integer(oid),
+        ctx[:on_complete]
+      ) ->
+        {_mod, :finish_mana_ability, %{object_id: oid, ability_id: ab_id}} = ctx.on_complete
+        {:mana_ability, oid, ab_id}
+
       true ->
         nil
     end

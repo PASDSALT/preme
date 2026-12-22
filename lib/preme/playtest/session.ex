@@ -47,7 +47,7 @@ defmodule Preme.Playtest.Session do
 
     emit(session, start)
     result = Attempt.run(state, pid, action, opts)
-    {record, frames, cancelled_actions} = complete(session.frames, start, prompt, result)
+    {record, frames, cancelled_actions} = complete(session.frames, start, result)
     emit(session, record)
 
     {result, record,
@@ -73,7 +73,7 @@ defmodule Preme.Playtest.Session do
   defp emit(%{sink: nil}, _), do: :ok
   defp emit(%{sink: sink}, record), do: sink.(record)
 
-  defp complete(frames, r, before_prompt, {:ok, next, events}) do
+  defp complete(frames, r, {:ok, next, events}) do
     r = %{r | step_after: r.step_before + 1, outcome: :ok}
     prompt = next.pending_prompt
     open = StackContext.announcement_open?(prompt)
@@ -82,13 +82,13 @@ defmodule Preme.Playtest.Session do
     {r, frames, cancelled_actions} =
       case cancels do
         [] -> {r, track(frames, r, prompt), []}
-        [_ | _] -> apply_cancellations(frames, r, before_prompt, cancels)
+        [_ | _] -> apply_cancellations(frames, r, cancels)
       end
 
     {r, if(open, do: frames, else: []), cancelled_actions}
   end
 
-  defp complete(frames, r, _before_prompt, result),
+  defp complete(frames, r, result),
     do: {%{r | outcome: Attempt.outcome(result)}, frames, []}
 
   # Keep completed mana sub-actions separate until the enclosing payment
@@ -102,58 +102,100 @@ defmodule Preme.Playtest.Session do
         _ -> nil
       end
 
-    action_id = StackContext.action_id(prompt)
+    after_action_id = StackContext.action_id(prompt)
 
-    frames =
-      if frames == [] or mana != nil do
-        [
-          %{
-            root: r.attempt_index,
-            action: r.action,
-            action_id: action_id,
-            return_to: r.prompt_id,
-            mana: mana,
-            ids: [],
-            children: []
-          }
-          | frames
-        ]
-      else
-        case frames do
-          [top | rest] when is_nil(top.action_id) and not is_nil(action_id) ->
-            [%{top | action_id: action_id} | rest]
-
-          _ ->
-            frames
-        end
+    frame_action_id =
+      case mana do
+        {oid, aid} -> {:mana_ability, oid, aid}
+        nil -> after_action_id
       end
 
-    [f | rest] = frames
-    f = %{f | ids: [r.attempt_index | f.ids]}
+    frames =
+      cond do
+        frames == [] or mana != nil ->
+          [new_frame(r, frame_action_id, mana) | frames]
 
-    case rest do
-      [outer | tail] when prompt != nil and f.return_to == prompt.id ->
-        [%{outer | children: [f | outer.children]} | tail]
+        opens_nested_announcement?(frames, after_action_id) ->
+          [new_frame(r, after_action_id, nil) | frames]
 
-      _ ->
-        [f | rest]
+        true ->
+          attach_to_top_frame(frames, r, after_action_id)
+      end
+
+    close_completed_frames(frames, prompt, after_action_id)
+  end
+
+  defp new_frame(r, action_id, mana) do
+    %{
+      root: r.attempt_index,
+      action: r.action,
+      action_id: action_id,
+      return_to: r.prompt_id,
+      mana: mana,
+      ids: [r.attempt_index],
+      children: []
+    }
+  end
+
+  defp opens_nested_announcement?([top | _] = frames, after_action_id) do
+    not is_nil(after_action_id) and after_action_id != :none and not is_nil(top.action_id) and
+      not Enum.any?(frames, &(&1.action_id == after_action_id))
+  end
+
+  defp attach_to_top_frame([top | rest], r, after_action_id) do
+    top =
+      if is_nil(top.action_id) and not is_nil(after_action_id) and after_action_id != :none,
+        do: %{top | action_id: after_action_id},
+        else: top
+
+    [%{top | ids: [r.attempt_index | top.ids]} | rest]
+  end
+
+  defp close_completed_frames(frames, nil, _after_action_id), do: frames
+
+  defp close_completed_frames([f, outer | tail] = frames, prompt, after_action_id) do
+    returned_to_prompt? = f.return_to == prompt.id
+
+    returned_to_ancestor? =
+      not is_nil(after_action_id) and after_action_id != :none and f.action_id != after_action_id and
+        Enum.any?([outer | tail], &(&1.action_id == after_action_id))
+
+    if returned_to_prompt? or returned_to_ancestor? do
+      close_completed_frames([fold_into_parent(f, outer) | tail], prompt, after_action_id)
+    else
+      frames
     end
   end
 
-  defp apply_cancellations(frames, r, before_prompt, cancels) do
-    active_action_id = StackContext.action_id(before_prompt)
+  defp close_completed_frames(frames, _prompt, _after_action_id), do: frames
 
+  # A committed non-mana announcement (e.g., a spell cast inside a mana ability's
+  # resolution) and its mana children were consumed into the parent's atomic undo
+  # diff rather than propagated separately in `mana_abilities_activated`.
+  defp fold_into_parent(%{mana: nil} = f, outer),
+    do: %{outer | ids: all_frame_ids(f) ++ outer.ids}
+
+  defp fold_into_parent(f, outer),
+    do: %{outer | children: [f | outer.children]}
+
+  defp all_frame_ids(%{ids: ids, children: children}) do
+    Enum.reduce(children, ids, fn child, acc -> all_frame_ids(child) ++ acc end)
+  end
+
+  defp apply_cancellations(frames, r, cancels) do
     {record, remaining_frames, actions} =
       Enum.reduce(cancels, {r, frames, []}, fn event, {acc_r, acc_frames, acc_actions} ->
-        enclosing_cancel? =
-          not is_nil(active_action_id) and not is_nil(event.action) and
-            event.action != active_action_id
-
         {next_r, next_frames, cancelled_action} =
-          if enclosing_cancel? do
-            cancel_enclosing(acc_frames, acc_r, event)
-          else
-            cancel_top(acc_frames, acc_r, event)
+          case acc_frames do
+            [top | rest]
+            when not is_nil(event.action) and top.action_id != event.action and rest != [] ->
+              case fold_to_matching_frame(acc_frames, event.action, acc_r.attempt_index) do
+                {:ok, f, remaining} -> unwind_frame(f, remaining, acc_r, event)
+                :none -> cancel_top(acc_frames, acc_r, event)
+              end
+
+            _ ->
+              cancel_top(acc_frames, acc_r, event)
           end
 
         next_actions =
@@ -163,15 +205,6 @@ defmodule Preme.Playtest.Session do
       end)
 
     {record, remaining_frames, Enum.reverse(actions)}
-  end
-
-  defp cancel_enclosing(frames, r, event) do
-    # The active nested announcement committed on attempt `r`; fold any inner
-    # committed frames into the enclosing frame's children before unwinding.
-    case fold_to_matching_frame(frames, event.action, r.attempt_index, []) do
-      {f, rest} -> unwind_frame(f, rest, r, event)
-      :none -> {r, [], nil}
-    end
   end
 
   defp cancel_top(frames, r, event) do
@@ -202,7 +235,7 @@ defmodule Preme.Playtest.Session do
         [] -> []
       end
 
-    ids = if f.root == r.attempt_index, do: [r.attempt_index], else: Enum.sort(ids)
+    ids = if f.root == r.attempt_index, do: [r.attempt_index], else: Enum.sort(Enum.uniq(ids))
 
     outcome =
       case r.outcome do
@@ -217,25 +250,20 @@ defmodule Preme.Playtest.Session do
     {%{r | outcome: outcome}, rest, f.action}
   end
 
-  defp fold_to_matching_frame([], _action_id, _attempt_index, _inner), do: :none
-
-  defp fold_to_matching_frame(
-         [%{action_id: action_id} = f | rest],
-         action_id,
-         _attempt_index,
-         inner
-       ) do
-    {%{f | children: Enum.reverse(inner) ++ f.children}, rest}
+  defp fold_to_matching_frame([top | rest], action_id, attempt_index) do
+    top = %{top | ids: [attempt_index | top.ids]}
+    do_fold_to_matching_frame(top, rest, action_id)
   end
 
-  defp fold_to_matching_frame([inner_frame | rest], action_id, attempt_index, []) do
-    inner_frame = %{inner_frame | ids: [attempt_index | inner_frame.ids]}
-    fold_to_matching_frame(rest, action_id, attempt_index, [inner_frame])
+  defp do_fold_to_matching_frame(current, [%{action_id: action_id} = target | rest], action_id) do
+    {:ok, fold_into_parent(current, target), rest}
   end
 
-  defp fold_to_matching_frame([inner_frame | rest], action_id, attempt_index, inner) do
-    fold_to_matching_frame(rest, action_id, attempt_index, [inner_frame | inner])
+  defp do_fold_to_matching_frame(current, [parent | rest], action_id) do
+    do_fold_to_matching_frame(fold_into_parent(current, parent), rest, action_id)
   end
+
+  defp do_fold_to_matching_frame(_current, [], _action_id), do: :none
 
   defp undo([], rev, ids, kept), do: {ids, rev, Enum.reverse(kept)}
 

@@ -258,9 +258,10 @@ defmodule Preme.Stack.ManaRollback do
   defp object_changes(diff, base, restored_by) do
     moved = for %{new_oid: id} <- diff.moved_objects, not is_nil(id), do: id
     created = for {id, _} <- diff.created_objects, do: id
+    phased_in = for {id, _, _} <- Map.get(diff, :phased_in_objects, []), do: id
 
     introduced =
-      for id <- moved ++ created do
+      for id <- moved ++ created ++ phased_in do
         status =
           cond do
             Map.has_key?(base.objects, id) -> :present

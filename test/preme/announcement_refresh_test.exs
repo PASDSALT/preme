@@ -396,4 +396,397 @@ defmodule Preme.AnnouncementRefreshTest do
     assert MapSet.member?(session.cancelled, {:activate_mana_ability, outer_oid, {:line, 1}})
     refute MapSet.member?(session.cancelled, {:respond, s4.pending_prompt.id, :auto_pay})
   end
+
+  describe "Playtest.Session nested mana rollback attribution (recording handoff)" do
+    @describetag :tmp_dir
+
+    defp rig_caster_fixture(rig_counters, line2_effect \\ {:add_mana, :C, 1}) do
+      counter = {:remove_counters, :self, "+1/+1", 1}
+
+      ability = fn line, cost, eff ->
+        %{
+          id: {:line, line},
+          line: line,
+          kind: :activated,
+          source_zones: [:battlefield],
+          cost: cost,
+          targets: [],
+          effect: eff
+        }
+      end
+
+      rig =
+        card("Rig",
+          oracle_id: "rig",
+          types: [:artifact],
+          mana_cost: %{},
+          mana_value: 0,
+          abilities: [
+            ability.(1, [{:mana, %{generic: 1}}, counter], {:add_mana, :C, 1}),
+            ability.(2, [counter], line2_effect)
+          ]
+        )
+
+      cast =
+        {:cast_from_objects, :controller, {:objects_in, :your_hand, :card},
+         %{from_zone: :hand, without_paying?: true, max_casts: 1}}
+
+      free = ability.(1, [counter], {:seq, [cast, {:add_mana, :C, 1}]})
+
+      caster = %{rig | name: "Caster", oracle_id: "caster", abilities: [free]}
+
+      tax =
+        card("Tax",
+          oracle_id: "tax",
+          types: [:sorcery],
+          mana_cost: %{generic: 2},
+          mana_value: 2,
+          abilities: [
+            %{id: {:line, 1}, line: 1, kind: :additional_cost, cost: [{:mana, %{generic: 1}}]},
+            %{
+              id: {:line, 2},
+              line: 2,
+              kind: :spell,
+              targets: [],
+              effect: {:change_life, :gain, :controller, 1}
+            }
+          ]
+        )
+
+      store = Preme.CardStore.new([rig, tax, caster])
+
+      {:ok, state, _} =
+        Engine.from_setup(%{
+          turn_order: [:a, :b, :c],
+          players: %{
+            a: %{
+              hand: [%{card_def: tax}],
+              battlefield: [
+                %{card_def: caster, counters: %{"+1/+1" => 1}},
+                %{card_def: rig, counters: %{"+1/+1" => rig_counters}}
+              ]
+            },
+            b: %{},
+            c: %{}
+          },
+          seed: 7
+        })
+
+      %{"caster" => caster_oid, "rig" => rig_oid} =
+        Map.new(state.zones[:battlefield], fn id -> {state.objects[id].definition_id, id} end)
+
+      {state, store, rig_oid, caster_oid}
+    end
+
+    defp run_actions(state, store, actions, session \\ Preme.Playtest.Session.new()) do
+      Enum.reduce(actions, {state, session, [], []}, fn {pid, raw_action}, {g, s, recs, roots} ->
+        action =
+          case raw_action do
+            :cast -> {:respond, g.pending_prompt.id, {:cast, hd(g.pending_prompt.options.cards)}}
+            :pay -> {:respond, g.pending_prompt.id, :auto_pay}
+            :done -> {:respond, g.pending_prompt.id, :done}
+            :cancel -> {:respond, g.pending_prompt.id, :cancel}
+            other -> other
+          end
+
+        {{:ok, next, _evs}, rec, next_s} =
+          Preme.Playtest.Session.run(s, g, pid, action,
+            card_store: store,
+            source: :policy,
+            decision_ref: s.index + 1
+          )
+
+        {next, next_s, recs ++ [rec], roots ++ [Enum.map(next_s.frames, & &1.root)]}
+      end)
+    end
+
+    test "six-action fixture attributes root 1, exact children [1, 2, 3, 4, 6], sink, and v4 bundle",
+         %{tmp_dir: dir} do
+      {state, store, rig_oid, caster_oid} = rig_caster_fixture(1)
+
+      {:ok, sink_pid} = Agent.start_link(fn -> [] end)
+
+      session =
+        Preme.Playtest.Session.new(on_attempt: fn rec -> Agent.update(sink_pid, &[rec | &1]) end)
+
+      actions = [
+        {:a, {:activate_mana_ability, rig_oid, {:line, 1}}},
+        {:a, {:activate_mana_ability, caster_oid, {:line, 1}}},
+        {:a, :cast},
+        {:a, {:activate_mana_ability, rig_oid, {:line, 2}}},
+        {:c, :concede},
+        {:a, :pay}
+      ]
+
+      {final, session, recs, frame_roots} = run_actions(state, store, actions, session)
+
+      assert frame_roots == [[1], [2, 1], [3, 2, 1], [3, 2, 1], [3, 2, 1], []]
+      assert final.players.c.lost?
+      assert final.zones[:stack] == []
+      assert length(final.zones[{:hand, :a}]) == 1
+      assert final.objects[rig_oid].counters["+1/+1"] == 1
+      assert final.objects[caster_oid].counters["+1/+1"] == 1
+
+      assert {:cancelled, %{root_attempt: 1, rolled_back_attempts: [1, 2, 3, 4, 6]}} =
+               session.last.outcome
+
+      assert session.cancelled == MapSet.new([{:activate_mana_ability, rig_oid, {:line, 1}}])
+
+      # Synchronous sink received paired :started + final records matching attempt 6
+      sink_records = sink_pid |> Agent.get(&Enum.reverse/1)
+      assert length(sink_records) == 12
+      assert List.last(sink_records) == session.last
+
+      # Persisted v4 bundle preserves exact rollback metadata and replays identically
+      result = %{
+        seed: 7,
+        turn_order: [:a, :b, :c],
+        status: :step_limit,
+        outcome: nil,
+        steps: session.step,
+        turns: final.turn_number,
+        findings: [],
+        audit_flags: %{},
+        transcript: [],
+        attempts: recs,
+        action_log: Enum.map(recs, &{&1.player_id, &1.action})
+      }
+
+      path = Preme.Playtest.Reproducer.save_bundle(dir, %{a: [], b: [], c: []}, result)
+      bundle = path |> File.read!() |> :erlang.binary_to_term([:safe])
+      assert bundle.version == 4
+
+      {_, replayed_session, replayed_recs, _} =
+        Enum.reduce(bundle.attempts, {state, Preme.Playtest.Session.new(), [], []}, fn exp,
+                                                                                       {g, s, acc,
+                                                                                        _} ->
+          {{:ok, next, _}, rec, next_s} =
+            Preme.Playtest.Session.run(s, g, exp.player_id, exp.action,
+              card_store: store,
+              source: exp.source,
+              decision_ref: exp.decision_ref
+            )
+
+          keys = [
+            :attempt_index,
+            :step_before,
+            :step_after,
+            :prompt_id,
+            :prompt_kind,
+            :recovery_of,
+            :outcome
+          ]
+
+          assert Map.take(rec, keys) == Map.take(exp, keys)
+          {next, next_s, acc ++ [rec], []}
+        end)
+
+      assert List.last(replayed_recs).outcome ==
+               {:cancelled, %{root_attempt: 1, rolled_back_attempts: [1, 2, 3, 4, 6]}}
+
+      assert replayed_session.cancelled ==
+               MapSet.new([{:activate_mana_ability, rig_oid, {:line, 1}}])
+    end
+
+    test "cancelling inner Tax directly attributes root 3 and keeps Caster and Rig open" do
+      {state, store, rig_oid, caster_oid} = rig_caster_fixture(1)
+
+      {_s5, session, _recs, _} =
+        run_actions(state, store, [
+          {:a, {:activate_mana_ability, rig_oid, {:line, 1}}},
+          {:a, {:activate_mana_ability, caster_oid, {:line, 1}}},
+          {:a, :cast},
+          {:a, {:activate_mana_ability, rig_oid, {:line, 2}}},
+          {:a, :cancel}
+        ])
+
+      assert {:cancelled, %{root_attempt: 3, rolled_back_attempts: [3, 4]}} =
+               session.last.outcome
+
+      assert Enum.map(session.frames, & &1.root) == [2, 1]
+      refute MapSet.member?(session.cancelled, {:activate_mana_ability, rig_oid, {:line, 1}})
+      refute MapSet.member?(session.cancelled, {:activate_mana_ability, caster_oid, {:line, 1}})
+    end
+
+    test "declining Caster (:done) while enclosing Rig cancels attributes root 1" do
+      # Start with Rig needing {3} mana and Alice having {C: 0} (after Caster +1 -> {C: 1}, unpayable after C concedes).
+      rig =
+        card("BigRig",
+          oracle_id: "big_rig",
+          types: [:artifact],
+          mana_cost: %{},
+          mana_value: 0,
+          abilities: [
+            %{
+              id: {:line, 1},
+              line: 1,
+              kind: :activated,
+              source_zones: [:battlefield],
+              cost: [{:mana, %{generic: 3}}],
+              targets: [],
+              effect: {:add_mana, :C, 1}
+            }
+          ]
+        )
+
+      cast =
+        {:cast_from_objects, :controller, {:objects_in, :your_hand, :card},
+         %{from_zone: :hand, without_paying?: true, max_casts: 1}}
+
+      caster =
+        card("CasterDone",
+          oracle_id: "caster_done",
+          types: [:artifact],
+          mana_cost: %{},
+          mana_value: 0,
+          abilities: [
+            %{
+              id: {:line, 1},
+              line: 1,
+              kind: :activated,
+              source_zones: [:battlefield],
+              cost: [:tap],
+              targets: [],
+              effect: {:seq, [cast, {:add_mana, :C, 1}]}
+            }
+          ]
+        )
+
+      spell =
+        card("Opt",
+          oracle_id: "opt",
+          types: [:sorcery],
+          mana_cost: %{generic: 0},
+          mana_value: 0,
+          abilities: [
+            %{
+              id: {:line, 1},
+              line: 1,
+              kind: :spell,
+              targets: [],
+              effect: {:change_life, :gain, :controller, 1}
+            }
+          ]
+        )
+
+      s_store = Preme.CardStore.new([rig, caster, spell])
+
+      {:ok, s0, _} =
+        Engine.from_setup(%{
+          turn_order: [:a, :b, :c],
+          players: %{
+            a: %{hand: [%{card_def: spell}], battlefield: [%{card_def: rig}, %{card_def: caster}]},
+            b: %{},
+            c: %{}
+          },
+          seed: 7
+        })
+
+      %{"big_rig" => big_oid, "caster_done" => cd_oid} =
+        Map.new(s0.zones[:battlefield], fn id -> {s0.objects[id].definition_id, id} end)
+
+      {_s, session, _recs, _} =
+        run_actions(s0, s_store, [
+          {:a, {:activate_mana_ability, big_oid, {:line, 1}}},
+          {:a, {:activate_mana_ability, cd_oid, {:line, 1}}},
+          {:c, :concede},
+          {:a, :done}
+        ])
+
+      assert {:cancelled, %{root_attempt: 1, rolled_back_attempts: [1, 2, 4]}} =
+               session.last.outcome
+
+      assert session.cancelled == MapSet.new([{:activate_mana_ability, big_oid, {:line, 1}}])
+    end
+
+    test "successful nested payment closes completed frames before later cancel or commit" do
+      # With 2 counters on Rig, Tax + Caster commit cleanly back to Rig line 1 prompt 1!
+      {state, store, rig_oid, caster_oid} = rig_caster_fixture(2)
+
+      {after_nested, session, _recs, roots} =
+        run_actions(state, store, [
+          {:a, {:activate_mana_ability, rig_oid, {:line, 1}}},
+          {:a, {:activate_mana_ability, caster_oid, {:line, 1}}},
+          {:a, :cast},
+          {:a, {:activate_mana_ability, rig_oid, {:line, 2}}},
+          {:a, :pay}
+        ])
+
+      # Attempt 5 closed BOTH Tax (frame 3) and Caster (frame 2) cleanly back to Rig (frame 1).
+      assert roots == [[1], [2, 1], [3, 2, 1], [3, 2, 1], [1]]
+      assert after_nested.pending_prompt.kind == :pay_mana
+
+      # Branch A: cancelling Rig now rolls back Rig + Caster + Tax + Rig line 2 ([1, 2, 3, 4, 5])
+      {_, cancel_session, _, _} = run_actions(after_nested, store, [{:a, :cancel}], session)
+
+      assert {:cancelled, %{root_attempt: 1, rolled_back_attempts: [1, 2, 3, 4, 5]}} =
+               cancel_session.last.outcome
+
+      # Branch B: paying Rig cleanly clears all frames and cancelled state so later cancels are isolated
+      {at_priority, paid_session, _, _} = run_actions(after_nested, store, [{:a, :pay}], session)
+      assert at_priority.pending_prompt == nil
+      assert paid_session.frames == []
+      assert paid_session.cancelled == MapSet.new()
+    end
+
+    test "irreversible mana ability inside nested spell cast marks enclosing Caster non-reversible" do
+      # Rig line 2 scries 1 (keeping the top card in place so library/RNG stay unchanged!) + adds {C}.
+      # Without propagating cast_ctx.non_reversible? in after_cast_costs, Caster would be misclassified reversible.
+      scry_and_mana = {:seq, [{:scry, :controller, 1}, {:add_mana, :C, 1}]}
+      {state, store, rig_oid, caster_oid} = rig_caster_fixture(1, scry_and_mana)
+
+      lib_card =
+        card("Plains", oracle_id: "plains", types: [:land], mana_cost: %{}, mana_value: 0)
+
+      {oid, state} = Preme.GameState.allocate_object_id(state)
+      {eid, state} = Preme.GameState.allocate_entity_id(state)
+      {ts, state} = Preme.GameState.allocate_timestamp(state)
+
+      lib_obj = %Preme.GameObject{
+        object_id: oid,
+        entity_id: eid,
+        definition_id: "plains",
+        owner_id: :a,
+        controller_id: :a,
+        zone: {:library, :a},
+        base: lib_card,
+        timestamp: ts
+      }
+
+      state =
+        state
+        |> put_in([Access.key(:objects), oid], lib_obj)
+        |> put_in([Access.key(:zones), {:library, :a}], [oid])
+
+      {s4, session, _recs, _} =
+        run_actions(state, store, [
+          {:a, {:activate_mana_ability, rig_oid, {:line, 1}}},
+          {:a, {:activate_mana_ability, caster_oid, {:line, 1}}},
+          {:a, :cast},
+          {:a, {:activate_mana_ability, rig_oid, {:line, 2}}}
+        ])
+
+      assert s4.pending_prompt.kind == :scry
+      scry_answer = {:respond, s4.pending_prompt.id, %{top: [oid], bottom: []}}
+
+      {final, session, _recs, _} =
+        run_actions(
+          s4,
+          store,
+          [
+            {:a, scry_answer},
+            {:c, :concede},
+            {:a, :pay}
+          ],
+          session
+        )
+
+      # Rig line 1 cancels, but Caster (and Tax + Rig line 2) MUST be retained because
+      # Rig line 2 performed an irreversible scry during Tax's payment!
+      assert {:cancelled, %{root_attempt: 1, rolled_back_attempts: [1]}} = session.last.outcome
+      assert length(final.zones[:stack]) == 1
+      assert final.zones[{:hand, :a}] == []
+      assert final.objects[rig_oid].counters == %{}
+    end
+  end
 end

@@ -1351,4 +1351,69 @@ defmodule Preme.PartialUndoTest do
 
     assert both |> mana(ids.land) |> keep(ids.land) |> Map.fetch!(:combat) == combat
   end
+
+  test "UndoDiff restores phased-in permanents back to phased_out without resurrecting departed owners" do
+    {state, ids} = game([bear: "Hill Giant"], [])
+    {phased_s, _} = Preme.Phasing.phase_out(state, %Preme.Events.PhaseOut{object_id: ids.bear})
+    assert Map.has_key?(phased_s.phased_out, ids.bear)
+    refute Map.has_key?(phased_s.objects, ids.bear)
+
+    {phased_in_s, _} =
+      Preme.Phasing.phase_in(phased_s, %Preme.Events.PhaseIn{object_id: ids.bear})
+
+    assert Map.has_key?(phased_in_s.objects, ids.bear)
+    refute Map.has_key?(phased_in_s.phased_out, ids.bear)
+
+    diff = Preme.Stack.UndoDiff.between(phased_s, phased_in_s)
+    assert length(diff.phased_in_objects) == 1
+    assert diff.created_objects == []
+
+    # Live owner: restores back into phased_out and removes from battlefield/objects
+    restored = Preme.Stack.UndoDiff.restore(phased_in_s, diff)
+    refute Map.has_key?(restored.objects, ids.bear)
+    refute ids.bear in restored.zones[:battlefield]
+    assert {:alice, _obj} = restored.phased_out[ids.bear]
+
+    # Departed owner: removes from battlefield/objects without resurrecting into phased_out
+    departed_s = put_in(phased_in_s.players.alice.lost?, true)
+    restored_departed = Preme.Stack.UndoDiff.restore(departed_s, diff)
+    refute Map.has_key?(restored_departed.objects, ids.bear)
+    refute Map.has_key?(restored_departed.phased_out, ids.bear)
+  end
+
+  test "UndoDiff skips departed ReplacementEffects and preserves non-prevent_up_to modifications" do
+    {state, _ids} = game([], [])
+
+    bob_shield = %Preme.ReplacementEffect{
+      id: 101,
+      controller_id: :bob,
+      kind: :prevention,
+      pattern: :damage,
+      modification: {:prevent_up_to, 3},
+      remaining: 3
+    }
+
+    alice_custom = %Preme.ReplacementEffect{
+      id: 102,
+      controller_id: :alice,
+      kind: :prevention,
+      pattern: :damage,
+      modification: {:prevent_and_gain_life, :amount},
+      remaining: 4
+    }
+
+    before_s = %{state | replacement_effects: [bob_shield, alice_custom]}
+
+    # Both shields consumed (bob's removed completely, alice's decremented to 1)
+    after_s = %{state | replacement_effects: [%{alice_custom | remaining: 1}]}
+    diff = Preme.Stack.UndoDiff.between(before_s, after_s)
+
+    # Bob concedes before rollback
+    post_concede = put_in(after_s.players.bob.lost?, true)
+    restored = Preme.Stack.UndoDiff.restore(post_concede, diff)
+
+    # Bob's shield must NOT be resurrected; Alice's shield regains remaining=4 keeping its modification
+    assert [%{id: 102, remaining: 4, modification: {:prevent_and_gain_life, :amount}}] =
+             restored.replacement_effects
+  end
 end

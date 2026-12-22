@@ -16,7 +16,7 @@ defmodule Preme.Stack.UndoDiff do
   def between(before_s, after_s) do
     {obj_diffs, removed_oids, added_oids} = diff_all_objects(before_s.objects, after_s.objects)
 
-    {moved_objects, created_objects} =
+    {moved_objects, phased_in_objects, created_objects} =
       build_moved_and_created(removed_oids, added_oids, before_s, after_s)
 
     {life_deltas, player_counter_deltas} = diff_player_fields(before_s.players, after_s.players)
@@ -63,8 +63,13 @@ defmodule Preme.Stack.UndoDiff do
       combat_diff: diff_combat_state(before_s.combat, after_s.combat),
       history_diff: diff_turn_history(before_s.turn_history, after_s.turn_history)
     }
+    |> maybe_put_list(:phased_in_objects, phased_in_objects)
+    |> maybe_put_list(:object_field_changes, obj_diffs.field_changes)
     |> record_extra_phases(before_s, after_s)
   end
+
+  defp maybe_put_list(diff, _key, []), do: diff
+  defp maybe_put_list(diff, key, list), do: Map.put(diff, key, list)
 
   # Store only additions. Multiple activations can schedule the same combat.
   defp record_extra_phases(diff, before_s, after_s) do
@@ -211,9 +216,13 @@ defmodule Preme.Stack.UndoDiff do
     end
   end
 
-  defp undo_replacements(effects, diff) do
+  defp undo_replacements(effects, players, diff) do
     existing = Enum.reject(effects, &MapSet.member?(diff.added_re_ids, &1.id))
-    Enum.reduce(Map.get(diff, :consumed_effects, []), existing, &restore_effect/2)
+
+    diff
+    |> Map.get(:consumed_effects, [])
+    |> Enum.filter(fn {_index, effect, _delta} -> Player.live?(players, effect.controller_id) end)
+    |> Enum.reduce(existing, &restore_effect/2)
   end
 
   defp restore_effect({index, effect, :removed}, effects),
@@ -226,7 +235,10 @@ defmodule Preme.Stack.UndoDiff do
     end
   end
 
-  defp with_remaining(effect, n), do: %{effect | remaining: n, modification: {:prevent_up_to, n}}
+  defp with_remaining(%{modification: {:prevent_up_to, _}} = effect, n),
+    do: %{effect | remaining: n, modification: {:prevent_up_to, n}}
+
+  defp with_remaining(effect, n), do: %{effect | remaining: n}
 
   defp diff_player_fields(before_players, after_players) do
     Enum.reduce(before_players, {[], []}, fn {pid, b_p}, {life_acc, cnt_acc} ->
@@ -242,6 +254,36 @@ defmodule Preme.Stack.UndoDiff do
     end)
   end
 
+  @in_place_value_fields [
+    :controller_id,
+    :observed_controller_id,
+    :controlled_since_turn_start,
+    :control_acquired_at_upkeep,
+    :face_down?,
+    :active_face,
+    :chosen_modes,
+    :choices,
+    :base,
+    :stack_data,
+    :bestowed?
+  ]
+
+  @meta_fields [
+    :move_reason,
+    :move_batch_id,
+    :turned_face_up_batch_id,
+    :face_down_kind,
+    :on_adventure_for,
+    :convoked_by,
+    :renowned?,
+    :dashed?,
+    :foretold_turn,
+    :foretold_cost,
+    :plotted_turn,
+    :copy_base,
+    :snow_mana_spent
+  ]
+
   defp diff_all_objects(before_objs, after_objs) do
     empty = %{
       tapped_changes: [],
@@ -251,7 +293,8 @@ defmodule Preme.Stack.UndoDiff do
       activation_deltas: [],
       attached_changes: [],
       deathtouch_changes: [],
-      linked_exile_changes: []
+      linked_exile_changes: [],
+      field_changes: []
     }
 
     if TermIdentity.same?(before_objs, after_objs) do
@@ -315,8 +358,34 @@ defmodule Preme.Stack.UndoDiff do
         attached_changes: maybe_prepend_attached(acc.attached_changes, oid, b_obj, a_obj),
         deathtouch_changes: maybe_prepend_deathtouch(acc.deathtouch_changes, oid, b_obj, a_obj),
         linked_exile_changes:
-          maybe_prepend_linked_exile(acc.linked_exile_changes, oid, b_obj, a_obj)
+          maybe_prepend_linked_exile(acc.linked_exile_changes, oid, b_obj, a_obj),
+        field_changes: diff_in_place_value_fields(acc.field_changes, oid, b_obj, a_obj)
     }
+  end
+
+  defp diff_in_place_value_fields(acc, oid, b_obj, a_obj) do
+    acc =
+      Enum.reduce(@in_place_value_fields, acc, fn field, list ->
+        b_val = Map.fetch!(b_obj, field)
+        a_val = Map.fetch!(a_obj, field)
+
+        if TermIdentity.same?(b_val, a_val) or b_val == a_val,
+          do: list,
+          else: [{oid, field, b_val, a_val} | list]
+      end)
+
+    if TermIdentity.same?(b_obj.meta, a_obj.meta) or b_obj.meta == a_obj.meta do
+      acc
+    else
+      Enum.reduce(@meta_fields, acc, fn field, list ->
+        b_val = Map.get(b_obj.meta, field)
+        a_val = Map.get(a_obj.meta, field)
+
+        if TermIdentity.same?(b_val, a_val) or b_val == a_val,
+          do: list,
+          else: [{oid, {:meta, field}, b_val, a_val} | list]
+      end)
+    end
   end
 
   defp diff_object_count_field(oid, before_map, after_map) do
@@ -373,7 +442,7 @@ defmodule Preme.Stack.UndoDiff do
         do: {oid, kind, stamp, next}
   end
 
-  defp build_moved_and_created([], [], _before_s, _after_s), do: {[], []}
+  defp build_moved_and_created([], [], _before_s, _after_s), do: {[], [], []}
 
   defp build_moved_and_created(removed_oids, added_oids, before_s, after_s) do
     by_prev =
@@ -388,12 +457,24 @@ defmodule Preme.Stack.UndoDiff do
 
     paired_new = MapSet.new(moved_objects, & &1.new_oid)
 
-    created_objects =
-      for new_oid <- added_oids,
-          not MapSet.member?(paired_new, new_oid),
-          do: {new_oid, Map.fetch!(after_s.objects, new_oid).zone}
+    {phased_in_objects, created_objects} =
+      Enum.reduce(added_oids, {[], []}, fn new_oid, {phased_acc, created_acc} ->
+        cond do
+          MapSet.member?(paired_new, new_oid) ->
+            {phased_acc, created_acc}
 
-    {moved_objects, created_objects}
+          Map.has_key?(before_s.phased_out, new_oid) ->
+            entry = Map.fetch!(before_s.phased_out, new_oid)
+            zone = Map.fetch!(after_s.objects, new_oid).zone
+            {[{new_oid, entry, zone} | phased_acc], created_acc}
+
+          true ->
+            zone = Map.fetch!(after_s.objects, new_oid).zone
+            {phased_acc, [{new_oid, zone} | created_acc]}
+        end
+      end)
+
+    {moved_objects, Enum.reverse(phased_in_objects), Enum.reverse(created_objects)}
   end
 
   defp build_moved_object_record(old_oid, before_s, after_s, by_prev) do
@@ -584,6 +665,7 @@ defmodule Preme.Stack.UndoDiff do
     state
     |> undo_extra_phases(diff)
     |> undo_created_objects(diff.created_objects)
+    |> undo_phased_in_objects(Map.get(diff, :phased_in_objects, []))
     |> undo_moved_objects(diff.moved_objects)
     |> undo_combat_state(Map.get(diff, :combat_diff))
     |> undo_in_place_objects(diff, retained_hits)
@@ -710,6 +792,36 @@ defmodule Preme.Stack.UndoDiff do
     end)
   end
 
+  defp undo_phased_in_objects(state, []), do: state
+
+  defp undo_phased_in_objects(state, phased_in_objects) do
+    Enum.reduce(phased_in_objects, state, fn {oid, {return_pid, old_obj}, after_zone}, acc ->
+      live_zone =
+        case Map.fetch(acc.objects, oid) do
+          {:ok, live_obj} -> live_obj.zone
+          :error -> after_zone
+        end
+
+      zones = Map.update(acc.zones, live_zone, [], &List.delete(&1, oid))
+      objects = Map.delete(acc.objects, oid)
+
+      phased_out =
+        if Player.live?(acc.players, old_obj.owner_id) do
+          Map.put(acc.phased_out, oid, {adjust_phased_return(acc, return_pid), old_obj})
+        else
+          acc.phased_out
+        end
+
+      %{acc | zones: zones, objects: objects, phased_out: phased_out}
+    end)
+  end
+
+  defp adjust_phased_return(_state, {:indirect, pid}), do: {:indirect, pid}
+
+  defp adjust_phased_return(state, pid) do
+    if Player.live?(state.players, pid), do: pid, else: GameState.next_player(state, pid)
+  end
+
   @doc false
   def restorable_move?(state, move) do
     not match?(%{lost?: true}, state.players[move.old_obj.owner_id])
@@ -787,8 +899,29 @@ defmodule Preme.Stack.UndoDiff do
       |> undo_object_activation_deltas(diff.object_activation_deltas)
       |> undo_object_attached_changes(diff.object_attached_changes)
       |> undo_linked_exile(Map.get(diff, :linked_exile_changes, []))
+      |> undo_object_field_changes(Map.get(diff, :object_field_changes, []))
 
     %{state | objects: objects}
+  end
+
+  defp undo_object_field_changes(objects, []), do: objects
+
+  defp undo_object_field_changes(objects, changes) do
+    Enum.reduce(changes, objects, fn
+      {oid, {:meta, field}, before_val, after_val}, acc ->
+        update_existing_object(acc, oid, fn obj ->
+          if Map.get(obj.meta, field) == after_val,
+            do: %{obj | meta: Map.put(obj.meta, field, before_val)},
+            else: obj
+        end)
+
+      {oid, field, before_val, after_val}, acc ->
+        update_existing_object(acc, oid, fn obj ->
+          if Map.get(obj, field) == after_val,
+            do: Map.put(obj, field, before_val),
+            else: obj
+        end)
+    end)
   end
 
   defp undo_object_tapped_changes(objects, changes) do
@@ -898,7 +1031,7 @@ defmodule Preme.Stack.UndoDiff do
         delayed_triggers: state.delayed_triggers -- diff.added_delayed_triggers,
         continuous_effects:
           Enum.reject(state.continuous_effects, &MapSet.member?(diff.added_ce_ids, &1.id)),
-        replacement_effects: undo_replacements(state.replacement_effects, diff),
+        replacement_effects: undo_replacements(state.replacement_effects, state.players, diff),
         exile_links: state.exile_links -- diff.added_exile_links,
         in_flight_state_triggers:
           restore_set(state.in_flight_state_triggers, Map.get(diff, :state_trigger_changes)),

@@ -18,6 +18,7 @@ defmodule Preme.Targeting do
   alias Preme.Player
   alias Preme.Predicate
   alias Preme.RuleEffects
+  alias Preme.Stack.TargetGroup
   alias Preme.TargetSpec
   alias Preme.TurnHistory
 
@@ -735,32 +736,8 @@ defmodule Preme.Targeting do
 
       true ->
         legal = legal_targets(state, spec, ctx, cm)
-        enough_legal_targets_for_constraint?(state, spec.constraint, legal, min_count, cm)
+        max_legal_subset_size(state, spec, legal, cm) >= min_count
     end
-  end
-
-  defp enough_legal_targets_for_constraint?(state, :different_controllers, legal, min_count, cm) do
-    distinct_controllers =
-      legal
-      |> Enum.map(&ref_controller(state, &1, cm))
-      |> Enum.reject(&is_nil/1)
-      |> Enum.uniq()
-      |> length()
-
-    distinct_controllers >= min_count
-  end
-
-  defp enough_legal_targets_for_constraint?(state, :same_zone, legal, min_count, _cm) do
-    legal
-    |> Enum.map(&ref_zone(state, &1))
-    |> Enum.reject(&is_nil/1)
-    |> Enum.frequencies()
-    |> Map.values()
-    |> Enum.any?(&(&1 >= min_count))
-  end
-
-  defp enough_legal_targets_for_constraint?(_state, nil, legal, min_count, _cm) do
-    length(legal) >= min_count
   end
 
   defp satisfiable_joint?(_state, [], _ctx, _chosen, _cm), do: true
@@ -939,23 +916,16 @@ defmodule Preme.Targeting do
     end
   end
 
-  defp check_slot_constraint(state, :different_controllers, answer, chars) do
-    if distinct_controllers?(state, answer, chars) do
+  defp check_slot_constraint(state, constraint, answer, chars) do
+    if group_valid?(state, constraint, answer, chars) do
       :ok
     else
-      {:error, :targets_must_have_different_controllers}
+      case constraint do
+        :different_controllers -> {:error, :targets_must_have_different_controllers}
+        :same_zone -> {:error, :targets_must_share_zone}
+      end
     end
   end
-
-  defp check_slot_constraint(state, :same_zone, answer, _chars) do
-    if same_zone?(state, answer) do
-      :ok
-    else
-      {:error, :targets_must_share_zone}
-    end
-  end
-
-  defp check_slot_constraint(_state, _constraint, _answer, _chars), do: :ok
 
   @doc """
   CR 608.2b resolution re-validation for a stack object.
@@ -1609,28 +1579,10 @@ defmodule Preme.Targeting do
     end
   end
 
-  defp advance_constraint(state, :different_controllers, cand, used_ctrls, cm) do
-    ctrl = ref_controller(state, cand, cm)
+  defp advance_constraint(_, nil, _, used, _), do: {:ok, used}
 
-    if not is_nil(ctrl) and not Map.has_key?(used_ctrls, ctrl) do
-      {:ok, Map.put(used_ctrls, ctrl, true)}
-    else
-      :error
-    end
-  end
-
-  defp advance_constraint(state, :same_zone, cand, used_zones, _cm) do
-    z = ref_zone(state, cand)
-
-    if not is_nil(z) and (map_size(used_zones) == 0 or Map.has_key?(used_zones, z)) do
-      {:ok, Map.put(used_zones, z, true)}
-    else
-      :error
-    end
-  end
-
-  defp advance_constraint(_state, _constraint, _cand, used_keys, _cm) do
-    {:ok, used_keys}
+  defp advance_constraint(state, constraint, cand, used, cm) do
+    TargetGroup.advance(constraint, group_key(state, constraint, cand, cm), used)
   end
 
   @doc """
@@ -1804,23 +1756,11 @@ defmodule Preme.Targeting do
     Enum.any?(slot_new_refs, &(&1 in old_refs))
   end
 
-  defp check_retarget_slot_constraint(state, :different_controllers, refs, chars_map) do
-    if distinct_controllers?(state, refs, chars_map) do
-      :ok
-    else
-      {:error, {:new_target_breaks_constraint, :different_controllers}}
-    end
+  defp check_retarget_slot_constraint(state, constraint, refs, cm) do
+    if group_valid?(state, constraint, refs, cm),
+      do: :ok,
+      else: {:error, {:new_target_breaks_constraint, constraint}}
   end
-
-  defp check_retarget_slot_constraint(state, :same_zone, refs, _chars_map) do
-    if same_zone?(state, refs) do
-      :ok
-    else
-      {:error, {:new_target_breaks_constraint, :same_zone}}
-    end
-  end
-
-  defp check_retarget_slot_constraint(_state, _constraint, _refs, _chars_map), do: :ok
 
   defp retarget_target_ctx(
          state,
@@ -1891,17 +1831,22 @@ defmodule Preme.Targeting do
 
   defp single_target?(_), do: false
 
-  defp distinct_controllers?(state, refs, chars_map) do
-    ctrls = Enum.map(refs, &ref_controller(state, &1, chars_map))
-    Enum.all?(ctrls, &(not is_nil(&1))) and length(Enum.uniq(ctrls)) == length(refs)
+  defp group_key(state, :same_zone, ref, _), do: ref_zone(state, ref)
+  defp group_key(state, :different_controllers, ref, cm), do: ref_controller(state, ref, cm)
+
+  defp peer_key(state, :same_zone, ref, _), do: ref_zone_with_lki(state, ref)
+
+  defp peer_key(state, :different_controllers, ref, cm),
+    do: ref_controller_with_lki(state, ref, cm)
+
+  defp group_valid?(_, nil, _, _), do: true
+
+  defp group_valid?(state, constraint, refs, cm) do
+    group_capacity(state, constraint, refs, cm) == length(refs)
   end
 
-  defp same_zone?(_state, []), do: true
-  defp same_zone?(state, [only]), do: not is_nil(ref_zone(state, only))
-
-  defp same_zone?(state, refs) when is_list(refs) do
-    zones = Enum.map(refs, &ref_zone(state, &1))
-    Enum.all?(zones, &(not is_nil(&1))) and length(Enum.uniq(zones)) == 1
+  defp group_capacity(state, constraint, refs, cm) do
+    TargetGroup.maximum(constraint, Enum.map(refs, &group_key(state, constraint, &1, cm)))
   end
 
   defp ref_zone(state, {:object, oid}) do
@@ -1931,44 +1876,10 @@ defmodule Preme.Targeting do
   defp slot_constraint_satisfied_for?(_state, %TargetSpec{constraint: nil}, _ref, _refs, _cm),
     do: true
 
-  defp slot_constraint_satisfied_for?(
-         state,
-         %TargetSpec{constraint: :same_zone},
-         ref,
-         refs,
-         _chars_map
-       ) do
-    my_zone = ref_zone(state, ref)
-
-    my_zone != nil and
-      Enum.all?(refs, fn
-        ^ref ->
-          true
-
-        other ->
-          other_zone = ref_zone_with_lki(state, other)
-          is_nil(other_zone) or other_zone == my_zone
-      end)
-  end
-
-  defp slot_constraint_satisfied_for?(
-         state,
-         %TargetSpec{constraint: :different_controllers},
-         ref,
-         refs,
-         chars_map
-       ) do
-    my_ctrl = ref_controller(state, ref, chars_map)
-
-    my_ctrl != nil and
-      Enum.all?(refs, fn
-        ^ref ->
-          true
-
-        other ->
-          other_ctrl = ref_controller_with_lki(state, other, chars_map)
-          is_nil(other_ctrl) or other_ctrl != my_ctrl
-      end)
+  defp slot_constraint_satisfied_for?(state, %TargetSpec{constraint: constraint}, ref, refs, cm) do
+    key = group_key(state, constraint, ref, cm)
+    peers = for other <- refs, other != ref, do: peer_key(state, constraint, other, cm)
+    TargetGroup.survives?(constraint, key, peers)
   end
 
   defp ref_controller(_state, {:player, pid}, _chars_map), do: pid
@@ -2067,24 +1978,10 @@ defmodule Preme.Targeting do
     end
   end
 
-  defp max_legal_subset_size(state, %TargetSpec{constraint: :different_controllers}, legal, chars) do
-    legal
-    |> Enum.map(&ref_controller(state, &1, chars))
-    |> Enum.reject(&is_nil/1)
-    |> Enum.uniq()
-    |> length()
-  end
+  defp max_legal_subset_size(_, %{constraint: nil}, legal, _), do: length(legal)
 
-  defp max_legal_subset_size(state, %TargetSpec{constraint: :same_zone}, legal, _chars) do
-    legal
-    |> Enum.map(&ref_zone(state, &1))
-    |> Enum.reject(&is_nil/1)
-    |> Enum.frequencies()
-    |> Map.values()
-    |> Enum.max(fn -> 0 end)
-  end
-
-  defp max_legal_subset_size(_state, _spec, legal, _chars), do: length(legal)
+  defp max_legal_subset_size(state, %{constraint: constraint}, legal, cm),
+    do: group_capacity(state, constraint, legal, cm)
 
   defp tighten_cross_slot_bounds(state, spec, {min_c, max_c}, legal, rest_specs, ctx, chars) do
     chosen = Map.get(ctx, :chosen_targets, %{})

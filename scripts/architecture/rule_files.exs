@@ -16,6 +16,7 @@
   stack/tap_plan
   stack/hand_plan
   stack/target_plan
+  stack/target_group
   stack/cast_choice
   stack/payment_source
   stack/payment_recovery

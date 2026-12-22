@@ -2669,6 +2669,6 @@ defmodule Preme.Effects.LibraryActions do
   # --- Helpers ---
 
   defp live_player?(state, pid) do
-    match?(%Player{lost?: false}, Map.get(state.players, pid))
+    Player.live?(state.players, pid)
   end
 end

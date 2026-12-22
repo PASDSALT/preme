@@ -258,7 +258,7 @@ defmodule Preme.Combat.Damage do
   end
 
   defp live_attack_target(state, _chars_map, {:player, pid} = target) do
-    if match?(%Player{lost?: false}, Map.get(state.players, pid)), do: target, else: nil
+    if Player.live?(state.players, pid), do: target, else: nil
   end
 
   defp live_attack_target(state, chars_map, {:object, oid} = target) do

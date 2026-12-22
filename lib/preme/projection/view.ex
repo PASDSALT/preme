@@ -470,7 +470,7 @@ defmodule Preme.Projection.View do
          passed_priority: passed
        }) do
     Enum.filter(order, fn pid ->
-      MapSet.member?(passed, pid) and match?(%Player{lost?: false}, Map.get(players, pid))
+      MapSet.member?(passed, pid) and Player.live?(players, pid)
     end)
   end
 
@@ -950,7 +950,7 @@ defmodule Preme.Projection.View do
   defp cancellable_prompt?(%GameState{status: :finished}, _prompt), do: false
 
   defp cancellable_prompt?(%GameState{players: players}, %Prompt{player_id: pid} = prompt) do
-    match?(%Player{lost?: false}, Map.get(players, pid)) and Prompt.cancellable?(prompt)
+    Player.live?(players, pid) and Prompt.cancellable?(prompt)
   end
 
   # D13 / D16: Resolve hidden-zone card IDs in prompt options to projected card

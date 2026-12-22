@@ -363,7 +363,7 @@ defmodule Preme.SBA do
     pruned_rest =
       Enum.filter(rest_groups, fn g ->
         g.player_id != departed_pid and
-          match?(%Preme.Player{lost?: false}, Map.get(state.players, g.player_id))
+          Preme.Player.live?(state.players, g.player_id)
       end)
 
     if length(live_cands) <= 1 do

@@ -867,7 +867,7 @@ defmodule Preme.Replacements do
   defp lower(_state, _sctx, ev), do: {[new_sub(ev)], :none}
 
   defp player_lost?(state, pid) do
-    match?(%Player{lost?: true}, Map.get(state.players, pid))
+    Player.lost?(state.players, pid)
   end
 
   # --- The CR 616.1 loop for one event ---

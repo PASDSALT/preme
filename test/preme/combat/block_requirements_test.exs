@@ -2,6 +2,30 @@ defmodule Preme.Combat.BlockRequirementsTest do
   use ExUnit.Case, async: true
   alias Preme.Combat.BlockRequirements
 
+  test "menace sets the same minimum for declaration and mandatory blocks" do
+    for menace <- [true, false], limit <- [true, false], available <- 0..2 do
+      keywords = MapSet.new(if menace, do: [:menace], else: [])
+      minimum = BlockRequirements.minimum(keywords)
+      ids = Enum.take([1, 2], available)
+
+      group = %{
+        aid: 3,
+        eligible: MapSet.new(ids),
+        max_one?: limit,
+        min_needed: minimum,
+        weight: 1
+      }
+
+      caps = Map.new(ids, &{&1, 1})
+      can_block = if menace, do: available == 2 and not limit, else: available > 0
+      assert BlockRequirements.satisfied?([group], caps, %{}) == not can_block
+
+      for count <- 0..2 do
+        assert BlockRequirements.valid_count?(keywords, count) == (not menace or count != 1)
+      end
+    end
+  end
+
   test "all two-by-two eligibility graphs, blocker capacities, menace, and weights" do
     subsets = [[], [1], [2], [1, 2]]
 

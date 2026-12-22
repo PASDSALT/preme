@@ -2232,7 +2232,7 @@ defmodule Preme.Layers do
   defp flatten_copiable_base(eff_base, _zone, _face), do: eff_base
 
   defp live_player?(%GameState{players: players}, pid) when not is_nil(pid) do
-    match?(%Preme.Player{lost?: false}, Map.get(players, pid))
+    Preme.Player.live?(players, pid)
   end
 
   defp live_player?(_state, _pid), do: false

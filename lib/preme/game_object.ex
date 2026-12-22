@@ -242,15 +242,18 @@ defmodule Preme.GameObject do
   (CR 613.2a, CR 707.2–707.3).
   """
   @spec effective_copy_base(t()) :: CardDefinition.t() | nil
-  def effective_copy_base(%__MODULE__{
-        zone: :battlefield,
-        face_down?: false,
-        meta: %Meta{copy_base: %CardDefinition{} = copy_base}
-      }) do
-    copy_base
-  end
+  def effective_copy_base(%__MODULE__{meta: %Meta{copy_base: copy}} = obj),
+    do: effective_copy_base(obj, copy)
 
   def effective_copy_base(%__MODULE__{base: base}), do: base
+
+  @doc "Apply the same copy rule to current or captured facts without consulting the board."
+  @spec effective_copy_base(t() | Preme.LKI.t(), CardDefinition.t() | nil) ::
+          CardDefinition.t() | nil
+  def effective_copy_base(%{zone: :battlefield, face_down?: false}, %CardDefinition{} = copy),
+    do: copy
+
+  def effective_copy_base(%{base: base}, _), do: base
 
   defp resolve_counter_timestamps(opts, counters, timestamp) do
     Keyword.get_lazy(opts, :counter_timestamps, fn ->

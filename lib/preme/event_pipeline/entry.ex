@@ -4,7 +4,7 @@ defmodule Preme.EventPipeline.Entry do
 
   def check(state, obj, %{to: to} = event, lookup) when to in [:battlefield, :stack] do
     controller = event.controller_id || obj.owner_id
-    lost? = match?(%Player{lost?: true}, Map.get(state.players, controller))
+    lost? = Player.lost?(state.players, controller)
     types = if to == :battlefield, do: entering_types(obj, event, lookup), else: []
 
     case ZoneEntry.decision(obj.zone, to, types, lost?) do

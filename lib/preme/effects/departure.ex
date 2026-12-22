@@ -78,7 +78,7 @@ defmodule Preme.Effects.Departure do
     Enum.filter(pids, &(&1 != departed and live?(state, &1)))
   end
 
-  defp live?(state, pid), do: match?(%Player{lost?: false}, Map.get(state.players, pid))
+  defp live?(state, pid), do: Player.live?(state.players, pid)
 
   defp refresh(prompt, meta, changes) do
     {:refresh, %{prompt | options: Map.merge(prompt.options, changes)}, meta}

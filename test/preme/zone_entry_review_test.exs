@@ -3,6 +3,16 @@ defmodule Preme.ZoneEntryReviewTest do
   alias Preme.{CardDefinition, Engine, EventPipeline, Events.MoveZone}
   alias Preme.EventPipeline.Entry
 
+  test "a lost controller stops entry but a missing controller does not count as lost" do
+    live = %Preme.Player{id: :a, name: "A"}
+    obj = %{zone: :exile, owner_id: :a, object_id: 1, base: nil}
+    event = %MoveZone{object_id: 1, to: :battlefield}
+    lookup = fn _ -> %{types: [:land]} end
+    assert ^event = Entry.check(%{players: %{}}, obj, event, lookup)
+    assert ^event = Entry.check(%{players: %{a: live}}, obj, event, lookup)
+    assert :drop = Entry.check(%{players: %{a: %{live | lost?: true}}}, obj, event, lookup)
+  end
+
   test "a replacement changes the proposed destination and execution observes the current types" do
     state = %{players: %{}}
     obj = %{owner_id: :a, zone: :stack, object_id: 1, base: nil}

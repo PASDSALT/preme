@@ -18,7 +18,7 @@ defmodule Preme.Triggers.Queue do
   def evaluate_condition(state, cond_expr, ctx), do: Eval.eval_bool(state, cond_expr, ctx, %{})
 
   def player_lost?(state, player_id) do
-    match?(%Player{lost?: true}, Map.get(state.players, player_id))
+    Player.lost?(state.players, player_id)
   end
 
   def over_turn_trigger_limit?(state, ab, source_object_id) do

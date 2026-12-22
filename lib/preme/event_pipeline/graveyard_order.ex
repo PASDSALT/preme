@@ -161,6 +161,6 @@ defmodule Preme.EventPipeline.GraveyardOrder do
   end
 
   defp live_player?(%GameState{players: players}, pid) do
-    match?(%Player{lost?: false}, Map.get(players, pid))
+    Player.live?(players, pid)
   end
 end

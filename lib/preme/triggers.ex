@@ -144,12 +144,12 @@ defmodule Preme.Triggers do
 
     live_rest_players =
       Enum.filter(rest_players, fn pid ->
-        pid != departed_pid and match?(%Player{lost?: false}, Map.get(state.players, pid))
+        pid != departed_pid and Player.live?(state.players, pid)
       end)
 
     live_rest_triggers =
       Enum.filter(rest_triggers, fn %PendingTrigger{controller_id: ctrl} ->
-        ctrl != departed_pid and match?(%Player{lost?: false}, Map.get(state.players, ctrl))
+        ctrl != departed_pid and Player.live?(state.players, ctrl)
       end)
 
     next_state = %{state | in_flight_state_triggers: pruned_in_flight}
@@ -337,12 +337,12 @@ defmodule Preme.Triggers do
   defp prune_departed_trigger_queue(state, departed_pid, rest_players, rest_triggers) do
     live_players =
       Enum.filter(rest_players, fn pid ->
-        pid != departed_pid and match?(%Player{lost?: false}, Map.get(state.players, pid))
+        pid != departed_pid and Player.live?(state.players, pid)
       end)
 
     live_triggers =
       Enum.filter(rest_triggers, fn %PendingTrigger{controller_id: ctrl} ->
-        ctrl != departed_pid and match?(%Player{lost?: false}, Map.get(state.players, ctrl))
+        ctrl != departed_pid and Player.live?(state.players, ctrl)
       end)
 
     {live_players, live_triggers}
@@ -370,7 +370,7 @@ defmodule Preme.Triggers do
 
     live_triggers =
       Enum.filter(state.pending_triggers, fn %PendingTrigger{controller_id: ctrl} ->
-        match?(%Player{lost?: false}, Map.get(state.players, ctrl))
+        Player.live?(state.players, ctrl)
       end)
 
     in_flight =

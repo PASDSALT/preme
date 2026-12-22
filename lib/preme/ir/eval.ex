@@ -43,7 +43,7 @@ defmodule Preme.IR.Eval do
     |> resolve_refs(expr, ctx, env)
     |> Enum.filter(fn
       {:object, oid} -> Map.has_key?(state.objects, oid)
-      {:player, pid} -> match?(%Player{lost?: false}, Map.get(state.players, pid))
+      {:player, pid} -> Player.live?(state.players, pid)
     end)
   end
 
@@ -143,7 +143,7 @@ defmodule Preme.IR.Eval do
     state
     |> GameState.apnap_order(include_lost?: false)
     |> Enum.filter(fn pid ->
-      MapSet.member?(resolved, pid) and match?(%Player{lost?: false}, Map.get(state.players, pid))
+      MapSet.member?(resolved, pid) and Player.live?(state.players, pid)
     end)
   end
 
@@ -212,7 +212,7 @@ defmodule Preme.IR.Eval do
         state
         |> resolve_refs(subj, ctx, env)
         |> Enum.filter(fn
-          {:player, pid} -> match?(%Player{lost?: false}, Map.get(state.players, pid))
+          {:player, pid} -> Player.live?(state.players, pid)
           _ -> true
         end)
 
@@ -950,7 +950,7 @@ defmodule Preme.IR.Eval do
         [{:object, oid}]
 
       {:player, pid} ->
-        if match?(%Player{lost?: false}, Map.get(state.players, pid)),
+        if Player.live?(state.players, pid),
           do: [{:player, pid}],
           else: []
 

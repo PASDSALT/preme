@@ -652,7 +652,7 @@ defmodule Preme.Stack.UndoDiff do
   defp attackable?({:object, oid}, state), do: Map.has_key?(state.objects, oid)
 
   defp attackable?({:player, pid}, state),
-    do: match?(%Player{lost?: false}, Map.get(state.players, pid))
+    do: Player.live?(state.players, pid)
 
   defp attackable?(nil, _state), do: false
 

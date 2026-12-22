@@ -145,13 +145,6 @@ defmodule Preme.LKI do
   (CR 613.2a, CR 707.2–707.3).
   """
   @spec effective_copy_base(t()) :: CardDefinition.t() | nil
-  def effective_copy_base(%__MODULE__{
-        zone: :battlefield,
-        face_down?: false,
-        copy_base: %CardDefinition{} = copy_base
-      }) do
-    copy_base
-  end
-
-  def effective_copy_base(%__MODULE__{base: base}), do: base
+  def effective_copy_base(%__MODULE__{} = lki),
+    do: GameObject.effective_copy_base(lki, lki.copy_base)
 end

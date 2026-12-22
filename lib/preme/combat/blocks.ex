@@ -191,7 +191,7 @@ defmodule Preme.Combat.Blocks do
     menace_violation =
       Enum.find(counts_by_attacker, fn {aid, count} ->
         attacker_chars = Map.fetch!(chars_map, aid)
-        MapSet.member?(attacker_chars.keywords, :menace) and count == 1
+        not BlockRequirements.valid_count?(attacker_chars.keywords, count)
       end)
 
     case menace_violation do
@@ -260,7 +260,7 @@ defmodule Preme.Combat.Blocks do
       %{
         aid: aid,
         eligible: eligible,
-        min_needed: if(:menace in chars_map[aid].keywords, do: 2, else: 1),
+        min_needed: BlockRequirements.minimum(chars_map[aid].keywords),
         max_one?: RuleEffects.max_one_blocker?(rules, aid),
         weight: RuleEffects.must_be_blocked_count(rules, aid)
       }

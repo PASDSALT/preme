@@ -2926,7 +2926,7 @@ defmodule Preme.EventPipeline do
     {kws, beneficiary} = source_damage_info(state, src_id, pre_lki)
 
     if MapSet.member?(kws, :lifelink) and not is_nil(beneficiary) and
-         match?(%Player{lost?: false}, Map.get(state.players, beneficiary)) do
+         Player.live?(state.players, beneficiary) do
       record_lifelink_total(ord, acc, {src_id, beneficiary}, amt)
     else
       {ord, acc}
@@ -3776,7 +3776,7 @@ defmodule Preme.EventPipeline do
   end
 
   defp live_player?(%GameState{players: players}, pid) do
-    match?(%Player{lost?: false}, Map.get(players, pid))
+    Player.live?(players, pid)
   end
 
   defp gives_player_control?(%ContinuousEffect{controller_id: ctrl, modifications: mods}, pid) do

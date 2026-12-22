@@ -405,7 +405,7 @@ defmodule Preme.Engine do
          k_ctx,
          events
        ) do
-    if match?(%Player{lost?: false}, Map.get(state.players, owner_id)) do
+    if Player.live?(state.players, owner_id) do
       before = Map.get(k_ctx, :before_prompt)
       prompt = PaymentResume.after_departure(state, prompt, before)
       restored = %{state | pending_prompt: prompt, priority_player_id: nil}

@@ -5,7 +5,7 @@
   {"name": "lethal-off-by-one", "file": "lib/preme/sba.ex", "old": "obj.damage_marked >= chars.toughness", "new": "obj.damage_marked > chars.toughness", "all": false},
   {"name": "flying-off", "file": "lib/preme/combat/evasion.ex", "old": "MapSet.member?(attacker_chars.keywords, :flying) and", "new": "false and", "all": false},
   {"name": "reach-off", "file": "lib/preme/combat.ex", "old": "not MapSet.member?(blocker_chars.keywords, :reach) ->", "new": "true ->", "all": false},
-  {"name": "menace-off", "file": "lib/preme/combat/blocks.ex", "old": "MapSet.member?(attacker_chars.keywords, :menace) and count == 1", "new": "false and count == 1", "all": false},
+  {"name": "menace-off", "file": "lib/preme/combat/block_requirements.ex", "old": "if(:menace in keywords, do: 2, else: 1)", "new": "if(:menace in keywords, do: 1, else: 1)", "all": false},
   {"name": "defender-off", "file": "lib/preme/combat/attacks.ex", "old": "not MapSet.member?(chars.keywords, :defender) and", "new": "true and", "all": false},
   {"name": "vigilance-off", "file": "lib/preme/combat.ex", "old": "MapSet.member?(Map.fetch!(chars_map, aid).keywords, :vigilance)", "new": "MapSet.member?(Map.fetch!(chars_map, aid).keywords, :mutant_no_vigilance)", "all": false},
   {"name": "first-strike-off", "file": "lib/preme/combat/damage.ex", "old": "if MapSet.size(fs_ids) > 0 do", "new": "if false do", "all": false},

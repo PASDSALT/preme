@@ -40,4 +40,19 @@ defmodule Preme.Player do
     lost?: false,
     conceded?: false
   ]
+
+  @doc "A missing player is neither live nor recorded as having lost."
+  @spec status(map(), term()) :: :live | :lost | :missing
+  def status(players, id) do
+    case Map.get(players, id) do
+      %__MODULE__{lost?: false} -> :live
+      %__MODULE__{lost?: true} -> :lost
+      _ -> :missing
+    end
+  end
+
+  @spec live?(map(), term()) :: boolean()
+  def live?(players, id), do: status(players, id) == :live
+  @spec lost?(map(), term()) :: boolean()
+  def lost?(players, id), do: status(players, id) == :lost
 end

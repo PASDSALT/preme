@@ -3670,7 +3670,7 @@ defmodule Preme.Stack do
       ) do
     state = %{state | frozen_library_tops: Map.get(ctx, :prior_frozen_tops, %{})}
 
-    if match?(%Preme.Player{lost?: false}, Map.get(state.players, player_id)) do
+    if Preme.Player.live?(state.players, player_id) do
       {state, limit_events} = record_mana_ability_limit(state, ctx)
       # CR 117.3c / CR 117.5: Clear passed_priority, check SBAs, retain priority.
       Turn.grant_priority_with_sba(state, player_id, events ++ limit_events)
@@ -3695,7 +3695,7 @@ defmodule Preme.Stack do
       | frozen_library_tops: Map.get(fin_ctx, :prior_frozen_tops, state.frozen_library_tops)
     }
 
-    if match?(%Preme.Player{lost?: false}, Map.get(state.players, player_id)) do
+    if Preme.Player.live?(state.players, player_id) do
       {state, limit_events} = record_mana_ability_limit(state, fin_ctx)
       # CR 605.3a / CR 734.1: No SBAs during payment; restore enclosing :pay_mana prompt with
       # updated pool/usable_pool and per-activation CR 734.1 reversal metadata.

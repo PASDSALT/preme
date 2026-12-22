@@ -6,6 +6,13 @@ defmodule Preme.Combat.BlockRequirements do
   Each attacker needs one or two
   distinct blockers. Extra blockers earn no additional weight.
   """
+  @doc "CR 702.111b. If blocked, how many distinct blockers are required?"
+  @spec minimum(Enumerable.t()) :: 1 | 2
+  def minimum(keywords), do: if(:menace in keywords, do: 2, else: 1)
+
+  @spec valid_count?(Enumerable.t(), non_neg_integer()) :: boolean()
+  def valid_count?(keywords, count), do: count == 0 or count >= minimum(keywords)
+
   @type requirement :: %{
           optional(:max_one?) => boolean(),
           aid: integer(),

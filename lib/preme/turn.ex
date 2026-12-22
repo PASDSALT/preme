@@ -127,7 +127,7 @@ defmodule Preme.Turn do
       ) do
     live_rest =
       Enum.filter(rest, fn pid ->
-        pid != departed_pid and match?(%Preme.Player{lost?: false}, Map.get(state.players, pid))
+        pid != departed_pid and Preme.Player.live?(state.players, pid)
       end)
 
     updated_ctx = %{ctx | remaining_players: live_rest}
@@ -176,7 +176,7 @@ defmodule Preme.Turn do
   end
 
   defp process_opening_hand_players(state, [pid | rest], events) do
-    if match?(%Preme.Player{lost?: true}, Map.get(state.players, pid)) do
+    if Preme.Player.lost?(state.players, pid) do
       process_opening_hand_players(state, rest, events)
     else
       hand_oids = Zones.ids(state, {:hand, pid})
@@ -564,7 +564,7 @@ defmodule Preme.Turn do
   defp run_step_entry(:beginning, :draw, state, events) do
     # CR 504.1 / CR 800.4j / CR 616.1: Active player draws a card as a turn-based action
     # unless they have already left the game (turn continues without them).
-    if match?(%Preme.Player{lost?: false}, Map.get(state.players, state.active_player_id)) do
+    if Preme.Player.live?(state.players, state.active_player_id) do
       EventPipeline.apply_all_and_continue(
         state,
         [%Events.DrawCard{player_id: state.active_player_id}],

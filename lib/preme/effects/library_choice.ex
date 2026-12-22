@@ -84,7 +84,7 @@ defmodule Preme.Effects.LibraryChoice do
     end
   end
 
-  defp live?(state, pid), do: match?(%Player{lost?: false}, Map.get(state.players, pid))
+  defp live?(state, pid), do: Player.live?(state.players, pid)
 
   defp message(:scry, name, count), do: "#{name}: Scry #{count} (choose top and bottom order)."
 

@@ -378,10 +378,20 @@ defmodule Preme.Stack.ManaRollback do
 
   # Keep the cost boundary even when resolution immediately undoes a tap
   # or restores a counter. Net changes still capture uses during resolution.
-  # The tap batch may already have been returned to the driver at a
-  # graveyard ordering prompt. The pre-effect state still contains it.
-  def record_costs(fin, after_costs, events) do
-    {taps, removed} = compute_dependency_markers(fin.before_self_state, after_costs, nil)
+  # Taps run before sacrifice. Capture the actual transitions now, before
+  # the object leaves or a graveyard order prompt consumes the event list.
+  def record_taps(context, events) do
+    ids =
+      for %Events.TapPermanent{changed?: true, object_id: id} <- events,
+          into: MapSet.new(),
+          do: id
+
+    if MapSet.size(ids) == 0, do: context, else: Map.put(context, :cost_taps, ids)
+  end
+
+  def record_costs(fin, after_costs, events, cost_context) do
+    initial = {Map.get(cost_context, :cost_taps, MapSet.new()), MapSet.new()}
+    {taps, removed} = compute_dependency_markers(fin.before_self_state, after_costs, initial)
 
     keys =
       for %Events.RemoveCounter{object_id: id, kind: kind, amount: n} <- events,

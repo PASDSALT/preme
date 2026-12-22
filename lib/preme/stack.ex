@@ -3625,7 +3625,8 @@ defmodule Preme.Stack do
            Map.get(pay_ctx, :reveal_non_reversible?, false) or random_discard_non_rev?,
          non_reversible?: nested_non_reversible?,
          mana_abilities_activated: mana_abilities_activated
-       }},
+       }
+       |> ManaRollback.record_taps(tap_emitted)},
       tap_emitted,
       # CR 404.3: a cost that puts two or more cards into a graveyard (for example, discarding
       # or sacrificing them) pauses for the owner's arrangement, and that pause hands the batch's
@@ -3712,7 +3713,7 @@ defmodule Preme.Stack do
          nested_non_reversible?: nested_non_rev?,
          mana_abilities_activated: Map.get(k, :mana_abilities_activated, [])
        }
-       |> ManaRollback.record_costs(after_costs, emitted_costs)
+       |> ManaRollback.record_costs(after_costs, emitted_costs, k)
        |> ManaRollback.record_damage(emitted_costs)}
     )
   end

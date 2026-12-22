@@ -28,6 +28,7 @@ test/preme/layer_dependency_test.exs
 test/preme/library_choice_test.exs
 test/preme/mana_ability_lock_test.exs
 test/preme/mana_rollback_test.exs
+test/preme/mana_prerequisite_test.exs
 test/preme/mana_test.exs
 test/preme/optional_action_test.exs
 test/preme/optional_payment_test.exs

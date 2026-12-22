@@ -91,6 +91,35 @@ defmodule Preme.ManaPrerequisiteTest do
     assert final.objects == all.objects
   end
 
+  test "a tap followed by sacrifice still requires the untap that enabled it" do
+    consumer = %{obj(12, [:tap, {:sacrifice, :self}], {:add_mana, :U, 1}) | tapped?: true}
+    state = put_in(initial(:tap, []).objects[12], consumer)
+    {:awaiting_input, 1, _, paying, _} = activate(state, 10)
+    assert {:error, :already_tapped} = activate(paying, 12)
+    {:awaiting_input, 1, _, enabled, _} = activate(paying, 11)
+    {:awaiting_input, 1, p, spent, _} = activate(enabled, 12)
+    refute Map.has_key?(spent.objects, 12)
+
+    cancel = fn keep ->
+      Engine.handle_action(spent, 1, {:respond, p.id, {:cancel, keep: keep}})
+    end
+
+    assert {:ok, all, _} = cancel.(:all)
+    assert {:ok, retained, events} = cancel.([12])
+    assert retained.players[1].life == 19
+    assert retained.players == all.players
+    assert retained.objects == all.objects
+
+    assert Enum.any?(
+             events,
+             &match?(%Preme.Events.ActionCancelled{reversed_mana_abilities: []}, &1)
+           )
+
+    assert {:ok, reversed, _} = cancel.([])
+    assert reversed.objects[12].tapped?
+    assert reversed.players[1].life == 20
+  end
+
   test "retaining tap cost retains prerequisite untap" do
     check_dependency(:tap, [])
   end

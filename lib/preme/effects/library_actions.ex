@@ -1623,7 +1623,12 @@ defmodule Preme.Effects.LibraryActions do
     # CR 701.20e / CR 800.4a / D13 / D16: When `dest == :library_top`, keep chosen card(s) in
     # `{:library, pid}` at the head of the library via `%Events.LibraryTopPut{}` (skipping any
     # player who left the game during the chosen moves) and move remaining looked cards to `rest_dest`.
-    still_live_picks = Enum.filter(live_picks, &live_player?(state, &1.player_id))
+    still_live_picks =
+      Enum.filter(live_picks, fn pick ->
+        live_player?(state, pick.player_id) and
+          live_player?(state, Map.get(pick, :library_owner_id, pick.player_id))
+      end)
+
     top_events = look_pick_top_events(dest, still_live_picks)
 
     if rest_dest in [:top_any_order, :bottom_any_order] do

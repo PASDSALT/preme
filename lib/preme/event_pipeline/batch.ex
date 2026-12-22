@@ -8,7 +8,7 @@ defmodule Preme.EventPipeline.Batch do
   after every derived sub-batch completes.
   """
 
-  @type sub_batch :: list() | {:draw_move, term(), term()}
+  @type sub_batch :: list() | {:draw, term()} | {:draw_move, term(), term()}
 
   @type t :: %__MODULE__{
           before_state: term(),

@@ -934,5 +934,135 @@ defmodule Preme.EngineApiTest do
            )
 
     refute Preme.Projection.Details.object_visible_to_viewer?(s_foretold, rules, exile_oid, :bob)
+
+    # 8. EventPipeline.determinize_prompt checks ctx[:batch] and ctx[:draw_completion] with real list applied: []
+    [lib_top | _] = Zones.ids(s, {:library, :alice})
+    moved = %{lib_top => lib_top + 1000}
+
+    clean_plan = %{
+      pending: 0,
+      items: %{
+        0 => %{finished?: false, side_done: [], side_subs: [], subs: [%{applied: []}]},
+        1 => %{finished?: false, side_done: [], side_subs: [], subs: [%{applied: []}]}
+      }
+    }
+
+    batch_ref_prompt = %Preme.Prompt{
+      id: 101,
+      player_id: :alice,
+      kind: :choose_replacement,
+      message: "Choose",
+      options: %{},
+      continuation:
+        {Preme.EventPipeline, :handle_replacement_choice,
+         %{
+           plan: clean_plan,
+           batch:
+             Preme.EventPipeline.Batch.new(
+               s,
+               %{},
+               [],
+               [{:draw, %Preme.Events.DrawCard{player_id: :alice, object_id: lib_top}}],
+               1
+             )
+         }}
+    }
+
+    assert {:ok, ^batch_ref_prompt} =
+             Preme.EventPipeline.determinize_prompt(s, batch_ref_prompt, %{})
+
+    assert {:error, :batched_private_choices} =
+             Preme.EventPipeline.determinize_prompt(s, batch_ref_prompt, moved)
+
+    draw_comp_prompt = %Preme.Prompt{
+      id: 102,
+      player_id: :alice,
+      kind: :choose_replacement,
+      message: "Choose",
+      options: %{},
+      continuation:
+        {Preme.EventPipeline, :handle_replacement_choice,
+         %{
+           plan: clean_plan,
+           draw_completion: %Preme.Events.DrawCard{player_id: :alice, object_id: lib_top}
+         }}
+    }
+
+    assert {:error, :batched_private_choices} =
+             Preme.EventPipeline.determinize_prompt(s, draw_comp_prompt, moved)
+
+    # 9. Paused Cascade stores only prev_top + prev_lib_len (no hidden prev_lib order leak)
+    repl = fn name, dest ->
+      struct!(Preme.CardDefinition,
+        oracle_id: name,
+        name: name,
+        layout: "normal",
+        types: [:enchantment],
+        supported?: true,
+        abilities: [
+          %{
+            kind: :replacement,
+            id: {:line, 1},
+            line: 1,
+            pattern: {:zone_move, %{object: :any, from: :library, to: :exile}},
+            modification: {:redirect, dest},
+            text: name
+          }
+        ]
+      )
+    end
+
+    bear =
+      struct!(Preme.CardDefinition,
+        oracle_id: "bear",
+        name: "Bear",
+        layout: "normal",
+        types: [:creature],
+        mana_cost: %{generic: 2},
+        mana_value: 2,
+        power: 2,
+        toughness: 2,
+        supported?: true
+      )
+
+    {:ok, cas_s, _} =
+      Engine.from_setup(%{
+        turn_order: [:alice, :bob],
+        active_player_id: :alice,
+        step: :precombat_main,
+        players: %{
+          alice: %{
+            battlefield: [
+              %{card_def: repl.("ToGY", :owner_graveyard)},
+              %{card_def: repl.("ToHand", :hand)}
+            ],
+            library: [%{card_def: bear}, %{card_def: bear}, %{card_def: bear}]
+          },
+          bob: %{}
+        }
+      })
+
+    [c_top, c2, c3] = Zones.ids(cas_s, {:library, :alice})
+
+    assert {:awaiting_input, :alice, cas_p, _cas_paused, _} =
+             Preme.Effects.VM.run(
+               cas_s,
+               {:cascade, :self},
+               %{
+                 controller_id: :alice,
+                 source_object_id: nil,
+                 source_lki: %{characteristics: %{mana_value: 3}}
+               },
+               {Preme.Turn, :grant_priority_with_sba, %{player_id: :alice}}
+             )
+
+    {Preme.EventPipeline, :handle_replacement_choice,
+     %{k: {Preme.Effects.VM, :resume_cascade_exile_step, cas_meta}}} = cas_p.continuation
+
+    assert cas_meta.prev_top == c_top
+    assert cas_meta.prev_lib_len == 3
+    refute Map.has_key?(cas_meta, :prev_lib)
+    refute c2 in Map.values(cas_meta)
+    refute c3 in Map.values(cas_meta)
   end
 end

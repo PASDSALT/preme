@@ -123,7 +123,7 @@ defmodule Preme.Replacements do
     item = Map.fetch!(plan.items, idx)
     {phase, sub, item_after_pop} = pop_active_sub(item)
 
-    case answer_pending(state, sctx, Map.delete(sub, :paused_key), answer) do
+    case answer_pending(state, sctx, sub, answer) do
       {:error, _} = err ->
         err
 
@@ -155,36 +155,90 @@ defmodule Preme.Replacements do
         departed_pid
       ) do
     cleaned_items = drop_departed_plan_items(state, plan.items, departed_pid)
-    next_plan = %{plan | items: cleaned_items} |> Map.delete(:pending)
+
+    next_plan =
+      plan
+      |> prune_stale_shield_splits(plan.items, cleaned_items)
+      |> Map.put(:items, cleaned_items)
+      |> Map.delete(:pending)
+
     run(state, build_ctx(state), next_plan)
   end
 
   def handle_player_departed(%GameState{} = state, %{pending: idx} = plan, departed_pid) do
-    sctx =
-      state
-      |> build_ctx()
-      |> Plan.item_context(plan, idx)
-
     # A single choice may pause several expanded tokens or leave other
-    # items waiting. Remove every outstanding event for the departed player
-    # before resuming, including items that have not yet prompted.
-    items = drop_departed_plan_items(state, plan.items, departed_pid)
-    plan = Map.delete(%{plan | items: items}, :pending)
+    # items waiting. Clear any uncommitted pause on the active sub, then remove
+    # every outstanding event for the departed player before resuming.
+    cleared_items = Map.update!(plan.items, idx, &clear_active_pending_sub/1)
+    items = drop_departed_plan_items(state, cleared_items, departed_pid)
 
-    case resume_item_after_departure(state, sctx, Map.fetch!(items, idx)) do
-      {:choose, pid, kind, opts, paused_item} ->
-        {:choose, pid, kind, opts, Plan.pause(plan, idx, paused_item)}
+    plan =
+      plan
+      |> prune_stale_shield_splits(plan.items, items)
+      |> Map.put(:items, items)
+      |> Map.delete(:pending)
 
-      {:done_item, done_item} ->
-        next_plan = Plan.complete(plan, idx, done_item, :departure)
+    sctx = build_ctx(state)
+    item = Map.fetch!(items, idx)
 
-        run(state, sctx, next_plan)
+    if item.finished? do
+      next_plan = Plan.complete(plan, idx, item, :departure)
+      run(state, sctx, next_plan)
+    else
+      run_sctx = Plan.item_context(sctx, plan, idx)
+
+      case maybe_prompt_prevention_split(state, run_sctx, plan, idx) do
+        {:choose, pid, :choose_prevention_split, opts, next_plan} ->
+          {:choose, pid, :choose_prevention_split, opts, next_plan}
+
+        {:continue, next_plan} ->
+          resume_sctx = Plan.item_context(sctx, next_plan, idx)
+
+          case resume_item_after_departure(state, resume_sctx, Map.fetch!(next_plan.items, idx)) do
+            {:choose, pid, kind, opts, paused_item} ->
+              {:choose, pid, kind, opts, Plan.pause(next_plan, idx, paused_item)}
+
+            {:done_item, done_item} ->
+              done_plan = Plan.complete(next_plan, idx, done_item, :departure)
+              run(state, sctx, done_plan)
+          end
+      end
     end
   end
 
   def handle_player_departed(%GameState{} = state, plan, _departed_pid) do
     run(state, build_ctx(state), plan)
   end
+
+  defp clear_active_pending_sub(%{subs: [sub | rest]} = item) do
+    %{item | subs: [%{strip_uncommitted_applied_key(sub) | pending: nil} | rest]}
+  end
+
+  defp clear_active_pending_sub(%{subs: [], side_subs: [sub | rest]} = item) do
+    %{item | side_subs: [%{strip_uncommitted_applied_key(sub) | pending: nil} | rest]}
+  end
+
+  defp clear_active_pending_sub(item), do: item
+
+  @doc false
+  def prune_departed_non_active(%GameState{} = state, %{items: items} = plan, departed_pid) do
+    active_idx = Map.get(plan, :pending)
+
+    cleaned_items =
+      Map.new(items, fn
+        {^active_idx, item} ->
+          {active_idx, item}
+
+        {idx, item} ->
+          {idx, drop_departed_single_item(state, item, departed_pid)}
+      end)
+
+    plan
+    |> prune_stale_shield_splits(items, cleaned_items)
+    |> Map.put(:items, cleaned_items)
+  end
+
+  def prune_departed_non_active(_state, plan, _departed_pid), do: plan
 
   @doc false
   def active_sub_object_departed?(%GameState{} = state, %{pending: idx, items: items})
@@ -203,8 +257,13 @@ defmodule Preme.Replacements do
 
   def active_sub_object_departed?(_state, _plan), do: false
 
-  defp sub_event_departed?(state, %Events.MoveZone{object_id: oid, controller_id: ctrl}, _pid) do
-    not Player.live?(state.players, ctrl) or not Map.has_key?(state.objects, oid)
+  defp sub_event_departed?(
+         state,
+         %Events.MoveZone{object_id: oid, to: to, controller_id: ctrl},
+         _pid
+       ) do
+    (to == :battlefield and not is_nil(ctrl) and not Player.live?(state.players, ctrl)) or
+      not Map.has_key?(state.objects, oid)
   end
 
   defp sub_event_departed?(state, %Events.CreateToken{controller_id: ctrl}, _pid),
@@ -269,27 +328,73 @@ defmodule Preme.Replacements do
 
   defp drop_departed_plan_items(state, items, departed_pid) do
     Map.new(items, fn {idx, item} ->
-      item = recheck_counter_move(state, item)
-
-      if item.finished? do
-        {idx, item}
-      else
-        surviving = Enum.reject(item.subs, &sub_event_departed?(state, &1.event, departed_pid))
-
-        surviving_sides =
-          item
-          |> Map.get(:side_subs, [])
-          |> Enum.reject(&sub_event_departed?(state, &1.event, departed_pid))
-
-        {idx,
-         %{
-           item
-           | subs: surviving,
-             side_subs: surviving_sides,
-             finished?: surviving == [] and surviving_sides == []
-         }}
-      end
+      {idx, drop_departed_single_item(state, item, departed_pid)}
     end)
+  end
+
+  defp drop_departed_single_item(state, item, departed_pid) do
+    item = recheck_counter_move(state, item)
+
+    if item.finished? do
+      item
+    else
+      surviving = Enum.reject(item.subs, &sub_event_departed?(state, &1.event, departed_pid))
+
+      surviving_sides =
+        item
+        |> Map.get(:side_subs, [])
+        |> Enum.reject(&sub_event_departed?(state, &1.event, departed_pid))
+
+      %{
+        item
+        | subs: surviving,
+          side_subs: surviving_sides,
+          finished?: surviving == [] and surviving_sides == []
+      }
+    end
+  end
+
+  # CR 615.7 / CR 800.4a: If a departure removes an unfinished damage item that
+  # was part of a prior finite prevention-shield split, release that shield's
+  # unfinished allocations so remaining capacity is re-split over surviving items.
+  defp prune_stale_shield_splits(plan, old_items, new_items) do
+    dropped_idxs =
+      for {idx, old_item} <- old_items,
+          not old_item.finished?,
+          new_item = Map.fetch!(new_items, idx),
+          new_item.finished? or length(new_item.subs) < length(old_item.subs),
+          into: MapSet.new(),
+          do: idx
+
+    splits = Map.get(plan, :shield_splits, %{})
+
+    affected_eff_ids =
+      if MapSet.size(dropped_idxs) == 0 or map_size(splits) == 0 do
+        MapSet.new()
+      else
+        for {{eff_id, item_idx}, _cap} <- splits,
+            MapSet.member?(dropped_idxs, item_idx),
+            into: MapSet.new(),
+            do: eff_id
+      end
+
+    if MapSet.size(affected_eff_ids) == 0 do
+      plan
+    else
+      next_splits =
+        Map.reject(splits, fn {{eff_id, item_idx}, _cap} ->
+          MapSet.member?(affected_eff_ids, eff_id) and
+            (MapSet.member?(dropped_idxs, item_idx) or
+               not Map.fetch!(new_items, item_idx).finished?)
+        end)
+
+      next_decided =
+        plan
+        |> Map.get(:split_decided, MapSet.new())
+        |> MapSet.reject(fn {eff_id, _pid} -> MapSet.member?(affected_eff_ids, eff_id) end)
+
+      %{plan | shield_splits: next_splits, split_decided: next_decided}
+    end
   end
 
   # A concession during replacement ordering can remove either permanent.
@@ -864,6 +969,8 @@ defmodule Preme.Replacements do
   # --- The CR 616.1 loop for one event ---
 
   defp loop(state, sctx, sub) do
+    sub = Map.delete(sub, :paused_key)
+
     case classify(state, sub.event, sub.phase) do
       :none -> {:final, sub.notes ++ [sub.event]}
       kind -> step_candidates(state, sctx, sub, kind, applicable(state, sctx, kind, sub))
@@ -1041,10 +1148,15 @@ defmodule Preme.Replacements do
 
   # CR 614.12a / CR 205.3m: the choice must be an existing creature type.
   defp answer_pending(state, sctx, %{pending: {:value, :creature_type}} = sub, answer) do
+    answer_pending(state, sctx, %{sub | pending: {:value, :creature_type, false}}, answer)
+  end
+
+  defp answer_pending(state, sctx, %{pending: {:value, :creature_type, tapped?}} = sub, answer) do
     if is_binary(answer) and CreatureTypes.member?(answer) do
       ev = sub.event
       chosen = %{ev | choices: Map.put(ev.choices || %{}, :creature_type, answer)}
-      {:ok, loop(state, sctx, %{sub | event: chosen, pending: nil})}
+      chosen = if tapped?, do: %{chosen | enters_tapped?: true}, else: chosen
+      {:ok, loop(state, sctx, %{sub | event: chosen, pending: nil} |> Map.delete(:paused_key))}
     else
       {:error, {:invalid_creature_type, answer}}
     end
@@ -1052,10 +1164,15 @@ defmodule Preme.Replacements do
 
   # CR 614.12a / CR 105.1 / CR 105.4: the choice must be one of the five colors.
   defp answer_pending(state, sctx, %{pending: {:value, :color}} = sub, answer) do
+    answer_pending(state, sctx, %{sub | pending: {:value, :color, false}}, answer)
+  end
+
+  defp answer_pending(state, sctx, %{pending: {:value, :color, tapped?}} = sub, answer) do
     if answer in @valid_colors do
       ev = sub.event
       chosen = %{ev | choices: Map.put(ev.choices || %{}, :color, answer)}
-      {:ok, loop(state, sctx, %{sub | event: chosen, pending: nil})}
+      chosen = if tapped?, do: %{chosen | enters_tapped?: true}, else: chosen
+      {:ok, loop(state, sctx, %{sub | event: chosen, pending: nil} |> Map.delete(:paused_key))}
     else
       {:error, {:invalid_color_choice, answer}}
     end
@@ -1487,7 +1604,7 @@ defmodule Preme.Replacements do
 
   defp handle_modification(_state, _sctx, sub, cand, {:choose_value, value_kind, pid})
        when value_kind in [:color, :creature_type] do
-    prompt_entering_value(sub, cand, sub.event, value_kind, pid)
+    prompt_entering_value(sub, cand, sub.event, value_kind, pid, false)
   end
 
   defp handle_modification(
@@ -1495,10 +1612,10 @@ defmodule Preme.Replacements do
          _sctx,
          sub,
          cand,
-         {:choose_value_on_event, updated_ev, value_kind, pid}
+         {:choose_value_tapped, value_kind, pid}
        )
        when value_kind in [:color, :creature_type] do
-    prompt_entering_value(sub, cand, updated_ev, value_kind, pid)
+    prompt_entering_value(sub, cand, sub.event, value_kind, pid, true)
   end
 
   defp handle_modification(
@@ -1665,14 +1782,18 @@ defmodule Preme.Replacements do
      %{sub | pending: {:look_hand_opponent, pid, many, cand.source_entity_id}}}
   end
 
-  defp prompt_entering_value(sub, cand, ev, value_kind, pid) do
+  defp prompt_entering_value(sub, cand, ev, value_kind, pid, enters_tapped?) do
     opts = %{
       object_id: entering_object_id(ev),
       source_entity_id: cand.source_entity_id
     }
 
-    {:choose, pid, value_prompt_kind(value_kind), opts,
-     %{sub | event: ev, pending: {:value, value_kind}}}
+    pending =
+      if enters_tapped?,
+        do: {:value, value_kind, true},
+        else: {:value, value_kind}
+
+    {:choose, pid, value_prompt_kind(value_kind), opts, %{sub | event: ev, pending: pending}}
   end
 
   defp value_prompt_kind(:color), do: :choose_color
@@ -3503,11 +3624,12 @@ defmodule Preme.Replacements do
          %{modification: {:enters_tapped_and_choose, kind}, controller_id: pid}
        )
        when kind in [:color, :creature_type] do
-    tapped_ev = %{ev | enters_tapped?: true}
-
-    if Map.has_key?(tapped_ev.choices || %{}, kind),
-      do: {:event, tapped_ev},
-      else: {:choose_value_on_event, tapped_ev, kind, pid}
+    if Map.has_key?(ev.choices || %{}, kind) do
+      tapped_ev = %{ev | enters_tapped?: true}
+      {:event, tapped_ev}
+    else
+      {:choose_value_tapped, kind, pid}
+    end
   end
 
   defp modify(

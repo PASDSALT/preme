@@ -466,31 +466,22 @@ defmodule Preme.ResumableBatchTest do
            )
   end
 
-  test "sub-batch stamps move_batch_id and terminates game on PlayerLost" do
-    # Lifelink life gain replaced by a token creation (stamping batch_id!)
-    # AND a separate test verifying PlayerLost in a sub-batch ends the game immediately.
-    token_on_lifegain =
-      card("LifeToToken",
+  test "primary MoveZone and deferred DrawCard sub-batch share the same move_batch_id" do
+    repl = fn name, dest ->
+      card(name,
         types: [:enchantment],
         abilities: [
           %{
             kind: :replacement,
             id: {:line, 1},
             line: 1,
-            pattern: {:gain_life, :you},
-            modification:
-              {:create_tokens,
-               %{
-                 name: "Spirit",
-                 types: [:creature],
-                 subtypes: ["Spirit"],
-                 colors: [:W],
-                 power: 1,
-                 toughness: 1
-               }, 1}
+            pattern: {:zone_move, %{object: :any, from: :library, to: :hand}},
+            modification: {:redirect, dest},
+            text: "Redirect #{name}"
           }
         ]
       )
+    end
 
     {:ok, state, _} =
       Engine.from_setup(%{
@@ -500,33 +491,219 @@ defmodule Preme.ResumableBatchTest do
         players: %{
           alice: %{
             battlefield: [
-              %{card_def: creature("Vampire", [:lifelink], 2, 2)},
-              %{card_def: token_on_lifegain}
+              %{card_def: repl.("ToExile", :exile)},
+              %{card_def: repl.("ToGY", :owner_graveyard)}
+            ],
+            hand: [%{card_def: creature("HandBear", [], 2, 2)}],
+            library: [%{card_def: creature("LibBear", [], 2, 2)}]
+          },
+          bob: %{}
+        }
+      })
+
+    [hand_bear] = state.zones[{:hand, :alice}]
+    k = {__MODULE__, :done, %{}}
+
+    batch = [
+      %Events.MoveZone{
+        object_id: hand_bear,
+        to: :battlefield,
+        controller_id: :alice,
+        reason: :effect,
+        position: :bottom
+      },
+      %Events.DrawCard{player_id: :alice}
+    ]
+
+    assert {:awaiting_input, :alice, p1, paused, _} =
+             EventPipeline.apply_all_and_continue(state, batch, k, [])
+
+    assert p1.kind == :choose_replacement
+    exile_cand = Enum.find(p1.options.candidates, &String.contains?(&1.source_name, "ToExile"))
+
+    assert {:ok, done_s, evs} =
+             Engine.handle_action(paused, :alice, {:respond, p1.id, exile_cand.id})
+
+    bf_bear = Enum.find(done_s.zones[:battlefield], &(done_s.objects[&1].base.name == "HandBear"))
+    [exiled_bear] = done_s.zones[:exile]
+
+    bf_batch_id = done_s.objects[bf_bear].meta.move_batch_id
+    exile_batch_id = done_s.objects[exiled_bear].meta.move_batch_id
+    assert is_integer(bf_batch_id)
+    assert bf_batch_id == exile_batch_id
+
+    move_batch_ids =
+      evs
+      |> Enum.filter(&match?(%Events.MoveZone{}, &1))
+      |> Enum.map(& &1.batch_id)
+
+    assert move_batch_ids == [bf_batch_id, bf_batch_id]
+  end
+
+  test "multi-draw batch defers subsequent draws in order and handles empty library cleanly" do
+    # Replacements only apply to creature cards moving from library to hand.
+    # Library order: [TopCreature, SecondLand]. Without deferred_draw_players tracking,
+    # the second DrawCard would execute synchronously BEFORE the first paused DrawCard
+    # and steal TopCreature out of order!
+    creature_repl = fn name, dest ->
+      card(name,
+        types: [:enchantment],
+        abilities: [
+          %{
+            kind: :replacement,
+            id: {:line, 1},
+            line: 1,
+            pattern: {:zone_move, %{object: {:type, :creature}, from: :library, to: :hand}},
+            modification: {:redirect, dest},
+            text: "Redirect #{name}"
+          }
+        ]
+      )
+    end
+
+    land = card("Forest", types: [:land], subtypes: ["Forest"], mana_cost: %{}, mana_value: 0)
+
+    {:ok, state, _} =
+      Engine.from_setup(%{
+        turn_order: [:alice, :bob],
+        active_player_id: :alice,
+        step: :precombat_main,
+        players: %{
+          alice: %{
+            battlefield: [
+              %{card_def: creature_repl.("ToExile", :exile)},
+              %{card_def: creature_repl.("ToGY", :owner_graveyard)}
+            ],
+            library: [
+              %{card_def: creature("TopCreature", [], 2, 2)},
+              %{card_def: land}
             ]
           },
           bob: %{}
         }
       })
 
-    vamp = Enum.find(state.zones.battlefield, &(state.objects[&1].base.name == "Vampire"))
     k = {__MODULE__, :done, %{}}
+    two_draws = [%Events.DrawCard{player_id: :alice}, %Events.DrawCard{player_id: :alice}]
+
+    assert {:awaiting_input, :alice, p1, paused, _} =
+             EventPipeline.apply_all_and_continue(state, two_draws, k, [])
+
+    assert p1.kind == :choose_replacement
+    # Second draw must NOT have stolen TopCreature or moved Forest yet.
+    assert length(paused.zones[{:library, :alice}]) == 2
+    assert paused.zones[{:hand, :alice}] == []
+
+    exile_cand = Enum.find(p1.options.candidates, &String.contains?(&1.source_name, "ToExile"))
 
     assert {:ok, done_s, evs} =
+             Engine.handle_action(paused, :alice, {:respond, p1.id, exile_cand.id})
+
+    # Draw 1 redirected TopCreature to exile (draw_number 1); Draw 2 drew Forest to hand (draw_number 2).
+    assert [exiled_oid] = done_s.zones[:exile]
+    assert done_s.objects[exiled_oid].base.name == "TopCreature"
+    assert [hand_oid] = done_s.zones[{:hand, :alice}]
+    assert done_s.objects[hand_oid].base.name == "Forest"
+    assert done_s.zones[{:library, :alice}] == []
+
+    draw_evs = Enum.filter(evs, &match?(%Events.DrawCard{}, &1))
+
+    assert [
+             %Events.DrawCard{failed?: false, draw_number: 1},
+             %Events.DrawCard{failed?: false, draw_number: 2}
+           ] = draw_evs
+
+    # Empty library on second deferred draw (1-card library + 2 draws -> CR 121.4 / CR 704.5b)
+    {:ok, one_card_state, _} =
+      Engine.from_setup(%{
+        turn_order: [:alice, :bob],
+        active_player_id: :alice,
+        step: :precombat_main,
+        players: %{
+          alice: %{
+            battlefield: [
+              %{card_def: creature_repl.("ToExile", :exile)},
+              %{card_def: creature_repl.("ToGY", :owner_graveyard)}
+            ],
+            library: [%{card_def: creature("OnlyCard", [], 2, 2)}]
+          },
+          bob: %{}
+        }
+      })
+
+    assert {:awaiting_input, :alice, p_one, paused_one, _} =
+             EventPipeline.apply_all_and_continue(one_card_state, two_draws, k, [])
+
+    exile_cand_one =
+      Enum.find(p_one.options.candidates, &String.contains?(&1.source_name, "ToExile"))
+
+    assert {:ok, done_empty, evs_empty} =
+             Engine.handle_action(paused_one, :alice, {:respond, p_one.id, exile_cand_one.id})
+
+    assert done_empty.players.alice.drew_from_empty_library?
+    assert length(done_empty.zones[:exile]) == 1
+
+    assert [
+             %Events.DrawCard{failed?: false},
+             %Events.DrawCard{failed?: true}
+           ] = Enum.filter(evs_empty, &match?(%Events.DrawCard{}, &1))
+  end
+
+  test "sub-batch emitting PlayerLost terminates the game via maybe_end_game_after_losses" do
+    {:ok, state, _} =
+      Engine.from_setup(%{
+        turn_order: [:alice, :bob],
+        active_player_id: :alice,
+        step: :precombat_main,
+        players: %{
+          alice: %{
+            battlefield: [
+              %{card_def: life_repl("Plus One", 1, "Gain 1 extra life")},
+              %{card_def: life_repl("Plus Two", 2, "Gain 2 extra life")}
+            ]
+          },
+          bob: %{}
+        }
+      })
+
+    k = {__MODULE__, :done, %{}}
+
+    assert {:awaiting_input, :alice, p1, paused, _} =
              EventPipeline.apply_all_and_continue(
                state,
-               [%Events.DealDamage{source_id: vamp, target: {:player, :bob}, amount: 2}],
+               [%Events.LifeChange{player_id: :alice, delta: 2, new_life: 22}],
                k,
                []
              )
 
-    # If the replacement matched, the created Spirit token has move_batch_id stamped
-    case Enum.find(done_s.zones.battlefield, &(done_s.objects[&1].base.name == "Spirit")) do
-      nil ->
-        # Fallback: verify PlayerLost in sub-batch ends game via direct Batch check
-        assert Enum.any?(evs, &match?(%Events.DealDamage{}, &1))
+    # Inject a pending sub-batch emitting PlayerLost into the paused EventPipeline continuation
+    {EventPipeline, :handle_replacement_choice, ctx} = paused.pending_prompt.continuation
 
-      spirit_oid ->
-        assert is_integer(done_s.objects[spirit_oid].meta.move_batch_id)
-    end
+    batch =
+      EventPipeline.Batch.new(
+        state,
+        %{},
+        [],
+        [[%Events.PlayerLost{player_id: :bob, reason: :effect}]],
+        state.counters.next_timestamp
+      )
+
+    paused_with_loss =
+      put_in(
+        paused.pending_prompt.continuation,
+        {EventPipeline, :handle_replacement_choice, Map.put(ctx, :batch, batch)}
+      )
+
+    assert {:ok, finished, evs} =
+             Engine.handle_action(
+               paused_with_loss,
+               :alice,
+               {:respond, p1.id, hd(p1.options.candidates).id}
+             )
+
+    assert finished.status == :finished
+    assert finished.outcome == {:win, :alice}
+    assert finished.players.bob.lost?
+    assert Enum.any?(evs, &match?(%Events.GameEnded{outcome: {:win, :alice}}, &1))
   end
 end

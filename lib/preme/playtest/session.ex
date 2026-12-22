@@ -137,6 +137,8 @@ defmodule Preme.Playtest.Session do
     }
   end
 
+  # Assumes an announcement keeps a stable `action_id` across its own steps
+  # (e.g., `:choose_play_permission` is land-play-only and never transitions to `{:spell, id}`).
   defp opens_nested_announcement?([top | _] = frames, after_action_id) do
     not is_nil(after_action_id) and after_action_id != :none and not is_nil(top.action_id) and
       not Enum.any?(frames, &(&1.action_id == after_action_id))
@@ -271,7 +273,8 @@ defmodule Preme.Playtest.Session do
     if f.mana in rev do
       undo(f.children ++ rest, List.delete(rev, f.mana), f.ids ++ ids, kept)
     else
-      undo(rest, rev, ids, [f | kept])
+      {ids2, rev2, kept_children} = undo(f.children, rev, ids, [])
+      undo(rest, rev2, ids2, [%{f | children: kept_children} | kept])
     end
   end
 end

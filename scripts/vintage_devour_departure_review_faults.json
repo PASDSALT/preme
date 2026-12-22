@@ -3,9 +3,9 @@
   "test": "test/preme/vintage_devour*_test.exs",
   "edits": [
     {
-      "find": "when reason in [:myriad_attack, :mobilize_attack, :devour] do",
+      "find": "if replacement_prompt_needs_refresh?(state, prompt, plan) do",
       "replace": {
-        "keep_departed_offer": "when reason in [:myriad_attack, :mobilize_attack] do"
+        "keep_departed_offer": "if false do"
       }
     }
   ]

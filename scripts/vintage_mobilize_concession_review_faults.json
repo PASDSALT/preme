@@ -3,9 +3,9 @@
   "test": "test/preme/vintage_mobilize*_test.exs",
   "edits": [
     {
-      "find": "when reason in [:myriad_attack, :mobilize_attack, :devour] do",
+      "find": "    :mobilize_attack,\n",
       "replace": {
-        "stale_prompt": "when reason in [:myriad_attack, :devour] do"
+        "stale_prompt": ""
       }
     },
     {

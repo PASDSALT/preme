@@ -9,9 +9,9 @@
       }
     },
     {
-      "find": "when is_integer(oid) and not is_map_key(state.objects, oid) do",
+      "find": "      missing_prompt_object?(state, opts) or\n      Replacements.active_sub_object_departed?(state, plan)",
       "replace": {
-        "stale_borrowed_choice": "when is_integer(oid) and is_map_key(state.objects, oid) do"
+        "stale_borrowed_choice": "      false"
       }
     }
   ]

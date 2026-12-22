@@ -788,5 +788,184 @@ defmodule Preme.AnnouncementRefreshTest do
       assert final.zones[{:hand, :a}] == []
       assert final.objects[rig_oid].counters == %{}
     end
+
+    test "cancelling inner Tax propagates kept non-reversible mana ability into enclosing Caster (CR 734.1)" do
+      scry_and_mana = {:seq, [{:scry, :controller, 1}, {:add_mana, :C, 1}]}
+      {state, store, rig_oid, caster_oid} = rig_caster_fixture(1, scry_and_mana)
+
+      lib_card =
+        card("Plains", oracle_id: "plains", types: [:land], mana_cost: %{}, mana_value: 0)
+
+      {oid, state} = Preme.GameState.allocate_object_id(state)
+      {eid, state} = Preme.GameState.allocate_entity_id(state)
+      {ts, state} = Preme.GameState.allocate_timestamp(state)
+
+      lib_obj = %Preme.GameObject{
+        object_id: oid,
+        entity_id: eid,
+        definition_id: "plains",
+        owner_id: :a,
+        controller_id: :a,
+        zone: {:library, :a},
+        base: lib_card,
+        timestamp: ts
+      }
+
+      state =
+        state
+        |> put_in([Access.key(:objects), oid], lib_obj)
+        |> put_in([Access.key(:zones), {:library, :a}], [oid])
+
+      # Activate Rig line 1 -> Caster -> cast Tax -> Rig line 2 (scry 1) -> answer scry
+      {s4, session, _recs, _} =
+        run_actions(state, store, [
+          {:a, {:activate_mana_ability, rig_oid, {:line, 1}}},
+          {:a, {:activate_mana_ability, caster_oid, {:line, 1}}},
+          {:a, :cast},
+          {:a, {:activate_mana_ability, rig_oid, {:line, 2}}}
+        ])
+
+      assert s4.pending_prompt.kind == :scry
+      scry_answer = {:respond, s4.pending_prompt.id, %{top: [oid], bottom: []}}
+
+      # Cancel Tax directly (retaining irreversible Rig line 2!), decline Caster (:done),
+      # then cancel outer Rig line 1:
+      # - Rig line 2 (irreversible scry) MUST remain retained (0 counters, {C: 1})
+      # - Caster (whose prefix + suffix are both reversible and independent of Rig line 2)
+      #   MUST be rolled back cleanly as a whole (restoring Caster's +1/+1 counter and undoing its {C: 1})!
+      {final, session, _recs, _} =
+        run_actions(
+          s4,
+          store,
+          [
+            {:a, scry_answer},
+            {:a, :cancel},
+            {:a, :done},
+            {:a, :cancel}
+          ],
+          session
+        )
+
+      assert final.pending_prompt == nil
+      assert final.objects[rig_oid].counters == %{}
+      assert final.objects[caster_oid].counters == %{"+1/+1" => 1}
+      assert final.players.a.mana_pool.mana[:C] == 1
+
+      assert {:cancelled, %{root_attempt: 1, rolled_back_attempts: rolled_back}} =
+               session.last.outcome
+
+      assert 1 in rolled_back
+      assert 2 in rolled_back
+      refute 4 in rolled_back
+      refute 5 in rolled_back
+    end
+
+    test "Session.undo records reversed child mana ability inside a retained parent mana ability" do
+      optional =
+        {:may_pay_cost, :controller, [{:mana, %{generic: 1}}],
+         %{if_paid: {:add_mana, :G, 2}, if_not_paid: nil}}
+
+      rig =
+        card("Rig",
+          oracle_id: "rig_child",
+          types: [:artifact],
+          mana_cost: %{},
+          mana_value: 0,
+          abilities: [
+            %{
+              id: {:line, 1},
+              line: 1,
+              kind: :activated,
+              source_zones: [:battlefield],
+              cost: [:tap],
+              targets: [],
+              effect: {:seq, [optional, optional, {:add_mana, :C, 1}]}
+            }
+          ]
+        )
+
+      forest =
+        card("Forest",
+          oracle_id: "forest_child",
+          types: [:land],
+          subtypes: ["Forest"],
+          mana_cost: %{},
+          mana_value: 0
+        )
+
+      mountain =
+        card("Mountain",
+          oracle_id: "mountain_child",
+          types: [:land],
+          subtypes: ["Mountain"],
+          mana_cost: %{},
+          mana_value: 0
+        )
+
+      dragon =
+        card("Dragon",
+          oracle_id: "dragon_child",
+          types: [:creature],
+          mana_cost: %{R: 2, generic: 4},
+          mana_value: 6,
+          power: 5,
+          toughness: 5
+        )
+
+      store = Preme.CardStore.new([rig, forest, mountain, dragon])
+
+      {:ok, state, labels} =
+        Engine.from_setup(%{
+          turn_order: [:alice, :bob],
+          active_player_id: :alice,
+          step: :precombat_main,
+          seed: 7,
+          players: %{
+            alice: %{
+              battlefield: [
+                %{card_def: rig, label: "rig"},
+                %{card_def: forest, label: "one"},
+                %{card_def: mountain, label: "two"}
+              ],
+              hand: [%{card_def: dragon, label: "spell"}]
+            },
+            bob: %{}
+          }
+        })
+
+      oid = fn label ->
+        eid = Map.fetch!(labels, label)
+        Enum.find_value(state.objects, fn {id, o} -> if o.entity_id == eid, do: id end)
+      end
+
+      rig_oid = oid.("rig")
+      one_oid = oid.("one")
+      two_oid = oid.("two")
+      spell_oid = oid.("spell")
+
+      {final, session, _recs, _} =
+        run_actions(state, store, [
+          {:alice, {:cast_spell, spell_oid}},
+          {:alice, {:activate_mana_ability, rig_oid, {:line, 1}}},
+          {:alice, {:activate_mana_ability, one_oid, {:intrinsic_mana, "Forest"}}},
+          {:alice, {:respond, false}},
+          {:alice, {:activate_mana_ability, two_oid, {:intrinsic_mana, "Mountain"}}},
+          {:alice, {:respond, %{pay: %{R: 1}}}},
+          {:alice, {:respond, {:cancel, keep: [rig_oid]}}}
+        ])
+
+      refute final.objects[one_oid].tapped?
+      assert final.objects[two_oid].tapped?
+      assert final.objects[rig_oid].tapped?
+
+      # Attempt 3 (Forest) was a child inside retained Rig (Attempt 2), and MUST be recorded as rolled back!
+      assert {:cancelled, %{root_attempt: 1, rolled_back_attempts: rolled_back}} =
+               session.last.outcome
+
+      assert 1 in rolled_back
+      assert 3 in rolled_back
+      refute 2 in rolled_back
+      refute 5 in rolled_back
+    end
   end
 end

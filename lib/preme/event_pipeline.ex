@@ -145,24 +145,38 @@ defmodule Preme.EventPipeline do
 
     batch_id = state_after_rep.counters.next_timestamp
 
-    {after_state, raw_emitted} =
-      Enum.reduce(ordered_events, {state_after_rep, []}, fn ev, {acc_state, acc_emitted} ->
-        {next_state, new_events} = execute(acc_state, ev, pre_lki)
-        {next_state, acc_emitted ++ new_events}
-      end)
+    {after_state, raw_emitted, _deferred_draw_pids} =
+      Enum.reduce(
+        ordered_events,
+        {state_after_rep, [], MapSet.new()},
+        fn ev, {acc_state, acc_emitted, deferred_pids} ->
+          exec_lki =
+            if MapSet.size(deferred_pids) > 0,
+              do: Map.put(pre_lki, :deferred_draw_players, deferred_pids),
+              else: pre_lki
+
+          {next_state, new_events} = execute(acc_state, ev, exec_lki)
+
+          next_deferred_pids =
+            Enum.reduce(new_events, deferred_pids, fn
+              {:deferred_draw, %Events.DrawCard{player_id: pid}}, set -> MapSet.put(set, pid)
+              _, set -> set
+            end)
+
+          {next_state, acc_emitted ++ new_events, next_deferred_pids}
+        end
+      )
 
     {deferred_wrappers, rest_emitted} =
       Enum.split_with(raw_emitted, &match?({:deferred_damage_counter, _}, &1))
 
     {deferred_draw_wrappers, emitted} =
-      Enum.split_with(rest_emitted, &match?({:deferred_draw_move, _, _}, &1))
+      Enum.split_with(rest_emitted, &match?({:deferred_draw, _}, &1))
 
     deferred = Enum.map(deferred_wrappers, fn {:deferred_damage_counter, ev} -> ev end)
 
     deferred_draws =
-      Enum.map(deferred_draw_wrappers, fn {:deferred_draw_move, draw_ev, move} ->
-        {:draw_move, draw_ev, move}
-      end)
+      Enum.map(deferred_draw_wrappers, fn {:deferred_draw, draw_ev} -> {:draw, draw_ev} end)
 
     {after_state, emitted} = stamp_move_batch_id(after_state, emitted, batch_id)
 
@@ -645,42 +659,48 @@ defmodule Preme.EventPipeline do
 
         finish_batch_and_continue(final_state, new_events, k, prior_events, with_batch?)
 
-      {:next, {:draw_move, draw_ev, move}, next_batch} ->
-        case Replacements.plan_batch(state, [move]) do
-          {:done, replaced_subs} ->
-            {after_subs, sub_emitted} =
-              execute_replaced_draw_sub_batch(
-                state,
-                replaced_subs,
-                draw_ev,
-                next_batch.pre_lki,
-                batch_id
-              )
+      {:next, {:draw, %Events.DrawCard{player_id: pid} = draw_ev}, next_batch} ->
+        case List.first(Zones.card_ids(state, {:library, pid})) do
+          nil ->
+            # CR 121.4 / CR 704.5b: Mark player as having attempted to draw from empty library.
+            player = Map.fetch!(state.players, pid)
+            players = Map.put(state.players, pid, %{player | drew_from_empty_library?: true})
+            next_state = %{state | players: players}
 
             advance_sub_batches(
-              after_subs,
-              Batch.append_emitted(next_batch, sub_emitted),
+              next_state,
+              Batch.append_emitted(next_batch, [%{draw_ev | failed?: true}]),
               k,
               prior_events,
               with_batch?
             )
 
-          {:choose, pid, kind, prompt_opts, sub_plan} ->
-            pause_for_replacement_choice(
+          top_oid ->
+            move = CompoundMove.for_draw(pid, top_oid)
+
+            advance_draw_sub_batch(
               state,
-              pid,
-              kind,
-              prompt_opts,
-              %{
-                plan: sub_plan,
-                k: k,
-                with_batch?: with_batch?,
-                batch: next_batch,
-                draw_completion: draw_ev
-              },
-              prior_events
+              %{draw_ev | object_id: top_oid},
+              move,
+              next_batch,
+              batch_id,
+              k,
+              prior_events,
+              with_batch?
             )
         end
+
+      {:next, {:draw_move, draw_ev, move}, next_batch} ->
+        advance_draw_sub_batch(
+          state,
+          draw_ev,
+          move,
+          next_batch,
+          batch_id,
+          k,
+          prior_events,
+          with_batch?
+        )
 
       {:next, sub_events, next_batch} ->
         case Replacements.plan_batch(state, sub_events) do
@@ -709,6 +729,53 @@ defmodule Preme.EventPipeline do
     end
   end
 
+  defp advance_draw_sub_batch(
+         state,
+         draw_ev,
+         move,
+         next_batch,
+         batch_id,
+         k,
+         prior_events,
+         with_batch?
+       ) do
+    case Replacements.plan_batch(state, [move]) do
+      {:done, replaced_subs} ->
+        {after_subs, sub_emitted} =
+          execute_replaced_draw_sub_batch(
+            state,
+            replaced_subs,
+            draw_ev,
+            next_batch.pre_lki,
+            batch_id
+          )
+
+        advance_sub_batches(
+          after_subs,
+          Batch.append_emitted(next_batch, sub_emitted),
+          k,
+          prior_events,
+          with_batch?
+        )
+
+      {:choose, pid, kind, prompt_opts, sub_plan} ->
+        pause_for_replacement_choice(
+          state,
+          pid,
+          kind,
+          prompt_opts,
+          %{
+            plan: sub_plan,
+            k: k,
+            with_batch?: with_batch?,
+            batch: next_batch,
+            draw_completion: draw_ev
+          },
+          prior_events
+        )
+    end
+  end
+
   defp execute_replaced_sub_batch(state, replaced_subs, pre_lki, batch_id) do
     {notes, actual_subs} =
       Enum.split_with(replaced_subs, &match?(%Events.ReplacementsOrdered{}, &1))
@@ -726,10 +793,25 @@ defmodule Preme.EventPipeline do
   end
 
   defp execute_replaced_draw_sub_batch(state, replaced_subs, draw_ev, pre_lki, batch_id) do
-    {after_subs, moved_events} =
-      execute_replaced_sub_batch(state, replaced_subs, pre_lki, batch_id)
+    {notes, actual_subs} =
+      Enum.split_with(replaced_subs, &match?(%Events.ReplacementsOrdered{}, &1))
 
-    finish_draw_from_moved_events(after_subs, draw_ev, moved_events)
+    {after_subs, moved_events} =
+      (actual_subs ++ notes)
+      |> Enum.reduce({state, []}, fn ev, {acc_state, acc_evs} ->
+        {next_state, evs} = execute(acc_state, ev, pre_lki)
+        {next_state, acc_evs ++ evs}
+      end)
+
+    {after_subs, moved_events} = stamp_move_batch_id(after_subs, moved_events, batch_id)
+
+    {after_draw, draw_events} =
+      if after_subs.status == :finished,
+        do: {after_subs, moved_events},
+        else: finish_draw_from_moved_events(after_subs, draw_ev, moved_events)
+
+    {after_end, end_events} = maybe_end_game_after_losses(after_draw, draw_events)
+    {after_end, draw_events ++ end_events}
   end
 
   defp illegal_hidden_filtered_discard?(replaced) do
@@ -826,8 +908,15 @@ defmodule Preme.EventPipeline do
     if replacement_prompt_needs_refresh?(state, prompt, plan) do
       refresh_replacement(%{state | pending_prompt: nil}, departed_pid, ctx, events)
     else
-      {:awaiting_input, prompt.player_id, prompt,
-       %{state | priority_player_id: nil, pending_prompt: prompt}, events}
+      pruned_plan = Replacements.prune_departed_non_active(state, plan, departed_pid)
+
+      updated = %{
+        prompt
+        | continuation: {__MODULE__, :handle_replacement_choice, %{ctx | plan: pruned_plan}}
+      }
+
+      {:awaiting_input, prompt.player_id, updated,
+       %{state | priority_player_id: nil, pending_prompt: updated}, events}
     end
   end
 
@@ -2524,16 +2613,24 @@ defmodule Preme.EventPipeline do
   defp maybe_record_permission_use(th, _perm_use), do: th
 
   defp execute_live_draw_card(state, pid, ev, pre_lki) do
-    case List.first(Zones.card_ids(state, {:library, pid})) do
-      nil ->
-        # CR 121.4 / CR 704.5b: Mark player as having attempted to draw from empty library.
-        player = Map.fetch!(state.players, pid)
-        players = Map.put(state.players, pid, %{player | drew_from_empty_library?: true})
-        {%{state | players: players}, [%{ev | failed?: true}]}
+    already_deferred? =
+      Map.get(pre_lki, :defer_damage_counters?, false) and
+        MapSet.member?(Map.get(pre_lki, :deferred_draw_players, MapSet.new()), pid)
 
-      top_oid ->
-        move = CompoundMove.for_draw(pid, top_oid)
-        execute_draw_move(state, %{ev | object_id: top_oid}, move, pre_lki)
+    if already_deferred? do
+      {state, [{:deferred_draw, ev}]}
+    else
+      case List.first(Zones.card_ids(state, {:library, pid})) do
+        nil ->
+          # CR 121.4 / CR 704.5b: Mark player as having attempted to draw from empty library.
+          player = Map.fetch!(state.players, pid)
+          players = Map.put(state.players, pid, %{player | drew_from_empty_library?: true})
+          {%{state | players: players}, [%{ev | failed?: true}]}
+
+        top_oid ->
+          move = CompoundMove.for_draw(pid, top_oid)
+          execute_draw_move(state, %{ev | object_id: top_oid}, move, pre_lki)
+      end
     end
   end
 
@@ -2545,7 +2642,7 @@ defmodule Preme.EventPipeline do
         finish_draw_from_moved_events(next_state, draw_ev, moved_events)
 
       {{:choose, _pid, _kind, _opts, _plan}, true} ->
-        {state, [{:deferred_draw_move, draw_ev, move}]}
+        {state, [{:deferred_draw, %{draw_ev | object_id: nil}}]}
 
       {{:choose, pid, kind, _opts, _plan}, false} ->
         raise ArgumentError,
@@ -3996,10 +4093,12 @@ defmodule Preme.EventPipeline do
 
   def determinize_prompt(
         _state,
-        %Prompt{continuation: {__MODULE__, :handle_replacement_choice, %{plan: %{} = plan}}} = p,
+        %Prompt{
+          continuation: {__MODULE__, :handle_replacement_choice, %{plan: %{} = plan} = ctx}
+        } = p,
         moves
       ) do
-    if replacement_plan_determinizable?(plan, moves),
+    if replacement_plan_determinizable?(plan, ctx, moves),
       do: {:ok, p},
       else: {:error, :batched_private_choices}
   end
@@ -4013,7 +4112,7 @@ defmodule Preme.EventPipeline do
 
   def determinize_prompt(_state, _prompt, _moves), do: {:error, :incompatible_checkpoint}
 
-  defp replacement_plan_determinizable?(plan, moves) do
+  defp replacement_plan_determinizable?(plan, ctx, moves) do
     pending_idx = Map.get(plan, :pending)
     items = Map.get(plan, :items, %{})
 
@@ -4030,13 +4129,26 @@ defmodule Preme.EventPipeline do
           not Map.get(item, :finished?, false) and
             Map.get(item, :side_done, []) == [] and
             Map.get(item, :side_subs, []) == [] and
-            Enum.all?(
-              Map.get(item, :subs, []),
-              &(MapSet.size(Map.get(&1, :applied, MapSet.new())) == 0)
-            )
+            Enum.all?(Map.get(item, :subs, []), &Enum.empty?(Map.get(&1, :applied, [])))
       end)
 
-    no_prior_splits? and other_items_clean? and not plan_references_moved_oid?(plan, moves)
+    batch_clean? =
+      case Map.get(ctx, :batch) do
+        %Batch{emitted: emitted, pending_sub_batches: sub_batches} ->
+          not plan_references_moved_oid?({emitted, sub_batches}, moves)
+
+        _ ->
+          true
+      end
+
+    draw_clean? =
+      case Map.get(ctx, :draw_completion) do
+        nil -> true
+        draw_ev -> not plan_references_moved_oid?(draw_ev, moves)
+      end
+
+    no_prior_splits? and other_items_clean? and batch_clean? and draw_clean? and
+      not plan_references_moved_oid?(plan, moves)
   end
 
   defp plan_references_moved_oid?(_term, moves) when map_size(moves) == 0, do: false

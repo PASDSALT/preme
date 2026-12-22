@@ -776,20 +776,22 @@ defmodule Preme.Batch11AuditFixesTest do
       assert final.objects[bf_spyglass].choices[:card_name] == "Lightning Bolt"
     end
 
-    test "rejects choosing an opponent who conceded while :choose_player was pending", %{
-      store: store
-    } do
-      state = base_state([:alice, :bob, :carol])
+    test "refreshes or collapses :choose_player from Sorcerous Spyglass when an opponent concedes",
+         %{
+           store: store
+         } do
+      # 3-player game: Carol conceding leaves only Bob, collapsing directly to :choose_card_name.
+      state3 = base_state([:alice, :bob, :carol])
 
-      {state, spyglass} =
-        add_card(state, store, "Sorcerous Spyglass", :alice, :alice, {:hand, :alice})
+      {state3, spyglass3} =
+        add_card(state3, store, "Sorcerous Spyglass", :alice, :alice, {:hand, :alice})
 
-      {:awaiting_input, :alice, %Prompt{kind: :choose_player}, paused, _evs} =
+      {:awaiting_input, :alice, %Prompt{kind: :choose_player}, paused3, _evs} =
         EventPipeline.apply_all_and_continue(
-          state,
+          state3,
           [
             %Events.MoveZone{
-              object_id: spyglass,
+              object_id: spyglass3,
               from: {:hand, :alice},
               to: :battlefield,
               controller_id: :alice
@@ -799,11 +801,39 @@ defmodule Preme.Batch11AuditFixesTest do
           []
         )
 
-      {:awaiting_input, :alice, %Prompt{kind: :choose_player}, after_concede, _} =
-        Engine.handle_action(paused, :carol, :concede)
+      {:awaiting_input, :alice, %Prompt{kind: :choose_card_name} = p3, _after_concede3, _} =
+        Engine.handle_action(paused3, :carol, :concede)
+
+      assert p3.options.looked_player == :bob
+
+      # 4-player game: Carol conceding leaves Bob and Dave, refreshing :choose_player and rejecting :carol.
+      state4 = base_state([:alice, :bob, :carol, :dave])
+
+      {state4, spyglass4} =
+        add_card(state4, store, "Sorcerous Spyglass", :alice, :alice, {:hand, :alice})
+
+      {:awaiting_input, :alice, %Prompt{kind: :choose_player}, paused4, _evs} =
+        EventPipeline.apply_all_and_continue(
+          state4,
+          [
+            %Events.MoveZone{
+              object_id: spyglass4,
+              from: {:hand, :alice},
+              to: :battlefield,
+              controller_id: :alice
+            }
+          ],
+          {__MODULE__, :on_vm_done, %{}},
+          []
+        )
+
+      {:awaiting_input, :alice, %Prompt{kind: :choose_player} = p4, after_concede4, _} =
+        Engine.handle_action(paused4, :carol, :concede)
+
+      assert p4.options.players == [:bob, :dave]
 
       assert {:error, {:invalid_player_choice, :carol}} =
-               Engine.handle_action(after_concede, :alice, {:respond, :carol})
+               Engine.handle_action(after_concede4, :alice, {:respond, :carol})
     end
 
     test "choose_and_untap skips untapping permanents of a player who lost mid-prompt" do

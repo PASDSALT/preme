@@ -7304,7 +7304,8 @@ defmodule Preme.Effects.VM do
            %{
              pid: pid,
              spell_mv: spell_mv,
-             prev_lib: lib_ids,
+             prev_top: top_oid,
+             prev_lib_len: length(lib_ids),
              exiled_oids: oids_acc,
              frames: rest,
              ctx: ctx,
@@ -7322,19 +7323,31 @@ defmodule Preme.Effects.VM do
         %{
           pid: pid,
           spell_mv: spell_mv,
-          prev_lib: prev_lib,
           exiled_oids: oids_acc,
           frames: rest,
           ctx: ctx,
           env: env,
           on_complete: on_complete
-        },
+        } = meta,
         caller_events,
         batch_events
       ) do
     {next_ctx, next_env} = ExecutionContext.after_batch(ctx, env, caller_events, batch_events)
     moved_oid = extract_cascade_exiled_oid(batch_events)
     next_oids = if is_integer(moved_oid), do: [moved_oid | oids_acc], else: oids_acc
+    cur_lib = Zones.ids(next_state, {:library, pid})
+
+    top_unchanged? =
+      case meta do
+        %{prev_top: top, prev_lib_len: len} ->
+          match?([^top | _], cur_lib) and length(cur_lib) == len
+
+        %{prev_lib: prev_lib} ->
+          cur_lib == prev_lib
+
+        _ ->
+          false
+      end
 
     cond do
       not ExecutionContext.live_player?(next_state, pid) ->
@@ -7358,7 +7371,7 @@ defmodule Preme.Effects.VM do
 
         prompt_cast_from_exile(next_state, pid, [moved_oid], opts, caller_events, cont)
 
-      Zones.ids(next_state, {:library, pid}) == prev_lib ->
+      top_unchanged? ->
         # Guard against replacements that leave the top library card unchanged.
         bottom_frame = {:cascade_bottom_rest, pid, Enum.reverse(next_oids)}
         step(next_state, [bottom_frame | rest], next_ctx, next_env, caller_events, on_complete)

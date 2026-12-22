@@ -309,28 +309,33 @@ defmodule Preme.Combat do
         ctx,
         events
       ) do
+    combat = state.combat || CombatState.new()
     chars_map = Characteristics.all(state)
 
     case Map.get(ctx, :role, :attackers) do
       :attackers ->
+        remaining_defenders =
+          refresh_remaining_defenders(
+            Map.get(ctx, :remaining_defenders, []),
+            %{},
+            MapSet.new(),
+            nil,
+            state,
+            combat,
+            chars_map
+          )
+
         prompt_next_blocker_damage_assignment(
           state,
           %{},
           %{},
-          Map.get(ctx, :remaining_defenders, []),
+          remaining_defenders,
           chars_map,
           events
         )
 
       :blockers ->
-        prompt_next_blocker_damage_assignment(
-          state,
-          Map.get(ctx, :attacker_assignments, %{}),
-          Map.get(ctx, :blocker_assignments, %{}),
-          Map.get(ctx, :remaining_defenders, []),
-          chars_map,
-          events
-        )
+        refresh_blocker_damage_after_departure(state, nil, combat, chars_map, ctx, events)
     end
   end
 
@@ -352,9 +357,15 @@ defmodule Preme.Combat do
         to_assign = Damage.attacker_choices(state, combat, chars_map)
 
         remaining_defenders =
-          ctx
-          |> Map.get(:remaining_defenders, [])
-          |> Enum.filter(fn {dpid, _} -> Player.live?(state.players, dpid) end)
+          refresh_remaining_defenders(
+            Map.get(ctx, :remaining_defenders, []),
+            %{},
+            MapSet.new(),
+            nil,
+            state,
+            combat,
+            chars_map
+          )
 
         if map_size(to_assign) == 0 do
           prompt_next_blocker_damage_assignment(
@@ -595,13 +606,7 @@ defmodule Preme.Combat do
   # CR 510.1d: Defending players in APNAP order who control a live eligible blocker
   # blocking 2+ live attackers with power > 0 must divide its combat damage.
   defp refresh_blocker_damage_after_departure(state, prompt, combat, chars_map, ctx, events) do
-    def_pid = prompt.player_id
-
-    remaining_defenders =
-      ctx
-      |> Map.get(:remaining_defenders, [])
-      |> Enum.filter(fn {dpid, _} -> Player.live?(state.players, dpid) end)
-
+    def_pid = prompt && prompt.player_id
     attacker_specs = Damage.attacker_choices(state, combat, chars_map)
 
     pruned_attackers =
@@ -648,8 +653,9 @@ defmodule Preme.Combat do
         )
 
       remaining_defenders =
-        merge_invalidated_defenders(
-          remaining_defenders,
+        refresh_remaining_defenders(
+          Map.get(ctx, :remaining_defenders, []),
+          pruned_blockers,
           invalidated_defenders,
           def_pid,
           state,
@@ -657,9 +663,12 @@ defmodule Preme.Combat do
           chars_map
         )
 
-      to_assign = Damage.blocker_choices(state, combat, chars_map, def_pid)
+      to_assign =
+        if is_nil(def_pid),
+          do: %{},
+          else: Damage.blocker_choices(state, combat, chars_map, def_pid)
 
-      if map_size(to_assign) == 0 do
+      if is_nil(prompt) or map_size(to_assign) == 0 do
         prompt_next_blocker_damage_assignment(
           %{state | pending_prompt: nil},
           pruned_attackers,
@@ -715,35 +724,61 @@ defmodule Preme.Combat do
   defp live_attack_target_for_prune(_state, _chars_map, _), do: nil
 
   defp prune_blocker_assignments(assignments, state, combat, chars_map) do
-    Enum.reduce(assignments, {%{}, MapSet.new()}, fn {bid, dist}, {kept, invalidated} ->
-      if Map.has_key?(combat.blockers, bid) and Map.has_key?(state.objects, bid) do
-        live_aids = MapSet.new(Map.get(combat.blockers, bid, []))
+    specs_by_player =
+      for pid <- GameState.apnap_order(state, include_lost?: false),
+          into: %{},
+          do: {pid, Damage.blocker_choices(state, combat, chars_map, pid)}
 
-        if Enum.all?(dist, fn {aid, _amt} -> MapSet.member?(live_aids, aid) end) do
-          {Map.put(kept, bid, dist), invalidated}
-        else
-          ctrl = chars_map[bid] && chars_map[bid].controller_id
-          {kept, if(ctrl, do: MapSet.put(invalidated, ctrl), else: invalidated)}
+    Enum.reduce(assignments, {%{}, MapSet.new()}, fn {bid, dist}, {kept, invalidated} ->
+      with true <- Map.has_key?(combat.blockers, bid) and Map.has_key?(state.objects, bid),
+           %{controller_id: ctrl} <- Map.get(chars_map, bid),
+           true <- Player.live?(state.players, ctrl) do
+        live_specs = Map.get(specs_by_player, ctrl, %{})
+
+        case Map.fetch(live_specs, bid) do
+          {:ok, spec} ->
+            if match?({:ok, _}, DamageAssignment.validate(%{bid => dist}, %{bid => spec})) do
+              {Map.put(kept, bid, dist), invalidated}
+            else
+              {kept, MapSet.put(invalidated, ctrl)}
+            end
+
+          :error ->
+            # Blocker no longer needs a division choice (<=1 live attacker or power <= 0);
+            # drop stale assignment so Damage.events uses forced/zero distribution.
+            {kept, invalidated}
         end
       else
-        {kept, invalidated}
+        _ ->
+          {kept, invalidated}
       end
     end)
   end
 
-  defp merge_invalidated_defenders(remaining, invalidated, current_def, state, combat, chars_map) do
-    already = MapSet.new(remaining, &elem(&1, 0)) |> MapSet.put(current_def)
+  defp refresh_remaining_defenders(
+         remaining,
+         pruned_blockers,
+         invalidated,
+         current_def,
+         state,
+         combat,
+         chars_map
+       ) do
+    live_remaining = Enum.filter(remaining, fn {dpid, _} -> Player.live?(state.players, dpid) end)
+    already = MapSet.new(live_remaining, &elem(&1, 0))
+    already = if current_def, do: MapSet.put(already, current_def), else: already
 
     extra =
       for pid <- GameState.apnap_order(state, include_lost?: false),
-          MapSet.member?(invalidated, pid),
           not MapSet.member?(already, pid),
           specs = Damage.blocker_choices(state, combat, chars_map, pid),
-          map_size(specs) > 0 do
+          map_size(specs) > 0,
+          MapSet.member?(invalidated, pid) or
+            Enum.any?(Map.keys(specs), &(not Map.has_key?(pruned_blockers, &1))) do
         {pid, specs}
       end
 
-    remaining ++ extra
+    live_remaining ++ extra
   end
 
   defp defenders_requiring_blocker_damage_assignment(state, combat, chars_map) do

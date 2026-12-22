@@ -3,15 +3,15 @@
   "test": "test/preme/vintage_effect_history_test.exs",
   "edits": [
     {
-      "find": "ExecutionContext.after_batch(ctx, env, events, exile_evs)",
+      "find": "    {next_ctx, next_env} = ExecutionContext.after_batch(ctx, env, caller_events, batch_events)\n    moved_oid = extract_cascade_exiled_oid(batch_events)",
       "replace": {
-        "lose_cascade_exile": "{ctx, env}"
+        "lose_cascade_exile": "    {next_ctx, next_env} = {ctx, env}\n    moved_oid = extract_cascade_exiled_oid(batch_events)"
       }
     },
     {
-      "find": "step_after_emission(state, move_evs ++ bottom_evs, rest, ctx, env, events, on_complete)",
+      "find": "    {next_ctx, next_env} = ExecutionContext.after_batch(ctx, env, caller_events, batch_events)\n\n    by_owner =",
       "replace": {
-        "lose_bottom": "step(state, rest, ctx, env, events ++ move_evs ++ bottom_evs, on_complete)"
+        "lose_bottom": "    {next_ctx, next_env} = {ctx, env}\n\n    by_owner ="
       }
     },
     {

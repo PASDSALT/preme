@@ -259,6 +259,7 @@ defmodule Preme.Stack.UndoDiff do
     :observed_controller_id,
     :controlled_since_turn_start,
     :control_acquired_at_upkeep,
+    :timestamp,
     :face_down?,
     :active_face,
     :chosen_modes,
@@ -442,7 +443,9 @@ defmodule Preme.Stack.UndoDiff do
         do: {oid, kind, stamp, next}
   end
 
-  defp build_moved_and_created([], [], _before_s, _after_s), do: {[], [], []}
+  defp build_moved_and_created([], [], before_s, after_s) do
+    {[], build_phased_in_records(before_s, after_s, %{}), []}
+  end
 
   defp build_moved_and_created(removed_oids, added_oids, before_s, after_s) do
     by_prev =
@@ -455,26 +458,46 @@ defmodule Preme.Stack.UndoDiff do
     moved_objects =
       Enum.map(removed_oids, &build_moved_object_record(&1, before_s, after_s, by_prev))
 
-    paired_new = MapSet.new(moved_objects, & &1.new_oid)
+    phased_in_objects = build_phased_in_records(before_s, after_s, by_prev)
 
-    {phased_in_objects, created_objects} =
-      Enum.reduce(added_oids, {[], []}, fn new_oid, {phased_acc, created_acc} ->
-        cond do
-          MapSet.member?(paired_new, new_oid) ->
-            {phased_acc, created_acc}
+    paired_new =
+      MapSet.new(moved_objects, & &1.new_oid)
+      |> MapSet.union(
+        MapSet.new(phased_in_objects, fn
+          {oid, _entry, nil, _zone} -> oid
+          {_oid, _entry, new_oid, _zone} -> new_oid
+        end)
+      )
 
-          Map.has_key?(before_s.phased_out, new_oid) ->
-            entry = Map.fetch!(before_s.phased_out, new_oid)
-            zone = Map.fetch!(after_s.objects, new_oid).zone
-            {[{new_oid, entry, zone} | phased_acc], created_acc}
+    created_objects =
+      for new_oid <- added_oids,
+          not MapSet.member?(paired_new, new_oid),
+          do: {new_oid, Map.fetch!(after_s.objects, new_oid).zone}
 
-          true ->
-            zone = Map.fetch!(after_s.objects, new_oid).zone
-            {phased_acc, [{new_oid, zone} | created_acc]}
+    {moved_objects, phased_in_objects, created_objects}
+  end
+
+  defp build_phased_in_records(before_s, after_s, by_prev) do
+    if TermIdentity.same?(before_s.phased_out, after_s.phased_out) do
+      []
+    else
+      for {oid, entry} <- before_s.phased_out,
+          not Map.has_key?(after_s.phased_out, oid) do
+        case Map.fetch(after_s.objects, oid) do
+          {:ok, live_obj} ->
+            {oid, entry, nil, live_obj.zone}
+
+          :error ->
+            case Map.get(by_prev, oid) do
+              new_oid when is_integer(new_oid) ->
+                {oid, entry, new_oid, Map.fetch!(after_s.objects, new_oid).zone}
+
+              nil ->
+                {oid, entry, nil, :battlefield}
+            end
         end
-      end)
-
-    {moved_objects, Enum.reverse(phased_in_objects), Enum.reverse(created_objects)}
+      end
+    end
   end
 
   defp build_moved_object_record(old_oid, before_s, after_s, by_prev) do
@@ -619,6 +642,52 @@ defmodule Preme.Stack.UndoDiff do
       end)
 
     {%{diff | object_tapped_changes: remaining}, entries}
+  end
+
+  # Rebase later retained writes to the same `{oid, field}` onto the earlier value
+  # so a subsequent outer cancellation restores the pre-activation state cleanly.
+  def transfer_field_changes(diff, []), do: {diff, []}
+
+  def transfer_field_changes(diff, newer) do
+    case Map.get(diff, :object_field_changes, []) do
+      [] ->
+        {diff, newer}
+
+      pending_changes ->
+        {entries, remaining} =
+          Enum.map_reduce(newer, pending_changes, fn
+            %{undo_diff: %{object_field_changes: changes} = ud} = entry, pending
+            when is_list(changes) ->
+              {rebased, rest} =
+                Enum.flat_map_reduce(changes, pending, fn {oid, field, _b, current} = change,
+                                                          acc ->
+                  case take_field_change(acc, oid, field) do
+                    nil -> {[change], acc}
+                    {{_, _, ^current, _}, rem} -> {[], rem}
+                    {{_, _, original, _}, rem} -> {[{oid, field, original, current}], rem}
+                  end
+                end)
+
+              {%{entry | undo_diff: Map.put(ud, :object_field_changes, rebased)}, rest}
+
+            entry, pending ->
+              {entry, pending}
+          end)
+
+        {Map.put(diff, :object_field_changes, remaining), entries}
+    end
+  end
+
+  defp take_field_change(list, oid, field), do: do_take_field_change(list, oid, field, [])
+
+  defp do_take_field_change([], _oid, _field, _seen), do: nil
+
+  defp do_take_field_change([{oid, field, _, _} = match | rest], oid, field, seen) do
+    {match, Enum.reverse(seen, rest)}
+  end
+
+  defp do_take_field_change([other | rest], oid, field, seen) do
+    do_take_field_change(rest, oid, field, [other | seen])
   end
 
   @doc """
@@ -795,18 +864,29 @@ defmodule Preme.Stack.UndoDiff do
   defp undo_phased_in_objects(state, []), do: state
 
   defp undo_phased_in_objects(state, phased_in_objects) do
-    Enum.reduce(phased_in_objects, state, fn {oid, {return_pid, old_obj}, after_zone}, acc ->
+    Enum.reduce(phased_in_objects, state, fn record, acc ->
+      {oid, {return_pid, old_obj}, new_oid, after_zone} =
+        case record do
+          {o, entry, n_oid, zone} -> {o, entry, n_oid, zone}
+          {o, entry, zone} -> {o, entry, nil, zone}
+        end
+
+      live_oid = new_oid || oid
+      live_present? = Map.has_key?(acc.objects, live_oid)
+
       live_zone =
-        case Map.fetch(acc.objects, oid) do
+        case Map.fetch(acc.objects, live_oid) do
           {:ok, live_obj} -> live_obj.zone
           :error -> after_zone
         end
 
-      zones = Map.update(acc.zones, live_zone, [], &List.delete(&1, oid))
-      objects = Map.delete(acc.objects, oid)
+      zones = Map.update(acc.zones, live_zone, [], &List.delete(&1, live_oid))
+      objects = Map.delete(acc.objects, live_oid)
 
+      # Only restore into phased_out when the object is still represented on the live
+      # board (e.g., do not duplicate a borrowed permanent already exiled on departure).
       phased_out =
-        if Player.live?(acc.players, old_obj.owner_id) do
+        if live_present? and Player.live?(acc.players, old_obj.owner_id) do
           Map.put(acc.phased_out, oid, {adjust_phased_return(acc, return_pid), old_obj})
         else
           acc.phased_out

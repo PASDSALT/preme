@@ -803,5 +803,417 @@ defmodule Preme.PhaseBDepartureTest do
       assert done_split.pending_prompt == nil
       assert done_split.objects[ab].damage_marked == 0
     end
+
+    test "non-refreshed replacement prompt still prunes departed player's later items in the batch" do
+      chooser =
+        creature("ColorPicker", 2, 2, [
+          %{
+            id: {:line, 1},
+            line: 1,
+            kind: :replacement,
+            event: :enters_battlefield,
+            applies_to: :self,
+            replace_with: {:choose, :color}
+          }
+        ])
+
+      {:ok, state, labels} =
+        Engine.from_setup(%{
+          turn_order: [:alice, :bob, :carol],
+          active_player_id: :alice,
+          step: :precombat_main,
+          seed: 65,
+          players: %{
+            alice: %{hand: [%{card_def: chooser, label: "a_pick"}]},
+            bob: %{hand: [%{card_def: chooser, label: "b_pick"}]},
+            carol: %{}
+          }
+        })
+
+      oid = fn label ->
+        eid = Map.fetch!(labels, label)
+        Enum.find_value(state.objects, fn {id, o} -> if o.entity_id == eid, do: id end)
+      end
+
+      a_pick = oid.("a_pick")
+      b_pick = oid.("b_pick")
+
+      batch = [
+        %Events.MoveZone{
+          object_id: a_pick,
+          to: :battlefield,
+          controller_id: :alice,
+          reason: :effect,
+          position: :bottom
+        },
+        %Events.MoveZone{
+          object_id: b_pick,
+          to: :battlefield,
+          controller_id: :bob,
+          reason: :effect,
+          position: :bottom
+        }
+      ]
+
+      {:awaiting_input, :alice, p1, s1, _} =
+        Preme.EventPipeline.apply_all_and_continue(state, batch, {__MODULE__, :done, %{}}, [])
+
+      assert p1.kind == :choose_color
+
+      # Bob concedes while Alice is on :choose_color (not board-dependent):
+      # Alice's prompt ID stays stable, and Bob's pending item is pruned so dead Bob is never prompted!
+      {:awaiting_input, :alice, p2, s2, _} = Engine.handle_action(s1, :bob, :concede)
+      assert p2.id == p1.id
+
+      assert {:ok, done_s, _} = Engine.handle_action(s2, :alice, {:respond, p2.id, :red})
+      assert done_s.pending_prompt == nil
+      assert [entered_oid] = done_s.zones[:battlefield]
+      assert done_s.objects[entered_oid].choices.color == :red
+    end
+
+    test "departure releases stale finite prevention shield splits for re-splitting over surviving items" do
+      doubler =
+        card("DamageDoubler",
+          types: [:enchantment],
+          abilities: [
+            %{
+              id: {:line, 1},
+              line: 1,
+              kind: :replacement,
+              pattern: {:damage, %{target: {:and, [:permanent, {:controller, :you}]}}},
+              modification: {:multiply_amount, 2},
+              text: "Double damage"
+            }
+          ]
+        )
+
+      {:ok, state, labels} =
+        Engine.from_setup(%{
+          turn_order: [:alice, :bob, :carol],
+          active_player_id: :alice,
+          step: :precombat_main,
+          seed: 66,
+          players: %{
+            alice: %{
+              battlefield: [
+                %{card_def: creature("AliceBear1", 3, 5), label: "ab1"},
+                %{card_def: creature("AliceBear2", 3, 5), label: "ab2"},
+                %{card_def: doubler}
+              ]
+            },
+            bob: %{battlefield: [%{card_def: creature("Source", 2, 2), label: "src"}]},
+            carol: %{battlefield: [%{card_def: creature("CarolBear", 3, 5), label: "cb"}]}
+          }
+        })
+
+      oid = fn label ->
+        eid = Map.fetch!(labels, label)
+        Enum.find_value(state.objects, fn {id, o} -> if o.entity_id == eid, do: id end)
+      end
+
+      ab1 = oid.("ab1")
+      ab2 = oid.("ab2")
+      cb = oid.("cb")
+      src = oid.("src")
+
+      state = put_in(state.objects[cb].controller_id, :alice)
+
+      shield = %Preme.ReplacementEffect{
+        id: 501,
+        controller_id: :alice,
+        kind: :prevention,
+        pattern: {:damage, %{target: {:and, [:permanent, {:controller, :you}]}}},
+        modification: {:prevent_up_to, 3},
+        remaining: 3
+      }
+
+      state = %{state | replacement_effects: [shield]}
+
+      batch = [
+        %Events.DealDamage{source_id: src, target: {:object, ab1}, amount: 2, combat?: false},
+        %Events.DealDamage{source_id: src, target: {:object, cb}, amount: 2, combat?: false},
+        %Events.DealDamage{source_id: src, target: {:object, ab2}, amount: 2, combat?: false}
+      ]
+
+      # Pause 1: Split 3-point shield across 3 targets. Alice allocates 1 to ab1, 2 to cb, 0 to ab2.
+      {:awaiting_input, :alice, p_split, s1, _} =
+        Preme.EventPipeline.apply_all_and_continue(state, batch, {__MODULE__, :done, %{}}, [])
+
+      assert p_split.kind == :choose_prevention_split
+      assert length(p_split.options.entries) == 3
+
+      # Pause 2: Item 0 (ab1) pauses on :choose_replacement (shield vs doubler)
+      {:awaiting_input, :alice, p_repl, s2, _} =
+        Engine.handle_action(s1, :alice, {:respond, p_split.id, %{0 => 1, 1 => 2, 2 => 0}})
+
+      assert p_repl.kind == :choose_replacement
+
+      # Carol concedes while ab1 is paused -> cb (allocated 2 points!) leaves.
+      # Stale split MUST be released so Alice re-splits all 3 points across [ab1, ab2]!
+      {:awaiting_input, :alice, p_resplit, s3, _} = Engine.handle_action(s2, :carol, :concede)
+      assert p_resplit.kind == :choose_prevention_split
+      assert p_resplit.options.total_to_prevent == 3
+      assert length(p_resplit.options.entries) == 2
+
+      # Allocate 2 to ab1 and 1 to ab2 (impossible if stale cap 0 remained on ab2!)
+      {:awaiting_input, :alice, p_c1, s4, _} =
+        Engine.handle_action(s3, :alice, {:respond, p_resplit.id, %{0 => 2, 1 => 1}})
+
+      shield_cand1 = Enum.find(p_c1.options.candidates, &(&1.kind == :prevention))
+
+      {:awaiting_input, :alice, p_c2, s5, _} =
+        Engine.handle_action(s4, :alice, {:respond, p_c1.id, shield_cand1.id})
+
+      shield_cand2 = Enum.find(p_c2.options.candidates, &(&1.kind == :prevention))
+
+      assert {:ok, done_s, _} =
+               Engine.handle_action(s5, :alice, {:respond, p_c2.id, shield_cand2.id})
+
+      # ab1 had 2 prevented (0 dmg), ab2 had 1 prevented -> 1 doubled = 2 dmg
+      assert done_s.objects[ab1].damage_marked == 0
+      assert done_s.objects[ab2].damage_marked == 2
+    end
+
+    test "enters_tapped_and_choose does not mutate enters_tapped? before choice commits" do
+      land =
+        card("TapChooser",
+          types: [:land],
+          mana_cost: %{},
+          mana_value: 0,
+          abilities: [
+            %{
+              id: {:line, 1},
+              line: 1,
+              kind: :replacement,
+              event: :enters_battlefield,
+              applies_to: :self,
+              replace_with: {:enters_tapped_and_choose, :color}
+            }
+          ]
+        )
+
+      {:ok, state, labels} =
+        Engine.from_setup(%{
+          turn_order: [:alice, :bob],
+          active_player_id: :alice,
+          step: :precombat_main,
+          seed: 67,
+          players: %{alice: %{hand: [%{card_def: land, label: "land"}]}, bob: %{}}
+        })
+
+      eid = Map.fetch!(labels, "land")
+      land_oid = Enum.find_value(state.objects, fn {id, o} -> if o.entity_id == eid, do: id end)
+
+      move = %Events.MoveZone{
+        object_id: land_oid,
+        to: :battlefield,
+        controller_id: :alice,
+        reason: :effect,
+        position: :bottom
+      }
+
+      {:awaiting_input, :alice, p1, paused, _} =
+        Preme.EventPipeline.apply_all_and_continue(state, [move], {__MODULE__, :done, %{}}, [])
+
+      assert p1.kind == :choose_color
+
+      # While paused, the uncommitted sub event must NOT have enters_tapped?: true mutated yet
+      {Preme.EventPipeline, :handle_replacement_choice, %{plan: plan}} = p1.continuation
+      [sub] = plan.items[0].subs
+      refute sub.event.enters_tapped?
+      assert sub.pending == {:value, :color, true}
+
+      assert {:ok, done_s, _} = Engine.handle_action(paused, :alice, {:respond, p1.id, :green})
+      [bf_land] = done_s.zones[:battlefield]
+      assert done_s.objects[bf_land].tapped?
+      assert done_s.objects[bf_land].choices.color == :green
+    end
+  end
+
+  describe "Combat prompted-defender departure and departing-lord blocker re-validation" do
+    test "prompted defender conceding during blocker damage prunes borrowed-blocker attacker assignments" do
+      {:ok, state, labels} =
+        Engine.from_setup(%{
+          turn_order: [:alice, :bob, :carol],
+          active_player_id: :alice,
+          step: :combat_damage,
+          seed: 68,
+          players: %{
+            alice: %{
+              battlefield: [
+                %{card_def: creature("BigAttacker", 4, 4), label: "big"},
+                %{card_def: creature("SmallA", 1, 2), label: "sa"},
+                %{card_def: creature("SmallB", 1, 2), label: "sb"}
+              ]
+            },
+            bob: %{
+              battlefield: [
+                %{card_def: creature("BobMulti", 3, 3), label: "bob_multi"},
+                %{card_def: creature("BorrowedBobBlk", 2, 4), label: "bob_blk"}
+              ]
+            },
+            carol: %{
+              battlefield: [
+                %{card_def: creature("CarolBlk", 2, 4), label: "carol_blk"}
+              ]
+            }
+          }
+        })
+
+      oid = fn label ->
+        eid = Map.fetch!(labels, label)
+        Enum.find_value(state.objects, fn {id, o} -> if o.entity_id == eid, do: id end)
+      end
+
+      big = oid.("big")
+      sa = oid.("sa")
+      sb = oid.("sb")
+      bob_multi = oid.("bob_multi")
+      bob_blk = oid.("bob_blk")
+      carol_blk = oid.("carol_blk")
+
+      # Carol controls Bob's BorrowedBobBlk, blocking BigAttacker alongside CarolBlk.
+      # Meanwhile Bob blocks SmallA & SmallB with BobMulti, so Bob is the prompted defender!
+      state = put_in(state.objects[bob_blk].controller_id, :carol)
+
+      combat = %Preme.CombatState{
+        attackers: %{big => {:player, :carol}, sa => {:player, :bob}, sb => {:player, :bob}},
+        attacker_defenders: %{big => :carol, sa => :bob, sb => :bob},
+        blockers: %{bob_blk => [big], carol_blk => [big], bob_multi => [sa, sb]},
+        blocked_by: %{big => [bob_blk, carol_blk], sa => [bob_multi], sb => [bob_multi]},
+        blocked_attackers: MapSet.new([big, sa, sb]),
+        blockers_declared?: true
+      }
+
+      {:awaiting_input, :alice, p_atk, s1, _} =
+        Combat.enter_combat_damage(%{state | combat: combat}, [])
+
+      {:awaiting_input, :bob, p_blk, s2, _} =
+        Engine.handle_action(
+          s1,
+          :alice,
+          {:respond, p_atk.id, %{big => %{bob_blk => 2, carol_blk => 2}}}
+        )
+
+      assert p_blk.player_id == :bob
+
+      # Prompted defender Bob concedes! bob_blk leaves, so BigAttacker MUST deal all 4 to carol_blk!
+      assert {:ok, done_s, _} = Engine.handle_action(s2, :bob, :concede)
+      refute Map.has_key?(done_s.objects, carol_blk)
+    end
+
+    test "departing lord power drop re-prompts earlier defender whose blocker assignment became invalid" do
+      merfolk_def =
+        card("Merfolk",
+          types: [:creature],
+          subtypes: ["Merfolk"],
+          power: 2,
+          toughness: 2
+        )
+
+      lord_def =
+        card("SymLord",
+          types: [:creature],
+          subtypes: ["Merfolk"],
+          power: 2,
+          toughness: 2,
+          abilities: [
+            %{
+              id: {:line, 1},
+              line: 1,
+              kind: :static,
+              filter: {:and, [:permanent, {:subtype, "Merfolk"}]},
+              modifications: [{:layer7c, {:modify_pt, {1, 1}}}],
+              source_zones: [:battlefield]
+            }
+          ]
+        )
+
+      {:ok, state, labels} =
+        Engine.from_setup(%{
+          turn_order: [:alice, :bob, :carol, :dave],
+          active_player_id: :alice,
+          step: :combat_damage,
+          seed: 69,
+          players: %{
+            alice: %{
+              battlefield: [
+                %{card_def: creature("AtkB1", 1, 4), label: "ab1"},
+                %{card_def: creature("AtkB2", 1, 4), label: "ab2"},
+                %{card_def: creature("AtkC1", 1, 4), label: "ac1"},
+                %{card_def: creature("AtkC2", 1, 4), label: "ac2"}
+              ]
+            },
+            bob: %{battlefield: [%{card_def: merfolk_def, label: "bob_fish"}]},
+            carol: %{battlefield: [%{card_def: creature("CarolBlk", 2, 4), label: "carol_blk"}]},
+            dave: %{battlefield: [%{card_def: lord_def, label: "dave_lord"}]}
+          }
+        })
+
+      oid = fn label ->
+        eid = Map.fetch!(labels, label)
+        Enum.find_value(state.objects, fn {id, o} -> if o.entity_id == eid, do: id end)
+      end
+
+      ab1 = oid.("ab1")
+      ab2 = oid.("ab2")
+      ac1 = oid.("ac1")
+      ac2 = oid.("ac2")
+      bob_fish = oid.("bob_fish")
+      carol_blk = oid.("carol_blk")
+
+      combat = %Preme.CombatState{
+        attackers: %{
+          ab1 => {:player, :bob},
+          ab2 => {:player, :bob},
+          ac1 => {:player, :carol},
+          ac2 => {:player, :carol}
+        },
+        attacker_defenders: %{ab1 => :bob, ab2 => :bob, ac1 => :carol, ac2 => :carol},
+        blockers: %{bob_fish => [ab1, ab2], carol_blk => [ac1, ac2]},
+        blocked_by: %{
+          ab1 => [bob_fish],
+          ab2 => [bob_fish],
+          ac1 => [carol_blk],
+          ac2 => [carol_blk]
+        },
+        blocked_attackers: MapSet.new([ab1, ab2, ac1, ac2]),
+        blockers_declared?: true
+      }
+
+      # Bob's Merfolk is boosted to 3/3 by Dave's SymLord -> Bob assigns 3 total damage (2 + 1)
+      {:awaiting_input, :bob, p_bob, s1, _} =
+        Combat.enter_combat_damage(%{state | combat: combat}, [])
+
+      {:awaiting_input, :carol, p_carol, s2, _} =
+        Engine.handle_action(s1, :bob, {:respond, p_bob.id, %{bob_fish => %{ab1 => 2, ab2 => 1}}})
+
+      assert p_carol.player_id == :carol
+
+      # Dave concedes -> SymLord leaves -> Bob's Merfolk drops to 2/2!
+      # Carol's prompt stays active; after Carol submits, Bob MUST be re-prompted for power 2!
+      {:awaiting_input, :carol, p_carol2, s3, _} = Engine.handle_action(s2, :dave, :concede)
+      assert p_carol2.player_id == :carol
+
+      {:awaiting_input, :bob, p_bob2, s4, _} =
+        Engine.handle_action(
+          s3,
+          :carol,
+          {:respond, p_carol2.id, %{carol_blk => %{ac1 => 1, ac2 => 1}}}
+        )
+
+      assert p_bob2.player_id == :bob
+      assert p_bob2.options.attackers[bob_fish].power == 2
+
+      assert {:ok, done_s, _} =
+               Engine.handle_action(
+                 s4,
+                 :bob,
+                 {:respond, p_bob2.id, %{bob_fish => %{ab1 => 1, ab2 => 1}}}
+               )
+
+      assert done_s.objects[ab1].damage_marked == 1
+      assert done_s.objects[ab2].damage_marked == 1
+    end
   end
 end

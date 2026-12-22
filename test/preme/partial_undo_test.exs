@@ -1416,4 +1416,75 @@ defmodule Preme.PartialUndoTest do
     assert [%{id: 102, remaining: 4, modification: {:prevent_and_gain_life, :amount}}] =
              restored.replacement_effects
   end
+
+  test "UndoDiff.transfer_field_changes rebases later retained field writes across partial rollback" do
+    {s0, ids} = game([bear: "Hill Giant"], [])
+    orig_ts = s0.objects[ids.bear].timestamp
+
+    s1 =
+      s0
+      |> put_in([Access.key(:objects), ids.bear, Access.key(:choices)], %{color: :R})
+      |> put_in([Access.key(:objects), ids.bear, Access.key(:timestamp)], orig_ts + 10)
+
+    s2 =
+      s1
+      |> put_in([Access.key(:objects), ids.bear, Access.key(:choices)], %{color: :G})
+      |> put_in([Access.key(:objects), ids.bear, Access.key(:timestamp)], orig_ts + 20)
+
+    diff1 = UndoDiff.between(s0, s1)
+    diff2 = UndoDiff.between(s1, s2)
+
+    # Undoing diff1 while keeping entry2 rebases entry2's original values to s0
+    {rebased_diff1, [rebased_entry2]} =
+      UndoDiff.transfer_field_changes(diff1, [%{undo_diff: diff2}])
+
+    after_undo1 = UndoDiff.restore(s2, rebased_diff1)
+    assert after_undo1.objects[ids.bear].choices == %{color: :G}
+    assert after_undo1.objects[ids.bear].timestamp == orig_ts + 20
+
+    # Subsequently undoing entry2 restores s0's original choices and timestamp cleanly
+    after_undo2 = UndoDiff.restore(after_undo1, rebased_entry2.undo_diff)
+    assert after_undo2.objects[ids.bear].choices == %{}
+    assert after_undo2.objects[ids.bear].timestamp == orig_ts
+  end
+
+  test "UndoDiff handles phased-in plus zone-moved object and does not duplicate exiled phased-in object" do
+    {state, ids} = game([bear: "Hill Giant"], [])
+    {phased_s, _} = Preme.Phasing.phase_out(state, %Preme.Events.PhaseOut{object_id: ids.bear})
+
+    {phased_in_s, _} =
+      Preme.Phasing.phase_in(phased_s, %Preme.Events.PhaseIn{object_id: ids.bear})
+
+    {moved_s, [move_ev | _]} =
+      Preme.EventPipeline.apply_event(phased_in_s, %Preme.Events.MoveZone{
+        object_id: ids.bear,
+        to: {:graveyard, :alice},
+        controller_id: :alice,
+        reason: :effect,
+        position: :top
+      })
+
+    new_oid = move_ev.new_object_id
+
+    # Case 1: Phase-in + zone move in one activation restores back to phased_out and removes new_oid
+    diff_move = UndoDiff.between(phased_s, moved_s)
+    restored_move = UndoDiff.restore(moved_s, diff_move)
+    refute Map.has_key?(restored_move.objects, new_oid)
+    refute new_oid in restored_move.zones[{:graveyard, :alice}]
+    assert {:alice, _} = restored_move.phased_out[ids.bear]
+
+    # Case 2: Phased-in object already absent from live objects (e.g., exiled by controller departure)
+    # must NOT be duplicated back into phased_out!
+    diff_in = UndoDiff.between(phased_s, phased_in_s)
+
+    exiled_out = %{
+      phased_in_s
+      | objects: Map.delete(phased_in_s.objects, ids.bear),
+        zones: Map.update!(phased_in_s.zones, :battlefield, &List.delete(&1, ids.bear))
+    }
+
+    restored_absent = UndoDiff.restore(exiled_out, diff_in)
+    refute Map.has_key?(restored_absent.phased_out, ids.bear)
+    refute Map.has_key?(restored_absent.objects, ids.bear)
+  end
 end

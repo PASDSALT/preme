@@ -258,7 +258,15 @@ defmodule Preme.Stack.ManaRollback do
   defp object_changes(diff, base, restored_by) do
     moved = for %{new_oid: id} <- diff.moved_objects, not is_nil(id), do: id
     created = for {id, _} <- diff.created_objects, do: id
-    phased_in = for {id, _, _} <- Map.get(diff, :phased_in_objects, []), do: id
+
+    phased_in =
+      for rec <- Map.get(diff, :phased_in_objects, []) do
+        case rec do
+          {_oid, _entry, new_oid, _zone} when is_integer(new_oid) -> new_oid
+          {oid, _entry, nil, _zone} -> oid
+          {oid, _entry, _zone} -> oid
+        end
+      end
 
     introduced =
       for id <- moved ++ created ++ phased_in do
@@ -294,6 +302,7 @@ defmodule Preme.Stack.ManaRollback do
         {entry, true}, {acc, newer} ->
           {diff, newer} = UndoDiff.transfer_damage(entry.undo_diff, newer)
           {diff, newer} = UndoDiff.transfer_taps(diff, newer)
+          {diff, newer} = UndoDiff.transfer_field_changes(diff, newer)
           {UndoDiff.restore(acc, diff), newer}
 
         {entry, false}, {acc, newer} ->

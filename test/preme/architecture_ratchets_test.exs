@@ -237,6 +237,7 @@ defmodule Preme.ArchitectureRatchetsTest do
                                 :observed_controller_id,
                                 :controlled_since_turn_start,
                                 :control_acquired_at_upkeep,
+                                :timestamp,
                                 :face_down?,
                                 :active_face,
                                 :chosen_modes,
@@ -255,7 +256,6 @@ defmodule Preme.ArchitectureRatchetsTest do
                                          :definition_id,
                                          :owner_id,
                                          :zone,
-                                         :timestamp,
                                          :entered_turn,
                                          :previous_object_id,
                                          :kicked?,
@@ -287,12 +287,12 @@ defmodule Preme.ArchitectureRatchetsTest do
 
       assert Enum.sum(Enum.map(buckets, &MapSet.size/1)) == MapSet.size(partitioned)
 
-      undo_src = File.read!("lib/preme/stack/undo_diff.ex")
+      undo_ast = Code.string_to_quoted!(File.read!("lib/preme/stack/undo_diff.ex"))
+      referenced_fields = discover_code_referenced_atoms(undo_ast)
 
       for field <- @game_state_undo_diff_tracked do
-        assert String.contains?(undo_src, ".#{field}") or
-                 String.contains?(undo_src, ":#{field}"),
-               "GameState field #{inspect(field)} is marked undo_diff_tracked but not referenced in UndoDiff"
+        assert MapSet.member?(referenced_fields, field),
+               "GameState field #{inspect(field)} is marked undo_diff_tracked but not referenced in UndoDiff code AST"
       end
     end
 
@@ -387,6 +387,7 @@ defmodule Preme.ArchitectureRatchetsTest do
           observed_controller_id: :bob,
           controlled_since_turn_start: :bob,
           control_acquired_at_upkeep: %{bob: 2},
+          timestamp: orig.timestamp + 50,
           face_down?: true,
           active_face: 2,
           chosen_modes: %{{:line, 1} => MapSet.new([1])},
@@ -408,6 +409,35 @@ defmodule Preme.ArchitectureRatchetsTest do
 
       assert decoded.objects[oid] == mutated_obj
     end
+  end
+
+  defp discover_code_referenced_atoms(ast) do
+    # Walk only executable function bodies (ignoring comments and @doc/@moduledoc attributes).
+    {_, atoms} =
+      Macro.prewalk(ast, MapSet.new(), fn
+        {attr, _, _}, acc when attr in [:moduledoc, :doc, :typedoc] ->
+          {nil, acc}
+
+        {def_kind, _, [_head, [do: body]]} = node, acc when def_kind in [:def, :defp] ->
+          {_, body_atoms} =
+            Macro.prewalk(body, acc, fn
+              {{:., _, [_target, field]}, _, []} = n, a when is_atom(field) ->
+                {n, MapSet.put(a, field)}
+
+              atom, a when is_atom(atom) ->
+                {atom, MapSet.put(a, atom)}
+
+              n, a ->
+                {n, a}
+            end)
+
+          {node, body_atoms}
+
+        node, acc ->
+          {node, acc}
+      end)
+
+    atoms
   end
 
   defp discover_playtest_finding_kinds do

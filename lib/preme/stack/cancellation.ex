@@ -32,8 +32,11 @@ defmodule Preme.Stack.Cancellation do
            {:spell, cast_ctx.spell_id},
            cancel_ctx
          ) do
-      {:full_rollback, restored, event, _} -> PaymentResume.full_rollback(restored, event)
-      {:partial_rollback, restored, event, _} -> restore_cast(restored, before, cast_ctx, event)
+      {:full_rollback, restored, event, _} ->
+        PaymentResume.full_rollback(restored, event)
+
+      {:partial_rollback, restored, event, kept} ->
+        restore_cast(restored, before, cast_ctx, event, kept, cancel_ctx)
     end
   end
 
@@ -111,15 +114,26 @@ defmodule Preme.Stack.Cancellation do
     {rollback, restored, event, kept}
   end
 
-  defp restore_cast(state, before, cast, event) do
+  defp restore_cast(state, before, cast, event, kept, cancel_ctx) do
     restored =
       state
       |> UndoDiff.restore_spell(before, cast.spell_id, Map.get(cast, :origin_object_id))
       |> restore_claimed_next_spell_effects(before, cast.spell_id)
 
     case before.pending_prompt do
-      %Prompt{} = outer -> PaymentResume.resume_after_action(restored, outer, before, [event])
-      nil -> priority(restored, event)
+      %Prompt{} = outer ->
+        interrupted_outer = PaymentResume.interrupt(before, outer)
+
+        PaymentResume.partial_rollback(
+          restored,
+          interrupted_outer,
+          kept,
+          event,
+          Map.put(cancel_ctx, :pre_action_state, before)
+        )
+
+      nil ->
+        priority(restored, event)
     end
   end
 

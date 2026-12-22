@@ -52,36 +52,16 @@ defmodule Preme.Triggers.Collection do
     has_sacrifices? = Enum.any?(executed_events, &sacrifice_move_event?/1)
     initial_pre_cm = if has_sacrifices?, do: Characteristics.all(before_state), else: nil
 
-    events_to_scan =
-      CounterBatch.group(executed_events) ++
-        damage_occurrences(executed_events) ++
-        aggregate_sacrifices(executed_events, before_state, initial_pre_cm)
+    events = CounterBatch.group(executed_events)
+    sacrifices = aggregate_sacrifices(executed_events, before_state, initial_pre_cm)
+    {work, post_cm} = prepare_damage(events, after_state)
 
     {final_state, rev_events, _pre_cm, _post_cm} =
-      Enum.reduce(events_to_scan, {after_state, [], initial_pre_cm, nil}, fn event,
-                                                                             {acc_state, acc_rev,
-                                                                              pre_cm, post_cm} ->
-        {after_lbt, lbt_evs, next_pre_cm} =
-          if look_back_event?(event) do
-            cm = pre_cm || Characteristics.all(before_state)
-            {s1, evs1} = scan_objects(before_state, acc_state, event, true, cm)
-            {s1, evs1, cm}
-          else
-            {acc_state, [], pre_cm}
-          end
-
-        {after_std, std_evs, next_post_cm} =
-          if post_triggerable_event?(event) do
-            cm = post_cm || Characteristics.all(after_lbt)
-            {s2, evs2} = scan_objects(before_state, after_lbt, event, false, cm)
-            {s2, evs2, cm}
-          else
-            {after_lbt, [], post_cm}
-          end
-
-        next_rev = Enum.reverse(std_evs, Enum.reverse(lbt_evs, acc_rev))
-        {after_std, next_rev, next_pre_cm, next_post_cm}
-      end)
+      Enum.reduce(
+        work ++ sacrifices,
+        {after_state, [], initial_pre_cm, post_cm},
+        &collect_item(&1, &2, before_state)
+      )
 
     {final_state, delayed_events} = collect_delayed(final_state, executed_events)
     {after_madness, madness_events} = collect_madness_triggers(final_state, executed_events)
@@ -636,12 +616,86 @@ defmodule Preme.Triggers.Collection do
     end
   end
 
-  defp damage_occurrences(events) do
-    hits =
-      for %Events.DealDamage{} = hit <- events,
-          do: {hit.source_id, hit.target, hit.combat?, hit.amount}
+  # Only matching abilities enter the queue. Keep the original position
+  # of each hit relative to unrelated events. Total matches come last.
+  defp prepare_damage(events, state) do
+    hits = for {%Events.DealDamage{} = hit, i} <- Enum.with_index(events), do: {i, hit}
 
-    DamageBatch.occurrences(hits)
+    if hits == [] do
+      {events, nil}
+    else
+      batch = DamageBatch.new(hits)
+      chars = Characteristics.all(state)
+
+      matches =
+        reduce_observers(state, state, chars, false, [], fn source, ab, acc ->
+          Enum.reduce(DamageBatch.candidates(batch, ab.event), acc, fn query, found ->
+            payload = damage_payload(batch, query)
+            subjects = subjects_for(state, chars, source, ab, payload)
+
+            case subjects do
+              [] -> found
+              _ -> [{query, {source, ab, subjects}} | found]
+            end
+          end)
+        end)
+
+      {by_hit, ordered} = DamageBatch.schedule(batch, Enum.reverse(matches))
+
+      work =
+        Enum.with_index(events, fn
+          %Events.DealDamage{}, i -> {:damage_matches, Map.get(by_hit, i, [])}
+          event, _ -> event
+        end)
+
+      {work ++ [{:damage_matches, ordered}], chars}
+    end
+  end
+
+  # These are the historical trigger payloads used by IR.Eval and saved
+  # continuations. They never go back through the event scan.
+  defp damage_payload(batch, {:hit, _} = key), do: hd(DamageBatch.hits(batch, key))
+
+  defp damage_payload(batch, {:received, id} = key),
+    do: %{damage_received_by: id, amount: DamageBatch.amount(batch, key)}
+
+  defp damage_payload(batch, {:dealt, src, combat?} = key),
+    do: %{
+      damage_batch: true,
+      source_id: src,
+      combat?: combat?,
+      amount: DamageBatch.amount(batch, key)
+    }
+
+  defp collect_item({:damage_matches, matches}, {state, rev, pre_cm, post_cm}, _) do
+    {next, emitted} =
+      Enum.reduce(matches, {state, []}, fn {source, ab, subjects}, {live, _} = acc ->
+        queue_subjects(live, source, ab, subjects, acc)
+      end)
+
+    {next, Enum.reverse(emitted, rev), pre_cm, post_cm}
+  end
+
+  defp collect_item(event, {state, rev, pre_cm, post_cm}, before) do
+    {after_lbt, lbt_evs, next_pre_cm} =
+      if look_back_event?(event) do
+        cm = pre_cm || Characteristics.all(before)
+        {s, evs} = scan_objects(before, state, event, true, cm)
+        {s, evs, cm}
+      else
+        {state, [], pre_cm}
+      end
+
+    {after_std, std_evs, next_post_cm} =
+      if post_triggerable_event?(event) do
+        cm = post_cm || Characteristics.all(after_lbt)
+        {s, evs} = scan_objects(before, after_lbt, event, false, cm)
+        {s, evs, cm}
+      else
+        {after_lbt, [], post_cm}
+      end
+
+    {after_std, Enum.reverse(std_evs, Enum.reverse(lbt_evs, rev)), next_pre_cm, next_post_cm}
   end
 
   defp post_triggerable_event?(%Events.MoveZone{from: from, to: :battlefield, new_object_id: oid})
@@ -663,29 +717,6 @@ defmodule Preme.Triggers.Collection do
 
   defp post_triggerable_event?(%Events.DeclareBlockers{blockers: blockers})
        when is_map(blockers) and map_size(blockers) > 0,
-       do: true
-
-  defp post_triggerable_event?(%Events.DealDamage{
-         amount: amt,
-         source_id: src,
-         target: {:player, _}
-       })
-       when is_integer(amt) and amt > 0 and not is_nil(src),
-       do: true
-
-  defp post_triggerable_event?(%Events.DealDamage{
-         combat?: true,
-         amount: amt,
-         source_id: src,
-         target: {:object, _}
-       })
-       when is_integer(amt) and amt > 0 and not is_nil(src),
-       do: true
-
-  defp post_triggerable_event?(%{damage_received_by: _}), do: true
-
-  defp post_triggerable_event?(%{damage_batch: true, source_id: src, amount: amt})
-       when is_integer(src) and is_integer(amt) and amt > 0,
        do: true
 
   defp post_triggerable_event?(%Events.TapPermanent{changed?: true, object_id: oid})
@@ -772,10 +803,35 @@ defmodule Preme.Triggers.Collection do
   defp scan_objects(before_state, after_state, event, look_back?, chars_map) do
     scan_state = if look_back?, do: before_state, else: after_state
 
-    object_ids = candidate_trigger_oids(scan_state)
+    reduce_observers(scan_state, after_state, chars_map, look_back?, {after_state, []}, fn source,
+                                                                                           ab,
+                                                                                           acc ->
+      subjects = subjects_for(scan_state, chars_map, source, ab, event)
+      queue_subjects(scan_state, source, ab, subjects, acc)
+    end)
+  end
 
-    Enum.reduce(object_ids, {after_state, []}, fn oid, acc ->
-      scan_single_object(scan_state, chars_map, oid, event, look_back?, acc)
+  # Queueing changes trigger counts and pending entries, never the set of
+  # observers. Loss is always checked against the live board.
+  defp reduce_observers(observed, live, chars_map, look_back?, initial, visit) do
+    pass = if look_back?, do: :before, else: :after
+
+    Enum.reduce(candidate_trigger_oids(observed), initial, fn oid, acc ->
+      chars = Map.fetch!(chars_map, oid)
+
+      if chars.abilities == [] do
+        acc
+      else
+        obj = Map.fetch!(observed.objects, oid)
+        source = observer(pass, oid, obj, chars)
+
+        if player_lost?(live, source.identity.controller_id) do
+          acc
+        else
+          abilities = triggered_abilities_for_pass(chars, Zones.zone_kind(obj.zone), look_back?)
+          Enum.reduce(abilities, acc, &visit.(source, &1, &2))
+        end
+      end
     end)
   end
 
@@ -854,76 +910,40 @@ defmodule Preme.Triggers.Collection do
     end)
   end
 
-  defp scan_single_object(scan_state, chars_map, oid, event, look_back?, acc) do
-    chars = Map.fetch!(chars_map, oid)
-
-    if chars.abilities == [] do
-      acc
-    else
-      scan_nonempty_object(scan_state, chars_map, oid, chars, event, look_back?, acc)
-    end
+  defp subjects_for(scan_state, chars_map, source, ab, event) do
+    matching_subjects(
+      ab,
+      event,
+      source.pass == :before,
+      source.oid,
+      source.identity.controller_id,
+      scan_state,
+      chars_map
+    )
   end
 
-  defp scan_nonempty_object(
-         scan_state,
-         chars_map,
-         oid,
-         chars,
-         event,
-         look_back?,
-         {acc_state, _acc_events} = acc
-       ) do
-    obj = Map.fetch!(scan_state.objects, oid)
-    source = observer(if(look_back?, do: :before, else: :after), oid, obj, chars)
+  defp queue_subjects(_, _, _, [], acc), do: acc
 
-    # CR 603.3a / PIE finding #15: Lost players do not queue triggers.
-    if player_lost?(acc_state, source.identity.controller_id) do
-      acc
-    else
-      zone_kind = Zones.zone_kind(obj.zone)
-      trigs = triggered_abilities_for_pass(chars, zone_kind, look_back?)
+  defp queue_subjects(scan_state, source, ab, subjects, acc) do
+    {s_cur, _evs_cur} = acc
+    source_lki = observer_lki(scan_state, source, s_cur.lki[source.oid])
+    prior_modes = resolve_prior_chosen_modes(ab, source.obj)
 
-      Enum.reduce(trigs, acc, fn ab, inner_acc ->
-        queue_ability_matches(scan_state, chars_map, source, ab, event, inner_acc)
-      end)
-    end
-  end
-
-  defp queue_ability_matches(scan_state, chars_map, source, ab, event, acc) do
-    subjects =
-      matching_subjects(
+    Enum.reduce(subjects, acc, fn {subj_ref, sub_event}, {s2, evs2} ->
+      maybe_queue_trigger(
+        s2,
+        evs2,
         ab,
-        event,
-        source.pass == :before,
-        source.oid,
-        source.identity.controller_id,
         scan_state,
-        chars_map
+        Map.merge(source.identity, %{
+          source_lki: source_lki,
+          x_value: etb_x_value(CounterBatch.origin(sub_event), source.oid),
+          prior_chosen_modes: prior_modes,
+          triggering_event: sub_event,
+          triggering_subject: subj_ref
+        })
       )
-
-    if subjects == [] do
-      acc
-    else
-      {s_cur, _evs_cur} = acc
-      source_lki = observer_lki(scan_state, source, s_cur.lki[source.oid])
-      prior_modes = resolve_prior_chosen_modes(ab, source.obj)
-
-      Enum.reduce(subjects, acc, fn {subj_ref, sub_event}, {s2, evs2} ->
-        maybe_queue_trigger(
-          s2,
-          evs2,
-          ab,
-          scan_state,
-          Map.merge(source.identity, %{
-            source_lki: source_lki,
-            x_value: etb_x_value(CounterBatch.origin(sub_event), source.oid),
-            prior_chosen_modes: prior_modes,
-            triggering_event: sub_event,
-            triggering_subject: subj_ref
-          })
-        )
-      end)
-    end
+    end)
   end
 
   defp observer_lki(observed, source, record \\ nil) do

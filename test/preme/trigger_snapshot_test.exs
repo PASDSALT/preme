@@ -258,4 +258,34 @@ defmodule Preme.TriggerSnapshotTest do
     assert separate.players == batch.players
     assert length(separate.pending_triggers) == 3
   end
+
+  test "damage matches keep hit positions, live limits and recipient-before-source totals" do
+    hit = ability(:deals_combat_damage_to_player)
+    limited = Map.merge(hit, %{id: 2, max_triggers_per_turn: 1})
+    tap = %{ability(:becomes_tapped) | id: 3}
+    total = %{ability(:deals_damage) | id: 4}
+    hurt = %{ability(:is_dealt_damage) | id: 5}
+
+    for ab <- [limited, tap, total, hurt],
+        do: assert(:ok == Preme.IR.Validator.validate_ability(ab))
+
+    state = initial(hit, [101, 102])
+    state = put_in(state.objects[101].base.abilities, [hit, limited, tap, total])
+    state = put_in(state.objects[102].base.abilities, [hurt])
+    first = %Events.DealDamage{source_id: 101, target: {:player, 2}, amount: 1, combat?: true}
+
+    events = [
+      first,
+      %Events.TapPermanent{object_id: 101, player_id: 1},
+      first,
+      %{first | target: {:object, 102}}
+    ]
+
+    {out, _} = EventPipeline.apply_all(state, events)
+
+    queued =
+      for t <- out.pending_triggers, do: {t.ability_id, Map.get(t.triggering_event, :amount)}
+
+    assert queued == [{1, 1}, {2, 1}, {3, nil}, {1, 1}, {5, 1}, {4, 3}]
+  end
 end

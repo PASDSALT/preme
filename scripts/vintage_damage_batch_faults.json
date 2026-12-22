@@ -1,34 +1,34 @@
 {
-  "source": "lib/preme/triggers/damage_batch.ex",
+  "source": "lib/preme/triggers/collection.ex",
   "test": "test/preme/vintage_damage_batch_test.exs",
   "edits": [
     {
-      "find": "Map.put(sums, key, n + amount)",
+      "find": "amount: DamageBatch.amount(batch, key)\n    }",
       "replace": {
-        "first_only": "Map.put(sums, key, n)",
-        "last_only": "Map.put(sums, key, amount)",
-        "duplicate_hit": "Map.put(sums, key, n + 2 * amount)"
+        "first_only": "amount: hd(DamageBatch.hits(batch,key)).amount\n    }",
+        "last_only": "amount: List.last(DamageBatch.hits(batch,key)).amount\n    }",
+        "duplicate_hit": "amount: DamageBatch.amount(batch,key) + Enum.sum_by(tl(DamageBatch.hits(batch,key)), & &1.amount)\n    }"
       }
     },
     {
-      "find": "key = {src, combat?}",
+      "source": "lib/preme/triggers/damage_batch.ex",
+      "find": "[{:dealt, src, combat?}]",
       "replace": {
-        "combine_sources": "key = {1, combat?}",
-        "noncombat_as_combat": "key = {src, true}"
+        "combine_sources": "[{:dealt, 1, combat?}]",
+        "noncombat_as_combat": "[{:dealt, src, true}]"
       }
     },
     {
-      "find": "++ dealt(positive)",
+      "find": "payload = damage_payload(batch, query)\n            subjects = subjects_for(state, chars, source, ab, payload)",
       "replace": {
-        "per_hit": "++ Enum.flat_map(positive, &dealt([&1]))"
+        "per_hit": "payload = damage_payload(batch, query)\n            subjects = case query do\n              {:dealt,_,_} -> Enum.flat_map(DamageBatch.hits(batch,query), fn hit ->\n                subjects_for(state, chars, source, ab, %{payload | amount: hit.amount})\n              end)\n              _ -> subjects_for(state, chars, source, ab, payload)\n            end"
       }
     },
     {
       "find": "%{damage_batch: true, combat?: true, source_id: src} = event",
       "replace": {
         "ignore_combat_filter": "%{damage_batch: true, source_id: src} = event"
-      },
-      "source": "lib/preme/triggers/collection.ex"
+      }
     }
   ]
 }

@@ -57,3 +57,5 @@ test/preme/stack/hand_plan_test.exs
 test/preme/hand_payment_test.exs
 test/preme/stack/turn_face_up_cost_test.exs
 test/preme/turn_face_up_validation_test.exs
+test/preme/payment_witness_test.exs
+test/preme/stack/departure_plan_test.exs

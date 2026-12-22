@@ -52,7 +52,7 @@ defmodule Preme.Stack.CostAssignmentTest do
     assert :error == Stack.solve_pending_cost_prompt(state, blocked)
   end
 
-  test "a spell looks ahead to the same cost kind and honors the non-self preference", %{
+  test "a spell looks ahead across cost kinds and honors the non-self preference", %{
     state: state,
     source: source,
     other: other
@@ -68,10 +68,12 @@ defmodule Preme.Stack.CostAssignmentTest do
     }
 
     prompt = prompt(:handle_pay_cost_objects, ctx)
-    assert {:ok, [^source]} = Stack.solve_pending_cost_prompt(state, prompt)
+    assert {:ok, [^other]} = Stack.solve_pending_cost_prompt(state, prompt)
+    free = prompt(:handle_pay_cost_objects, %{ctx | remaining_non_mana: []})
+    assert {:ok, [^source]} = Stack.solve_pending_cost_prompt(state, free)
 
     assert {:ok, [^other]} =
-             Stack.solve_pending_cost_prompt(state, prompt, prefer_non_self: source)
+             Stack.solve_pending_cost_prompt(state, free, prefer_non_self: source)
 
     same = prompt(:handle_pay_cost_objects, %{ctx | remaining_non_mana: [{:sacrifice, :self, 1}]})
     assert {:ok, [^other]} = Stack.solve_pending_cost_prompt(state, same)

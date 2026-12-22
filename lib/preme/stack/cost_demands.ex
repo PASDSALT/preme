@@ -5,34 +5,32 @@ defmodule Preme.Stack.CostDemands do
   """
 
   alias Preme.Stack.CostCandidates
+  require Preme.Stack.DeparturePlan, as: DeparturePlan
   alias Preme.Stack.TapPlan
   require Preme.TurnFaceUpCost, as: TurnFaceUpCost
 
   def leaves(state, player_id, obj, cost, excluded_leave, chars_map) do
-    Enum.flat_map(cost, fn
-      {k, pred, count}
-      when k in [:sacrifice, :return_to_hand, :exile_permanent] and is_integer(count) and
-             count > 0 ->
-        [
-          {count,
-           CostCandidates.controlled_permanents(
-             state,
-             player_id,
-             obj,
-             pred,
-             excluded_leave,
-             chars_map
-           )}
-        ]
+    Enum.map(DeparturePlan.requirements(cost), fn
+      {:return_unblocked_attacker, _, count} ->
+        {count, CostCandidates.unblocked_attackers(state, player_id, excluded_leave, chars_map)}
 
-      {:return_unblocked_attacker, count} when is_integer(count) and count > 0 ->
-        [
-          {count, CostCandidates.unblocked_attackers(state, player_id, excluded_leave, chars_map)}
-        ]
-
-      _ ->
-        []
+      {_, pred, count} ->
+        {count,
+         CostCandidates.controlled_permanents(
+           state,
+           player_id,
+           obj,
+           pred,
+           excluded_leave,
+           chars_map
+         )}
     end)
+  end
+
+  def spell_leaves(state, player_id, ctx, costs, chars) do
+    for {kind, pred, n} <- DeparturePlan.requirements(costs), DeparturePlan.battlefield(kind) do
+      {n, CostCandidates.spell(state, player_id, kind, pred, ctx, chars)}
+    end
   end
 
   def special(state, player_id, ctx, costs, chars) do
@@ -52,6 +50,10 @@ defmodule Preme.Stack.CostDemands do
       other, _ ->
         {:halt, {:error, {:unsupported_cost_element, other}}}
     end)
+    |> case do
+      {:ok, hand, leaves} -> {:ok, Enum.reverse(hand), Enum.reverse(leaves)}
+      error -> error
+    end
   end
 
   def activation_hand(state, player_id, obj, costs, excluded, chars) do

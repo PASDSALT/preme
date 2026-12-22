@@ -11,6 +11,7 @@ defmodule Preme.Stack.CostFeasibility do
   alias Preme.LKI
   alias Preme.Prompt
   alias Preme.Stack.CostCandidates
+  alias Preme.Stack.DeparturePlan
   alias Preme.Stack.TapPlan
   alias Preme.Stack.HandPlan
   alias Preme.Stack.CostDemands
@@ -313,27 +314,14 @@ defmodule Preme.Stack.CostFeasibility do
   # A weaker Casualty cost may precede a stronger one. Offer a single
   # sacrifice only if the remaining costs still have a disjoint assignment.
   def viable_sacrifices(state, player_id, cast_ctx, candidates, rest) do
-    chars_map = Characteristics.all(state)
+    demands =
+      CostDemands.spell_leaves(state, player_id, cast_ctx, rest, Characteristics.all(state))
 
-    Enum.filter(candidates, fn oid ->
-      selected = MapSet.put(cast_ctx.selected_cost_oids, oid)
-      next = %{cast_ctx | selected_cost_oids: selected}
-      check_joint_battlefield_leaving_spell_costs(state, player_id, next, rest, chars_map) == :ok
-    end)
+    DeparturePlan.viable(candidates, demands)
   end
 
   defp check_joint_battlefield_leaving_spell_costs(state, player_id, cast_ctx, costs, chars_map) do
-    demands =
-      Enum.flat_map(costs, fn
-        {k, pred, count}
-        when k in [:sacrifice, :return_to_hand, :exile_permanent] and is_integer(count) and
-               count > 0 ->
-          [{count, CostCandidates.spell(state, player_id, k, pred, cast_ctx, chars_map)}]
-
-        _ ->
-          []
-      end)
-
+    demands = CostDemands.spell_leaves(state, player_id, cast_ctx, costs, chars_map)
     if CostSolver.disjoint_assignable?(demands), do: :ok, else: {:error, :unpayable_cost}
   end
 

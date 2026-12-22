@@ -50,6 +50,12 @@ compare() {
       "$expected" > "$out/expected-$label.txt"
     expected="$out/expected-$label.txt"
     echo "Comparing $label with the cycle 47 trigger domains"
+  elif [[ $label == cost-assignments ]]; then
+    # Cycle 51 reserves competing battlefield departures across spell cost kinds.
+    sed 's/^objects 648 826bb1bb331d0b8848b61e67be3aafdeddd5b383d84f84e980ad8c44a9214d33$/objects 648 f7de3c0e4aeb956ebf20cac580d41adb7559aee786992099964b666e4fcfcc55/' \
+      "$expected" > "$out/expected-$label.txt"
+    expected="$out/expected-$label.txt"
+    echo "Comparing $label with the cycle 51 payment witnesses"
   elif [[ $label == special-costs ]]; then
     # The second reveal can use any of the three cards, including the first two.
     sed 's/^reveal_from_hand 16 1B658383D36EBE1F121AF5E174CB1E1865DB2A195AB6EB7BA67D3166E610EDF9$/reveal_from_hand 16 11F4C8B5AEAC6B78A42DDEA13C4F624B07D45C51E37BD26EE807AED2E72263A4/' \

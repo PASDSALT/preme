@@ -8,6 +8,7 @@ defmodule Preme.Stack.CostAssignment do
   alias Preme.CostSolver
   alias Preme.Prompt
   alias Preme.Stack.CostCandidates
+  require Preme.Stack.DeparturePlan, as: DeparturePlan
   alias Preme.Stack.TapPlan
   alias Preme.Stack.HandPlan
   alias Preme.Stack.CostDemands
@@ -46,13 +47,49 @@ defmodule Preme.Stack.CostAssignment do
     ordered = reorder_candidates_prefer_non_self(candidates, Keyword.get(opts, :prefer_non_self))
     chars_map = Characteristics.all(state)
 
-    if cost_kind in [:discard, :reveal_from_hand] do
-      remaining = CostDemands.spell_hand(state, player_id, cast_ctx, rest, chars_map)
-      HandPlan.answer({cost_kind, count, ordered}, remaining)
-    else
-      rest_demands = CostDemands.spell(state, player_id, cast_ctx, rest, cost_kind, chars_map)
+    cond do
+      cost_kind in [:discard, :reveal_from_hand] ->
+        remaining = CostDemands.spell_hand(state, player_id, cast_ctx, rest, chars_map)
+        HandPlan.answer({cost_kind, count, ordered}, remaining)
 
-      choose_first([{count, ordered} | rest_demands])
+      DeparturePlan.battlefield(cost_kind) ->
+        leaves = CostDemands.spell_leaves(state, player_id, cast_ctx, rest, chars_map)
+        DeparturePlan.answer({count, ordered}, leaves)
+
+      true ->
+        demands = CostDemands.spell(state, player_id, cast_ctx, rest, cost_kind, chars_map)
+        choose_first([{count, ordered} | demands])
+    end
+  end
+
+  def solve(
+        state,
+        %Prompt{
+          kind: :pay_cost_objects,
+          player_id: pid,
+          continuation:
+            {Preme.SpecialActions, :handle_pay_cost_objects,
+             %{
+               action_ctx: ctx,
+               cost_kind: kind,
+               count: count,
+               candidates: candidates,
+               remaining_non_mana: rest
+             }}
+        },
+        opts
+      ) do
+    ordered = reorder_candidates_prefer_non_self(candidates, Keyword.get(opts, :prefer_non_self))
+
+    case CostDemands.special(state, pid, ctx, rest, Characteristics.all(state)) do
+      {:ok, hand, _} when kind in [:discard, :reveal_from_hand] ->
+        HandPlan.answer({kind, count, ordered}, hand)
+
+      {:ok, _, leaves} when DeparturePlan.battlefield(kind) or kind == :exile_from_graveyard ->
+        DeparturePlan.answer({count, ordered}, leaves)
+
+      _ ->
+        :error
     end
   end
 
@@ -108,7 +145,7 @@ defmodule Preme.Stack.CostAssignment do
          rest,
          opts
        )
-       when kind in [:sacrifice, :return, :exile_permanent] do
+       when DeparturePlan.battlefield(kind) do
     ordered = reorder_candidates_prefer_non_self(candidates, Keyword.get(opts, :prefer_non_self))
     src_obj = CostCandidates.source(state, pay_ctx.source_oid)
     chars_map = Characteristics.all(state)
@@ -116,7 +153,7 @@ defmodule Preme.Stack.CostAssignment do
 
     rest_demands = CostDemands.leaves(state, player_id, src_obj, rest, excluded_leave, chars_map)
 
-    choose_first([{count, ordered} | rest_demands])
+    DeparturePlan.answer({count, ordered}, rest_demands)
   end
 
   defp solve_activation(
@@ -162,7 +199,7 @@ defmodule Preme.Stack.CostAssignment do
     rest_demands =
       CostDemands.graveyard(state, player_id, src_obj, rest, excluded_leave, chars_map)
 
-    choose_first([{count, ordered} | rest_demands])
+    DeparturePlan.answer({count, ordered}, rest_demands)
   end
 
   defp solve_activation(

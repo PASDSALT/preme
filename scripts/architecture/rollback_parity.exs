@@ -64,7 +64,8 @@ CheckpointReplay.compare(
   [
     {Preme.ManaPool, "mana_pool"},
     {Preme.Stack.PaymentResources, "stack/payment_resources"},
-    {Preme.Stack.ManaRollback, "stack/mana_rollback"}
+    {Preme.Stack.ManaRollback, "stack/mana_rollback"},
+    {Preme.Stack, "stack"}
   ],
   RollbackReplay
 )

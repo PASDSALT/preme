@@ -380,6 +380,9 @@ defmodule Preme.Stack.ManaRollback do
   # or restores a counter. Net changes still capture uses during resolution.
   # Taps run before sacrifice. Capture the actual transitions now, before
   # the object leaves or a graveyard order prompt consumes the event list.
+  # Only an enclosing payment consumes the activation rollback log.
+  def record_taps(%{mode: :priority} = context, _events), do: context
+
   def record_taps(context, events) do
     ids =
       for %Events.TapPermanent{changed?: true, object_id: id} <- events,
@@ -389,7 +392,7 @@ defmodule Preme.Stack.ManaRollback do
     if MapSet.size(ids) == 0, do: context, else: Map.put(context, :cost_taps, ids)
   end
 
-  def record_costs(fin, after_costs, events, cost_context) do
+  def record_costs(fin, after_costs, events, cost_context \\ %{}) do
     initial = {Map.get(cost_context, :cost_taps, MapSet.new()), MapSet.new()}
     {taps, removed} = compute_dependency_markers(fin.before_self_state, after_costs, initial)
 

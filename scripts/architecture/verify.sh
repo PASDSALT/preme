@@ -50,6 +50,16 @@ compare() {
       "$expected" > "$out/expected-$label.txt"
     expected="$out/expected-$label.txt"
     echo "Comparing $label with the cycle 47 trigger domains"
+  elif [[ $label == activation-choices ]]; then
+    sed 's/^activate_mana_ability 26 10a4e3c6994db43266cce38daa2dec695ed7be08be1784f30c5871524b861307$/activate_mana_ability 26 132815912e2666f06a914d35f17c29f0b1528cc3599daaa67771ec4dd9a82bdb/' \
+      "$expected" > "$out/expected-$label.txt"
+    expected="$out/expected-$label.txt"
+    echo "Comparing $label with the cycle 54 interactive mana costs"
+  elif [[ $label == activation-costs ]]; then
+    sed 's/^activate_mana_ability boundaries 41 b2023aaa8511a5f29578208269d90f5a4101ebe54a31134da4d4b3b591e2be59$/activate_mana_ability boundaries 41 ea6ecd2e7a63b189acc3f3206332cc328b1cd17d62f8bc7cb30d90459b70156c/' \
+      "$expected" > "$out/expected-$label.txt"
+    expected="$out/expected-$label.txt"
+    echo "Comparing $label with the cycle 54 interactive mana costs"
   elif [[ $label == cost-assignments ]]; then
     # Cycle 51 reserves competing battlefield departures across spell cost kinds.
     sed 's/^objects 648 826bb1bb331d0b8848b61e67be3aafdeddd5b383d84f84e980ad8c44a9214d33$/objects 648 f7de3c0e4aeb956ebf20cac580d41adb7559aee786992099964b666e4fcfcc55/' \

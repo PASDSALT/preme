@@ -2940,24 +2940,29 @@ defmodule Preme.Stack do
     {:error, :invalid_cost_objects}
   end
 
-  defp valid_activation_objects?(
+  defp check_activation_objects(
+         state,
+         player_id,
+         oids,
          %{cost_kind: :tap, mode: :min_total_power, min_power: _, candidate_powers: _} = meta,
-         oids
-       ),
-       do: TapPlan.valid_crew?(meta, oids)
-
-  defp valid_activation_objects?(%{count: count, candidates: ids}, oids),
-    do: Prompt.valid_selection?(oids, ids, count, count)
-
-  defp valid_activation_objects?(_, _), do: false
-
-  defp check_activation_objects(state, player_id, oids, meta, mode) do
-    if valid_activation_objects?(meta, oids) do
+         mode
+       ) do
+    if TapPlan.valid_crew?(meta, oids) do
       accept_activation_objects(state, player_id, oids, meta, mode)
     else
       {:error, :invalid_cost_objects}
     end
   end
+
+  defp check_activation_objects(state, player_id, oids, %{count: count} = meta, mode) do
+    if Prompt.valid_selection?(oids, meta.candidates, count, count) do
+      accept_activation_objects(state, player_id, oids, meta, mode)
+    else
+      {:error, :invalid_cost_objects}
+    end
+  end
+
+  defp check_activation_objects(_, _, _, _, _), do: {:error, :invalid_cost_objects}
 
   defp accept_activation_objects(state, player_id, oids, meta, mode) do
     %{pay_ctx: pay_ctx, cost_kind: kind, remaining_costs: rest} = meta

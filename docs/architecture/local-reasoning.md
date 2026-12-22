@@ -4,22 +4,34 @@ Card expansion is paused. The immediate priority is to make individual
 rule decisions understandable and verifiable without running a game.
 Keep the independent Oracle and the full engine tests for interactions.
 
-**Current checkpoint.** [Cycle 65](cycle-65.md) (Phase A) closed
+**Current checkpoint.** [Cycle 66](cycle-66.md) (Phase B) closed
+multiplayer departure, rollback/undo, nested recording attribution, and
+CR 616.1 pausable-replacement gaps: unified `Triggers` target/division
+announcement onto `TargetPlan`/`TargetAnnouncement` (decoupling
+`TargetAnnouncement` from `Stack` and cutting the largest SCC from 28
+to 27 files), extracted `EventPipeline.CompoundMove` as a standalone
+rule, retired `Replacements.replace_one/2` in favor of pausable
+`EventPipeline.Batch` sub-batches (including lazy multi-draw deferral
+and Cascade), completed Stage-1 departure refresh and finite
+prevention-shield split re-evaluation, fixed `Combat`, `LibraryActions`,
+`FaceDown`, and zombie `Announcement` departure handling, resolved
+nested `Playtest.Session` rollback attribution and `Cancellation.cast`
+prompt interruption, and extended `UndoDiff` with phased-in,
+`ReplacementEffect`, `:timestamp`, and full `GameObject`/`Meta`
+coverage backed by an AST field-partition ratchet. The
+[current report](health-54361df.md) lists 55 standalone rule files
+(plus 2 shared leaf support files), 74 compile edges, `27, 11, 4`
+mutually dependent groups, and 100% `@spec` coverage (`53 / 53`) on
+selected public APIs.
+
+**Earlier checkpoints.** [Cycle 65](cycle-65.md) (Phase A) closed
 correctness and drift bugs across determinization (`SpecialActions`,
 multi-seat VM guards, nested prompt recursion, `EventPipeline`
 replacement/split/moved-OID guards), `IR.EffectScope`, `IR.Validator`,
 `Triggers.Definition`, `Templates.Matcher`, `Stack.CostFeasibility`,
-`Prompt.PaymentSpec`, `Projection` redaction (`CardForetold`,
-`BecomeRenowned`, face-down `:exile`), scoped cancellation
-(`Playtest.Session`, `PaymentPlanner.Prober`, `Oracle.StepExecutor`),
-and `Playtest.Reproducer`, and added three AST-backed exhaustiveness
-ratchets (prompt owners/handlers, IR effect ops, and playtest finding
-kinds). The [current report](health-4eab29a.md) lists 54 standalone rule
-files (plus 2 shared leaf support files), 74 compile edges, `28, 11, 4`
-mutually dependent groups, and 100% `@spec` coverage (`53 / 53`) on
-selected public APIs.
-
-**Earlier checkpoints.** [Cycle 64](cycle-64.md) moved prompt
+`Prompt.PaymentSpec`, `Projection` redaction, scoped cancellation, and
+`Playtest.Reproducer`, and added three AST-backed exhaustiveness
+ratchets ([report](health-4eab29a.md)). [Cycle 64](cycle-64.md) moved prompt
 description onto `Projection`, enforced one-way view boundaries
 (returning the largest mutually dependent group from 47 to 28 files),
 unified face-down base characteristics, auto-payment answers and IR
@@ -81,7 +93,8 @@ implementations.
 | Who deals noncombat damage to whom, and in what order? | [DamagePlan](../../lib/preme/effects/damage_plan.ex) | [NoncombatDamage](../../lib/preme/effects/noncombat_damage.ex) resolves expressions and live references. VM distinguishes skipping an instruction from completing a batch, even an empty one. |
 | Which counter kinds and amounts apply? | [CounterPlan](../../lib/preme/effects/counter_plan.ex) | [Counters](../../lib/preme/effects/counters.ex) resolves recipients and builds events. [Division](../../lib/preme/division.ex) looks up original tagged shares for both counters and damage. |
 | Can we offer a move? Who controls the result? | [ZonePlan](../../lib/preme/effects/zone_plan.ex) | [ZoneMove](../../lib/preme/effects/zone_move.ex) checks live players and source zones, follows tracked references and builds events. Mandatory moves may reposition within a zone. |
-| Which earlier targets must survive a departure? | [TargetPlan](../../lib/preme/stack/target_plan.ex) | [TargetAnnouncement](../../lib/preme/stack/target_announcement.ex) checks prior slots against the current board and builds questions for spells and activated abilities. Stack commits the answer and owns cancellation. |
+| Which earlier targets must survive a departure? | [TargetPlan](../../lib/preme/stack/target_plan.ex) | [TargetAnnouncement](../../lib/preme/stack/target_announcement.ex) checks prior slots against the current board and builds questions for spells, activated abilities and triggers (without depending on `Stack`). `Stack` and `Triggers` each commit answers and own cancellation/removal. |
+| How does a compound event lower to a `MoveZone`? | [CompoundMove](../../lib/preme/event_pipeline/compound_move.ex) | `Replacements` and `EventPipeline` share the six compound `MoveZone` builders (`PlayLand`, `DiscardCard`, `DestroyPermanent`, `CounterStackObject`, `SurveilCompleted`, `DrawCard`) so Stage 1 and Stage 2 never drift. |
 | Is this division valid? | [Division](../../lib/preme/division.ex) | Targeting delegates allocation checks. Effects supply surviving references at resolution. Retargeting has separate positional rules in Targeting. |
 | Which hits may share a shield automatically? | [PreventionSplit](../../lib/preme/replacements/prevention_split.ex) | Compare live hits before execution. Translate allocation indices back to plan items. |
 | Can a turn-face-up cost be paid by the engine? | [TurnFaceUpCost](../../lib/preme/turn_face_up_cost.ex) | Check the supported forms after spell syntax. The same object categories control reservation and prompts. |

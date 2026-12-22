@@ -1,0 +1,65 @@
+defmodule Preme.Replacements.EntryOrder do
+  @moduledoc """
+  CR 614.12 and 616.1. Apply a commuting effect first, then reevaluate.
+  Unknown reads or writes leave the decision with the affected player.
+  """
+  def independent(candidates, newly_enabled) do
+    effects = Enum.map(candidates, &{&1, writes(&1.modification)})
+
+    unless Enum.any?(effects, fn {_, writes} -> writes == :unknown end) do
+      additions = for {_, fields} <- effects, {{:counter, kind}, :add} <- fields, do: kind
+      observer = length(additions) > 1 and newly_enabled.(additions)
+
+      Enum.find_value(effects, fn {candidate, fields} ->
+        independent =
+          Enum.all?(effects, fn {other, writes} ->
+            other.key == candidate.key or compatible?(fields, writes, observer)
+          end)
+
+        if independent, do: candidate
+      end)
+    end
+  end
+
+  defp compatible?(a, b, observer) do
+    Enum.all?(a, fn {field, op} ->
+      Enum.all?(b, fn {other, action} ->
+        cond do
+          field == :counters and match?({:counter, _}, other) -> false
+          other == :counters and match?({:counter, _}, field) -> false
+          op == :add and action == :add -> not observer
+          field != other -> true
+          true -> op == action and match?({:set, _}, op)
+        end
+      end)
+    end)
+  end
+
+  @tap {:tapped, {:set, true}}
+  @plus {{:counter, "+1/+1"}, :add}
+  defp writes(:enters_tapped), do: [@tap]
+  defp writes({:choose, kind}), do: [{{:choice, kind}, :choose}]
+  defp writes({:enters_tapped_and_choose, kind}), do: [@tap | writes({:choose, kind})]
+  defp writes({:enters_with_counters, k, n}) when is_integer(n), do: [{{:counter, k}, :add}]
+
+  defp writes({:enters_tapped_and_with_counters, k, n}) when is_integer(n),
+    do: [@tap, {{:counter, k}, :add}]
+
+  defp writes({:choose_and_enters_with_counters, kind, k, n}) when is_integer(n),
+    do: [{{:counter, k}, :add} | writes({:choose, kind})]
+
+  defp writes({:bloodthirst, _}), do: [@plus]
+  defp writes(:plus_one_per_color_spent), do: [@plus]
+  defp writes(:riot_optional_counter), do: [@plus, {:haste, {:set, true}}]
+  defp writes(:unleash_optional_counter), do: [@plus]
+  defp writes({:optional_pay_life_or_tapped, _}), do: [@tap, {:life, :spend}]
+  defp writes({:optional_reveal_from_hand_or_tapped, _, _}), do: [@tap, {:hand, :reveal}]
+  defp writes({:devour, _}), do: [@plus, {:battlefield, :consume}]
+
+  defp writes({:optional_return_permanent_for_counters, _, k, n}) when is_integer(n),
+    do: [{{:counter, k}, :add}, {:battlefield, :consume}]
+
+  defp writes({:multiply_amount, _}), do: [counters: :scale]
+  defp writes(:halve_floor), do: [counters: :halve]
+  defp writes(_), do: :unknown
+end

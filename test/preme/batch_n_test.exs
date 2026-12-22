@@ -454,7 +454,7 @@ defmodule Preme.BatchNTest do
       assert length(opts.candidates) >= 2
     end
 
-    test "CR 614.12: self-ETB replacements do not auto-order when a global :enters replacement is present",
+    test "CR 614.12: an unrelated global entry effect does not require ordering tap and color",
          %{store: store, token_index: token_index} do
       {state, labels} =
         build_state(
@@ -472,10 +472,11 @@ defmodule Preme.BatchNTest do
       heart_oid = live_oid(state, labels, "heart")
       move = %Events.MoveZone{object_id: heart_oid, from: {:hand, :alice}, to: :battlefield}
 
-      assert {:choose, :alice, :choose_replacement, opts, _plan} =
-               Replacements.plan_batch(state, [move])
+      assert {:choose, :alice, :choose_color, _, plan} = Replacements.plan_batch(state, [move])
+      assert {:done, events} = Replacements.resume(state, plan, :red)
 
-      assert length(opts.candidates) == 2
+      assert [%Events.MoveZone{enters_tapped?: true, choices: %{color: :red}}] =
+               Enum.filter(events, &match?(%Events.MoveZone{}, &1))
     end
 
     test "CR 701.41a: support_n omits :other on instants/sorceries and keeps :other on permanents",

@@ -1,0 +1,403 @@
+defmodule Preme.EntryGridTest do
+  # Compare every reachable outcome of an entry with a small independent model of CR 616.1.
+  use ExUnit.Case, async: true
+  import Preme.Test.Vintage
+  alias Preme.{CardLoader, Characteristics, Engine, Templates}
+
+  setup_all do: %{lib: Templates.load!()}
+
+  @selfs %{
+    "reveal" => {{:optional_reveal_from_hand_or_tapped, {:type, :creature}, nil}, [:pay]},
+    "bloodthirst" => {{:bloodthirst, 2}, [{:add, 2}]},
+    "converge" => {:plus_one_per_color_spent, []},
+    "choose and counters" =>
+      {{:choose_and_enters_with_counters, :creature_type, "+1/+1", 2}, [{:add, 2}]},
+    "plain" => {"", []},
+    "tapped" => {"{SELF} enters tapped.", [:tap]},
+    "two counters" => {"{SELF} enters with two +1/+1 counters on it.", [{:add, 2}]},
+    "tapped with two" =>
+      {"{SELF} enters tapped with two +1/+1 counters on it.", [:tap, {:add, 2}]},
+    "color" => {"As {SELF} enters, choose a color.", [:color]},
+    "tapped and color, one line" =>
+      {"{SELF} enters tapped. As it enters, choose a color.", [:tap, :color]},
+    "tapped, color, two lines" =>
+      {"{SELF} enters tapped.\nAs {SELF} enters, choose a color.", [:tap, :color]},
+    "tapped and color, one line, counters" =>
+      {"{SELF} enters tapped. As it enters, choose a color.\n{SELF} enters with two +1/+1 counters on it.",
+       [:tap, :color, {:add, 2}]},
+    "three lines" =>
+      {"{SELF} enters tapped.\nAs {SELF} enters, choose a color.\n{SELF} enters with two +1/+1 counters on it.",
+       [:tap, :color, {:add, 2}]},
+    "riot" => {"Riot", [:riot]},
+    "unleash" => {"Unleash", [:unleash]},
+    "devour 2" => {"Devour 2", [{:devour, 2}]},
+    "graft 2" => {"Graft 2", [{:add, 2}]},
+    "riot and unleash" => {"Riot\nUnleash", [:riot, :unleash]},
+    "riot and two counters" =>
+      {"Riot\n{SELF} enters with two +1/+1 counters on it.", [:riot, {:add, 2}]},
+    "riot and tapped" => {"Riot\n{SELF} enters tapped.", [:riot, :tap]},
+    "devour and riot" => {"Devour 1\nRiot", [{:devour, 1}, :riot]},
+    "return for a counter" =>
+      {"As {SELF} enters, you may return a nonland permanent you control to its owner's hand. If you do, {SELF} enters with a +1/+1 counter on it.",
+       [:return]},
+    "pay life or tapped" =>
+      {"As {SELF} enters, you may pay 2 life. If you don't, it enters tapped.", [:pay]},
+    "pay life or tapped, counters" =>
+      {"As {SELF} enters, you may pay 2 life. If you don't, it enters tapped.\n{SELF} enters with two +1/+1 counters on it.",
+       [:pay, {:add, 2}]}
+  }
+  @globals %{
+    "none" => {[], [], []},
+    "their tapper" => {[], ["Authority of the Consuls"], [:tap]},
+    "their doubling season" => {[], ["Doubling Season"], []},
+    "adder" => {[:adder], [], [{:add, 1}]},
+    "doubler" => {["Doubling Season"], [], [:double]},
+    "their halver" => {[], ["Vorinclex, Monstrous Raider"], [:half]},
+    "adder and doubler" => {[:adder, "Doubling Season"], [], [{:add, 1}, :double]},
+    "doubler and their halver" =>
+      {["Doubling Season"], ["Vorinclex, Monstrous Raider"], [:double, :half]},
+    "adder and their tapper" => {[:adder], ["Authority of the Consuls"], [{:add, 1}, :tap]}
+  }
+  @paths [:cast, :clone, :token_copy, :reanimate]
+
+  def raw(name, type, text, c, more \\ %{}) do
+    card =
+      Map.merge(
+        %{
+          "name" => name,
+          "oracle_id" => name <> text,
+          "type_line" => type,
+          "layout" => "normal",
+          "mana_cost" => "{0}",
+          "oracle_text" => String.replace(text, "{SELF}", name)
+        },
+        more
+      )
+      |> CardLoader.parse_card(c.lib)
+
+    if card.supported?,
+      do: %{card_def: card},
+      else: raise("unsupported #{inspect({text, card.unsupported_reason})}")
+  end
+
+  def subject(effect, c) when not is_binary(effect) do
+    %{card_def: base} = subject("", c)
+
+    ab = %{
+      id: {:line, 1},
+      line: 1,
+      kind: :replacement,
+      event: :enters_battlefield,
+      applies_to: :self,
+      replace_with: effect
+    }
+
+    %{card_def: %{base | abilities: [ab]}}
+  end
+
+  def subject(text, c),
+    do: raw("Test Scout", "Creature — Scout", text, c, %{"power" => "2", "toughness" => "3"})
+
+  def adder(c),
+    do:
+      raw(
+        "Adder",
+        "Enchantment",
+        "Each other creature you control enters with an additional +1/+1 counter on it.",
+        c
+      )
+
+  def free(name), do: %{card_def: %{card(name) | mana_cost: %{}, mana_value: 0}}
+
+  # --- model: one event, each effect at most once, applicability rechecked every round
+  def model(parts, food), do: walk({false, 0, false}, parts, food) |> MapSet.new()
+
+  defp walk({_, n, _} = ev, parts, food) do
+    case Enum.filter(Enum.uniq(parts), &applies?(&1, n, food)) do
+      [] ->
+        [ev]
+
+      ps ->
+        Enum.flat_map(ps, fn p ->
+          Enum.flat_map(step(p, ev, food), fn {e, f} -> walk(e, parts -- [p], f) end)
+        end)
+    end
+  end
+
+  defp applies?(p, n, _) when p in [:double, :half], do: n > 0
+  defp applies?({:devour, _}, _, food), do: food > 0
+  defp applies?(_, _, _), do: true
+  defp step(:tap, {_, n, h}, f), do: [{{true, n, h}, f}]
+  defp step(:color, e, f), do: [{e, f}]
+  defp step({:add, k}, {t, n, h}, f), do: [{{t, n + k, h}, f}]
+  defp step(:double, {t, n, h}, f), do: [{{t, n * 2, h}, f}]
+  defp step(:half, {t, n, h}, f), do: [{{t, div(n, 2), h}, f}]
+  defp step(:riot, {t, n, h}, f), do: [{{t, n + 1, h}, f}, {{t, n, true}, f}]
+  defp step(:unleash, {t, n, h}, f), do: [{{t, n + 1, h}, f}, {{t, n, h}, f}]
+  defp step(:return, {t, n, h}, f), do: [{{t, n + 1, h}, f}, {{t, n, h}, f}]
+  defp step(:pay, {_, n, h} = e, f), do: [{e, f}, {{true, n, h}, f}]
+  defp step({:devour, m}, {t, n, h}, f), do: for(k <- 0..f, do: {{t, n + m * k, h}, f - k})
+
+  # --- engine: answer every question every way
+  def explore(s, before, target, stats) do
+    case s.pending_prompt do
+      nil ->
+        if s.zones.stack == [] do
+          new =
+            Enum.filter(
+              s.zones.battlefield -- before,
+              &(s.objects[&1].face_down? or Characteristics.get!(s, &1).name == "Test Scout")
+            )
+
+          case new do
+            [id] ->
+              o = s.objects[id]
+
+              {MapSet.new([
+                 {o.tapped?, Map.get(o.counters, "+1/+1", 0),
+                  :haste in Characteristics.get!(s, id).keywords}
+               ]), stats}
+
+            other ->
+              {MapSet.new([{:wrong_objects, length(other)}]), stats}
+          end
+        else
+          s |> act(s.priority_player_id, :pass_priority) |> explore(before, target, stats)
+        end
+
+      p ->
+        {sets, stats} =
+          Enum.map_reduce(answers(s, p, target), stats, fn a, st ->
+            {set, st} = s |> act(p.player_id, {:respond, p.id, a}) |> explore(before, target, st)
+            {set, st}
+          end)
+
+        stats =
+          if p.kind == :choose_replacement do
+            same = length(Enum.uniq(sets)) == 1
+            Map.update(stats, if(same, do: :needless, else: :useful), 1, &(&1 + 1))
+          else
+            stats
+          end
+
+        {Enum.reduce(sets, MapSet.new(), &MapSet.union/2), stats}
+    end
+  end
+
+  defp answers(_, %{kind: :choose_replacement, options: o}, _),
+    do: Enum.map(o.candidates, & &1.id)
+
+  defp answers(_, %{kind: :confirm_may}, _), do: [true, false]
+  defp answers(_, %{kind: :order_graveyard_cards, options: %{cards: c}}, _), do: [c]
+
+  defp answers(_, %{kind: :order_triggers, options: %{triggers: t}}, _),
+    do: [Enum.map(t, & &1.id)]
+
+  defp answers(_, %{kind: :choose_creature_type}, _), do: ["Bear"]
+  defp answers(_, %{kind: :choose_color}, _), do: [:red]
+  defp answers(_, %{kind: :choose_targets}, t), do: [[{:object, t}]]
+  defp answers(_, %{kind: :pay_optional_cost}, _), do: [%{pay: %{}}, :decline]
+  defp answers(_, %{kind: :choose_objects, options: %{reason: :enter_as_copy}}, t), do: [[t]]
+
+  defp answers(_, %{kind: :choose_objects, options: %{candidates: c, max: m}}, _),
+    do: subsets(c, m)
+
+  defp answers(_, p, _),
+    do: raise("unexpected prompt #{inspect(p.kind)} #{inspect(p.options, limit: 20)}")
+
+  defp subsets(c, m),
+    do:
+      Enum.reduce(c, [[]], fn x, acc -> acc ++ Enum.map(acc, &[x | &1]) end)
+      |> Enum.filter(&(length(&1) <= m))
+
+  defp act(s, pid, a) do
+    case Engine.handle_action(s, pid, a) do
+      {:ok, n, _} -> n
+      {:awaiting_input, _, _, n, _} -> n
+      e -> raise("rejected #{inspect(a)}: #{inspect(e, limit: 8)}")
+    end
+  end
+
+  def board(path, subj, {mine, theirs, _}, c) do
+    # Doubling Season would also double the token, so use Vorinclex to double counters there
+    mine =
+      if path == :token_copy,
+        do:
+          Enum.map(
+            mine,
+            &if(&1 == "Doubling Season", do: "Vorinclex, Monstrous Raider", else: &1)
+          ),
+        else: mine
+
+    mine = Enum.map(mine, &if(&1 == :adder, do: adder(c), else: entry(&1)))
+    fodder = [entry("Bear Cub")]
+
+    {hand, bf, gy} =
+      case path do
+        :direct ->
+          {[subj], [], []}
+
+        :cast ->
+          {[subj], [], []}
+
+        :clone ->
+          {[free("Clone")], [subj], []}
+
+        :token_copy ->
+          {[raw("Copier", "Sorcery", "Create a token that's a copy of target creature.", c)],
+           [subj], []}
+
+        :reanimate ->
+          {[
+             raw(
+               "Raiser",
+               "Sorcery",
+               "Return target creature card from your graveyard to the battlefield.",
+               c
+             )
+           ], [], [subj]}
+      end
+
+    {:ok, s, _} =
+      Engine.from_setup(%{
+        step: :precombat_main,
+        turn_order: [:a, :b],
+        players: %{
+          a: %{
+            hand: hand ++ [entry("Bear Cub")],
+            battlefield: mine ++ fodder ++ bf,
+            graveyard: gy,
+            library: List.duplicate(entry("Island"), 5)
+          },
+          b: %{
+            battlefield: Enum.map(theirs, &entry/1),
+            library: List.duplicate(entry("Island"), 5)
+          }
+        }
+      })
+
+    target =
+      Enum.find(
+        s.zones.battlefield ++ Map.get(s.zones, {:graveyard, :a}, []),
+        &match?(%{base: %{name: "Test Scout"}}, s.objects[&1])
+      ) ||
+        Enum.find(
+          Map.keys(s.objects),
+          &(Characteristics.get(s, &1) |> elem(1) |> Map.get(:name) == "Test Scout")
+        )
+
+    {put_in(s.turn_history.damage_dealt_to_players, %{b: 3}), target}
+  end
+
+  def done(s, _, events), do: {:ok, s, events}
+
+  test "move, token, simultaneous entry, loss of abilities and face down", c do
+    for {row, {text, parts}} <- @selfs, {column, {mine, theirs, global}} <- @globals do
+      original = mine
+      # Keep token count fixed when comparing entry instructions.
+      mine =
+        Enum.map(mine, &if(&1 == "Doubling Season", do: "Vorinclex, Monstrous Raider", else: &1))
+
+      subj = subject(text, c)
+      {s, id} = board(:direct, subj, {mine, theirs, global}, c)
+
+      move = %Preme.Events.MoveZone{
+        object_id: id,
+        to: :battlefield,
+        controller_id: :a,
+        reason: :effect
+      }
+
+      token = %Preme.Events.CreateToken{controller_id: :a, token_def: subj.card_def}
+      simultaneous = %{token | token_def: adder(c).card_def}
+      down = %{move | meta: %{face_down?: true, face_down_kind: :manifest}}
+
+      {blank, blank_id} =
+        board(
+          :direct,
+          subj,
+          {original, ["Dress Down" | List.delete(theirs, "Vorinclex, Monstrous Raider")], global},
+          c
+        )
+
+      food =
+        Enum.count(s.zones.battlefield, fn oid ->
+          ch = Characteristics.get!(s, oid)
+          :creature in ch.types and ch.controller_id == :a
+        end)
+
+      for {mode, state, batch, own} <- [
+            {:move, s, [move], parts},
+            {:create, s, [token], parts},
+            {:simultaneous, s, [simultaneous, move], parts},
+            {:face_down, s, [down], []},
+            {:blank, blank, [%{move | object_id: blank_id}], []}
+          ] do
+        result =
+          Preme.EventPipeline.apply_all_and_continue(state, batch, {__MODULE__, :done, %{}}, [])
+
+        next =
+          case result do
+            {:ok, n, _} -> n
+            {:awaiting_input, _, _, n, _} -> n
+          end
+
+        {got, stats} = explore(next, state.zones.battlefield, id, %{})
+        changes = if mode == :blank, do: List.delete(global, :half), else: global
+        assert got == model(own ++ changes, food), inspect({row, column, mode, got, own, global})
+        if row == "tapped" and column == "their tapper", do: assert(stats == %{})
+      end
+    end
+  end
+
+  test "engine outcomes equal the model over the whole grid", c do
+    cells =
+      for {sn, {text, parts}} <- @selfs,
+          {gn, g} <- @globals,
+          path <- @paths,
+          do: {sn, text, parts, gn, g, path}
+
+    rows =
+      Task.async_stream(
+        cells,
+        fn {sn, text, parts, gn, {_, _, gparts} = g, path} ->
+          try do
+            {s, target} =
+              board(path, subject(text, c), g, c)
+
+            food =
+              Enum.count(s.zones.battlefield, fn id ->
+                ch = Characteristics.get!(s, id)
+                :creature in ch.types and ch.controller_id == :a
+              end)
+
+            want = model(parts ++ gparts, food)
+            [spell | _] = s.zones[{:hand, :a}]
+
+            {got, stats} =
+              s |> act(:a, {:cast_spell, spell}) |> explore(s.zones.battlefield, target, %{})
+
+            status =
+              if got == want,
+                do: :ok,
+                else:
+                  {:diff, Enum.sort(MapSet.difference(got, want)),
+                   Enum.sort(MapSet.difference(want, got))}
+
+            {sn, gn, path, status, stats}
+          rescue
+            e -> {sn, gn, path, {:crash, e |> Exception.message() |> String.slice(0, 160)}, %{}}
+          end
+        end,
+        max_concurrency: 6,
+        timeout: 120_000,
+        ordered: true
+      )
+      |> Enum.map(fn {:ok, r} -> r end)
+
+    bad = Enum.reject(rows, fn {_, _, _, st, _} -> st == :ok end)
+
+    assert bad == [],
+           "#{length(bad)} of #{length(rows)} cells differ: #{inspect(Enum.map(bad, fn {a, b, p, st, _} -> {a, b, p, st} end), limit: 60, printable_limit: 200)}"
+  end
+end

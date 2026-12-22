@@ -993,6 +993,28 @@ defmodule Preme.Replacements do
   defp step_candidates(state, sctx, sub, kind, [single]),
     do: apply_candidate(state, sctx, sub, kind, single)
 
+  defp step_candidates(state, sctx, sub, :enter, many) do
+    pid = affected_player(state, sctx, :enter, sub.event)
+    # A counter addition can enable a third effect between two additions.
+    # Probe applicability on the prospective entrant, not the whole board.
+    newly_enabled = fn kinds ->
+      counters = Enum.reduce(kinds, sub.event.enters_with_counters || %{}, &Map.put(&2, &1, 1))
+      probe = %{sub | event: %{sub.event | enters_with_counters: counters}}
+
+      Enum.any?(applicable(state, sctx, :enter, probe), fn c ->
+        not Enum.any?(many, &(&1.key == c.key))
+      end)
+    end
+
+    case Preme.Replacements.EntryOrder.independent(
+           Enum.sort_by(many, &cand_order/1),
+           newly_enabled
+         ) do
+      nil -> prompt_replacement_order(sub, pid, many)
+      chosen -> apply_ordered(state, sctx, sub, :enter, pid, many, chosen)
+    end
+  end
+
   defp step_candidates(state, sctx, sub, kind, many) do
     pid = affected_player(state, sctx, kind, sub.event)
 
@@ -1004,8 +1026,10 @@ defmodule Preme.Replacements do
   end
 
   defp apply_interchangeable_candidate(state, sctx, sub, kind, pid, many) do
-    chosen = Enum.min_by(many, &cand_order/1)
+    apply_ordered(state, sctx, sub, kind, pid, many, Enum.min_by(many, &cand_order/1))
+  end
 
+  defp apply_ordered(state, sctx, sub, kind, pid, many, chosen) do
     note = %Events.ReplacementsOrdered{
       player_id: pid,
       event: event_summary(sub.event),
@@ -3795,60 +3819,10 @@ defmodule Preme.Replacements do
 
   defp affected_player(_state, _sctx, _kind, _ev), do: nil
 
-  # CR 616.1 / CR 614.12 / CR 306.5b: Effects with the same text and the same modification,
-  # mutually independent self-ETB modifiers, or purely additive `:enter` modifiers (such as
-  # planeswalker starting loyalty and an additional loyalty counter, when no counter-modifying/non-additive ETB
-  # replacement is present) give the same result in any order; the engine applies the earliest
-  # and records `ReplacementsOrdered`.
-  defp interchangeable?(sctx, kind, [first | rest] = many) do
-    same_text_and_mod? =
-      not is_nil(first.text) and
-        Enum.all?(rest, &(&1.text == first.text and &1.modification == first.modification))
-
-    same_text_and_mod? or commuting_self_etb?(sctx, many) or
-      commuting_additive_counters_etb?(sctx, kind, many)
-  end
-
-  defp commuting_additive_counters_etb?(sctx, :enter, cands) do
-    not has_non_commuting_counter_etb_replacement?(sctx) and
-      Enum.all?(cands, fn c ->
-        is_binary(c.text) and c.text != "" and additive_counters_etb_mod?(c.modification)
-      end)
-  end
-
-  defp commuting_additive_counters_etb?(_sctx, _kind, _cands), do: false
-
-  defp has_non_commuting_counter_etb_replacement?(%{global: global}) do
-    Enum.any?(global, fn c ->
-      match?({:put_counters, _}, c.pattern) or
-        match?({:put_counters_by, _, _, _}, c.pattern) or
-        (match?({:enters, _}, c.pattern) and not additive_counters_etb_mod?(c.modification))
-    end)
-  end
-
-  defp additive_counters_etb_mod?({:enters_with_counters, kind, n})
-       when is_binary(kind) and is_integer(n),
-       do: true
-
-  defp additive_counters_etb_mod?(_), do: false
-
-  defp commuting_self_etb?(sctx, [first | _] = cands) do
-    not has_global_etb_or_counter_replacement?(sctx) and
-      Enum.all?(cands, fn c ->
-        is_binary(c.text) and c.text != "" and
-          c.pattern in [{:enters, :self}, {:turn_face_up, :self}] and
-          c.source_object_id == first.source_object_id and
-          commuting_self_etb_mod?(c.modification)
-      end) and
-      unique_self_etb_choose_kinds?(cands)
-  end
-
-  defp has_global_etb_or_counter_replacement?(%{global: global}) do
-    Enum.any?(global, fn c ->
-      match?({:enters, _}, c.pattern) or
-        match?({:put_counters, _}, c.pattern) or
-        match?({:put_counters_by, _, _, _}, c.pattern)
-    end)
+  # Outside entry retain the existing identical-effect shortcut.
+  defp interchangeable?(_sctx, _kind, [first | rest]) do
+    not is_nil(first.text) and
+      Enum.all?(rest, &(&1.text == first.text and &1.modification == first.modification))
   end
 
   defp pattern_counter_kind(%{pattern: {:put_counters_by, _, _, kind}}), do: kind
@@ -3861,27 +3835,6 @@ defmodule Preme.Replacements do
   defp actor_matches?(:you, by_pid, ctrl), do: not is_nil(ctrl) and by_pid == ctrl
   defp actor_matches?(:opponent, by_pid, ctrl), do: not is_nil(by_pid) and by_pid != ctrl
   defp actor_matches?(_other, _by_pid, _ctrl), do: false
-
-  defp commuting_self_etb_mod?(:enters_tapped), do: true
-  defp commuting_self_etb_mod?({:choose, kind}) when kind in [:color, :creature_type], do: true
-
-  defp commuting_self_etb_mod?({:enters_with_counters, kind, n})
-       when is_binary(kind) and is_integer(n),
-       do: true
-
-  defp commuting_self_etb_mod?({:enters_tapped_and_with_counters, kind, n})
-       when is_binary(kind) and is_integer(n),
-       do: true
-
-  defp commuting_self_etb_mod?({:bloodthirst, spec})
-       when spec == :x or (is_integer(spec) and spec > 0),
-       do: true
-
-  defp commuting_self_etb_mod?(:riot_optional_counter), do: true
-  defp commuting_self_etb_mod?(:unleash_optional_counter), do: true
-  defp commuting_self_etb_mod?({:optional_reveal_from_hand_or_tapped, _, _}), do: true
-
-  defp commuting_self_etb_mod?(_), do: false
 
   defp controls_matching_permanent?(_state, _pid, nil, _src_oid), do: false
 
@@ -3900,13 +3853,6 @@ defmodule Preme.Replacements do
         _ -> false
       end
     end)
-  end
-
-  defp unique_self_etb_choose_kinds?(cands) do
-    choose_kinds =
-      for %{modification: {:choose, kind}} <- cands, do: kind
-
-    length(choose_kinds) == length(Enum.uniq(choose_kinds))
   end
 
   defp cand_order(cand), do: {cand.timestamp || 0, inspect(cand.key)}

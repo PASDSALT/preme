@@ -28,6 +28,7 @@ defmodule Preme.Replacements do
   alias Preme.ContinuousEffect
   alias Preme.Effects.CounterMove
   alias Preme.Effects.Myriad
+  alias Preme.EventPipeline.CompoundMove
   alias Preme.Events
   alias Preme.GameObject
   alias Preme.GameState
@@ -122,7 +123,7 @@ defmodule Preme.Replacements do
     item = Map.fetch!(plan.items, idx)
     {phase, sub, item_after_pop} = pop_active_sub(item)
 
-    case answer_pending(state, sctx, sub, answer) do
+    case answer_pending(state, sctx, Map.delete(sub, :paused_key), answer) do
       {:error, _} = err ->
         err
 
@@ -185,17 +186,41 @@ defmodule Preme.Replacements do
     run(state, build_ctx(state), plan)
   end
 
-  defp sub_event_departed?(state, %Events.MoveZone{object_id: oid, controller_id: ctrl}, pid) do
-    ctrl == pid or not Map.has_key?(state.objects, oid)
+  @doc false
+  def active_sub_object_departed?(%GameState{} = state, %{pending: idx, items: items})
+      when is_integer(idx) do
+    case Map.get(items, idx) do
+      %{subs: [%{event: %{object_id: oid}} | _]} when is_integer(oid) ->
+        not Map.has_key?(state.objects, oid)
+
+      %{subs: [], side_subs: [%{event: %{object_id: oid}} | _]} when is_integer(oid) ->
+        not Map.has_key?(state.objects, oid)
+
+      _ ->
+        false
+    end
   end
 
-  defp sub_event_departed?(_state, %Events.CreateToken{controller_id: ctrl}, pid), do: ctrl == pid
+  def active_sub_object_departed?(_state, _plan), do: false
 
-  defp sub_event_departed?(_state, %Events.LifeChange{player_id: p}, pid), do: p == pid
-  defp sub_event_departed?(_state, %Events.DrawCard{player_id: p}, pid), do: p == pid
-  defp sub_event_departed?(_state, %Events.DiscardCard{player_id: p}, pid), do: p == pid
+  defp sub_event_departed?(state, %Events.MoveZone{object_id: oid, controller_id: ctrl}, _pid) do
+    not Player.live?(state.players, ctrl) or not Map.has_key?(state.objects, oid)
+  end
 
-  defp sub_event_departed?(_state, %Events.DealDamage{target: {:player, p}}, pid), do: p == pid
+  defp sub_event_departed?(state, %Events.CreateToken{controller_id: ctrl}, _pid),
+    do: not Player.live?(state.players, ctrl)
+
+  defp sub_event_departed?(state, %Events.LifeChange{player_id: p}, _pid),
+    do: not Player.live?(state.players, p)
+
+  defp sub_event_departed?(state, %Events.DrawCard{player_id: p}, _pid),
+    do: not Player.live?(state.players, p)
+
+  defp sub_event_departed?(state, %Events.DiscardCard{player_id: p}, _pid),
+    do: not Player.live?(state.players, p)
+
+  defp sub_event_departed?(state, %Events.DealDamage{target: {:player, p}}, _pid),
+    do: not Player.live?(state.players, p)
 
   defp sub_event_departed?(state, %Events.DealDamage{target: {:object, oid}}, _pid),
     do: not Map.has_key?(state.objects, oid)
@@ -203,26 +228,10 @@ defmodule Preme.Replacements do
   defp sub_event_departed?(state, %Events.AddCounter{object_id: oid}, _pid),
     do: not Map.has_key?(state.objects, oid)
 
-  defp sub_event_departed?(_state, %Events.AddPlayerCounter{player_id: p}, pid), do: p == pid
+  defp sub_event_departed?(state, %Events.AddPlayerCounter{player_id: p}, _pid),
+    do: not Player.live?(state.players, p)
+
   defp sub_event_departed?(_state, _ev, _pid), do: false
-
-  @doc """
-  Replaces a single event that Stage 2 creates (lifelink life gain, a drawn card's
-  move, a planeswalker's lost loyalty) and returns the resulting events. A choice
-  here would be a batch that can't pause: it raises rather than deciding silently.
-  No Foundations card gives such an event two effects that are not interchangeable.
-  """
-  @spec replace_one(GameState.t(), Events.event()) :: [Events.event()]
-  def replace_one(%GameState{} = state, event) do
-    case plan_batch(state, [event]) do
-      {:done, events} ->
-        events
-
-      {:choose, pid, kind, _opts, _plan} ->
-        raise ArgumentError,
-              "replacement choice (#{inspect(kind)}) for #{inspect(pid)} in a sub-event that can't pause"
-    end
-  end
 
   # --- Plan execution ---
 
@@ -493,17 +502,36 @@ defmodule Preme.Replacements do
 
   defp resume_item_after_departure(state, sctx, item) do
     {phase, sub, item_after_pop} = pop_active_sub(item)
-    # A pending Devour choice has not committed any sacrifices. Reoffer
-    # that instance against the surviving battlefield (CR 800.4a).
-    sub =
-      case sub.pending do
-        {:devour, _, _, _, key} -> %{sub | applied: List.delete(sub.applied, key)}
-        _ -> sub
-      end
+    # Any paused candidate choice has not yet committed. Remove its key from
+    # `sub.applied` so `loop/3` re-evaluates it cleanly against the surviving board
+    # (CR 800.4a). Ordering and attacking-token prompts did not add a key.
+    sub = strip_uncommitted_applied_key(sub)
 
     outcome = loop(state, sctx, %{sub | pending: nil})
     continue_item(state, sctx, item_after_pop, phase, outcome)
   end
+
+  defp strip_uncommitted_applied_key(%{paused_key: key} = sub) when not is_nil(key) do
+    sub
+    |> Map.put(:applied, List.delete(sub.applied, key))
+    |> Map.delete(:paused_key)
+  end
+
+  defp strip_uncommitted_applied_key(%{pending: {:devour, _, _, _, key}} = sub) do
+    %{sub | applied: List.delete(sub.applied, key)}
+  end
+
+  defp strip_uncommitted_applied_key(%{pending: {:enter_as_copy, _, _, _, %{key: key}}} = sub) do
+    %{sub | applied: List.delete(sub.applied, key)}
+  end
+
+  defp strip_uncommitted_applied_key(%{pending: pending, applied: [_ | rest]} = sub)
+       when is_tuple(pending) and
+              elem(pending, 0) not in [:order, :mobilize_attack, :myriad_attack] do
+    %{sub | applied: rest}
+  end
+
+  defp strip_uncommitted_applied_key(sub), do: sub
 
   defp process_item(_state, _sctx, %{subs: [], side_subs: []} = item),
     do: {:done_item, %{item | finished?: true}}
@@ -702,22 +730,9 @@ defmodule Preme.Replacements do
     end
   end
 
-  defp lower(
-         state,
-         _sctx,
-         %Events.PlayLand{player_id: pid, object_id: oid, active_face: face} = ev
-       ) do
-    move = %Events.MoveZone{
-      object_id: oid,
-      to: :battlefield,
-      controller_id: pid,
-      reason: :play_land,
-      position: :bottom,
-      meta: %{active_face: face || 1}
-    }
-
+  defp lower(state, _sctx, %Events.PlayLand{object_id: oid} = ev) do
     if Map.has_key?(state.objects, oid),
-      do: {[new_sub(move)], {:compound, ev}},
+      do: {[new_sub(CompoundMove.for_play_land(ev))], {:compound, ev}},
       else: {[], :dropped}
   end
 
@@ -735,19 +750,9 @@ defmodule Preme.Replacements do
     end
   end
 
-  defp lower(state, _sctx, %Events.DiscardCard{player_id: pid, object_id: oid} = ev) do
+  defp lower(state, _sctx, %Events.DiscardCard{object_id: oid} = ev) do
     if Map.has_key?(state.objects, oid) do
-      move = %Events.MoveZone{
-        object_id: oid,
-        to: {:graveyard, pid},
-        controller_id: pid,
-        reason: ev.reason || :discard,
-        position: :top,
-        discard?: true,
-        caused_by_controller_id: ev.caused_by_controller_id
-      }
-
-      {[new_sub(move)], {:compound, ev}}
+      {[new_sub(CompoundMove.for_discard(ev))], {:compound, ev}}
     else
       {[new_sub(ev)], :none}
     end
@@ -766,17 +771,7 @@ defmodule Preme.Replacements do
             {[], :dropped}
 
           kind == :card ->
-            move =
-              ev.move ||
-                %Events.MoveZone{
-                  object_id: oid,
-                  to: {:graveyard, owner},
-                  controller_id: owner,
-                  reason: :countered,
-                  position: :top
-                }
-
-            {[new_sub(move)], {:compound, ev}}
+            {[new_sub(CompoundMove.for_counter(ev, owner))], {:compound, ev}}
 
           true ->
             {[new_sub(ev)], :none}
@@ -793,13 +788,7 @@ defmodule Preme.Replacements do
        when is_list(gy_ids) and gy_ids != [] do
     subs =
       for oid <- gy_ids, Map.has_key?(state.objects, oid) do
-        new_sub(%Events.MoveZone{
-          object_id: oid,
-          to: {:graveyard, pid},
-          controller_id: pid,
-          reason: :surveil,
-          position: :top
-        })
+        new_sub(CompoundMove.for_surveil(pid, oid))
       end
 
     {subs, {:surveil, ev}}
@@ -945,14 +934,7 @@ defmodule Preme.Replacements do
        ) do
     case Map.get(state.objects, oid) do
       %GameObject{zone: :battlefield, owner_id: owner} ->
-        move = %Events.MoveZone{
-          object_id: oid,
-          to: {:graveyard, owner},
-          controller_id: owner,
-          reason: ev.reason || :destroy,
-          position: :top
-        }
-
+        move = CompoundMove.for_destroy(ev, owner)
         {:expand, [%{new_sub(move) | notes: sub.notes}]}
 
       _ ->
@@ -1463,7 +1445,13 @@ defmodule Preme.Replacements do
         Plan.reserve_moves(Map.get(sctx, :reserved_return_oids, MapSet.new()), sub.side_events)
       )
 
-    handle_modification(state, sctx, sub, cand, modify(state, kind, sub.event, cand))
+    case handle_modification(state, sctx, sub, cand, modify(state, kind, sub.event, cand)) do
+      {:choose, pid, prompt_kind, opts, paused_sub} ->
+        {:choose, pid, prompt_kind, opts, Map.put(paused_sub, :paused_key, cand.key)}
+
+      other ->
+        other
+    end
   end
 
   defp attach_prevention_split_cap(

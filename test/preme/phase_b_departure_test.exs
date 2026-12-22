@@ -524,4 +524,284 @@ defmodule Preme.PhaseBDepartureTest do
       assert Enum.any?(evs, &match?(%Events.ActionCancelled{}, &1))
     end
   end
+
+  describe "Stage-1 replacement departure refresh and generic sub.applied cleanup" do
+    def done(state, _ctx, events), do: {:ok, state, events}
+
+    test "optional_return_for_counters refreshes and re-offers surviving candidates after departure" do
+      forest = card("Forest", types: [:land], subtypes: ["Forest"], mana_cost: %{}, mana_value: 0)
+
+      returner =
+        creature("Returner", 2, 2, [
+          %{
+            id: {:line, 1},
+            line: 1,
+            kind: :replacement,
+            event: :enters_battlefield,
+            applies_to: :self,
+            replace_with: {:optional_return_permanent_for_counters, {:type, :land}, "+1/+1", 1}
+          }
+        ])
+
+      {:ok, state, labels} =
+        Engine.from_setup(%{
+          turn_order: [:alice, :bob, :carol],
+          active_player_id: :alice,
+          step: :precombat_main,
+          seed: 61,
+          players: %{
+            alice: %{
+              hand: [%{card_def: returner, label: "ret"}],
+              battlefield: [%{card_def: forest, label: "alice_land"}]
+            },
+            bob: %{},
+            carol: %{battlefield: [%{card_def: forest, label: "carol_land"}]}
+          }
+        })
+
+      oid = fn label ->
+        eid = Map.fetch!(labels, label)
+        Enum.find_value(state.objects, fn {id, o} -> if o.entity_id == eid, do: id end)
+      end
+
+      ret_oid = oid.("ret")
+      alice_land = oid.("alice_land")
+      carol_land = oid.("carol_land")
+
+      # Alice controls Carol's Forest too
+      state = put_in(state.objects[carol_land].controller_id, :alice)
+
+      move = %Events.MoveZone{
+        object_id: ret_oid,
+        to: :battlefield,
+        controller_id: :alice,
+        reason: :effect,
+        position: :bottom
+      }
+
+      {:awaiting_input, :alice, p1, s1, _} =
+        Preme.EventPipeline.apply_all_and_continue(state, [move], {__MODULE__, :done, %{}}, [])
+
+      assert p1.kind == :choose_objects
+      assert p1.options.reason == :return
+      assert Enum.sort(p1.options.candidates) == Enum.sort([alice_land, carol_land])
+
+      # Carol concedes -> carol_land leaves; must re-offer [alice_land] (no KeyError, not skipped!)
+      {:awaiting_input, :alice, p2, s2, _} = Engine.handle_action(s1, :carol, :concede)
+      assert p2.kind == :choose_objects
+      assert p2.options.reason == :return
+      assert p2.options.candidates == [alice_land]
+
+      # Returning alice_land succeeds cleanly and gives Returner a +1/+1 counter
+      {:ok, done_s, _} = Engine.handle_action(s2, :alice, {:respond, p2.id, [alice_land]})
+
+      ret_bf =
+        Enum.find(done_s.zones[:battlefield], &(done_s.objects[&1].base.name == "Returner"))
+
+      assert done_s.objects[ret_bf].counters["+1/+1"] == 1
+    end
+
+    test "enter_as_copy refreshes candidates and re-offers surviving creatures instead of copying departed LKI" do
+      clone =
+        creature("Clone", 0, 0, [
+          %{
+            id: {:line, 1},
+            line: 1,
+            kind: :replacement,
+            event: :enters_battlefield,
+            applies_to: :self,
+            replace_with: {:enter_as_copy, {:and, [:permanent, {:type, :creature}]}, %{}, nil}
+          }
+        ])
+
+      {:ok, state, labels} =
+        Engine.from_setup(%{
+          turn_order: [:alice, :bob, :carol],
+          active_player_id: :alice,
+          step: :precombat_main,
+          seed: 62,
+          players: %{
+            alice: %{hand: [%{card_def: clone, label: "clone"}]},
+            bob: %{battlefield: [%{card_def: creature("BobBear", 2, 2), label: "bob_bear"}]},
+            carol: %{battlefield: [%{card_def: creature("CarolBear", 3, 3), label: "carol_bear"}]}
+          }
+        })
+
+      oid = fn label ->
+        eid = Map.fetch!(labels, label)
+        Enum.find_value(state.objects, fn {id, o} -> if o.entity_id == eid, do: id end)
+      end
+
+      clone_oid = oid.("clone")
+      bob_bear = oid.("bob_bear")
+      carol_bear = oid.("carol_bear")
+
+      move = %Events.MoveZone{
+        object_id: clone_oid,
+        to: :battlefield,
+        controller_id: :alice,
+        reason: :effect,
+        position: :bottom
+      }
+
+      {:awaiting_input, :alice, p1, s1, _} =
+        Preme.EventPipeline.apply_all_and_continue(state, [move], {__MODULE__, :done, %{}}, [])
+
+      assert p1.options.reason == :enter_as_copy
+      assert Enum.sort(p1.options.candidates) == Enum.sort([bob_bear, carol_bear])
+
+      # Carol concedes -> re-offers ONLY [bob_bear], rejecting carol_bear
+      {:awaiting_input, :alice, p2, s2, _} = Engine.handle_action(s1, :carol, :concede)
+      assert p2.options.reason == :enter_as_copy
+      assert p2.options.candidates == [bob_bear]
+      assert {:error, _} = Engine.handle_action(s2, :alice, {:respond, p2.id, [carol_bear]})
+      assert {:ok, done_s, _} = Engine.handle_action(s2, :alice, {:respond, p2.id, [bob_bear]})
+      clone_bf = Enum.find(done_s.zones[:battlefield], &(done_s.objects[&1].owner_id == :alice))
+      assert Preme.Characteristics.get!(done_s, clone_bf).name == "BobBear"
+    end
+
+    test "look_hand_opponent collapses to choose_card_name on sole surviving opponent when other departs" do
+      peeker =
+        creature("Peeker", 2, 2, [
+          %{
+            id: {:line, 1},
+            line: 1,
+            kind: :replacement,
+            event: :enters_battlefield,
+            applies_to: :self,
+            replace_with: {:look_hand_and_choose_name, :opponent}
+          }
+        ])
+
+      {:ok, state, labels} =
+        Engine.from_setup(%{
+          turn_order: [:alice, :bob, :carol],
+          active_player_id: :alice,
+          step: :precombat_main,
+          seed: 63,
+          players: %{
+            alice: %{hand: [%{card_def: peeker, label: "peeker"}]},
+            bob: %{hand: [%{card_def: creature("BobCard", 2, 2)}]},
+            carol: %{hand: [%{card_def: creature("CarolCard", 2, 2)}]}
+          }
+        })
+
+      eid = Map.fetch!(labels, "peeker")
+      peeker_oid = Enum.find_value(state.objects, fn {id, o} -> if o.entity_id == eid, do: id end)
+
+      move = %Events.MoveZone{
+        object_id: peeker_oid,
+        to: :battlefield,
+        controller_id: :alice,
+        reason: :effect,
+        position: :bottom
+      }
+
+      {:awaiting_input, :alice, p1, s1, _} =
+        Preme.EventPipeline.apply_all_and_continue(state, [move], {__MODULE__, :done, %{}}, [])
+
+      assert p1.kind == :choose_player
+      assert p1.options.reason == :look_hand
+
+      # Carol concedes -> only Bob remains, collapses directly to :choose_card_name looking at Bob
+      {:awaiting_input, :alice, p2, _s2, _} = Engine.handle_action(s1, :carol, :concede)
+      assert p2.kind == :choose_card_name
+      assert p2.options.looked_player == :bob
+    end
+
+    test "choose_attach and choose_prevention_split refresh cleanly when another player concedes" do
+      aura =
+        card("Ench",
+          types: [:enchantment],
+          subtypes: ["Aura"],
+          mana_cost: %{},
+          mana_value: 0,
+          abilities: [
+            %{id: {:line, 1}, line: 1, kind: :enchant, filter: {:type, :creature}}
+          ]
+        )
+
+      {:ok, state, labels} =
+        Engine.from_setup(%{
+          turn_order: [:alice, :bob, :carol],
+          active_player_id: :alice,
+          step: :precombat_main,
+          seed: 64,
+          players: %{
+            alice: %{
+              hand: [%{card_def: aura, label: "aura"}],
+              battlefield: [%{card_def: creature("AliceBear", 2, 2), label: "ab"}]
+            },
+            bob: %{battlefield: [%{card_def: creature("BobBear", 2, 2), label: "bb"}]},
+            carol: %{battlefield: [%{card_def: creature("CarolBear", 2, 2), label: "cb"}]}
+          }
+        })
+
+      oid = fn label ->
+        eid = Map.fetch!(labels, label)
+        Enum.find_value(state.objects, fn {id, o} -> if o.entity_id == eid, do: id end)
+      end
+
+      aura_oid = oid.("aura")
+      ab = oid.("ab")
+      bb = oid.("bb")
+      cb = oid.("cb")
+
+      # Case 1: :choose_attach
+      move = %Events.MoveZone{
+        object_id: aura_oid,
+        to: :battlefield,
+        controller_id: :alice,
+        reason: :effect,
+        position: :bottom
+      }
+
+      {:awaiting_input, :alice, p_att, s_att, _} =
+        Preme.EventPipeline.apply_all_and_continue(state, [move], {__MODULE__, :done, %{}}, [])
+
+      assert p_att.kind == :choose_attach
+      assert {:object, cb} in p_att.options.legal_targets
+
+      {:awaiting_input, :alice, p_att2, _s_att2, _} =
+        Engine.handle_action(s_att, :carol, :concede)
+
+      assert p_att2.kind == :choose_attach
+      refute {:object, cb} in p_att2.options.legal_targets
+      assert Enum.sort(p_att2.options.legal_targets) == Enum.sort([{:object, ab}, {:object, bb}])
+
+      # Case 2: :choose_prevention_split (shield covers AliceBear + borrowed CarolBear)
+      state_split = put_in(state.objects[cb].controller_id, :alice)
+
+      shield = %Preme.ReplacementEffect{
+        id: 500,
+        controller_id: :alice,
+        kind: :prevention,
+        pattern: {:damage, %{target: {:and, [:permanent, {:controller, :you}]}}},
+        modification: {:prevent_up_to, 3},
+        remaining: 3
+      }
+
+      state_split = %{state_split | replacement_effects: [shield]}
+
+      dmg_batch = [
+        %Events.DealDamage{source_id: bb, target: {:object, ab}, amount: 2, combat?: false},
+        %Events.DealDamage{source_id: bb, target: {:object, cb}, amount: 2, combat?: false}
+      ]
+
+      {:awaiting_input, :alice, p_sp, s_sp, _} =
+        Preme.EventPipeline.apply_all_and_continue(
+          state_split,
+          dmg_batch,
+          {__MODULE__, :done, %{}},
+          []
+        )
+
+      assert p_sp.kind == :choose_prevention_split
+
+      # Carol concedes -> cb leaves; only 2 damage to ab remains, covered completely by 3-point shield!
+      assert {:ok, done_split, _} = Engine.handle_action(s_sp, :carol, :concede)
+      assert done_split.pending_prompt == nil
+      assert done_split.objects[ab].damage_marked == 0
+    end
+  end
 end

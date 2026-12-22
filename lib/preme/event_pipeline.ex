@@ -15,6 +15,7 @@ defmodule Preme.EventPipeline do
   alias Preme.DelayedTrigger
   alias Preme.Effects.Myriad
   alias Preme.EventPipeline.Batch
+  alias Preme.EventPipeline.CompoundMove
   alias Preme.EventPipeline.Dredge
   alias Preme.EventPipeline.GraveyardOrder
   alias Preme.Events
@@ -100,7 +101,7 @@ defmodule Preme.EventPipeline do
   defp execute_and_collect(before_state, []), do: {before_state, []}
 
   defp execute_and_collect(%GameState{} = before_state, replaced_events) do
-    {after_state, emitted, pre_lki, _deferred} =
+    {after_state, emitted, pre_lki, _deferred, _deferred_draws, _batch_id} =
       execute_primary_stage(before_state, replaced_events, false)
 
     if after_state.status == :finished do
@@ -150,17 +151,27 @@ defmodule Preme.EventPipeline do
         {next_state, acc_emitted ++ new_events}
       end)
 
-    {deferred_wrappers, emitted} =
+    {deferred_wrappers, rest_emitted} =
       Enum.split_with(raw_emitted, &match?({:deferred_damage_counter, _}, &1))
 
+    {deferred_draw_wrappers, emitted} =
+      Enum.split_with(rest_emitted, &match?({:deferred_draw_move, _, _}, &1))
+
     deferred = Enum.map(deferred_wrappers, fn {:deferred_damage_counter, ev} -> ev end)
+
+    deferred_draws =
+      Enum.map(deferred_draw_wrappers, fn {:deferred_draw_move, draw_ev, move} ->
+        {:draw_move, draw_ev, move}
+      end)
 
     {after_state, emitted} = stamp_move_batch_id(after_state, emitted, batch_id)
 
     # CR 104.2a / CR 104.4a: If a player lost or conceded in this batch and zero or one
     # active player remains, the game ends immediately (overriding every "can't win" effect).
     {after_state, end_events} = maybe_end_game_after_losses(after_state, emitted)
-    {after_state, emitted ++ end_events, Map.delete(pre_lki, :defer_damage_counters?), deferred}
+
+    {after_state, emitted ++ end_events, Map.delete(pre_lki, :defer_damage_counters?), deferred,
+     deferred_draws, batch_id}
   end
 
   defp finalize_after_sub_batches(
@@ -491,10 +502,33 @@ defmodule Preme.EventPipeline do
   defp resume_planned_events(
          state,
          replaced,
+         %{batch: %Batch{} = batch, draw_completion: draw_ev} = clean_ctx,
+         prior_events
+       ) do
+    batch_id = Map.get(batch, :batch_id) || state.counters.next_timestamp
+
+    {after_subs, sub_emitted} =
+      execute_replaced_draw_sub_batch(state, replaced, draw_ev, batch.pre_lki, batch_id)
+
+    advance_sub_batches(
+      after_subs,
+      Batch.append_emitted(batch, sub_emitted),
+      clean_ctx.k,
+      prior_events,
+      Map.get(clean_ctx, :with_batch?, false)
+    )
+  end
+
+  defp resume_planned_events(
+         state,
+         replaced,
          %{batch: %Batch{} = batch} = clean_ctx,
          prior_events
        ) do
-    {after_subs, sub_emitted} = execute_replaced_sub_batch(state, replaced, batch.pre_lki)
+    batch_id = Map.get(batch, :batch_id) || state.counters.next_timestamp
+
+    {after_subs, sub_emitted} =
+      execute_replaced_sub_batch(state, replaced, batch.pre_lki, batch_id)
 
     advance_sub_batches(
       after_subs,
@@ -570,7 +604,7 @@ defmodule Preme.EventPipeline do
   end
 
   defp execute_pausable_batch_and_continue(before_state, replaced, k, prior_events, with_batch?) do
-    {after_primary, primary_emitted, pre_lki, deferred_counters} =
+    {after_primary, primary_emitted, pre_lki, deferred_counters, deferred_draws, batch_id} =
       execute_primary_stage(before_state, replaced, true)
 
     if after_primary.status == :finished do
@@ -579,7 +613,13 @@ defmodule Preme.EventPipeline do
       lifelink_events = build_batch_lifelink_events(after_primary, primary_emitted, pre_lki)
 
       batch =
-        Batch.new(before_state, pre_lki, primary_emitted, [deferred_counters, lifelink_events])
+        Batch.new(
+          before_state,
+          pre_lki,
+          primary_emitted,
+          deferred_draws ++ [deferred_counters, lifelink_events],
+          batch_id
+        )
 
       advance_sub_batches(after_primary, batch, k, prior_events, with_batch?)
     end
@@ -596,6 +636,8 @@ defmodule Preme.EventPipeline do
   end
 
   defp advance_sub_batches(state, %Batch{} = batch, k, prior_events, with_batch?) do
+    batch_id = Map.get(batch, :batch_id) || state.counters.next_timestamp
+
     case Batch.pop_next(batch) do
       :done ->
         {final_state, new_events} =
@@ -603,11 +645,48 @@ defmodule Preme.EventPipeline do
 
         finish_batch_and_continue(final_state, new_events, k, prior_events, with_batch?)
 
+      {:next, {:draw_move, draw_ev, move}, next_batch} ->
+        case Replacements.plan_batch(state, [move]) do
+          {:done, replaced_subs} ->
+            {after_subs, sub_emitted} =
+              execute_replaced_draw_sub_batch(
+                state,
+                replaced_subs,
+                draw_ev,
+                next_batch.pre_lki,
+                batch_id
+              )
+
+            advance_sub_batches(
+              after_subs,
+              Batch.append_emitted(next_batch, sub_emitted),
+              k,
+              prior_events,
+              with_batch?
+            )
+
+          {:choose, pid, kind, prompt_opts, sub_plan} ->
+            pause_for_replacement_choice(
+              state,
+              pid,
+              kind,
+              prompt_opts,
+              %{
+                plan: sub_plan,
+                k: k,
+                with_batch?: with_batch?,
+                batch: next_batch,
+                draw_completion: draw_ev
+              },
+              prior_events
+            )
+        end
+
       {:next, sub_events, next_batch} ->
         case Replacements.plan_batch(state, sub_events) do
           {:done, replaced_subs} ->
             {after_subs, sub_emitted} =
-              execute_replaced_sub_batch(state, replaced_subs, next_batch.pre_lki)
+              execute_replaced_sub_batch(state, replaced_subs, next_batch.pre_lki, batch_id)
 
             advance_sub_batches(
               after_subs,
@@ -630,15 +709,27 @@ defmodule Preme.EventPipeline do
     end
   end
 
-  defp execute_replaced_sub_batch(state, replaced_subs, pre_lki) do
+  defp execute_replaced_sub_batch(state, replaced_subs, pre_lki, batch_id) do
     {notes, actual_subs} =
       Enum.split_with(replaced_subs, &match?(%Events.ReplacementsOrdered{}, &1))
 
-    (actual_subs ++ notes)
-    |> Enum.reduce({state, []}, fn ev, {acc_state, acc_evs} ->
-      {next_state, evs} = execute(acc_state, ev, pre_lki)
-      {next_state, acc_evs ++ evs}
-    end)
+    {after_subs, sub_emitted} =
+      (actual_subs ++ notes)
+      |> Enum.reduce({state, []}, fn ev, {acc_state, acc_evs} ->
+        {next_state, evs} = execute(acc_state, ev, pre_lki)
+        {next_state, acc_evs ++ evs}
+      end)
+
+    {after_subs, sub_emitted} = stamp_move_batch_id(after_subs, sub_emitted, batch_id)
+    {after_subs, end_events} = maybe_end_game_after_losses(after_subs, sub_emitted)
+    {after_subs, sub_emitted ++ end_events}
+  end
+
+  defp execute_replaced_draw_sub_batch(state, replaced_subs, draw_ev, pre_lki, batch_id) do
+    {after_subs, moved_events} =
+      execute_replaced_sub_batch(state, replaced_subs, pre_lki, batch_id)
+
+    finish_draw_from_moved_events(after_subs, draw_ev, moved_events)
   end
 
   defp illegal_hidden_filtered_discard?(replaced) do
@@ -721,48 +812,60 @@ defmodule Preme.EventPipeline do
     |> finish_graveyard_order()
   end
 
-  # A borrowed card can leave with its owner during the prospective
-  # controller's optional entry choice. Keep unrelated prompt IDs intact.
+  # CR 800.4a: A departure can invalidate replacement ordering, prevention splits,
+  # attachment/copy/return/reveal/opponent-hand choices, or a borrowed entering
+  # object even when the prompt owner stays. Re-evaluate affected prompts while
+  # keeping unrelated value prompt IDs intact.
   def handle_other_player_departed(
         state,
-        %Prompt{kind: :confirm_may, options: %{source_object_id: oid}},
+        %Prompt{} = prompt,
         :handle_replacement_choice,
-        {departed_pid, %{plan: _} = ctx},
-        events
-      )
-      when is_integer(oid) and not is_map_key(state.objects, oid) do
-    refresh_replacement(%{state | pending_prompt: nil}, departed_pid, ctx, events)
-  end
-
-  # CR 800.4a: the affected player may still be present even when a
-  # replacement source leaves. Replan the outstanding events so a sole
-  # remaining effect applies without another ordering prompt.
-  def handle_other_player_departed(
-        state,
-        %Prompt{kind: :choose_replacement},
-        :handle_replacement_choice,
-        {departed_pid, %{plan: _} = ctx},
+        {departed_pid, %{plan: plan} = ctx},
         events
       ) do
-    refresh_replacement(%{state | pending_prompt: nil}, departed_pid, ctx, events)
-  end
-
-  # A concession can invalidate a destination even when the choosing
-  # player stays. Re-evaluate the pending entry before committing the batch.
-  def handle_other_player_departed(
-        state,
-        %Prompt{options: %{reason: reason}},
-        :handle_replacement_choice,
-        {departed_pid, ctx},
-        events
-      )
-      when reason in [:myriad_attack, :mobilize_attack, :devour] do
-    refresh_replacement(%{state | pending_prompt: nil}, departed_pid, ctx, events)
+    if replacement_prompt_needs_refresh?(state, prompt, plan) do
+      refresh_replacement(%{state | pending_prompt: nil}, departed_pid, ctx, events)
+    else
+      {:awaiting_input, prompt.player_id, prompt,
+       %{state | priority_player_id: nil, pending_prompt: prompt}, events}
+    end
   end
 
   def handle_other_player_departed(state, %Prompt{} = prompt, _fun, _info, events) do
     {:awaiting_input, prompt.player_id, prompt,
      %{state | priority_player_id: nil, pending_prompt: prompt}, events}
+  end
+
+  @board_dependent_replacement_kinds [
+    :choose_replacement,
+    :choose_prevention_split,
+    :choose_attach
+  ]
+
+  @board_dependent_replacement_reasons [
+    :myriad_attack,
+    :mobilize_attack,
+    :devour,
+    :return,
+    :enter_as_copy,
+    :look_hand,
+    :reveal
+  ]
+
+  defp replacement_prompt_needs_refresh?(state, %Prompt{kind: kind, options: opts}, plan) do
+    kind in @board_dependent_replacement_kinds or
+      Map.get(opts, :reason) in @board_dependent_replacement_reasons or
+      missing_prompt_object?(state, opts) or
+      Replacements.active_sub_object_departed?(state, plan)
+  end
+
+  defp missing_prompt_object?(state, opts) do
+    Enum.any?([:source_object_id, :object_id], fn key ->
+      case Map.get(opts, key) do
+        oid when is_integer(oid) -> not Map.has_key?(state.objects, oid)
+        _ -> false
+      end
+    end)
   end
 
   defp gather_graveyard_order_choices(state, plans, cont, events) do
@@ -1106,15 +1209,7 @@ defmodule Preme.EventPipeline do
   end
 
   defp execute(state, %Events.DiscardCard{player_id: pid, object_id: oid} = ev, pre_lki) do
-    move = %Events.MoveZone{
-      object_id: oid,
-      to: {:graveyard, pid},
-      controller_id: pid,
-      reason: ev.reason || :discard,
-      position: :top,
-      discard?: true,
-      caused_by_controller_id: ev.caused_by_controller_id
-    }
+    move = CompoundMove.for_discard(ev)
 
     {next_state, moved_events} = execute_decided_move(state, ev.move, move, pre_lki)
 
@@ -1179,14 +1274,8 @@ defmodule Preme.EventPipeline do
     end
   end
 
-  defp execute(state, %Events.PlayLand{player_id: pid, object_id: oid} = ev, pre_lki) do
-    move = %Events.MoveZone{
-      object_id: oid,
-      to: :battlefield,
-      controller_id: pid,
-      reason: :play_land,
-      position: :bottom
-    }
+  defp execute(state, %Events.PlayLand{player_id: pid} = ev, pre_lki) do
+    move = CompoundMove.for_play_land(ev)
 
     {next_state, moved_events} = execute_decided_move(state, ev.move, move, pre_lki)
     player = Map.fetch!(next_state.players, pid)
@@ -1581,13 +1670,7 @@ defmodule Preme.EventPipeline do
            Map.fetch(state.objects, oid),
          {:ok, chars} <- chars_result,
          false <- MapSet.member?(chars.keywords, :indestructible) do
-      move = %Events.MoveZone{
-        object_id: oid,
-        to: {:graveyard, owner_id},
-        controller_id: owner_id,
-        reason: ev.reason || :destroy,
-        position: :top
-      }
+      move = CompoundMove.for_destroy(ev, owner_id)
 
       {next_state, moved_events} = execute_decided_move(state, ev.move, move, pre_lki)
 
@@ -1891,16 +1974,7 @@ defmodule Preme.EventPipeline do
     # replaced) while the cards remain valid library objects, then place any
     # still-in-library top cards at the head of the library in chosen order.
     moves =
-      ev.moves ||
-        Enum.map(gy_ids, fn oid ->
-          %Events.MoveZone{
-            object_id: oid,
-            to: {:graveyard, pid},
-            controller_id: pid,
-            reason: :surveil,
-            position: :top
-          }
-        end)
+      ev.moves || Enum.map(gy_ids, &CompoundMove.for_surveil(pid, &1))
 
     {after_gy, gy_events} =
       Enum.reduce(moves, {state, []}, fn move, {acc_s, acc_evs} ->
@@ -2006,13 +2080,7 @@ defmodule Preme.EventPipeline do
   defp execute(state, %Events.CounterStackObject{object_id: oid} = ev, pre_lki) do
     case Map.fetch(state.objects, oid) do
       {:ok, %GameObject{zone: :stack, kind: :card, owner_id: owner_id}} ->
-        move = %Events.MoveZone{
-          object_id: oid,
-          to: {:graveyard, owner_id},
-          controller_id: owner_id,
-          reason: :countered,
-          position: :top
-        }
+        move = CompoundMove.for_counter(ev, owner_id)
 
         {next_state, moved_events} = execute_decided_move(state, ev.move, move, pre_lki)
 
@@ -2026,7 +2094,7 @@ defmodule Preme.EventPipeline do
         end
 
       {:ok, %GameObject{zone: :stack}} ->
-        case execute_sub_event(state, %Events.CeaseToExist{object_id: oid}, pre_lki) do
+        case execute(state, %Events.CeaseToExist{object_id: oid}, pre_lki) do
           {next_state, [%Events.CeaseToExist{} = ceased | _] = cease_events} ->
             done_ev = %{ev | lki_snapshot: ceased.lki_snapshot}
             {next_state, cease_events ++ [done_ev]}
@@ -2464,35 +2532,50 @@ defmodule Preme.EventPipeline do
         {%{state | players: players}, [%{ev | failed?: true}]}
 
       top_oid ->
-        move = %Events.MoveZone{
-          object_id: top_oid,
-          to: {:hand, pid},
-          controller_id: pid,
-          reason: :draw,
-          position: :bottom
+        move = CompoundMove.for_draw(pid, top_oid)
+        execute_draw_move(state, %{ev | object_id: top_oid}, move, pre_lki)
+    end
+  end
+
+  defp execute_draw_move(state, draw_ev, move, pre_lki) do
+    case {Replacements.plan_batch(state, [move]),
+          Map.get(pre_lki, :defer_damage_counters?, false)} do
+      {{:done, replaced}, _} ->
+        {next_state, moved_events} = execute_replaced_events_inline(state, replaced, pre_lki)
+        finish_draw_from_moved_events(next_state, draw_ev, moved_events)
+
+      {{:choose, _pid, _kind, _opts, _plan}, true} ->
+        {state, [{:deferred_draw_move, draw_ev, move}]}
+
+      {{:choose, pid, kind, _opts, _plan}, false} ->
+        raise ArgumentError,
+              "replacement choice (#{inspect(kind)}) for #{inspect(pid)} in a draw sub-event; use apply_all_and_continue/4"
+    end
+  end
+
+  defp finish_draw_from_moved_events(
+         next_state,
+         %Events.DrawCard{player_id: pid, object_id: top_oid} = ev,
+         moved_events
+       ) do
+    case Enum.find(moved_events, &match?(%Events.MoveZone{}, &1)) do
+      %Events.MoveZone{} = moved ->
+        # "Whenever you draw your second card each turn": count draws per player.
+        history = TurnHistory.record_draw(next_state.turn_history, pid)
+
+        done_ev = %{
+          ev
+          | object_id: top_oid,
+            new_object_id: moved.new_object_id,
+            entity_id: moved.entity_id,
+            failed?: false,
+            draw_number: TurnHistory.cards_drawn(history, pid)
         }
 
-        {next_state, moved_events} = execute_sub_event(state, move, pre_lki)
+        {%{next_state | turn_history: history}, moved_events ++ [done_ev]}
 
-        case Enum.find(moved_events, &match?(%Events.MoveZone{}, &1)) do
-          %Events.MoveZone{} = moved ->
-            # "Whenever you draw your second card each turn": count draws per player.
-            history = TurnHistory.record_draw(next_state.turn_history, pid)
-
-            done_ev = %{
-              ev
-              | object_id: top_oid,
-                new_object_id: moved.new_object_id,
-                entity_id: moved.entity_id,
-                failed?: false,
-                draw_number: TurnHistory.cards_drawn(history, pid)
-            }
-
-            {%{next_state | turn_history: history}, moved_events ++ [done_ev]}
-
-          nil ->
-            {next_state, moved_events}
-        end
+      nil ->
+        {next_state, moved_events}
     end
   end
 
@@ -2827,7 +2910,7 @@ defmodule Preme.EventPipeline do
   # CR 120.3c: Damage dealt to a planeswalker removes that many loyalty counters
   # (evaluated independently of :creature so creature-planeswalkers get both).
   defp maybe_remove_planeswalker_loyalty(state, oid, true, amt, pre_lki) do
-    execute_sub_event(
+    execute_damage_counter_sub_event(
       state,
       %Events.RemoveCounter{object_id: oid, kind: "loyalty", amount: amt},
       pre_lki
@@ -2839,7 +2922,7 @@ defmodule Preme.EventPipeline do
   # CR 120.3h / CR 310.6: Damage dealt to a battle removes that many defense counters
   # (evaluated independently of :creature / :planeswalker for multi-type permanents).
   defp maybe_remove_battle_defense(state, oid, true, amt, pre_lki) do
-    execute_sub_event(
+    execute_damage_counter_sub_event(
       state,
       %Events.RemoveCounter{object_id: oid, kind: "defense", amount: amt},
       pre_lki
@@ -3023,11 +3106,9 @@ defmodule Preme.EventPipeline do
     end
   end
 
-  # A sub-event created during Stage 2 (lifelink life gain, a drawn card's move, a
-  # planeswalker's lost loyalty) passes through the same replacement loop. The only
-  # Foundations effect that applies to them is one life-gain replacement, whose copies
-  # are interchangeable, so none can face a choice; one would raise
-  # (`Replacements.replace_one/2`).
+  # Synchronous sub-event path used only by `apply_all/2` (and unlowered fallback
+  # moves). Pausable `apply_all_and_continue/4` routes derived sub-events through
+  # `EventPipeline.Batch` and `Replacements.plan_batch/2`.
   defp execute_damage_counter_sub_event(state, sub_event, %{defer_damage_counters?: true}) do
     {state, [{:deferred_damage_counter, sub_event}]}
   end
@@ -3037,14 +3118,22 @@ defmodule Preme.EventPipeline do
   end
 
   defp execute_sub_event(state, sub_event, pre_lki) do
+    case Replacements.plan_batch(state, [sub_event]) do
+      {:done, replaced} ->
+        execute_replaced_events_inline(state, replaced, pre_lki)
+
+      {:choose, pid, kind, _opts, _plan} ->
+        raise ArgumentError,
+              "EventPipeline.apply_all/2 met a CR 616.1 choice (#{inspect(kind)}) for #{inspect(pid)} in a sub-event; use apply_all_and_continue/4"
+    end
+  end
+
+  defp execute_replaced_events_inline(state, replaced, pre_lki) do
     # A `ReplacementsOrdered` note goes after the event it explains, so callers still
     # find the executed event first.
-    {notes, replaced} =
-      state
-      |> Replacements.replace_one(sub_event)
-      |> Enum.split_with(&match?(%Events.ReplacementsOrdered{}, &1))
+    {notes, actual} = Enum.split_with(replaced, &match?(%Events.ReplacementsOrdered{}, &1))
 
-    (replaced ++ notes)
+    (actual ++ notes)
     |> Enum.reduce({state, []}, fn ev, {acc_state, acc_evs} ->
       {next_state, evs} = execute(acc_state, ev, pre_lki)
       {next_state, acc_evs ++ evs}

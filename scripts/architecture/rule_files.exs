@@ -44,6 +44,7 @@
   triggers/damage_batch
   triggers/observer
   events
+  event_pipeline/compound_move
   templates/clause_recorder
   triggers/counter_batch
   triggers/damage

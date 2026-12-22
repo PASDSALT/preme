@@ -8,28 +8,32 @@ defmodule Preme.EventPipeline.Batch do
   after every derived sub-batch completes.
   """
 
+  @type sub_batch :: list() | {:draw_move, term(), term()}
+
   @type t :: %__MODULE__{
           before_state: term(),
           pre_lki: map(),
           emitted: list(),
-          pending_sub_batches: [list()]
+          pending_sub_batches: [sub_batch()],
+          batch_id: pos_integer() | nil
         }
 
   @enforce_keys [:before_state, :pre_lki, :emitted]
-  defstruct [:before_state, :pre_lki, :emitted, pending_sub_batches: []]
+  defstruct [:before_state, :pre_lki, :emitted, pending_sub_batches: [], batch_id: nil]
 
-  @spec new(term(), map(), list(), [list()]) :: t()
-  def new(before_state, pre_lki, emitted, sub_batches)
+  @spec new(term(), map(), list(), [sub_batch()], pos_integer() | nil) :: t()
+  def new(before_state, pre_lki, emitted, sub_batches, batch_id \\ nil)
       when is_map(pre_lki) and is_list(emitted) and is_list(sub_batches) do
     %__MODULE__{
       before_state: before_state,
       pre_lki: pre_lki,
       emitted: emitted,
-      pending_sub_batches: Enum.reject(sub_batches, &(&1 == []))
+      pending_sub_batches: Enum.reject(sub_batches, &(&1 == [])),
+      batch_id: batch_id
     }
   end
 
-  @spec pop_next(t()) :: {:next, list(), t()} | :done
+  @spec pop_next(t()) :: {:next, sub_batch(), t()} | :done
   def pop_next(%__MODULE__{pending_sub_batches: []}), do: :done
 
   def pop_next(%__MODULE__{pending_sub_batches: [next | rest]} = batch) do

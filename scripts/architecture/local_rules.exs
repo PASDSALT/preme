@@ -10,7 +10,7 @@ end
 
 ExUnit.start(seed: 1701)
 
-for group <- ~w(combat layers effects stack triggers replacements),
+for group <- ~w(combat layers effects stack triggers replacements event_pipeline),
     path <- Path.wildcard("#{root}/test/preme/#{group}/*_test.exs") do
   Code.require_file(path)
 end

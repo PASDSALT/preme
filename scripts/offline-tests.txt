@@ -77,3 +77,4 @@ test/preme/effect_scope_integration_test.exs
 test/preme/resumable_batch_test.exs
 test/preme/architecture_ratchets_test.exs
 test/preme/phase_b_departure_test.exs
+test/preme/event_pipeline/compound_move_test.exs

@@ -2895,32 +2895,17 @@ defmodule Preme.Effects.VM do
     if ExecutionContext.live_player?(state, pid) do
       spell_mv = cascade_spell_mana_value(state, subj, ctx, env)
 
-      {state, exile_evs, exiled_oids, hit_oid} =
-        exile_until_cascade_hit(state, pid, spell_mv, [], [])
-
-      {ctx, env} = ExecutionContext.after_batch(ctx, env, events, exile_evs)
-      bottom_frame = {:cascade_bottom_rest, pid, exiled_oids}
-
-      case hit_oid do
-        nil ->
-          step(state, [bottom_frame | rest], ctx, env, events ++ exile_evs, on_complete)
-
-        oid ->
-          cont = %{
-            frames: [bottom_frame | rest],
-            ctx: ctx,
-            env: env,
-            on_complete: on_complete
-          }
-
-          opts = %{
-            without_paying?: true,
-            any_number?: false,
-            max_spell_mv: spell_mv - 1
-          }
-
-          prompt_cast_from_exile(state, pid, [oid], opts, events ++ exile_evs, cont)
-      end
+      step_cascade_exile(
+        state,
+        pid,
+        spell_mv,
+        [],
+        rest,
+        ctx,
+        env,
+        events,
+        on_complete
+      )
     else
       step(state, rest, ctx, env, events, on_complete)
     end
@@ -2943,11 +2928,29 @@ defmodule Preme.Effects.VM do
       step(state, rest, ctx, env, events, on_complete)
     else
       # CR 702.85a / D13: Move cards to the bottom of their owner's library in deterministic
-      # unshuffled order first, then shuffle via LibraryBottomPut(random?: true) so the
-      # public MoveZone stream never discloses the secret random bottom order.
-      {state, move_evs, by_owner} = cascade_move_exiled_to_library_bottom(state, still_exiled)
-      {state, bottom_evs} = cascade_shuffle_bottom_groups(state, by_owner)
-      step_after_emission(state, move_evs ++ bottom_evs, rest, ctx, env, events, on_complete)
+      # unshuffled order first (pausably via EventPipeline), then shuffle via
+      # LibraryBottomPut(random?: true) so the public MoveZone stream never discloses the
+      # secret random bottom order.
+      moves =
+        Enum.map(still_exiled, fn oid ->
+          obj = Map.fetch!(state.objects, oid)
+
+          %Events.MoveZone{
+            object_id: oid,
+            to: {:library, obj.owner_id},
+            controller_id: obj.owner_id,
+            reason: :cascade,
+            position: :bottom
+          }
+        end)
+
+      EventPipeline.apply_all_with_batch_events(
+        state,
+        moves,
+        {__MODULE__, :resume_cascade_bottom_moves,
+         %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}},
+        events
+      )
     end
   end
 
@@ -7277,10 +7280,13 @@ defmodule Preme.Effects.VM do
     end
   end
 
-  defp exile_until_cascade_hit(state, pid, spell_mv, evs_acc, oids_acc) do
-    case Zones.ids(state, {:library, pid}) do
+  defp step_cascade_exile(state, pid, spell_mv, oids_acc, rest, ctx, env, events, on_complete) do
+    lib_ids = Zones.ids(state, {:library, pid})
+
+    case lib_ids do
       [] ->
-        {state, evs_acc, Enum.reverse(oids_acc), nil}
+        bottom_frame = {:cascade_bottom_rest, pid, Enum.reverse(oids_acc)}
+        step(state, [bottom_frame | rest], ctx, env, events, on_complete)
 
       [top_oid | _] ->
         move = %Events.MoveZone{
@@ -7291,21 +7297,121 @@ defmodule Preme.Effects.VM do
           position: :top
         }
 
-        {next_state, evs} = EventPipeline.apply_event(state, move)
-        moved_oid = extract_cascade_exiled_oid(evs)
-        next_oids = if is_integer(moved_oid), do: [moved_oid | oids_acc], else: oids_acc
+        EventPipeline.apply_all_with_batch_events(
+          state,
+          [move],
+          {__MODULE__, :resume_cascade_exile_step,
+           %{
+             pid: pid,
+             spell_mv: spell_mv,
+             prev_lib: lib_ids,
+             exiled_oids: oids_acc,
+             frames: rest,
+             ctx: ctx,
+             env: env,
+             on_complete: on_complete
+           }},
+          events
+        )
+    end
+  end
 
-        cond do
-          cascade_hit?(next_state, moved_oid, spell_mv) ->
-            {next_state, evs_acc ++ evs, Enum.reverse(next_oids), moved_oid}
+  @doc false
+  def resume_cascade_exile_step(
+        next_state,
+        %{
+          pid: pid,
+          spell_mv: spell_mv,
+          prev_lib: prev_lib,
+          exiled_oids: oids_acc,
+          frames: rest,
+          ctx: ctx,
+          env: env,
+          on_complete: on_complete
+        },
+        caller_events,
+        batch_events
+      ) do
+    {next_ctx, next_env} = ExecutionContext.after_batch(ctx, env, caller_events, batch_events)
+    moved_oid = extract_cascade_exiled_oid(batch_events)
+    next_oids = if is_integer(moved_oid), do: [moved_oid | oids_acc], else: oids_acc
 
-          Zones.ids(next_state, {:library, pid}) == Zones.ids(state, {:library, pid}) ->
-            # Guard against replacements that leave the top library card unchanged.
-            {next_state, evs_acc ++ evs, Enum.reverse(next_oids), nil}
+    cond do
+      not ExecutionContext.live_player?(next_state, pid) ->
+        step(next_state, rest, next_ctx, next_env, caller_events, on_complete)
 
-          true ->
-            exile_until_cascade_hit(next_state, pid, spell_mv, evs_acc ++ evs, next_oids)
-        end
+      cascade_hit?(next_state, moved_oid, spell_mv) ->
+        bottom_frame = {:cascade_bottom_rest, pid, Enum.reverse(next_oids)}
+
+        cont = %{
+          frames: [bottom_frame | rest],
+          ctx: next_ctx,
+          env: next_env,
+          on_complete: on_complete
+        }
+
+        opts = %{
+          without_paying?: true,
+          any_number?: false,
+          max_spell_mv: spell_mv - 1
+        }
+
+        prompt_cast_from_exile(next_state, pid, [moved_oid], opts, caller_events, cont)
+
+      Zones.ids(next_state, {:library, pid}) == prev_lib ->
+        # Guard against replacements that leave the top library card unchanged.
+        bottom_frame = {:cascade_bottom_rest, pid, Enum.reverse(next_oids)}
+        step(next_state, [bottom_frame | rest], next_ctx, next_env, caller_events, on_complete)
+
+      true ->
+        step_cascade_exile(
+          next_state,
+          pid,
+          spell_mv,
+          next_oids,
+          rest,
+          next_ctx,
+          next_env,
+          caller_events,
+          on_complete
+        )
+    end
+  end
+
+  @doc false
+  def resume_cascade_bottom_moves(
+        next_state,
+        %{frames: rest, ctx: ctx, env: env, on_complete: on_complete},
+        caller_events,
+        batch_events
+      ) do
+    {next_ctx, next_env} = ExecutionContext.after_batch(ctx, env, caller_events, batch_events)
+
+    by_owner =
+      Enum.reduce(batch_events, %{}, fn
+        %Events.MoveZone{to: {:library, owner_id}, new_object_id: noid}, acc
+        when is_integer(noid) ->
+          Map.update(acc, owner_id, [noid], &(&1 ++ [noid]))
+
+        _, acc ->
+          acc
+      end)
+
+    put_evs =
+      by_owner
+      |> Enum.sort()
+      |> Enum.map(fn {owner_id, new_oids} ->
+        %Events.LibraryBottomPut{
+          player_id: owner_id,
+          object_ids: new_oids,
+          random?: true
+        }
+      end)
+
+    if put_evs == [] do
+      step(next_state, rest, next_ctx, next_env, caller_events, on_complete)
+    else
+      apply_and_step(next_state, put_evs, rest, next_ctx, next_env, caller_events, on_complete)
     end
   end
 
@@ -7314,49 +7420,6 @@ defmodule Preme.Effects.VM do
       %Events.MoveZone{new_object_id: new_oid} when is_integer(new_oid) -> new_oid
       _ -> nil
     end
-  end
-
-  defp cascade_move_exiled_to_library_bottom(state, still_exiled) do
-    Enum.reduce(still_exiled, {state, [], %{}}, fn oid, {st, acc, owner_map} ->
-      obj = Map.fetch!(st.objects, oid)
-
-      move = %Events.MoveZone{
-        object_id: oid,
-        to: {:library, obj.owner_id},
-        controller_id: obj.owner_id,
-        reason: :cascade,
-        position: :bottom
-      }
-
-      {next_st, evs} = EventPipeline.apply_event(st, move)
-      next_owners = record_cascade_library_oid(owner_map, obj.owner_id, evs)
-      {next_st, acc ++ evs, next_owners}
-    end)
-  end
-
-  defp record_cascade_library_oid(owner_map, owner_id, evs) do
-    case Enum.find(evs, &match?(%Events.MoveZone{to: {:library, _}}, &1)) do
-      %Events.MoveZone{new_object_id: noid} when is_integer(noid) ->
-        Map.update(owner_map, owner_id, [noid], &(&1 ++ [noid]))
-
-      _ ->
-        owner_map
-    end
-  end
-
-  defp cascade_shuffle_bottom_groups(state, by_owner) do
-    by_owner
-    |> Enum.sort()
-    |> Enum.reduce({state, []}, fn {owner_id, new_oids}, {st, acc} ->
-      put_ev = %Events.LibraryBottomPut{
-        player_id: owner_id,
-        object_ids: new_oids,
-        random?: true
-      }
-
-      {next_st, evs} = EventPipeline.apply_event(st, put_ev)
-      {next_st, acc ++ evs}
-    end)
   end
 
   defp cascade_hit?(state, moved_oid, spell_mv) when is_integer(moved_oid) do

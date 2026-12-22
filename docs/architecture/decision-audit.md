@@ -1,5 +1,9 @@
 # Cycle 55 • Decision ownership across PREME
 
+**Follow-up.** [Cycles 56–60](cycle-60.md) addressed the 12 overlaps.
+The tables below describe the original audit. Use the [module guide](OWNERSHIP.md)
+for current ownership.
+
 **Keep card expansion paused.** The clearest risk is a rule that must be
 edited in two places to keep the game consistent. For example, a new
 target filter could work during casting and silently skip a required
@@ -64,7 +68,7 @@ to [test/preme](../../test/preme) with the suffix `_test.exs`.
 
 | Decision | Class | Implementations and consumers | Evidence or missing check |
 | --- | --- | --- | --- |
-| Which repeated cost kinds are rejected in both routes? | Duplicate | [Slots.check_unique_costs](../../lib/preme/templates/slots.ex#L5407) and [Validator.validate_unique_cost_kinds](../../lib/preme/ir/validator.ex#L4448) each maintain an ordered list. The validator also serves spells and optional costs. | [Pair probe](../../scripts/architecture/cost_overlap.exs) below. Preserve first-error order for lists with several violations. |
+| Which repeated cost kinds are rejected in both routes? | Duplicate | [Slots.check_unique_costs](../../lib/preme/templates/slots.ex) and [Validator.validate_unique_cost_kinds](../../lib/preme/ir/validator.ex) each maintain an ordered list. The validator also serves spells and optional costs. | [Pair probe](../../scripts/architecture/cost_overlap.exs) below. Preserve first-error order for lists with several violations. |
 | Does a parsed phrase have to express every executable IR combination? | Distinct | Slots recognizes a text subset. Validator admits structured costs. ActivationCost and CostFeasibility check the actual board. | Seven divergent pairs below. A broader grammar is a separate support decision. |
 | Can a turn-face-up action pay this kind of cost? | Shared | Validator checks spell syntax then TurnFaceUpCost. CostDemands and SpecialActions use its categories. | `stack/turn_face_up_cost`, `turn_face_up_validation` |
 | Is this permanent counter name supported? | Shared | Validator's local predicate forwards binary names to Characteristics.valid_permanent_counter_kind?. | Keep type guards at the boundary. Gap for a generated name corpus across text and IR. |
@@ -108,7 +112,7 @@ restriction at combined spell lock even when every line passes alone.
 
 | Decision | Class | Implementations and consumers | Evidence or missing check |
 | --- | --- | --- | --- |
-| Does a filter depend on one of these slots? | Duplicate | [Stack](../../lib/preme/stack.ex#L535) prunes deferred specs transitively. [Targeting](../../lib/preme/targeting.ex#L1251) checks later choices and unchanged targets after retargeting. Both traverse attachment, exclusion and controller references through AND, OR and NOT. | `target_announcement`, `batch_g_retarget_projection`. Gap for the same nested filters against all three consumers. |
+| Does a filter depend on one of these slots? | Duplicate | [Stack](../../lib/preme/stack.ex) prunes deferred specs transitively. [Targeting](../../lib/preme/targeting.ex) checks later choices and unchanged targets after retargeting. Both traverse attachment, exclusion and controller references through AND, OR and NOT. | `target_announcement`, `batch_g_retarget_projection`. Gap for the same nested filters against all three consumers. |
 | Which target keys can coexist? | Shared | TargetGroup.maximum, advance and survives? express distinct stages of the constraint. Targeting.valid_combinations supplies legal combinations to LegalActions. | `stack/target_group`, `stack/target_plan` |
 | What division is retained? | Shared | Projection.Details.slot_kept_division reads saved shares or calls Targeting.slot_kept_division. The projection must use the prompt's saved selection. | `batch_g_retarget_projection`, `stack/division` |
 | Can a filter ever match a player versus does it match this player now? | Distinct | IR.TriggerReferences checks static reference availability. Targeting and Predicate use actual objects, restrictions and chosen slots. | `trigger_contract`, `target_announcement`. Keep static checks independent of game state. |
@@ -117,7 +121,7 @@ restriction at combined spell lock even when every line passes alone.
 
 | Decision | Class | Implementations and consumers | Evidence or missing check |
 | --- | --- | --- | --- |
-| Does a copy base override the printed base? | Duplicate | [GameObject](../../lib/preme/game_object.ex#L245) and [LKI](../../lib/preme/lki.ex#L148) test battlefield, face up and a CardDefinition. One reads metadata and one reads a saved field. | [Copy probe](../../scripts/architecture/copy_overlap.exs) compared all eight combinations of zone, orientation and override. Both adapters matched. Never replace a saved value with a fresh lookup. |
+| Does a copy base override the printed base? | Duplicate | [GameObject](../../lib/preme/game_object.ex) and [LKI](../../lib/preme/lki.ex) test battlefield, face up and a CardDefinition. One reads metadata and one reads a saved field. | [Copy probe](../../scripts/architecture/copy_overlap.exs) compared all eight combinations of zone, orientation and override. Both adapters matched. Never replace a saved value with a fresh lookup. |
 | Which copy exceptions apply? | Shared | Effects.Copy supplies source identity to Layers.apply_copy_exceptions. The empty exception shortcut needs no second transformer. | `vintage_entry_identity` checks related copy behavior. Add direct exception parity if editing this path. |
 | Which basic land abilities exist? | Shared | Layers and Templates.RuntimeSemantics use Characteristics.intrinsic_land_abilities. The latter annotates for display. | Gap for comparing displayed and live subtype combinations. |
 | May a layer skip dependency analysis? | Shared | Layers.Dependency.apply_group and next ask DependencySolver.dependency_free_group?. The solver chooses sink components on the dependency path. | `layers/dependency_solver`, `layer_dependency` |
@@ -126,7 +130,7 @@ restriction at combined spell lock even when every line passes alone.
 
 | Decision | Class | Implementations and consumers | Evidence or missing check |
 | --- | --- | --- | --- |
-| Can a proposed card enter, should it go to the graveyard, or should it stay put? | Duplicate | [Replacements.lower_move_zone](../../lib/preme/replacements.ex#L858) and [EventPipeline.execute_move_zone](../../lib/preme/event_pipeline.ex#L3261) both check face-down state, chosen face, card types, origin and lost controller. Each needs its own snapshot. | `quality_gate_review_fixes`, `quality_gate_run4_review_fixes`. Gap for paired decisions on the same and changed facts. |
+| Can a proposed card enter, should it go to the graveyard, or should it stay put? | Duplicate | [Replacements.lower_move_zone](../../lib/preme/replacements.ex) and [EventPipeline.execute_move_zone](../../lib/preme/event_pipeline.ex) both check face-down state, chosen face, card types, origin and lost controller. Each needs its own snapshot. | `quality_gate_review_fixes`, `quality_gate_run4_review_fixes`. Gap for paired decisions on the same and changed facts. |
 | How much of a finite shield can each hit use? | Shared | Replacements gathers unfinished subevents and other applicable replacements. PreventionSplit decides whether to ask and checks the answer. Plan tracks consumption across pauses. | `replacements/prevention_split`, `prevention_overlap`, `replacements_plan` |
 | Are alternative replacements interchangeable versus are separate damage hits interchangeable? | Distinct | Replacements.interchangeable? compares candidate modifications or commuting effects. PreventionSplit considers damage items and what survives. An identical effect does not imply identical surviving hits. | `prevention_overlap`, [cycle 49](cycle-49.md) |
 | Which counters match a requirement? | Distinct | Replacements.counter_kind_matches? accepts an explicit wildcard or equality. Triggers.Subjects also treats an omitted requirement as unrestricted. | Gap for nil versus explicit wildcard at each decoder. Preserve omission semantics until verified. |
@@ -146,7 +150,7 @@ restriction at combined spell lock even when every line passes alone.
 | --- | --- | --- | --- |
 | Which attacks satisfy restrictions and obligations? | Shared | Attacks.prepare supplies facts. AttackDeclaration.new and validate use one plan for options and the complete answer. | `combat/declarations` compares legal declarations against an independent scorer. |
 | Can this blocker block this attacker? | Shared | Blocks.options, validation and mandatory block search use BlockPair.legal? or validate. Legal pairs alone cannot establish declaration legality. | `combat/declarations`, `combat/block_company` |
-| How many blockers does menace require once blocked? | Duplicate | [Blocks.validate_menace_requirements](../../lib/preme/combat/blocks.ex#L190) rejects exactly one. [Blocks.groups](../../lib/preme/combat/blocks.ex#L252) separately assigns a minimum of two for BlockRequirements. | `batch2_rules`, `combat/block_requirements`. Gap for a shared minimum tested with zero, one, two blockers and a maximum of one. |
+| How many blockers does menace require once blocked? | Duplicate | [Blocks.validate_menace_requirements](../../lib/preme/combat/blocks.ex) rejects exactly one. [Blocks.groups](../../lib/preme/combat/blocks.ex) separately assigns a minimum of two for BlockRequirements. | `batch2_rules`, `combat/block_requirements`. Gap for a shared minimum tested with zero, one, two blockers and a maximum of one. |
 | Which creatures strike and how much must they assign? | Shared | DamageStep owns first and regular step eligibility. DamageAssignment supplies attacker offers, answer checks and trample checks to Damage. | `combat/damage`, `combat/trample` |
 | Is assigned damage lethal versus should a creature be destroyed? | Distinct | DamageAssignment uses assignment facts and other attackers' contributions. SBA uses damage actually marked, deathtouch history, current toughness and indestructibility. | `batch2_rules`, `combat/trample`. Do not reuse an assignment threshold to decide destruction. |
 
@@ -154,7 +158,7 @@ restriction at combined spell lock even when every line passes alone.
 
 | Decision | Class | Implementations and consumers | Evidence or missing check |
 | --- | --- | --- | --- |
-| Whose hand, library or graveyard receives the object? | Duplicate | [Replacements.normalize_private_zone](../../lib/preme/replacements.ex#L903) and [EventPipeline.normalize_owner_zone](../../lib/preme/event_pipeline.ex#L3213) both substitute the owner. Effects.Movement additionally sets position. | `quality_gate_review_fixes`. Include foreign destinations and replacement redirects in the first extraction. |
+| Whose hand, library or graveyard receives the object? | Duplicate | [Replacements.normalize_private_zone](../../lib/preme/replacements.ex) and [EventPipeline.normalize_owner_zone](../../lib/preme/event_pipeline.ex) both substitute the owner. Effects.Movement additionally sets position. | `quality_gate_review_fixes`. Include foreign destinations and replacement redirects in the first extraction. |
 | Who controls entry and who selects an ordering? | Shared | Effects.ZoneMove uses ZonePlan.controller and owner_order. EventPipeline.GraveyardOrder handles actual simultaneous moves and checks surviving cards again. | `effects/zone_plan`, `batch_g_departure_refresh`. Keep chooser, owner and controller distinct. |
 | Should a move be offered versus how is it executed? | Distinct | ZonePlan.offer? filters choices including departed tokens. EventPipeline.execute_move_zone also handles same-zone repositioning and token restrictions. A suppressed offer cannot define all event behavior. | `effects/zone_plan`, `engine_core` |
 | Does an object retain its ID? | Shared | EventPipeline preserves it on repositioning. A real zone change uses GameObject.reset_for_zone. LKI keeps the old observation. Predicates choose the live or saved adapter. | `engine_core`, [copy probe](../../scripts/architecture/copy_overlap.exs). Add paired redirect and reposition cases before changing entry logic. |
@@ -172,7 +176,7 @@ restriction at combined spell lock even when every line passes alone.
 
 | Decision | Class | Implementations and consumers | Evidence or missing check |
 | --- | --- | --- | --- |
-| Does an activation pass the common entry checks? | Duplicate | [Stack.quick_mana_ability_eligible?](../../lib/preme/stack.ex#L4949) and [activate_mana_ability](../../lib/preme/stack.ex#L3171) assemble similar checks from shared helpers. LegalActions skips constructive execution for simple battlefield mana costs. The non-mana prefilter also repeats gates before execution. | [Mana action probe](../../scripts/architecture/mana_action_overlap.exs) below. Keep partial search distinct from definitive rejection. |
+| Does an activation pass the common entry checks? | Duplicate | [Stack.quick_mana_ability_eligible?](../../lib/preme/stack.ex) and [activate_mana_ability](../../lib/preme/stack.ex) assemble similar checks from shared helpers. LegalActions skips constructive execution for simple battlefield mana costs. The non-mana prefilter also repeats gates before execution. | [Mana action probe](../../scripts/architecture/mana_action_overlap.exs) below. Keep partial search distinct from definitive rejection. |
 | Is a candidate actually completable? | Distinct | LegalActions builds candidates and tries Engine.handle_action. PaymentPlanner probes may be inconclusive. Heuristic.can_likely_block? uses a player's view to rank options. | `search_review`, `legal_actions_timing`, `mana_ability_lock`. Never supply hidden state to make a heuristic exact. |
 | Who can see a card or event? | Distinct | Projection.Events implements visibility. Oracle.Checks independently reconstructs authorized viewers and zones. Its similar predicates are deliberate test independence. | `vintage_event_filter`, `batch_d_projection`, `vintage_private_search`. Keep expected results independent. |
 | Which mode combinations should be tried? | Distinct | LegalActions enumerates subsets for search. Oracle.StepExecutor enumerates explicit scenario answers. ModeSpec validates actual choices in Stack and Triggers. | `stack/mode_spec`, `driver_api`. Keep answer ordering in drivers and admissibility in the engine. |

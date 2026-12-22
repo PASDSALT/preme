@@ -4,16 +4,16 @@ Card expansion is paused. The immediate priority is to make individual
 rule decisions understandable and verifiable without running a game.
 Keep the independent Oracle and the full engine tests for interactions.
 
-**Current checkpoint.** The [decision ownership audit](decision-audit.md)
-covers ten domains. It identified 12 policy overlaps among 44 reviewed
-questions. Begin with zone entry and owner normalization, then slot
-dependencies. Keep both observation points when sharing a decision.
+**Current checkpoint.** [Cycles 56–60](cycle-60.md) addressed all 12
+policy overlaps identified by the [decision ownership audit](decision-audit.md).
+The [current report](health-d8594c0.md) lists 51 isolated rule files.
+Keep separate observations when sharing a decision.
 
 **Earlier checkpoints.** See [competing payments and independent review](cycle-54.md),
 [turn-face-up costs](cycle-50.md),
 [prevention, payment and targeting](cycle-49.md),
 the [audit](cycle-48.md), [trigger domains](cycle-47.md) and the
-[current report](health-a6fd47e.md). Compare the [pre-review report](health-8f94e7d.md)
+[pre-audit report](health-a6fd47e.md). Compare the [pre-review report](health-8f94e7d.md)
 and the [initial report](health-587a0b1.md). Use the
 [review questions](decision-review.md#questions-for-an-independent-review)
 and read the [independent findings and repairs](decision-review.md#independent-review-of-1035a71).
@@ -123,6 +123,11 @@ It covers selected restrictions. Always validate the whole answer.
 | Announcement | For each of two action types, enumerate 27 combinations of unanswered, empty and selected slots. Verify the earlier choices visible at each step, division order and distinct recipients. |
 | Division | Compare 486 pairs of proposed shares against positive integer splits of totals one through six. Check every surviving subset of each valid pair. |
 | Prevention | Two hit amounts from one to four, all capacities through total plus one, allocations from −1 to five per hit. Check sparse answers and stable indices. |
+| Zone entry | Check 784 combinations of owner, origin, destination, types and controller loss. Test chosen faces and same-zone identity through the adapters. |
+| Target references | Check order and membership on 4,096 nested filter and slot set combinations. |
+| Cost limits | Compare three validation contexts on 64 subsets of six cost families, with single and repeated elements in both repeated orders. |
+| Life payments | Compare 324 balance, reservation and amount combinations, including zero at negative life. |
+| Hybrid mana | Compare both symbol forms through multiplicity five with independently counted units. Check duplicate payments through ManaCost and ManaPool. |
 | Hand costs | Enumerate all 512 triples of candidate pools for two discards and one reveal over three cards. Check feasibility and two first choices. |
 | Target groups | Check 512 assignments of four keys across two constraints, including missing values. Compare maximum size, incremental admission and one target at resolution. |
 | Battlefield departures | Check all 512 triples of pools over three IDs against complete assignments. |
@@ -319,11 +324,12 @@ should verify their own traces before replacing their loops.
 
 ## Remaining work
 
-Follow the [audit priorities and acceptance checks](decision-audit.md#refactoring-order-and-acceptance-checks)
-before considering an expansion trial. Preserve parser and IR acceptance
-separately while extracting common cost rules. The audit also covers
-activation eligibility, mana arithmetic, menace, copy bases and player
-status. Revisit the inventory when a new interaction crosses owners.
+The five [audit priorities](decision-audit.md#refactoring-order-and-acceptance-checks)
+have regression checks. Before expansion, review a small sample of real
+card definitions against the inventory without adding cards. Focus on
+cases where earlier filtering can suppress an otherwise legal option or
+where a second observation can retain stale facts. Keep the grammar
+boundary and the random discard limit explicit.
 
 The [cycle 48 audit](cycle-48.md) led to three local owners and a
 [departure comparison](cycle-49.md#departure-and-layers). [Cycle 50](cycle-50.md) aligned

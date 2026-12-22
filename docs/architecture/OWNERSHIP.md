@@ -1,8 +1,8 @@
 # PREME module guide
 
 For decisions that cross these modules, see the [ten-domain audit](decision-audit.md).
-It records which checks are duplicated, which already share an owner
-and which must remain independent.
+The [follow-up](cycle-60.md) maps all 12 overlaps to current owners and
+identifies checks that still need a fresh observation.
 
 This guide started at revision E. See the [local rule contracts](local-reasoning.md) for current decision boundaries. Names omit the `Preme.` prefix.
 For examples of missing inputs and stale answers see the [independent review](decision-review.md#independent-review-of-1035a71).
@@ -12,12 +12,20 @@ For comparison commands and frozen inputs see [the experiment](README.md).
 | Task | Start here | Follow the decision |
 | --- | --- | --- |
 | Submit a game action | `Engine` | `LegalActions` enumerates options. `Stack` coordinates casts and activations. Keep saved prompt callbacks callable under their original names. |
+| Check player status | `Player.status/2` | Use `live?/2` for a recipient and `lost?/2` when only a recorded loss prohibits an action. Missing players satisfy neither predicate. |
+| Select the effective copy base | `GameObject.effective_copy_base/2` | GameObject supplies the current override. LKI supplies the captured one. |
 | Assign combat damage | `Combat.Damage` | `DamageStep` checks strike timing. `DamageAssignment` checks choices and calls `Trample` for lethal damage. `Combat` owns the prompts. |
 | Declare attackers | `Combat.Attacks` | `AttackDeclaration` uses the same legal targets, obligations and company restrictions for prompts and answers. Combat commits enlist payments and taps. |
-| Declare blockers | `Combat.Blocks` | `BlockPair` checks protection, keyword evasion and continuous restrictions. `Company` counts distinct creatures across the declaration. `BlockRequirements` checks whether another legal declaration could satisfy greater weight. |
+| Declare blockers | `Combat.Blocks` | `BlockRequirements.minimum/1` supplies the menace threshold for scoring and validation. `BlockPair` checks protection, keyword evasion and continuous restrictions. `Company` counts distinct creatures across the declaration. `BlockRequirements` checks whether another legal declaration could satisfy greater weight. |
 | Resolve noncombat damage | `Effects.NoncombatDamage` | `Effects.DamagePlan` orders hits. VM runs the resulting batch through the event pipeline. |
 | Change counters or proliferate | `Effects.Counters` | `CounterPlan` selects kinds and amounts. `Division` preserves assigned shares for counters and damage. VM owns the reply and continuation. |
 | Move objects | `Effects.ZoneMove` | `ZonePlan` decides which moves to offer, entry control and owner order. `Movement` interprets options. The event pipeline applies replacements and changes object identity. |
+| Allow or redirect a proposed move | `ZoneEntry` | Replacements and EventPipeline each normalize owner zones. EventPipeline.Entry observes the proposed face and controller at each stage. |
+| Test target slot dependencies | `TargetSpec.find_reference/2` | Validator checks earlier slots in order. Stack and Targeting use `references_slot?/2` for deferral, feasibility and retargeting. |
+| Check repeated costs | `CostLimits.check/2` | Use `:text` in Slots, `:ir` in Validator and `:locked` for combined spell costs. |
+| Check life available for payment | `LifePayment.payable?/2` | Subtract pending payments in the caller. CostFeasibility delegates here. |
+| Expand hybrid symbols | `HybridMana.expand/2` | ManaCost orders display choices. ManaPool normalizes payment and removes duplicates at each step. |
+| List and execute activations | `Stack` | Both paths use `check_ordinary_activation` or `check_mana_activation`. ActivationCost checks payment in printed order. |
 | Check how to cast | `Stack.CastPlans` | Look up permissions and routes here. Follow `Stack.CastCost` and `Stack.SpellPayment` for payment. |
 | Offer or validate modes | `ModeSpec` | Stack and Triggers supply targetable modes. Use `offer/4` to check availability and `validate_selection/5` for the submitted IDs. |
 | Answer a cast plan or additional cost | `Stack.CastChoice` | Stack saves candidates and handles cancellation. Plans keep stable slots across refreshes. Payable options retain their original indices. |
@@ -29,7 +37,7 @@ For comparison commands and frozen inputs see [the experiment](README.md).
 | Admit a morph, megamorph or disguise cost | [TurnFaceUpCost](cycle-50.md) | IR.Validator checks syntax. CostDemands and SpecialActions share the hand and departure categories. |
 | Reserve battlefield departures | [Stack.DeparturePlan](cycle-54.md#51--departures) | Match all departures together. CostDemands supplies live candidates. |
 | Allocate counter removal | [Stack.CounterPlan](cycle-54.md#52--counter-inventory) | CounterRemoval subtracts prior selections. CostSolver.Capacity solves the remaining demands. |
-| Pay costs in hand | [Stack.HandPlan](cycle-49.md#hand-costs) | CostDemands collects eligibility. Reveals are independent. Discards share one pool. Check the random discard limit at spell cost lock. CostEvents orders reveals before departures. |
+| Pay costs in hand | [Stack.HandPlan](cycle-49.md#hand-costs) | CostDemands collects eligibility. Reveals are independent. Discards share one pool. CostCandidates.reserve applies the same reuse policy to selections. CostLimits checks the random discard limit at spell cost lock. CostEvents orders reveals before departures. |
 | Check a target group | [Stack.TargetGroup](cycle-49.md#target-groups) | Targeting supplies current group keys and looks up last known keys for peers at resolution. |
 | Allocate a prevention shield | [Replacements.PreventionSplit](cycle-49.md#prevention) | Replacements supplies live subevents and competing effects. The decision and reply validation run in isolation. |
 | Combine tap and crew costs | [Stack.TapPlan](cycle-48.md#tap-and-crew) | CostDemands gathers candidates. CostSolver.Matching finds a disjoint assignment. Stack checks the unpaid costs again after the player chooses. |

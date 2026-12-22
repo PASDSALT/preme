@@ -182,6 +182,56 @@ defmodule Preme.EngineApiTest do
     end
   end
 
+  test "an automatic empty completion allows the first actual respondent to sample" do
+    library = for id <- 1..4, do: %{card_def: creature("Creature #{id}", [])}
+
+    {:ok, state, _} =
+      Engine.from_setup(%{
+        turn_order: [:alice, :bob, :carol],
+        active_player_id: :alice,
+        step: :precombat_main,
+        seed: 17,
+        players: %{alice: %{}, bob: %{library: library}, carol: %{library: library}}
+      })
+
+    for kind <- [:scry, :surveil] do
+      {:awaiting_input, :bob, _, before, _} =
+        VM.run(state, {kind, :each_player, 2}, %{controller_id: :alice, source_object_id: nil})
+
+      assert {:ok, world} = Determinize.sample(before, :bob, 9)
+      {id, reply} = split_library(world, :bob)
+
+      assert {:awaiting_input, :carol, _, after_bob, _} =
+               Engine.handle_action(world, :bob, {:respond, id, reply})
+
+      assert {:error, :batched_private_choices} = Determinize.sample(after_bob, :carol, 9)
+      {id, reply} = split_library(after_bob, :carol)
+      assert {:ok, _, _} = Engine.handle_action(after_bob, :carol, {:respond, id, reply})
+    end
+  end
+
+  test "unknown library batch formats cannot silently retain real hidden slots" do
+    for kind <- [:scry, :surveil] do
+      {:awaiting_input, :alice, prompt, state, _} =
+        VM.run(game(), {kind, :each_player, 2}, %{controller_id: :alice, source_object_id: nil})
+
+      {owner, fun, ctx} = prompt.continuation
+      renamed = ctx |> Map.put(:next_seats, ctx.pending_players) |> Map.delete(:pending_players)
+
+      for continuation <- [
+            {owner, fun, renamed},
+            {owner, fun, %{ctx | pending_players: [:bob]}},
+            {owner, fun, %{ctx | pending_players: [{:bob, :bad}]}},
+            {owner, fun, Map.put(ctx, :next_seats, ctx.pending_players)},
+            {owner, :unknown, ctx},
+            {__MODULE__, fun, ctx}
+          ] do
+        changed = put_in(state.pending_prompt.continuation, continuation)
+        assert {:error, :incompatible_checkpoint} = Determinize.sample(changed, :alice, 9)
+      end
+    end
+  end
+
   defp split_library(state, pid) do
     %{id: id, choice_spec: {:partition, %{items: [first, second], buckets: [:top, other]}}} =
       Prompt.describe(state, pid)

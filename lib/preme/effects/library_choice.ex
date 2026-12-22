@@ -92,14 +92,69 @@ defmodule Preme.Effects.LibraryChoice do
     do: "#{name}: Surveil #{count} (choose graveyard and top order)."
 
   defp continuation(kind, resume, chosen, {module, callback}) do
-    key =
-      case kind do
-        :scry -> :chosen_scries
-        :surveil -> :chosen_surveils
-      end
-
-    {module, callback, Map.put(resume, key, chosen)}
+    {module, callback, Map.put(resume, choice_key(kind), chosen)}
   end
+
+  defp choice_key(:scry), do: :chosen_scries
+  defp choice_key(:surveil), do: :chosen_surveils
+
+  @doc """
+  Remap future players' captured library slots before any private answer.
+  An empty library produces a completion without a player decision.
+  Unknown checkpoint formats must not carry real hidden cards into a sample.
+  """
+  @spec resample(GameState.t(), Prompt.t(), map()) ::
+          {:ok, Prompt.t()} | {:error, :incompatible_checkpoint | :batched_private_choices}
+  def resample(
+        state,
+        %Prompt{
+          kind: kind,
+          continuation:
+            {mod, fun,
+             %{pending_players: pending, frames: _, ctx: _, env: _, on_complete: _} = ctx}
+        } = prompt,
+        moves
+      )
+      when {kind, mod, fun} in [
+             {:scry, Preme.Effects.VM, :handle_scry},
+             {:surveil, Preme.Effects.LibraryActions, :handle_surveil}
+           ] and
+             map_size(ctx) == 6 and is_list(pending) do
+    chosen = Map.get(ctx, choice_key(kind))
+
+    cond do
+      not is_list(chosen) or List.improper?(chosen) or List.improper?(pending) ->
+        {:error, :incompatible_checkpoint}
+
+      not Enum.all?(chosen, &automatic_empty?(state, kind, &1)) ->
+        {:error, :batched_private_choices}
+
+      not Enum.all?(pending, &current_slots?(state, &1)) ->
+        {:error, :incompatible_checkpoint}
+
+      true ->
+        updated = for {pid, ids} <- pending, do: {pid, Enum.map(ids, &Map.get(moves, &1, &1))}
+        {:ok, %{prompt | continuation: {mod, fun, %{ctx | pending_players: updated}}}}
+    end
+  end
+
+  def resample(_, _, _), do: {:error, :incompatible_checkpoint}
+
+  defp automatic_empty?(state, kind, %{player_id: pid} = entry) do
+    entry == empty_choice(kind, pid) and current_slots?(state, {pid, []})
+  end
+
+  defp automatic_empty?(_, _, _), do: false
+
+  defp current_slots?(state, {pid, ids}) when is_list(ids) do
+    not List.improper?(ids) and Map.has_key?(state.zones, {:library, pid}) and
+      case Zones.card_ids(state, {:library, pid}) do
+        [] -> ids == []
+        cards -> ids != [] and Enum.take(cards, length(ids)) == ids
+      end
+  end
+
+  defp current_slots?(_, _), do: false
 
   defp empty_choice(:scry, pid), do: %{player_id: pid, top: [], bottom: [], looked_count: 0}
   defp empty_choice(:surveil, pid), do: %{player_id: pid, top: [], graveyard: [], looked_count: 0}

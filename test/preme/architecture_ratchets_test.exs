@@ -1,0 +1,250 @@
+defmodule Preme.ArchitectureRatchetsTest do
+  @moduledoc """
+  Exhaustiveness ratchets preventing silent drift across cross-cutting engine
+  contracts without imposing Goodhartable size/edge caps.
+  """
+  use ExUnit.Case, async: true
+
+  alias Preme.Engine
+  alias Preme.Prompt
+
+  @prompt_owner_modules [
+    Preme.Combat,
+    Preme.Effects.LibraryActions,
+    Preme.Effects.VM,
+    Preme.Engine,
+    Preme.EventPipeline,
+    Preme.GameStart,
+    Preme.SBA,
+    Preme.SpecialActions,
+    Preme.Stack,
+    Preme.Triggers,
+    Preme.Turn
+  ]
+
+  @non_prompt_handle_funs MapSet.new([
+                            :handle_action,
+                            :handle_player_departed,
+                            :handle_other_player_departed
+                          ])
+
+  describe "prompt owner and determinize_prompt/3 exhaustiveness ratchet" do
+    test "every module constructing a %Prompt{} with a literal continuation owner is registered and exports determinize_prompt/3" do
+      discovered_owners = discover_prompt_continuation_owners()
+
+      assert MapSet.subset?(discovered_owners, MapSet.new(@prompt_owner_modules)),
+             "Unregistered prompt owner(s): #{inspect(MapSet.difference(discovered_owners, MapSet.new(@prompt_owner_modules)) |> Enum.to_list())}"
+
+      for mod <- @prompt_owner_modules do
+        assert Code.ensure_loaded?(mod)
+
+        assert function_exported?(mod, :determinize_prompt, 3),
+               "#{inspect(mod)} constructs prompts but does not export determinize_prompt/3"
+      end
+    end
+
+    test "every exported handle_*/4 prompt handler on every prompt owner is classified by determinize_prompt/3 and unknown handlers fail closed" do
+      {:ok, dummy_state, _} =
+        Engine.from_setup(%{
+          turn_order: [:alice, :bob],
+          players: %{alice: %{}, bob: %{}},
+          seed: 1
+        })
+
+      for mod <- @prompt_owner_modules do
+        unknown_prompt = %Prompt{
+          id: 1,
+          player_id: :alice,
+          kind: :choose_option,
+          message: "",
+          options: %{},
+          continuation: {mod, :__unknown_ratchet_handler__, %{}}
+        }
+
+        assert {:error, :incompatible_checkpoint} ==
+                 mod.determinize_prompt(dummy_state, unknown_prompt, %{}),
+               "#{inspect(mod)}.determinize_prompt/3 must fail closed on unknown handlers"
+
+        handlers =
+          mod.__info__(:functions)
+          |> Enum.filter(fn {fun, arity} ->
+            arity == 4 and
+              String.starts_with?(Atom.to_string(fun), "handle_") and
+              not MapSet.member?(@non_prompt_handle_funs, fun)
+          end)
+          |> Enum.map(&elem(&1, 0))
+          |> Enum.uniq()
+          |> Enum.sort()
+
+        assert handlers != [], "#{inspect(mod)} has no handle_*/4 callbacks"
+
+        for fun <- handlers do
+          {probe_kind, probe_ctx} =
+            case fun do
+              :handle_scry ->
+                {:scry,
+                 %{
+                   pending_players: [],
+                   chosen_scries: [],
+                   frames: [],
+                   ctx: %{},
+                   env: %{},
+                   on_complete: nil
+                 }}
+
+              :handle_surveil ->
+                {:surveil,
+                 %{
+                   pending_players: [],
+                   chosen_surveils: [],
+                   frames: [],
+                   ctx: %{},
+                   env: %{},
+                   on_complete: nil
+                 }}
+
+              _ ->
+                {:choose_option, %{}}
+            end
+
+          probe = %Prompt{
+            id: 1,
+            player_id: :alice,
+            kind: probe_kind,
+            message: "",
+            options: %{},
+            continuation: {mod, fun, probe_ctx}
+          }
+
+          result = mod.determinize_prompt(dummy_state, probe, %{})
+
+          refute result == {:error, :incompatible_checkpoint},
+                 "#{inspect(mod)}.#{fun}/4 is unclassified in determinize_prompt/3 (returned :incompatible_checkpoint)"
+        end
+      end
+    end
+  end
+
+  defp discover_prompt_continuation_owners do
+    Path.wildcard("lib/preme/**/*.ex")
+    |> Enum.reduce(MapSet.new(), fn path, acc ->
+      ast = Code.string_to_quoted!(File.read!(path))
+      collect_prompt_owners(ast, nil, %{}, acc)
+    end)
+  end
+
+  defp collect_prompt_owners({:defmodule, _, [mod_ast, [do: body]]}, _cur, _aliases, acc) do
+    mod = resolve_alias(mod_ast, nil, %{})
+    collect_prompt_owners(body, mod, %{}, acc)
+  end
+
+  defp collect_prompt_owners({:__block__, _, exprs}, cur, aliases, acc) do
+    {_, final_acc} =
+      Enum.reduce(exprs, {aliases, acc}, fn expr, {al, a} ->
+        case expr do
+          {:alias, _, _} -> {update_aliases(expr, al), a}
+          _ -> {al, collect_prompt_owners(expr, cur, al, a)}
+        end
+      end)
+
+    final_acc
+  end
+
+  defp collect_prompt_owners(
+         {:%, _, [struct_ast, {:%{}, _, entries}]},
+         cur,
+         aliases,
+         acc
+       ) do
+    {base_nodes, kvs} =
+      case entries do
+        [{:|, _, [base, fields]}] when is_list(fields) -> {[base], fields}
+        fields when is_list(fields) -> {[], fields}
+        _ -> {[], []}
+      end
+
+    acc =
+      if prompt_struct?(struct_ast, aliases) do
+        case Keyword.get(kvs, :continuation) do
+          {:{}, _, [owner_ast, _fun, _ctx]} ->
+            case resolve_alias(owner_ast, cur, aliases) do
+              mod when is_atom(mod) and not is_nil(mod) -> MapSet.put(acc, mod)
+              _ -> acc
+            end
+
+          _ ->
+            acc
+        end
+      else
+        acc
+      end
+
+    acc = Enum.reduce(base_nodes, acc, &collect_prompt_owners(&1, cur, aliases, &2))
+
+    Enum.reduce(kvs, acc, fn
+      {_k, v}, a -> collect_prompt_owners(v, cur, aliases, a)
+      other, a -> collect_prompt_owners(other, cur, aliases, a)
+    end)
+  end
+
+  defp collect_prompt_owners({_, _, args}, cur, aliases, acc) when is_list(args) do
+    Enum.reduce(args, acc, &collect_prompt_owners(&1, cur, aliases, &2))
+  end
+
+  defp collect_prompt_owners(list, cur, aliases, acc) when is_list(list) do
+    Enum.reduce(list, acc, &collect_prompt_owners(&1, cur, aliases, &2))
+  end
+
+  defp collect_prompt_owners({a, b}, cur, aliases, acc) do
+    acc = collect_prompt_owners(a, cur, aliases, acc)
+    collect_prompt_owners(b, cur, aliases, acc)
+  end
+
+  defp collect_prompt_owners(_, _cur, _aliases, acc), do: acc
+
+  defp prompt_struct?({:__aliases__, _, parts}, aliases) do
+    resolve_alias({:__aliases__, [], parts}, nil, aliases) == Preme.Prompt
+  end
+
+  defp prompt_struct?(_, _), do: false
+
+  defp update_aliases({:alias, _, [{:__aliases__, _, parts}]}, aliases) do
+    full = Module.concat(parts)
+    Map.put(aliases, List.last(parts), full)
+  end
+
+  defp update_aliases(
+         {:alias, _, [{:__aliases__, _, parts}, [as: {:__aliases__, _, [short]}]]},
+         aliases
+       ) do
+    Map.put(aliases, short, Module.concat(parts))
+  end
+
+  defp update_aliases(
+         {:alias, _, [{{:., _, [{:__aliases__, _, prefix}, :{}]}, _, items}]},
+         aliases
+       ) do
+    Enum.reduce(items, aliases, fn
+      {:__aliases__, _, suffix}, acc ->
+        full = Module.concat(prefix ++ suffix)
+        Map.put(acc, List.last(suffix), full)
+
+      _, acc ->
+        acc
+    end)
+  end
+
+  defp update_aliases(_, aliases), do: aliases
+
+  defp resolve_alias({:__MODULE__, _, nil}, cur, _aliases), do: cur
+
+  defp resolve_alias({:__aliases__, _, [head | tail] = parts}, _cur, aliases) do
+    case Map.fetch(aliases, head) do
+      {:ok, expanded} -> Module.concat([expanded | tail])
+      :error -> Module.concat(parts)
+    end
+  end
+
+  defp resolve_alias(mod, _cur, _aliases) when is_atom(mod), do: mod
+  defp resolve_alias(_, _cur, _aliases), do: nil
+end

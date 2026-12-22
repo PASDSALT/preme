@@ -5797,8 +5797,39 @@ defmodule Preme.Stack do
     end
   end
 
+  @prompt_handlers [
+    :handle_activate_choose_hybrid,
+    :handle_activate_choose_modes,
+    :handle_activate_choose_targets,
+    :handle_activate_choose_x,
+    :handle_activate_divide_among_targets,
+    :handle_activate_pay_cost_objects,
+    :handle_activate_pay_mana,
+    :handle_cast_choose_hybrid,
+    :handle_cast_choose_modes,
+    :handle_cast_choose_targets,
+    :handle_cast_choose_x,
+    :handle_cast_divide_among_targets,
+    :handle_choose_additional_cost,
+    :handle_choose_buyback,
+    :handle_choose_cast_plan,
+    :handle_choose_kicker,
+    :handle_choose_squad,
+    :handle_mana_ability_choose_hybrid,
+    :handle_mana_ability_choose_x,
+    :handle_mana_ability_pay_cost_objects,
+    :handle_mana_ability_pay_mana,
+    :handle_pay_cost_objects,
+    :handle_pay_mana,
+    :handle_pay_remove_counters
+  ]
+
   @doc false
-  @spec determinize_prompt(GameState.t(), Prompt.t(), map()) :: {:ok, Prompt.t()}
-  def determinize_prompt(_state, %Prompt{continuation: {__MODULE__, _, %{}}} = p, _m),
-    do: {:ok, p}
+  @spec determinize_prompt(GameState.t(), Prompt.t(), map()) ::
+          {:ok, Prompt.t()} | {:error, :incompatible_checkpoint}
+  def determinize_prompt(_state, %Prompt{continuation: {__MODULE__, fun, %{}}} = p, _m)
+      when fun in @prompt_handlers,
+      do: {:ok, p}
+
+  def determinize_prompt(_state, _prompt, _moves), do: {:error, :incompatible_checkpoint}
 end

@@ -720,8 +720,19 @@ defmodule Preme.Combat do
   @doc "Explicitly complete or repair a declaration. Record substitutions separately in the driver."
   defdelegate repair_partial_plan(offer, plan), to: Preme.Combat.Offer
 
+  @prompt_handlers [
+    :handle_assign_combat_damage,
+    :handle_declare_attackers,
+    :handle_declare_blockers,
+    :handle_enlist
+  ]
+
   @doc false
-  @spec determinize_prompt(GameState.t(), Prompt.t(), map()) :: {:ok, Prompt.t()}
-  def determinize_prompt(_state, %Prompt{continuation: {__MODULE__, _, %{}}} = p, _m),
-    do: {:ok, p}
+  @spec determinize_prompt(GameState.t(), Prompt.t(), map()) ::
+          {:ok, Prompt.t()} | {:error, :incompatible_checkpoint}
+  def determinize_prompt(_state, %Prompt{continuation: {__MODULE__, fun, %{}}} = p, _m)
+      when fun in @prompt_handlers,
+      do: {:ok, p}
+
+  def determinize_prompt(_state, _prompt, _moves), do: {:error, :incompatible_checkpoint}
 end

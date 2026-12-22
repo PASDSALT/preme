@@ -823,8 +823,14 @@ defmodule Preme.Turn do
     end
   end
 
+  @prompt_handlers [:handle_cleanup_discard, :handle_opening_hand]
+
   @doc false
-  @spec determinize_prompt(GameState.t(), Prompt.t(), map()) :: {:ok, Prompt.t()}
-  def determinize_prompt(_state, %Prompt{continuation: {__MODULE__, _, %{}}} = p, _m),
-    do: {:ok, p}
+  @spec determinize_prompt(GameState.t(), Prompt.t(), map()) ::
+          {:ok, Prompt.t()} | {:error, :incompatible_checkpoint}
+  def determinize_prompt(_state, %Prompt{continuation: {__MODULE__, fun, %{}}} = p, _m)
+      when fun in @prompt_handlers,
+      do: {:ok, p}
+
+  def determinize_prompt(_state, _prompt, _moves), do: {:error, :incompatible_checkpoint}
 end

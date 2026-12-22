@@ -661,4 +661,161 @@ defmodule Preme.EngineApiTest do
     assert {:error, :incompatible_checkpoint} = Determinize.sample(bad_mod, :alice, 1)
     assert {:error, :incompatible_checkpoint} = Determinize.sample(bad_fun, :alice, 1)
   end
+
+  test "determinization supports SpecialActions and rejects multi-seat VM, nested-mana, and batched replacement prompts" do
+    s = game()
+    forest = fn name -> card(name, types: [:land], subtypes: ["Forest"]) end
+
+    # 1. SpecialActions (:foretell :pay_mana) determinizes cleanly and commits
+    foretell_card = %CardDefinition{
+      oracle_id: "foretell-det",
+      name: "Foretold Bolt",
+      layout: "normal",
+      types: [:sorcery],
+      mana_cost: %{R: 1},
+      mana_value: 1,
+      abilities: [
+        %{id: {:line, 1}, line: 1, kind: :foretell, cost: [{:mana, %{R: 1}}]},
+        %{
+          id: {:line, 2},
+          line: 2,
+          kind: :spell,
+          targets: [],
+          effect: {:change_life, :gain, :controller, 1}
+        }
+      ],
+      supported?: true
+    }
+
+    {:ok, sf, _} =
+      Engine.from_setup(%{
+        turn_order: [:alice, :bob],
+        active_player_id: :alice,
+        phase: :precombat_main,
+        players: %{
+          alice: %{
+            hand: [%{card_def: foretell_card}],
+            battlefield: [%{card_def: forest.("F1")}, %{card_def: forest.("F2")}],
+            library: [%{card_def: forest.("L1")}, %{card_def: forest.("L2")}]
+          },
+          bob: %{
+            hand: [%{card_def: forest.("B1")}],
+            library: [%{card_def: forest.("B2")}, %{card_def: forest.("B3")}]
+          }
+        },
+        seed: 13
+      })
+
+    [f_oid] = Zones.ids(sf, {:hand, :alice})
+
+    {:awaiting_input, :alice, fp, sf_paying, _} =
+      Engine.handle_action(sf, :alice, {:special_action, f_oid, :foretell})
+
+    assert {:ok, sampled_sf} = Determinize.sample(sf_paying, :alice, 99)
+    assert {:ok, _, _} = Engine.handle_action(sampled_sf, :alice, {:respond, fp.id, :auto_pay})
+
+    # 2. Multi-seat VM :handle_may_pay_branch and :handle_confirm_may (consenting != []) reject
+    branch_op =
+      {:may_pay_cost, :each_player, [{:mana, %{generic: 1}}],
+       %{if_paid: {:change_life, :gain, :controller, 1}, if_not_paid: nil}}
+
+    {:awaiting_input, :alice, bp1, b_start, _} =
+      VM.run(s, branch_op, %{controller_id: :alice, source_object_id: nil})
+
+    assert {:error, :batched_private_choices} = Determinize.sample(b_start, :alice, 1)
+
+    {:awaiting_input, :bob, _, b_bob, _} =
+      Engine.handle_action(b_start, :alice, {:respond, bp1.id, false})
+
+    assert {:error, :batched_private_choices} = Determinize.sample(b_bob, :bob, 1)
+
+    # Multi-seat :handle_confirm_may with earlier player already in `consenting` rejects on last seat
+    may_op = {:may, :each_player, {:draw_cards, :controller, 1}}
+
+    {:awaiting_input, :alice, mp1, m_start, _} =
+      VM.run(s, may_op, %{controller_id: :alice, source_object_id: nil})
+
+    assert {:error, :batched_private_choices} = Determinize.sample(m_start, :alice, 1)
+
+    {:awaiting_input, :bob, _, m_bob, _} =
+      Engine.handle_action(m_start, :alice, {:respond, mp1.id, true})
+
+    assert {:error, :batched_private_choices} = Determinize.sample(m_bob, :bob, 1)
+
+    # 3. Nested Stack mana ability prompt opened on top of a batched VM prompt rejects
+    mana_rig = %CardDefinition{
+      oracle_id: "nested-rig",
+      name: "Nested Rig",
+      layout: "normal",
+      types: [:artifact],
+      mana_cost: %{},
+      mana_value: 0,
+      abilities: [
+        %{
+          id: {:line, 1},
+          line: 1,
+          kind: :activated,
+          source_zones: [:battlefield],
+          cost: [{:mana, %{generic: 1}}, :tap],
+          targets: [],
+          effect: {:add_mana, :C, 2}
+        }
+      ],
+      supported?: true
+    }
+
+    {:ok, sn, _} =
+      Engine.from_setup(%{
+        turn_order: [:alice, :bob],
+        active_player_id: :alice,
+        phase: :precombat_main,
+        players: %{
+          alice: %{
+            battlefield: [%{card_def: mana_rig}],
+            library: [%{card_def: forest.("N1")}, %{card_def: forest.("N2")}]
+          },
+          bob: %{
+            hand: [%{card_def: forest.("NB1")}],
+            library: [%{card_def: forest.("NB2")}, %{card_def: forest.("NB3")}]
+          }
+        },
+        seed: 19
+      })
+
+    [rig_oid] = Zones.ids(sn, :battlefield)
+
+    {:awaiting_input, :alice, _, sn_branch, _} =
+      VM.run(sn, branch_op, %{controller_id: :alice, source_object_id: nil})
+
+    {:awaiting_input, :alice, %{kind: :pay_mana}, sn_nested, _} =
+      Engine.handle_action(sn_branch, :alice, {:activate_mana_ability, rig_oid, {:line, 1}})
+
+    assert {:error, :batched_private_choices} = Determinize.sample(sn_nested, :alice, 1)
+
+    # 4. EventPipeline multi-item replacement plan with prior item choices rejects
+    fake_plan = %{
+      pending: 1,
+      items: %{
+        0 => %{
+          finished?: true,
+          side_done: [],
+          side_subs: [],
+          subs: [%{applied: MapSet.new([:r1])}]
+        },
+        1 => %{finished?: false, side_done: [], side_subs: [], subs: [%{applied: MapSet.new()}]}
+      }
+    }
+
+    rep_prompt = %Preme.Prompt{
+      id: 99,
+      player_id: :alice,
+      kind: :choose_replacement,
+      message: "Choose",
+      options: %{choices: []},
+      continuation: {Preme.EventPipeline, :handle_replacement_choice, %{plan: fake_plan}}
+    }
+
+    assert {:error, :batched_private_choices} ==
+             Preme.EventPipeline.determinize_prompt(s, rep_prompt, %{})
+  end
 end

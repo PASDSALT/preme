@@ -1415,8 +1415,19 @@ defmodule Preme.Triggers do
     [{:layer6, {:grant_ability, Map.put(ab, :preserve_line?, true)}}]
   end
 
+  @prompt_handlers [
+    :handle_order_triggers,
+    :handle_trigger_choose_modes,
+    :handle_trigger_choose_targets,
+    :handle_trigger_divide_among_targets
+  ]
+
   @doc false
-  @spec determinize_prompt(GameState.t(), Prompt.t(), map()) :: {:ok, Prompt.t()}
-  def determinize_prompt(_state, %Prompt{continuation: {__MODULE__, _, %{}}} = p, _m),
-    do: {:ok, p}
+  @spec determinize_prompt(GameState.t(), Prompt.t(), map()) ::
+          {:ok, Prompt.t()} | {:error, :incompatible_checkpoint}
+  def determinize_prompt(_state, %Prompt{continuation: {__MODULE__, fun, %{}}} = p, _m)
+      when fun in @prompt_handlers,
+      do: {:ok, p}
+
+  def determinize_prompt(_state, _prompt, _moves), do: {:error, :incompatible_checkpoint}
 end

@@ -1234,4 +1234,15 @@ defmodule Preme.SpecialActions do
   defdelegate conflict_oids(state, player_id, ctx, snapshot),
     to: PaymentConstraints,
     as: :special_action_conflicts
+
+  @prompt_handlers [:handle_choose_x, :handle_pay_mana, :handle_pay_cost_objects]
+
+  @doc false
+  @spec determinize_prompt(GameState.t(), Prompt.t(), map()) ::
+          {:ok, Prompt.t()} | {:error, :incompatible_checkpoint}
+  def determinize_prompt(_state, %Prompt{continuation: {__MODULE__, fun, %{}}} = p, _m)
+      when fun in @prompt_handlers,
+      do: {:ok, p}
+
+  def determinize_prompt(_state, _prompt, _moves), do: {:error, :incompatible_checkpoint}
 end

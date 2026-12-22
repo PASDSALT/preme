@@ -9579,21 +9579,21 @@ defmodule Preme.Effects.VM do
     :handle_explore_may_graveyard,
     :handle_choose_color_for_protection,
     :handle_choose_exile_and_plot,
-    :handle_may_pay_cost,
     :handle_retarget_stack_object,
     :handle_choose_mana,
     :handle_choose_opponent_for_control,
-    :handle_may_pay_branch,
     :handle_choose_objects_to_play,
     :handle_choose_cast_from_exile,
+    :handle_choose_attach_host,
+    :handle_new_targets,
+    :handle_myriad
+  ]
+
+  @branch_acc_prompt_handlers [
+    :handle_may_pay_branch,
     :handle_optional_discard_cost,
     :handle_optional_sacrifice_cost,
-    :handle_optional_named_cost,
-    :handle_choose_attach_host,
-    :handle_optional_named_move,
-    :handle_new_targets,
-    :handle_pay_optional_cost,
-    :handle_myriad
+    :handle_optional_named_cost
   ]
 
   @doc false
@@ -9623,17 +9623,19 @@ defmodule Preme.Effects.VM do
   def determinize_prompt(
         _state,
         %Prompt{
-          continuation: {__MODULE__, :handle_choose_and_move, %{remaining_pids: [], acc_oids: []}}
+          continuation: {__MODULE__, fun, %{remaining_pids: [], acc_oids: []}}
         } = p,
         _m
-      ),
+      )
+      when fun in [:handle_choose_and_move, :handle_optional_named_move],
       do: {:ok, p}
 
   def determinize_prompt(
         _state,
-        %Prompt{continuation: {__MODULE__, :handle_choose_and_move, %{}}},
+        %Prompt{continuation: {__MODULE__, fun, %{}}},
         _m
-      ),
+      )
+      when fun in [:handle_choose_and_move, :handle_optional_named_move],
       do: {:error, :batched_private_choices}
 
   def determinize_prompt(
@@ -9676,7 +9678,40 @@ defmodule Preme.Effects.VM do
         _m
       )
       when is_map(ctx) do
-    if Map.get(ctx, :pending_players, []) == [],
+    if Map.get(ctx, :pending_players, []) == [] and Map.get(ctx, :consenting, []) == [],
+      do: {:ok, p},
+      else: {:error, :batched_private_choices}
+  end
+
+  def determinize_prompt(
+        _state,
+        %Prompt{continuation: {__MODULE__, :handle_may_pay_cost, ctx}} = p,
+        _m
+      )
+      when is_map(ctx) do
+    if Map.get(ctx, :more_pids, []) == [] and Map.get(ctx, :paid_entries, []) == [],
+      do: {:ok, p},
+      else: {:error, :batched_private_choices}
+  end
+
+  def determinize_prompt(
+        _state,
+        %Prompt{continuation: {__MODULE__, fun, ctx}} = p,
+        _m
+      )
+      when fun in @branch_acc_prompt_handlers and is_map(ctx) do
+    if single_seat_branch_acc?(Map.get(ctx, :branch_acc)),
+      do: {:ok, p},
+      else: {:error, :batched_private_choices}
+  end
+
+  def determinize_prompt(
+        _state,
+        %Prompt{continuation: {__MODULE__, :handle_pay_optional_cost, ctx}} = p,
+        _m
+      )
+      when is_map(ctx) do
+    if single_seat_optional_gather?(Map.get(ctx, :gather)),
       do: {:ok, p},
       else: {:error, :batched_private_choices}
   end
@@ -9720,4 +9755,23 @@ defmodule Preme.Effects.VM do
       do: {:ok, p}
 
   def determinize_prompt(_state, _prompt, _moves), do: {:error, :incompatible_checkpoint}
+
+  defp single_seat_branch_acc?(nil), do: true
+
+  defp single_seat_branch_acc?(%{
+         more_pids: [],
+         paid_pids: [],
+         unpaid_pids: [],
+         payment_events: []
+       }),
+       do: true
+
+  defp single_seat_branch_acc?(_), do: false
+
+  defp single_seat_optional_gather?(nil), do: true
+
+  defp single_seat_optional_gather?(%{remaining_pids: [], payments: [], any_declined?: false}),
+    do: true
+
+  defp single_seat_optional_gather?(_), do: false
 end

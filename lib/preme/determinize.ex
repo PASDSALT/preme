@@ -80,27 +80,77 @@ defmodule Preme.Determinize do
   defp check_prompt_viewer(%Prompt{player_id: viewer}, viewer), do: :ok
   defp check_prompt_viewer(_, _), do: throw({:unsupported, :other_player_choice})
 
-  # Ask the prompt's continuation owner to reject batched/unsupported private
-  # state and remap any owner-private hidden card references. Unknown owners
-  # or shapes fail closed.
+  # Ask the prompt's continuation owner (and any live enclosing prompt reached
+  # through `mode: {:prompt, outer}` or `on_complete` chains) to reject
+  # batched/unsupported private state and remap owner-private hidden references.
+  # Unknown owners or shapes fail closed.
   defp prepare_prompt(%GameState{pending_prompt: nil} = state, _moves), do: state
 
-  defp prepare_prompt(
-         %GameState{pending_prompt: %Prompt{continuation: {mod, _, _}} = prompt} = state,
-         moves
-       )
+  defp prepare_prompt(%GameState{pending_prompt: %Prompt{} = prompt} = state, moves) do
+    %{state | pending_prompt: prepare_prompt_tree(state, prompt, moves)}
+  end
+
+  defp prepare_prompt_tree(state, %Prompt{continuation: {mod, _, _}} = prompt, moves)
        when is_atom(mod) do
     if Code.ensure_loaded?(mod) and function_exported?(mod, :determinize_prompt, 3) do
       case mod.determinize_prompt(state, prompt, moves) do
-        {:ok, %Prompt{} = updated} -> %{state | pending_prompt: updated}
-        {:error, reason} -> throw({:unsupported, reason})
+        {:ok, %Prompt{} = updated} ->
+          prepare_nested_prompt(state, updated, moves)
+
+        {:error, reason} ->
+          throw({:unsupported, reason})
       end
     else
       throw({:unsupported, :incompatible_checkpoint})
     end
   end
 
-  defp prepare_prompt(_, _), do: throw({:unsupported, :incompatible_checkpoint})
+  defp prepare_prompt_tree(_, _, _), do: throw({:unsupported, :incompatible_checkpoint})
+
+  defp prepare_nested_prompt(state, %Prompt{continuation: {mod, fun, ctx}} = prompt, moves)
+       when is_map(ctx) do
+    %{prompt | continuation: {mod, fun, prepare_nested_in_map(state, ctx, moves)}}
+  end
+
+  defp prepare_nested_prompt(_state, prompt, _moves), do: prompt
+
+  @nested_context_keys [:cast_ctx, :act_ctx, :mana_ctx, :pay_ctx, :action_ctx]
+
+  defp prepare_nested_in_map(state, map, moves) when is_map(map) and not is_struct(map) do
+    map =
+      case Map.get(map, :mode) do
+        {:prompt, %Prompt{} = outer} ->
+          Map.put(map, :mode, {:prompt, prepare_prompt_tree(state, outer, moves)})
+
+        _ ->
+          map
+      end
+
+    map =
+      case Map.get(map, :on_complete) do
+        {oc_mod, oc_fun, oc_arg} when is_map(oc_arg) and not is_struct(oc_arg) ->
+          Map.put(
+            map,
+            :on_complete,
+            {oc_mod, oc_fun, prepare_nested_in_map(state, oc_arg, moves)}
+          )
+
+        _ ->
+          map
+      end
+
+    Enum.reduce(@nested_context_keys, map, fn key, acc ->
+      case Map.get(acc, key) do
+        sub when is_map(sub) and not is_struct(sub) ->
+          Map.put(acc, key, prepare_nested_in_map(state, sub, moves))
+
+        _ ->
+          acc
+      end
+    end)
+  end
+
+  defp prepare_nested_in_map(_state, other, _moves), do: other
 
   # A cancellation must restore the sampled cards too. Apply the identical
   # slot permutation to every checkpoint or reject incompatible histories.

@@ -676,8 +676,18 @@ defmodule Preme.GameStart do
 
   defp validate_predefined_tokens(_), do: {:error, :invalid_predefined_tokens}
 
+  @prompt_handlers [
+    :handle_choose_starting_player,
+    :handle_mulligan_bottom,
+    :handle_mulligan_decision
+  ]
+
   @doc false
-  @spec determinize_prompt(GameState.t(), Prompt.t(), map()) :: {:ok, Prompt.t()}
-  def determinize_prompt(_state, %Prompt{continuation: {__MODULE__, _, %{}}} = p, _m),
-    do: {:ok, p}
+  @spec determinize_prompt(GameState.t(), Prompt.t(), map()) ::
+          {:ok, Prompt.t()} | {:error, :incompatible_checkpoint}
+  def determinize_prompt(_state, %Prompt{continuation: {__MODULE__, fun, %{}}} = p, _m)
+      when fun in @prompt_handlers,
+      do: {:ok, p}
+
+  def determinize_prompt(_state, _prompt, _moves), do: {:error, :incompatible_checkpoint}
 end

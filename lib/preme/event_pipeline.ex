@@ -3900,10 +3900,91 @@ defmodule Preme.EventPipeline do
 
   def determinize_prompt(
         _state,
-        %Prompt{continuation: {__MODULE__, :handle_replacement_choice, %{}}} = p,
+        %Prompt{continuation: {__MODULE__, :handle_replacement_choice, %{draw: _}}} = p,
         _m
       ),
       do: {:ok, p}
 
+  def determinize_prompt(
+        _state,
+        %Prompt{continuation: {__MODULE__, :handle_replacement_choice, %{plan: %{} = plan}}} = p,
+        moves
+      ) do
+    if replacement_plan_determinizable?(plan, moves),
+      do: {:ok, p},
+      else: {:error, :batched_private_choices}
+  end
+
+  def determinize_prompt(
+        _state,
+        %Prompt{continuation: {__MODULE__, :handle_replacement_choice, %{}}},
+        _m
+      ),
+      do: {:error, :batched_private_choices}
+
   def determinize_prompt(_state, _prompt, _moves), do: {:error, :incompatible_checkpoint}
+
+  defp replacement_plan_determinizable?(plan, moves) do
+    pending_idx = Map.get(plan, :pending)
+    items = Map.get(plan, :items, %{})
+
+    other_items_clean? =
+      Enum.all?(items, fn
+        {^pending_idx, _item} ->
+          true
+
+        {_idx, item} ->
+          not Map.get(item, :finished?, false) and
+            Map.get(item, :side_done, []) == [] and
+            Map.get(item, :side_subs, []) == [] and
+            Enum.all?(
+              Map.get(item, :subs, []),
+              &(MapSet.size(Map.get(&1, :applied, MapSet.new())) == 0)
+            )
+      end)
+
+    other_items_clean? and not plan_references_moved_oid?(plan, moves)
+  end
+
+  defp plan_references_moved_oid?(_term, moves) when map_size(moves) == 0, do: false
+
+  defp plan_references_moved_oid?(term, moves) do
+    moved =
+      for {from, to} <- moves, from != to, into: MapSet.new(), do: from
+
+    MapSet.size(moved) > 0 and term_contains_moved_oid?(term, moved)
+  end
+
+  defp term_contains_moved_oid?(%MapSet{} = set, moved),
+    do: Enum.any?(set, &term_contains_moved_oid?(&1, moved))
+
+  defp term_contains_moved_oid?(%{__struct__: mod} = struct, moved) do
+    if String.starts_with?(Atom.to_string(mod), "Elixir.Preme.Events.") do
+      struct
+      |> Map.from_struct()
+      |> Enum.any?(fn
+        {:object_id, oid} when is_integer(oid) -> MapSet.member?(moved, oid)
+        {:target, {:object, oid}} when is_integer(oid) -> MapSet.member?(moved, oid)
+        {:move, %{} = m} -> term_contains_moved_oid?(m, moved)
+        _ -> false
+      end)
+    else
+      false
+    end
+  end
+
+  defp term_contains_moved_oid?(map, moved) when is_map(map),
+    do: Enum.any?(map, fn {_k, v} -> term_contains_moved_oid?(v, moved) end)
+
+  defp term_contains_moved_oid?(list, moved) when is_list(list),
+    do: Enum.any?(list, &term_contains_moved_oid?(&1, moved))
+
+  defp term_contains_moved_oid?({:optional_reveal_or_tapped, _key, _src, cands}, moved)
+       when is_list(cands),
+       do: Enum.any?(cands, &MapSet.member?(moved, &1))
+
+  defp term_contains_moved_oid?(tuple, moved) when is_tuple(tuple),
+    do: tuple |> Tuple.to_list() |> Enum.any?(&term_contains_moved_oid?(&1, moved))
+
+  defp term_contains_moved_oid?(_, _moved), do: false
 end

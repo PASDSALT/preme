@@ -1010,8 +1010,15 @@ defmodule Preme.Replacements do
            Enum.sort_by(many, &cand_order/1),
            newly_enabled
          ) do
-      nil -> prompt_replacement_order(sub, pid, many)
-      chosen -> apply_ordered(state, sctx, sub, :enter, pid, many, chosen)
+      nil ->
+        if equivalent_final_orders?(state, sctx, sub, many) do
+          apply_interchangeable_candidate(state, sctx, sub, :enter, pid, many)
+        else
+          prompt_replacement_order(sub, pid, many)
+        end
+
+      chosen ->
+        apply_ordered(state, sctx, sub, :enter, pid, many, chosen)
     end
   end
 
@@ -1022,6 +1029,31 @@ defmodule Preme.Replacements do
       apply_interchangeable_candidate(state, sctx, sub, kind, pid, many)
     else
       prompt_replacement_order(sub, pid, many)
+    end
+  end
+
+  # Two writes to the same counters can still agree for these amounts
+  # (e.g. doubling and halving an even number). Compare actual transitions
+  # only when both orders are forced after the first decision.
+  defp equivalent_final_orders?(state, ctx, sub, [a, b]) do
+    with {:ok, left} <- final_entry(state, ctx, sub, a, b),
+         {:ok, ^left} <- final_entry(state, ctx, sub, b, a) do
+      true
+    else
+      _ -> false
+    end
+  end
+
+  defp equivalent_final_orders?(_, _, _, _), do: false
+
+  defp final_entry(state, ctx, sub, first, second) do
+    with {:event, ev} <- modify(state, :enter, sub.event, first),
+         next = %{sub | event: ev, applied: [first.key | sub.applied]},
+         [^second] <- applicable(state, ctx, :enter, next),
+         {:event, final} <- modify(state, :enter, ev, second) do
+      {:ok, final}
+    else
+      _ -> :unknown
     end
   end
 

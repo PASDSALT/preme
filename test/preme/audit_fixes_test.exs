@@ -2158,7 +2158,7 @@ defmodule Preme.AuditFixesTest do
   end
 
   describe "R8: Replacements.own_candidates does not fabricate text when ab.text is nil" do
-    test "two untexted ETB replacements on a permanent are not treated as interchangeable", %{
+    test "two identical tap writes auto-order without fabricating text", %{
       store: store
     } do
       untexted_card = %CardDefinition{
@@ -2200,11 +2200,12 @@ defmodule Preme.AuditFixesTest do
 
       u_oid = obj_id_for(state, labels, "u")
 
-      # With text: nil (not fabricated), the two candidates are NOT interchangeable -> engine asks!
-      assert {:awaiting_input, :alice, %Prompt{kind: :choose_replacement, options: opts}, _, _} =
-               Engine.handle_action(state, :alice, {:play_land, u_oid})
+      assert {:ok, _, events} = Engine.handle_action(state, :alice, {:play_land, u_oid})
 
-      assert Enum.all?(opts.candidates, &is_nil(&1.text))
+      assert [%Events.ReplacementsOrdered{candidates: [first, second]}] =
+               Enum.filter(events, &match?(%Events.ReplacementsOrdered{}, &1))
+
+      assert is_nil(first.text) and is_nil(second.text)
     end
   end
 end

@@ -55,9 +55,9 @@
       }
     },
     {
-      "find": "nil -> prompt_replacement_order(sub, pid, many)",
+      "find": "if equivalent_final_orders?(state, sctx, sub, many) do",
       "replace": {
-        "skip_counter_order": "nil -> if Enum.any?(many, &(&1.modification == :riot_optional_counter)), do: apply_interchangeable_candidate(state, sctx, sub, :enter, pid, many), else: prompt_replacement_order(sub, pid, many)"
+        "skip_counter_order": "if Enum.any?(many, &(&1.modification == :riot_optional_counter)) or equivalent_final_orders?(state, sctx, sub, many) do"
       }
     }
   ]

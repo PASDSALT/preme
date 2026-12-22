@@ -170,7 +170,7 @@ defmodule Preme.BatchEAuditFixesTest do
       assert Projection.visible_to(st_choose, auto_oid) == [:alice, :bob]
     end
 
-    test "F2a: Genesis Wave + Authority of the Consuls exposes entering card on :choose_replacement across all surfaces",
+    test "F2a: Genesis Wave with opposing counter replacements exposes entering card on :choose_replacement across all surfaces",
          %{store: store} do
       {state, labels} =
         build_state(
@@ -183,24 +183,25 @@ defmodule Preme.BatchEAuditFixesTest do
                 %{"f3" => "Forest"},
                 %{"f4" => "Forest"},
                 %{"f5" => "Forest"},
-                %{"f6" => "Forest"}
+                %{"f6" => "Forest"},
+                %{"double" => "Doubling Season"}
               ],
               "hand" => [%{"wave" => "Genesis Wave"}],
               "library" => [
                 %{"p1" => "Plains"},
-                %{"automaton" => "Adaptive Automaton"},
+                %{"initiate" => "Simic Initiate"},
                 %{"p2" => "Plains"}
               ]
             },
             "bob" => %{
-              "battlefield" => [%{"authority" => "Authority of the Consuls"}]
+              "battlefield" => [%{"halve" => "Vorinclex, Monstrous Raider"}]
             }
           },
           store
         )
 
       wave_oid = obj_id(state, labels, "wave")
-      auto_oid = obj_id(state, labels, "automaton")
+      entrant_oid = obj_id(state, labels, "initiate")
 
       assert {:awaiting_input, :alice, %Prompt{id: x_id, kind: :choose_x}, st_x, ev_x} =
                Engine.handle_action(state, :alice, {:cast_spell, wave_oid})
@@ -223,20 +224,19 @@ defmodule Preme.BatchEAuditFixesTest do
 
       assert :ok = Checks.check_transition(st_pass1, st_pick, ev_pick)
 
-      # Putting 2nd-in-library Adaptive Automaton onto battlefield against Authority of the Consuls
-      # raises :choose_replacement (Authority enters tapped vs Automaton choose creature type).
+      # The second card enters with one counter. Doubling and halving it do not commute.
       assert {:awaiting_input, :alice, %Prompt{kind: :choose_replacement}, st_repl, ev_repl} =
-               Engine.handle_action(st_pick, :alice, {:respond, pick_id, [auto_oid]})
+               Engine.handle_action(st_pick, :alice, {:respond, pick_id, [entrant_oid]})
 
       assert :ok = Checks.check_transition(st_pick, st_repl, ev_repl)
-      assert Projection.visible_to(st_repl, auto_oid) == [:alice, :bob]
+      assert Projection.visible_to(st_repl, entrant_oid) == [:alice, :bob]
 
       for viewer <- [:alice, :bob, :spectator] do
         proj = Projection.for_player(st_repl, viewer)
         refute Map.has_key?(proj.players.alice.library, :top)
-        assert [%{object_id: ^auto_oid, name: "Adaptive Automaton"}] = proj.entering_battlefield
+        assert [%{object_id: ^entrant_oid, name: "Simic Initiate"}] = proj.entering_battlefield
 
-        assert %{object_id: ^auto_oid, name: "Adaptive Automaton", hidden?: false} =
+        assert %{object_id: ^entrant_oid, name: "Simic Initiate", hidden?: false} =
                  proj.pending_prompt.source
 
         # filter_events agrees with visible_to and Checks.

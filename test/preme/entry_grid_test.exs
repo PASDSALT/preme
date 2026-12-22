@@ -194,6 +194,7 @@ defmodule Preme.EntryGridTest do
     do: [Enum.map(t, & &1.id)]
 
   defp answers(_, %{kind: :choose_creature_type}, _), do: ["Bear"]
+  defp answers(_, %{kind: :pay_mana}, _), do: [:auto_pay]
   defp answers(_, %{kind: :choose_color}, _), do: [:red]
   defp answers(_, %{kind: :choose_targets}, t), do: [[{:object, t}]]
   defp answers(_, %{kind: :pay_optional_cost}, _), do: [%{pay: %{}}, :decline]
@@ -316,7 +317,7 @@ defmodule Preme.EntryGridTest do
         board(
           :direct,
           subj,
-          {original, ["Dress Down" | List.delete(theirs, "Vorinclex, Monstrous Raider")], global},
+          {original, ["Dress Down" | theirs], global},
           c
         )
 
@@ -365,6 +366,22 @@ defmodule Preme.EntryGridTest do
             {s, target} =
               board(path, subject(text, c), g, c)
 
+            # A cast with two distinct colors exercises nonzero converge.
+            # Copies and noncast entries in the other paths see no mana spent.
+            [spell | _] = s.zones[{:hand, :a}]
+
+            {s, parts} =
+              if sn == "converge" and path == :cast do
+                s = put_in(s.objects[spell].base.mana_cost, %{G: 1, U: 1})
+
+                pool =
+                  Preme.ManaPool.new() |> Preme.ManaPool.add(:G, 1) |> Preme.ManaPool.add(:U, 1)
+
+                {put_in(s.players.a.mana_pool, pool), [{:add, 2}]}
+              else
+                {s, parts}
+              end
+
             food =
               Enum.count(s.zones.battlefield, fn id ->
                 ch = Characteristics.get!(s, id)
@@ -372,7 +389,6 @@ defmodule Preme.EntryGridTest do
               end)
 
             want = model(parts ++ gparts, food)
-            [spell | _] = s.zones[{:hand, :a}]
 
             {got, stats} =
               s |> act(:a, {:cast_spell, spell}) |> explore(s.zones.battlefield, target, %{})

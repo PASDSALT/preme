@@ -36,9 +36,16 @@ defmodule Preme.Replacements.PlanTest do
   test "resuming a partial plan replaces stale context without dropping other entries" do
     plan = Plan.pause(%{items: %{2 => :before}}, 2, :after)
     assert plan.items[plan.pending] == :after
-    ctx = Plan.item_context(%{keep: 1, reserved_life_paid: %{alice: 4}}, plan, 2)
+
+    ctx =
+      Plan.item_context(
+        %{keep: 1, reserved_life_paid: %{alice: 4}, shield_remaining: %{8 => 2}},
+        plan,
+        2
+      )
+
     assert ctx.keep == 1
-    assert ctx.current_item_idx == 2
+    assert ctx.shield_remaining == %{}
     assert ctx.reserved_life_paid == %{}
     assert ctx.consumed_shields == MapSet.new()
   end

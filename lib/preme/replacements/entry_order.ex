@@ -8,7 +8,14 @@ defmodule Preme.Replacements.EntryOrder do
 
     unless Enum.any?(effects, fn {_, writes} -> writes == :unknown end) do
       additions = for {_, fields} <- effects, {{:counter, kind}, :add} <- fields, do: kind
-      observer = length(additions) > 1 and newly_enabled.(additions)
+      # With identical literal additions (e.g. two Sunbursts), the
+      # choice of which one to apply first cannot matter. A multiplier
+      # that becomes applicable afterwards still gets its own round.
+      identical =
+        Enum.all?(candidates, &match?(%{modification: {:enters_with_counters, _, _}}, &1)) and
+          length(Enum.uniq_by(candidates, & &1.modification)) == 1
+
+      observer = not identical and length(additions) > 1 and newly_enabled.(additions)
 
       Enum.find_value(effects, fn {candidate, fields} ->
         independent =
@@ -49,7 +56,6 @@ defmodule Preme.Replacements.EntryOrder do
     do: [{{:counter, k}, :add} | writes({:choose, kind})]
 
   defp writes({:bloodthirst, _}), do: [@plus]
-  defp writes(:plus_one_per_color_spent), do: [@plus]
   defp writes(:riot_optional_counter), do: [@plus, {:haste, {:set, true}}]
   defp writes(:unleash_optional_counter), do: [@plus]
   defp writes({:optional_pay_life_or_tapped, _}), do: [@tap, {:life, :spend}]

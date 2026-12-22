@@ -103,6 +103,40 @@ defmodule Preme.PartialUndoTest do
     end
   end
 
+  test "a nested snapshot restore cannot reuse a completed activation ID or expose it" do
+    {s, i} = game([witch: "Bog Witch", land: "Forest"], spell: "Shivan Dragon", discard: "Island")
+    outer = act(s, {:cast_spell, i.spell})
+    inner = act(outer, {:activate_mana_ability, i.witch, {:line, 1}})
+    paid = forest(inner, i.land)
+
+    assert {:awaiting_input, :alice, _, resumed, [cancel]} =
+             Engine.handle_action(paid, :alice, {:respond, :cancel})
+
+    assert [%{activation_id: first}] = cancel.reversed_mana_abilities
+
+    for viewer <- [:alice, :bob, :spectator] do
+      assert Projection.for_player(resumed, viewer) == Projection.for_player(outer, viewer)
+
+      assert Projection.describe_prompt(resumed, viewer) ==
+               Projection.describe_prompt(outer, viewer)
+
+      assert Projection.filter_events([cancel], paid, resumed, viewer) ==
+               [
+                 %{
+                   type: :action_cancelled,
+                   player_id: :alice,
+                   actor_player_id: :alice,
+                   reason: :cancelled
+                 }
+               ]
+    end
+
+    again = forest(resumed, i.land)
+    assert {:ok, ^s, [last]} = Engine.handle_action(again, :alice, {:respond, :cancel})
+    assert [%{activation_id: second}] = last.reversed_mana_abilities
+    assert second > first
+  end
+
   test "nested auto-payment cannot take credit for an earlier manual discard" do
     :rand.seed(:exsss, {701, 6, 11})
 

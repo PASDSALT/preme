@@ -7,6 +7,13 @@ defmodule Preme.Stack.HandPlan do
   alias Preme.CostSolver.Matching
   @type demand :: {:discard | :reveal_from_hand, non_neg_integer(), [term()]}
 
+  # Separately valid additional costs can combine at spell cost lock.
+  def check_random_limit(costs) do
+    if Enum.count(costs, &random?/1) > 1,
+      do: {:error, {:duplicate_discard_random_cost, costs}},
+      else: :ok
+  end
+
   @spec remaining(list(), list()) :: list()
   def remaining(interactive, original), do: interactive ++ Enum.filter(original, &random?/1)
 

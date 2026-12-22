@@ -10,7 +10,7 @@ defmodule Preme.Stack.ObjectCostPrompt do
   alias Preme.Stack.TapPlan
   alias Preme.Stack.CostEvents
 
-  def interactive(costs, mode) do
+  def interactive(costs) do
     Enum.filter(costs, fn
       {kind, _, count}
       when kind in [
@@ -28,10 +28,10 @@ defmodule Preme.Stack.ObjectCostPrompt do
         is_binary(kind) and is_integer(count) and count > 0
 
       {:tap_creatures_total_power, n} ->
-        mode == :ordinary and is_integer(n) and n >= 0
+        is_integer(n) and n >= 0
 
       {:return_unblocked_attacker, n} ->
-        mode == :ordinary and is_integer(n) and n > 0
+        is_integer(n) and n > 0
 
       _ ->
         false

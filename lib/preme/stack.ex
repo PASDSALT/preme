@@ -34,6 +34,7 @@ defmodule Preme.Stack do
   alias Preme.Stack.Cancellation
   alias Preme.Stack.CastChoice
   alias Preme.Stack.CastCost
+  alias Preme.Stack.HandPlan
   alias Preme.Stack.CastPlans
   alias Preme.Stack.CostAssignment
   alias Preme.Stack.CostCandidates
@@ -83,7 +84,7 @@ defmodule Preme.Stack do
   def rebuild_announcement(state, prompt, fun, %{pay_ctx: pay, remaining_costs: rest}) do
     pid = prompt.player_id
     mode = if fun == :handle_activate_pay_cost_objects, do: :ordinary, else: :mana
-    costs = ObjectCostPrompt.interactive(pay.ability.cost, mode)
+    costs = ObjectCostPrompt.interactive(pay.ability.cost)
     remaining = Enum.take(costs, -(length(rest) + 1))
 
     with {:ok, _, _} <- ActivationCost.fetch_source(state, pid, pay.source_oid, pay.ability),
@@ -1573,11 +1574,18 @@ defmodule Preme.Stack do
 
   defp lock_and_pay_cast_costs(state, player_id, cast_ctx, events) do
     {updated_ctx, snapshot} = CastCost.lock(state, player_id, cast_ctx)
+
+    with :ok <- HandPlan.check_random_limit(updated_ctx.non_mana_costs) do
+      pay_locked_costs(state, player_id, updated_ctx, snapshot, events)
+    end
+  end
+
+  defp pay_locked_costs(state, player_id, updated_ctx, snapshot, events) do
     total_mana = updated_ctx.total_cost
     spell_chars = updated_ctx.spend_context.chars
 
     state =
-      update_stack_data(state, cast_ctx.spell_id, fn sd ->
+      update_stack_data(state, updated_ctx.spell_id, fn sd ->
         %{sd | total_cost: total_mana}
       end)
 
@@ -1608,7 +1616,7 @@ defmodule Preme.Stack do
         state,
         player_id,
         updated_ctx,
-        Map.get(cast_ctx, :mana_of_any_type?, false),
+        Map.get(updated_ctx, :mana_of_any_type?, false),
         {__MODULE__, :handle_pay_mana},
         events,
         snapshot.chars
@@ -2873,7 +2881,7 @@ defmodule Preme.Stack do
   end
 
   defp start_activate_object_costs(state, player_id, pay_ctx, events) do
-    interactive = ObjectCostPrompt.interactive(pay_ctx.ability.cost, :ordinary)
+    interactive = ObjectCostPrompt.interactive(pay_ctx.ability.cost)
 
     excluded_sac =
       CostFeasibility.excluded_leavers(pay_ctx.source_oid, pay_ctx.ability.cost)
@@ -2922,29 +2930,7 @@ defmodule Preme.Stack do
         %GameState{} = state,
         %Prompt{player_id: player_id},
         oids,
-        %{
-          pay_ctx: _,
-          cost_kind: :tap,
-          mode: :min_total_power,
-          min_power: _,
-          candidates: _,
-          candidate_powers: _,
-          remaining_costs: _
-        } = meta
-      )
-      when is_list(oids) do
-    if TapPlan.valid_crew?(meta, oids) do
-      accept_activation_objects(state, player_id, oids, meta, :ordinary)
-    else
-      {:error, :invalid_cost_objects}
-    end
-  end
-
-  def handle_activate_pay_cost_objects(
-        %GameState{} = state,
-        %Prompt{player_id: player_id},
-        oids,
-        %{pay_ctx: _, cost_kind: _, count: _, candidates: _, remaining_costs: _} = meta
+        %{pay_ctx: _, cost_kind: _, candidates: _, remaining_costs: _} = meta
       )
       when is_list(oids) do
     check_activation_objects(state, player_id, oids, meta, :ordinary)
@@ -2954,8 +2940,19 @@ defmodule Preme.Stack do
     {:error, :invalid_cost_objects}
   end
 
+  defp valid_activation_objects?(
+         %{cost_kind: :tap, mode: :min_total_power, min_power: _, candidate_powers: _} = meta,
+         oids
+       ),
+       do: TapPlan.valid_crew?(meta, oids)
+
+  defp valid_activation_objects?(%{count: count, candidates: ids}, oids),
+    do: Prompt.valid_selection?(oids, ids, count, count)
+
+  defp valid_activation_objects?(_, _), do: false
+
   defp check_activation_objects(state, player_id, oids, meta, mode) do
-    if Prompt.valid_selection?(oids, meta.candidates, meta.count, meta.count) do
+    if valid_activation_objects?(meta, oids) do
       accept_activation_objects(state, player_id, oids, meta, mode)
     else
       {:error, :invalid_cost_objects}
@@ -3477,7 +3474,7 @@ defmodule Preme.Stack do
   end
 
   defp start_mana_ability_object_costs(state, player_id, pay_ctx) do
-    interactive = ObjectCostPrompt.interactive(pay_ctx.ability.cost, :mana)
+    interactive = ObjectCostPrompt.interactive(pay_ctx.ability.cost)
 
     excluded_tap =
       MapSet.union(
@@ -3532,7 +3529,7 @@ defmodule Preme.Stack do
         %GameState{} = state,
         %Prompt{player_id: player_id},
         oids,
-        %{pay_ctx: _, cost_kind: _, count: _, candidates: _, remaining_costs: _} = meta
+        %{pay_ctx: _, cost_kind: _, candidates: _, remaining_costs: _} = meta
       )
       when is_list(oids) do
     check_activation_objects(state, player_id, oids, meta, :mana)

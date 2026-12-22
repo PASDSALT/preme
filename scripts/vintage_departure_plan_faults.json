@@ -1,0 +1,9 @@
+{
+  "source": "lib/preme/stack/departure_plan.ex",
+  "test": "test/preme/stack/departure_plan_test.exs",
+  "edits": [
+    {"find":"[first | rest]","replace":{"ignore_later_departures":"[first | Enum.take(rest, 0)]"}},
+    {"find":"[{1, [id]} | rest]","replace":{"offer_stranded_choice":"[{1, [id]} | Enum.take(rest, 0)]"}},
+    {"find":":exile_permanent","replace":{"omit_exile":":exile_from_graveyard"}}
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "source": "lib/preme/stack/counter_plan.ex",
+  "test": "test/preme/stack/counter_plan_test.exs",
+  "edits": [
+    {"find":"[{total, keys} | rest]","replace":{"ignore_later_removals":"[{total, keys} | Enum.take(rest, 0)]"}},
+    {"find":"Map.put(c_in, key, avail)","replace":{"count_capacity_twice":"Map.update(c_in, key, avail, &(&1 + avail))"}}
+  ]
+}

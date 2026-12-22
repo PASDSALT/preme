@@ -207,7 +207,8 @@ defmodule Preme.Stack.CostFeasibility do
       when is_list(non_mana_costs) do
     chars_map = chars_map || Characteristics.all(state)
 
-    with :ok <- check_supported_spell_non_mana_costs(non_mana_costs),
+    with :ok <- HandPlan.check_random_limit(non_mana_costs),
+         :ok <- check_supported_spell_non_mana_costs(non_mana_costs),
          :ok <-
            check_joint_spell_object_costs(
              state,

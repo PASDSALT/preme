@@ -14,6 +14,7 @@ defmodule Preme.EventPipeline do
   alias Preme.ContinuousEffect
   alias Preme.DelayedTrigger
   alias Preme.Effects.Myriad
+  alias Preme.EventPipeline.Batch
   alias Preme.EventPipeline.Dredge
   alias Preme.EventPipeline.GraveyardOrder
   alias Preme.Events
@@ -102,7 +103,19 @@ defmodule Preme.EventPipeline do
     {after_state, emitted, pre_lki, _deferred} =
       execute_primary_stage(before_state, replaced_events, false)
 
-    finalize_after_primary(before_state, after_state, emitted, pre_lki)
+    if after_state.status == :finished do
+      {after_state, emitted}
+    else
+      {after_lifelink_state, lifelink_events} =
+        apply_batch_lifelink(after_state, emitted, pre_lki)
+
+      finalize_after_sub_batches(
+        before_state,
+        after_lifelink_state,
+        emitted ++ lifelink_events,
+        pre_lki
+      )
+    end
   end
 
   defp execute_primary_stage(%GameState{} = before_state, replaced_events, defer_damage_counters?) do
@@ -150,7 +163,7 @@ defmodule Preme.EventPipeline do
     {after_state, emitted ++ end_events, Map.delete(pre_lki, :defer_damage_counters?), deferred}
   end
 
-  defp finalize_after_primary(
+  defp finalize_after_sub_batches(
          _before_state,
          %GameState{status: :finished} = after_state,
          emitted,
@@ -159,21 +172,13 @@ defmodule Preme.EventPipeline do
     {after_state, emitted}
   end
 
-  defp finalize_after_primary(before_state, after_state, emitted, pre_lki) do
-    # CR 119.9 / CR 702.15b / CR 702.15e: Aggregate lifelink life gain per
-    # {source_id, beneficiary_player_id} across all simultaneous DealDamage events
-    # in this batch so one lifelink source dealing damage to multiple recipients
-    # causes a single life-gain event, while multiple lifelink sources cause
-    # separate life-gain events.
-    {after_lifelink_state, lifelink_events} =
-      apply_batch_lifelink(after_state, emitted, pre_lki)
-
+  defp finalize_after_sub_batches(before_state, after_state, emitted, pre_lki) do
     # CR 613.1b / CR 302.6 / CR 506.4: Turn layer-2 control changes caused by this batch
     # into ControlChanged events, executed before triggers are collected.
     {after_control_state, control_events} =
-      after_lifelink_state
+      after_state
       |> ControlReconciler.detect()
-      |> Enum.reduce({after_lifelink_state, []}, fn ev, {acc_state, acc_evs} ->
+      |> Enum.reduce({after_state, []}, fn ev, {acc_state, acc_evs} ->
         {next_state, evs} = execute(acc_state, ev, pre_lki)
         {next_state, acc_evs ++ evs}
       end)
@@ -182,9 +187,9 @@ defmodule Preme.EventPipeline do
     # and attacked planeswalkers that stopped being planeswalkers.
     after_combat_state = reconcile_combat_membership(after_control_state)
 
-    all_emitted = emitted ++ lifelink_events ++ control_events
+    all_emitted = emitted ++ control_events
 
-    # Stage 3: Collect triggers
+    # Stage 3: Collect triggers once over the complete simultaneous batch.
     {final_state, trigger_events} =
       Collection.collect(before_state, all_emitted, after_combat_state)
 
@@ -483,15 +488,34 @@ defmodule Preme.EventPipeline do
 
   def handle_player_departed(_state, _prompt, _fun, _ctx, _events), do: :fallback
 
-  defp resume_planned_events(state, replaced, %{sub_batch: sub_batch} = clean_ctx, prior_events) do
-    finish_deferred_sub_batch(
-      state,
-      replaced,
-      sub_batch,
+  defp resume_planned_events(
+         state,
+         replaced,
+         %{batch: %Batch{} = batch} = clean_ctx,
+         prior_events
+       ) do
+    {after_subs, sub_emitted} = execute_replaced_sub_batch(state, replaced, batch.pre_lki)
+
+    advance_sub_batches(
+      after_subs,
+      Batch.append_emitted(batch, sub_emitted),
       clean_ctx.k,
       prior_events,
       Map.get(clean_ctx, :with_batch?, false)
     )
+  end
+
+  # Backward compatibility for saved v10 checkpoints paused mid-sub-batch before Batch struct.
+  defp resume_planned_events(
+         state,
+         replaced,
+         %{sub_batch: %{before_state: before_state, primary_emitted: primary, pre_lki: pre_lki}} =
+           clean_ctx,
+         prior_events
+       ) do
+    lifelink_events = build_batch_lifelink_events(state, primary, pre_lki)
+    batch = Batch.new(before_state, pre_lki, primary, [lifelink_events])
+    resume_planned_events(state, replaced, Map.put(clean_ctx, :batch, batch), prior_events)
   end
 
   defp resume_planned_events(state, replaced, clean_ctx, prior_events) do
@@ -537,40 +561,57 @@ defmodule Preme.EventPipeline do
     end
   end
 
-  # CR 120.4c / CR 616.1: Runs Stage 2 on `replaced`, pausing through `Replacements.plan_batch`
-  # if any DealDamage-generated toxic/infect/wither counter sub-event requires a CR 616.1 choice,
-  # then runs a single Stage 3 `Collection.collect` pass over the merged primary + sub events.
+  # CR 120.4c / CR 120.3f / CR 616.1: Runs Stage 2 on `replaced`, then advances any
+  # derived sub-batches (toxic/infect/wither counters and aggregated lifelink life gain)
+  # through `Replacements.plan_batch` so every CR 616.1 choice pauses and resumes cleanly
+  # before a single Stage 3 finalization and trigger collection pass.
   defp execute_pausable_batch_and_continue(before_state, [], k, prior_events, with_batch?) do
     finish_batch_and_continue(before_state, [], k, prior_events, with_batch?)
   end
 
   defp execute_pausable_batch_and_continue(before_state, replaced, k, prior_events, with_batch?) do
-    {after_primary, primary_emitted, pre_lki, deferred} =
+    {after_primary, primary_emitted, pre_lki, deferred_counters} =
       execute_primary_stage(before_state, replaced, true)
 
-    cond do
-      after_primary.status == :finished ->
-        finish_batch_and_continue(after_primary, primary_emitted, k, prior_events, with_batch?)
+    if after_primary.status == :finished do
+      finish_batch_and_continue(after_primary, primary_emitted, k, prior_events, with_batch?)
+    else
+      lifelink_events = build_batch_lifelink_events(after_primary, primary_emitted, pre_lki)
 
-      deferred == [] ->
+      batch =
+        Batch.new(before_state, pre_lki, primary_emitted, [deferred_counters, lifelink_events])
+
+      advance_sub_batches(after_primary, batch, k, prior_events, with_batch?)
+    end
+  end
+
+  defp advance_sub_batches(
+         %GameState{status: :finished} = state,
+         batch,
+         k,
+         prior_events,
+         with_batch?
+       ) do
+    finish_batch_and_continue(state, batch.emitted, k, prior_events, with_batch?)
+  end
+
+  defp advance_sub_batches(state, %Batch{} = batch, k, prior_events, with_batch?) do
+    case Batch.pop_next(batch) do
+      :done ->
         {final_state, new_events} =
-          finalize_after_primary(before_state, after_primary, primary_emitted, pre_lki)
+          finalize_after_sub_batches(batch.before_state, state, batch.emitted, batch.pre_lki)
 
         finish_batch_and_continue(final_state, new_events, k, prior_events, with_batch?)
 
-      true ->
-        sub_batch = %{
-          before_state: before_state,
-          primary_emitted: primary_emitted,
-          pre_lki: pre_lki
-        }
-
-        case Replacements.plan_batch(after_primary, deferred) do
+      {:next, sub_events, next_batch} ->
+        case Replacements.plan_batch(state, sub_events) do
           {:done, replaced_subs} ->
-            finish_deferred_sub_batch(
-              after_primary,
-              replaced_subs,
-              sub_batch,
+            {after_subs, sub_emitted} =
+              execute_replaced_sub_batch(state, replaced_subs, next_batch.pre_lki)
+
+            advance_sub_batches(
+              after_subs,
+              Batch.append_emitted(next_batch, sub_emitted),
               k,
               prior_events,
               with_batch?
@@ -578,39 +619,26 @@ defmodule Preme.EventPipeline do
 
           {:choose, pid, kind, prompt_opts, sub_plan} ->
             pause_for_replacement_choice(
-              after_primary,
+              state,
               pid,
               kind,
               prompt_opts,
-              %{plan: sub_plan, k: k, with_batch?: with_batch?, sub_batch: sub_batch},
+              %{plan: sub_plan, k: k, with_batch?: with_batch?, batch: next_batch},
               prior_events
             )
         end
     end
   end
 
-  defp finish_deferred_sub_batch(
-         after_primary,
-         replaced_subs,
-         %{before_state: before_state, primary_emitted: primary_emitted, pre_lki: pre_lki},
-         k,
-         prior_events,
-         with_batch?
-       ) do
+  defp execute_replaced_sub_batch(state, replaced_subs, pre_lki) do
     {notes, actual_subs} =
       Enum.split_with(replaced_subs, &match?(%Events.ReplacementsOrdered{}, &1))
 
-    {after_subs, sub_emitted} =
-      (actual_subs ++ notes)
-      |> Enum.reduce({after_primary, []}, fn ev, {acc_state, acc_evs} ->
-        {next_state, evs} = execute(acc_state, ev, pre_lki)
-        {next_state, acc_evs ++ evs}
-      end)
-
-    {final_state, new_events} =
-      finalize_after_primary(before_state, after_subs, primary_emitted ++ sub_emitted, pre_lki)
-
-    finish_batch_and_continue(final_state, new_events, k, prior_events, with_batch?)
+    (actual_subs ++ notes)
+    |> Enum.reduce({state, []}, fn ev, {acc_state, acc_evs} ->
+      {next_state, evs} = execute(acc_state, ev, pre_lki)
+      {next_state, acc_evs ++ evs}
+    end)
   end
 
   defp illegal_hidden_filtered_discard?(replaced) do
@@ -2895,22 +2923,28 @@ defmodule Preme.EventPipeline do
   # per {source_id, beneficiary_player_id} across a simultaneous damage batch so
   # one source dealing damage to multiple recipients causes one life-gain event,
   # while multiple lifelink sources cause separate life-gain events.
-  defp apply_batch_lifelink(state, emitted, pre_lki) do
+  defp build_batch_lifelink_events(state, emitted, pre_lki) do
     {order, totals} =
       Enum.reduce(emitted, {[], %{}}, &accumulate_lifelink_gain(&1, &2, state, pre_lki))
 
-    Enum.reduce(order, {state, []}, fn {src_id, beneficiary} = key, {acc_state, acc_evs} ->
+    Enum.map(order, fn {src_id, beneficiary} = key ->
       amt = Map.fetch!(totals, key)
-      player = Map.fetch!(acc_state.players, beneficiary)
+      player = Map.fetch!(state.players, beneficiary)
 
-      life_ev = %Events.LifeChange{
+      %Events.LifeChange{
         player_id: beneficiary,
         delta: amt,
         new_life: player.life + amt,
         reason: :lifelink,
         source_id: src_id
       }
+    end)
+  end
 
+  defp apply_batch_lifelink(state, emitted, pre_lki) do
+    state
+    |> build_batch_lifelink_events(emitted, pre_lki)
+    |> Enum.reduce({state, []}, fn life_ev, {acc_state, acc_evs} ->
       {next_state, new_evs} = execute_sub_event(acc_state, life_ev, pre_lki)
       {next_state, acc_evs ++ new_evs}
     end)

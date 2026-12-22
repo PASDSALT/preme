@@ -50,6 +50,12 @@ compare() {
       "$expected" > "$out/expected-$label.txt"
     expected="$out/expected-$label.txt"
     echo "Comparing $label with the cycle 47 trigger domains"
+  elif [[ $label == special-costs ]]; then
+    # The second reveal can use any of the three cards, including the first two.
+    sed 's/^reveal_from_hand 16 1B658383D36EBE1F121AF5E174CB1E1865DB2A195AB6EB7BA67D3166E610EDF9$/reveal_from_hand 16 11F4C8B5AEAC6B78A42DDEA13C4F624B07D45C51E37BD26EE807AED2E72263A4/' \
+      "$expected" > "$out/expected-$label.txt"
+    expected="$out/expected-$label.txt"
+    echo "Comparing $label with the cycle 49 reveal rule"
   elif [[ $label == cost-candidates ]]; then
     # Cycle 49 permits spell reveals to reuse selected hand cards (eight cases).
     sed 's/^selection 504 e5eb61ffdce6228bfcb8eeec794e29dcf8b56955bea3b9e46a62d16d4a534afe$/selection 504 2b00cb0a8b7c74a68573f2d67485da007e76c69aa5d7362a461cce6cb87f072a/' \

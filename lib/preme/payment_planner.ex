@@ -731,9 +731,16 @@ defmodule Preme.PaymentPlanner do
     obj_costs
     |> Enum.group_by(&object_cost_resource_group(Map.get(&1, :kind, :sacrifice)))
     |> Enum.all?(fn
-      {indep_kind, specs} when indep_kind in [:add_counters_other, :reveal_from_hand] ->
+      {:hand, specs} ->
+        specs
+        |> Enum.map(fn %{kind: kind, count: count, candidates: ids} ->
+          {kind, count, Enum.filter(ids, &live_object_cost_candidate?(state, kind, &1))}
+        end)
+        |> Preme.Stack.HandPlan.feasible?()
+
+      {:add_counters_other, specs} ->
         Enum.all?(specs, fn %{count: count, candidates: cands} ->
-          Enum.count(cands, &live_object_cost_candidate?(state, indep_kind, &1)) >= count
+          Enum.count(cands, &live_object_cost_candidate?(state, :add_counters_other, &1)) >= count
         end)
 
       {_group, specs} ->
@@ -750,8 +757,7 @@ defmodule Preme.PaymentPlanner do
   defp object_cost_resource_group(kind) when kind in [:sacrifice, :return, :exile_permanent],
     do: :battlefield_leave
 
-  defp object_cost_resource_group(:discard), do: :hand_discard
-  defp object_cost_resource_group(:reveal_from_hand), do: :reveal_from_hand
+  defp object_cost_resource_group(kind) when kind in [:discard, :reveal_from_hand], do: :hand
   defp object_cost_resource_group(:exile_from_graveyard), do: :graveyard
   defp object_cost_resource_group(:add_counters_other), do: :add_counters_other
   defp object_cost_resource_group(other), do: other

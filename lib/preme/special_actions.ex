@@ -1026,7 +1026,10 @@ defmodule Preme.SpecialActions do
           action_ctx
           | selected_cost_events: action_ctx.selected_cost_events ++ new_events,
             selected_cost_oids:
-              Enum.reduce(oids, action_ctx.selected_cost_oids, &MapSet.put(&2, &1))
+              if(cost_kind == :reveal_from_hand,
+                do: action_ctx.selected_cost_oids,
+                else: Enum.into(oids, action_ctx.selected_cost_oids)
+              )
         }
 
         with :ok <- check_non_mana_costs(state, player_id, updated_ctx, rest, nil) do
@@ -1060,7 +1063,7 @@ defmodule Preme.SpecialActions do
             ]
         end
 
-      cost_events = mana_events ++ action_ctx.selected_cost_events
+      cost_events = mana_events ++ CostEvents.order(action_ctx.selected_cost_events)
       commit_by_kind(state, player_id, action_ctx, cost_events)
     end
   end
@@ -1248,41 +1251,8 @@ defmodule Preme.SpecialActions do
     already_paid = CostFeasibility.paid_life(action_ctx.selected_cost_events, player_id)
 
     if CostFeasibility.can_pay_life?(player.life - already_paid, life_needed),
-      do: check_object_non_mana_costs(state, player_id, action_ctx, costs, chars_map),
+      do: CostFeasibility.special_objects(state, player_id, action_ctx, costs, chars_map),
       else: {:error, :unpayable_cost}
-  end
-
-  defp check_object_non_mana_costs(state, player_id, action_ctx, costs, chars_map) do
-    Enum.reduce_while(costs, :ok, fn
-      {:pay_life, _}, :ok ->
-        {:cont, :ok}
-
-      {cost_kind, pred, count}, :ok
-      when cost_kind in [
-             :sacrifice,
-             :discard,
-             :return_to_hand,
-             :exile_from_graveyard,
-             :exile_permanent,
-             :reveal_from_hand
-           ] ->
-        prompt_kind = if cost_kind == :return_to_hand, do: :return, else: cost_kind
-
-        cands =
-          CostCandidates.special_action(
-            state,
-            player_id,
-            prompt_kind,
-            pred,
-            action_ctx,
-            chars_map
-          )
-
-        if length(cands) >= count, do: {:cont, :ok}, else: {:halt, {:error, :unpayable_cost}}
-
-      other, :ok ->
-        {:halt, {:error, {:unsupported_cost_element, other}}}
-    end)
   end
 
   @doc false

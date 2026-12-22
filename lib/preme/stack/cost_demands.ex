@@ -34,6 +34,25 @@ defmodule Preme.Stack.CostDemands do
     end)
   end
 
+  def special(state, player_id, ctx, costs, chars) do
+    Enum.reduce_while(costs, {:ok, [], []}, fn
+      {:pay_life, _}, acc ->
+        {:cont, acc}
+
+      {kind, pred, n}, {:ok, hand, leaves} when kind in [:discard, :reveal_from_hand] ->
+        ids = CostCandidates.special_action(state, player_id, kind, pred, ctx, chars)
+        {:cont, {:ok, [{kind, n, ids} | hand], leaves}}
+
+      {kind, pred, n}, {:ok, hand, leaves}
+      when kind in [:sacrifice, :return_to_hand, :exile_permanent, :exile_from_graveyard] ->
+        ids = CostCandidates.special_action(state, player_id, kind, pred, ctx, chars)
+        {:cont, {:ok, hand, [{n, ids} | leaves]}}
+
+      other, _ ->
+        {:halt, {:error, {:unsupported_cost_element, other}}}
+    end)
+  end
+
   def activation_hand(state, player_id, obj, costs, excluded, chars) do
     hand(costs, fn kind, pred ->
       blocked = if kind == :reveal_from_hand, do: MapSet.new(), else: excluded

@@ -84,6 +84,14 @@ defmodule Preme.Stack.CostFeasibility do
     if CostSolver.disjoint_assignable?(demands), do: :ok, else: {:error, :unpayable_cost}
   end
 
+  def special_objects(state, player_id, ctx, costs, chars) do
+    with {:ok, hand, leaves} <- CostDemands.special(state, player_id, ctx, costs, chars) do
+      if HandPlan.feasible?(hand) and CostSolver.disjoint_assignable?(leaves),
+        do: :ok,
+        else: {:error, :unpayable_cost}
+    end
+  end
+
   defp check_hand(state, player_id, obj, cost, excluded_leave, chars_map) do
     demands = CostDemands.activation_hand(state, player_id, obj, cost, excluded_leave, chars_map)
 

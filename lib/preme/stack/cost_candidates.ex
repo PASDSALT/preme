@@ -28,7 +28,8 @@ defmodule Preme.Stack.CostCandidates do
 
   def special_action(state, player_id, kind, pred, action_ctx, chars_map) do
     ctx = %{controller_id: player_id, source_object_id: action_ctx.object_id}
-    select(state, cost_zone(kind, player_id), ctx, pred, action_ctx.selected_cost_oids, chars_map)
+    excluded = if kind == :reveal_from_hand, do: MapSet.new(), else: action_ctx.selected_cost_oids
+    select(state, cost_zone(kind, player_id), ctx, pred, excluded, chars_map)
   end
 
   defp cost_zone(kind, _)

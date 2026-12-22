@@ -68,7 +68,10 @@ for {kind, zone} <- [
       result = SpecialActions.handle_pay_cost_objects(state, prompt, answer, data)
 
       if answer == [b, a] and amount == 2 do
-        {:awaiting_input, :alice, %Prompt{options: %{candidates: [_]}}, _, []} = result
+        expected =
+          if kind == :reveal_from_hand, do: state.zones[zone], else: [hd(state.zones[zone])]
+
+        {:awaiting_input, :alice, %Prompt{options: %{candidates: ^expected}}, _, []} = result
       end
 
       {filtered, amount, answer, result}

@@ -11,7 +11,16 @@ defmodule Preme.GeneratedTemplatesTest do
 
     for name <- ["abilities.yaml", "clauses.yaml"] do
       path = Path.join(dir, name)
+      yaml = File.read!(path)
+      File.rm!(path)
+      assert {:error, {:stale_template, ^path, help}} = Preme.Templates.Loader.load(dir)
+      assert help =~ "scripts/import_patterns.exs"
+      File.write!(path, yaml <> "\n# edited")
+      assert {:error, {:stale_template, ^path, _}} = Preme.Templates.Loader.load(dir)
       source = File.read!(path <> ".in")
+      File.rm!(path <> ".in")
+      assert {:error, {:stale_template, ^path, _}} = Preme.Templates.Loader.load(dir)
+      File.write!(path, yaml)
       File.write!(path <> ".in", source <> "\n# changed")
       assert {:error, {:stale_template, ^path, message}} = Preme.Templates.Loader.load(dir)
       assert message =~ "scripts/import_patterns.exs"

@@ -252,7 +252,18 @@ loop = fn loop ->
 
           String.starts_with?(file, "templates/") ->
             tpath = Path.join(tmp, file)
-            File.write!(tpath, String.replace(src, req["old"], req["new"]))
+            # The baseline was verified above. Stamp only the deliberate edit
+            # in this worker's private copy and restore both files after the run.
+            write_copy = fn yaml ->
+              File.write!(tpath, yaml)
+
+              if File.exists?(tpath <> ".in") do
+                stamp = Templates.Loader.generated_stamp(File.read!(tpath <> ".in"), yaml)
+                File.write!(tpath <> ".sha256", stamp)
+              end
+            end
+
+            write_copy.(String.replace(src, req["old"], req["new"]))
 
             try do
               case Templates.load(tmp_templates) do
@@ -262,7 +273,7 @@ loop = fn loop ->
             rescue
               e -> {:other, "load", {:error, "templates: " <> Exception.message(e)}}
             after
-              File.write!(tpath, src)
+              write_copy.(src)
             end
 
           String.ends_with?(file, ".ex") ->

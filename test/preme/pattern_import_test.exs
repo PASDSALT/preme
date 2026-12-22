@@ -39,6 +39,12 @@ defmodule Preme.PatternImportTest do
     for {name, text} <- [{"abilities", c.first}, {"clauses", c.second}] do
       path = Path.join(c.tmp_dir, "templates/#{name}.yaml")
       assert File.read!(path) == "    pattern: " <> JSON.encode!(text) <> "\n"
+
+      stamp =
+        :crypto.hash(:sha256, [File.read!(path <> ".in"), 0, File.read!(path)])
+        |> Base.encode16(case: :lower)
+
+      assert File.read!(path <> ".sha256") == stamp
     end
   end
 

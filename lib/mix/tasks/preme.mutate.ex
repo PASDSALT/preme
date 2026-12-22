@@ -224,6 +224,7 @@ defmodule Mix.Tasks.Preme.Mutate do
       end)
 
       say(live, "done: #{length(bugs)} bugs, #{summary}, #{elapsed} s")
+      validate_results!(Map.values(results))
     after
       for task <- tasks, do: Task.shutdown(task, :brutal_kill)
       Agent.stop(queue)
@@ -261,6 +262,14 @@ defmodule Mix.Tasks.Preme.Mutate do
   end
 
   defp seconds(n), do: :erlang.float_to_binary(n / 1, decimals: 1)
+
+  @doc false
+  def validate_results!(results) do
+    errors =
+      for %{"name" => name, "status" => status} <- results, status in ["error", "died"], do: name
+
+    if errors != [], do: Mix.raise("Mutation errors: #{Enum.join(Enum.sort(errors), ", ")}")
+  end
 
   @doc false
   def format_result(%{"name" => name, "status" => status} = r) do

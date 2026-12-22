@@ -85,6 +85,17 @@ defmodule Preme.EngineeringTasksTest do
     end
   end
 
+  test "mutation errors and dead workers fail the campaign after reporting" do
+    for status <- ["error", "died"] do
+      assert_raise Mix.Error, "Mutation errors: broken", fn ->
+        Mutate.validate_results!([
+          %{"name" => "ok", "status" => "caught"},
+          %{"name" => "broken", "status" => status}
+        ])
+      end
+    end
+  end
+
   test "prior reports supply unique hints only for their own mutation", %{tmp_dir: dir} do
     path = Path.join(dir, "report")
 

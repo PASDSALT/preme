@@ -1,5 +1,7 @@
 # Cycle 46 · One batch for damage triggers
 
+The overlaps below record earlier behavior. See [cycle 47](cycle-47.md) for current validation and collection.
+
 [DamageBatch](../../lib/preme/triggers/damage_batch.ex) indexes positive
 executed hits by position. Two equal hits in separate slots stay distinct.
 For a source hitting a creature for one and a player for two, the source
@@ -14,7 +16,7 @@ filter checks apply. Only matched observations get scheduled. Individual
 hits keep their positions relative to unrelated events, followed by object
 totals in ID order and source totals in first-hit order. Queueing checks
 turn limits against live state. Effects and saved continuations still see
-the same payload shapes. The [overlap question](decision-review.md#open-review-of-overlapping-damage-triggers)
+the same payload shapes. The [overlap question](decision-review.md#overlapping-damage-triggers)
 remains open.
 
 ## Evidence and cost

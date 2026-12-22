@@ -205,37 +205,12 @@ rules. For the next review, follow one fact through a pause, a disappearing
 object or an invalidated choice before deciding whether its contract is
 sufficient. A graph cannot show a missing event or a reassigned reply ID.
 
-### Open review of overlapping damage triggers
+### Overlapping damage triggers
 
-Keep validation and trigger counts unchanged pending a separate rules review.
-This is a supported intermediate representation that can be constructed
-directly. No published card was identified as affected.
-
-The [diagnostic](../../scripts/architecture/damage_overlap.exs) validates
-a single `filter: :self` ability with `event: {:any_of, [total, recipient]}`
-and applies a simultaneous batch through EventPipeline. Run it from PREME.
-
-```sh
-MIX_ENV=test mix run scripts/architecture/damage_overlap.exs
-```
-
-Use either `:deals_damage` or `:deals_combat_damage` for the total arm.
-The first combat hit deals one damage to the recipient named in the
-second arm. The split case adds two damage from the same source to the
-other recipient in the same batch. Both total arms produce these results.
-
-| Recipient arm | Hits | First queued subject and amount | Second queued subject and amount |
-| --- | ---: | --- | --- |
-| `:deals_combat_damage_to_player` | 1 | Source, 1 | Source, 1 |
-| `:deals_combat_damage_to_player` | 2 | Source, 1 | Source, 3 |
-| `:deals_combat_damage_to_creature` | 1 | Damaged creature, 1 | Source, 1 |
-| `:deals_combat_damage_to_creature` | 2 | Damaged creature, 1 | Source, 3 |
-
-[DamageBatch](cycle-46.md) now selects hit and total observations from
-one batch. Occurrences.union combines arms within one observation. A rule for this
-overlap must specify the number of occurrences, which object is named,
-and which amount an effect reads. Grouping by subject alone would lose
-distinct hits and would miss the two subjects in the creature case.
-Review the meaning of the combined event before deciding whether to
-support it or reject it at validation. The diagnostic prints observations
-without asserting that today's behavior is correct.
+**Resolved for the supported IR in [cycle 47](cycle-47.md).** Validation
+rejects mixed source totals and combat hits to individual recipients.
+The [diagnostic](../../scripts/architecture/damage_overlap.exs) checks
+both arm orders. The earlier collector queued two matches for a single
+hit. For a split of one and two it exposed a recipient-specific amount
+of one and a source total of three. The wording must establish which
+observation an effect should receive before that combination is supported.

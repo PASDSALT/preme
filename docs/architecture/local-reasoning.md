@@ -4,7 +4,8 @@ Card expansion is paused. The immediate priority is to make individual
 rule decisions understandable and verifiable without running a game.
 Keep the independent Oracle and the full engine tests for interactions.
 
-**Current checkpoint.** Compare the [pre-review report](health-8f94e7d.md)
+**Current checkpoint.** See [trigger domains](cycle-47.md) and the
+[current report](health-cfccda4.md). Compare the [pre-review report](health-8f94e7d.md)
 and the [initial report](health-587a0b1.md). Use the
 [review questions](decision-review.md#questions-for-an-independent-review)
 and read the [independent findings and repairs](decision-review.md#independent-review-of-1035a71).
@@ -116,8 +117,9 @@ It covers selected restrictions. Always validate the whole answer.
 | Mode offers | For 140 configurations, enumerate valid answers independently and check availability, validation and printed order. |
 | Cast answers | Check eight three-plan name assignments and all eight subsets of a three-option cost list. |
 | Simultaneous damage | Check [5,832 triples](cycle-46.md) for source, recipient and pair totals, constituent hits and ordering. |
+| Trigger domains | Check the 39 registered tags, 64 block relations, pre-departure controller groups and repeated time removals. |
 | Trigger observation | Check controller and owner in four passes with stored or missing last known information. |
-| Overlapping alternatives | Check 2,197 triples of match arms against independently numbered subject and payload pairs. |
+| Overlapping alternatives | Check 2,197 triples of match arms against independently numbered subjects with varying payloads. |
 | Recorded mana units | Check 144 combinations of requested units and remaining counts. Also vary tags, restrictions and snow status independently. |
 
 These bounds say nothing about whether a trigger took the right snapshot,
@@ -306,11 +308,10 @@ should verify their own traces before replacing their loops.
    cover departures before and after a plan locks, lost alternatives and
    cancellation when a required mode becomes impossible. Preserve those
    checks while moving the remaining cost feasibility decisions.
-3. **Events and triggers.** Leave [overlapping damage triggers](decision-review.md#open-review-of-overlapping-damage-triggers)
-   unchanged until a separate rules review. Use the [observation table](decision-review.md#trigger-observers-and-overlapping-events)
-   for object triggers. Next, [group sacrifices](cycle-46.md#where-else-can-one-action-match-twice)
-   by pre-departure controller and preserve delayed death triggers.
-   Review cycling and blocking overlaps separately.
+3. **Events and triggers.** Use the [domain inventory](cycle-47.md) and
+   [observation table](decision-review.md#trigger-observers-and-overlapping-events).
+   For any new combination, identify the occurrence unit and payload.
+   Exercise the validator and check the accepted case through Collection.
 4. **Driver coverage.** Extend custom prompt formats as their rule owners
    move. The first seat can sample simultaneous scry and surveil. Further
    sampling after a private decision needs an explicit model for earlier

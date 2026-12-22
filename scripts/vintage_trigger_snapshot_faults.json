@@ -21,6 +21,20 @@
         "ignore_first_cycle": "if is_struct(payload, Events.CardCycled) or first_time_ok?(ab, payload, subject, scan_state),"
       },
       "source": "lib/preme/triggers/subjects.ex"
+    },
+    {
+      "source": "lib/preme/triggers/definition.ex",
+      "find": "if :discards_card in arms, do: Enum.reject(arms, &(&1 == :cycled)), else: arms",
+      "replace": {
+        "double_cycle": "arms"
+      }
+    },
+    {
+      "source": "lib/preme/triggers/definition.ex",
+      "find": "_ -> {:error, {:ambiguous_trigger_grouping, arms}}",
+      "replace": {
+        "allow_mixed_units": "_ -> :ok"
+      }
     }
   ]
 }

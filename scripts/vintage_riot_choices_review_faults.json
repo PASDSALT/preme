@@ -55,9 +55,9 @@
       }
     },
     {
-      "find": "if equivalent_final_orders?(state, sctx, sub, many) do",
+      "find": "if interchangeable?(many) or equivalent_final_orders?(state, sctx, sub, many) do",
       "replace": {
-        "skip_counter_order": "if Enum.any?(many, &(&1.modification == :riot_optional_counter)) or equivalent_final_orders?(state, sctx, sub, many) do"
+        "skip_counter_order": "if Enum.any?(many, &(&1.modification == :riot_optional_counter)) or interchangeable?(many) or equivalent_final_orders?(state, sctx, sub, many) do"
       }
     }
   ]

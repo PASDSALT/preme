@@ -88,4 +88,44 @@ defmodule Preme.PaymentWitnessTest do
       refute other in done.zones.battlefield
     end
   end
+
+  test "a flexible counter payment reserves named counters and cancels cleanly" do
+    any = {:remove_counters_among, :permanent, :any, 2}
+    named = {:remove_counters_among, :permanent, "charge", 1}
+
+    for costs <- [[any, named], [named, any]] do
+      {state, action} = setup_cost(:additional_cost, costs)
+      [one, two] = state.zones.battlefield
+
+      state =
+        state
+        |> put_in([Access.key(:objects), one, Access.key(:counters)], %{
+          "charge" => 1,
+          "+1/+1" => 1
+        })
+        |> put_in([Access.key(:objects), two, Access.key(:counters)], %{"+1/+1" => 1})
+
+      first = Engine.handle_action(state, :a, action)
+
+      if hd(costs) == any do
+        {:awaiting_input, :a, _, pending, _} = first
+
+        assert {:error, :invalid_counter_removal} =
+                 Engine.handle_action(
+                   pending,
+                   :a,
+                   {:respond, %{one => %{"charge" => 1, "+1/+1" => 1}}}
+                 )
+      end
+
+      {_, second} = answer(first)
+      assert {:awaiting_input, :a, _, pending, _} = second
+      assert {:ok, restored, _} = Engine.handle_action(pending, :a, {:respond, :cancel})
+      assert restored.zones == state.zones
+      assert restored.objects == state.objects
+      assert {_, {:ok, paid, _}} = answer(second)
+      assert paid.objects[one].counters == %{}
+      assert paid.objects[two].counters == %{}
+    end
+  end
 end

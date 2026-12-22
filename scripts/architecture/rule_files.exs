@@ -14,6 +14,8 @@
   target_spec
   mode_spec
   cost_solver/matching
+  cost_solver/capacity
+  stack/counter_plan
   stack/departure_plan
   stack/tap_plan
   stack/hand_plan

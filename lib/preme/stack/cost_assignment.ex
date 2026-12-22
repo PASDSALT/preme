@@ -112,27 +112,17 @@ defmodule Preme.Stack.CostAssignment do
     chars_map = Characteristics.all(state)
     already_removed = CounterRemoval.already_removed(cast_ctx.selected_cost_events)
 
-    {first_buckets, first_caps} = CounterRemoval.buckets(candidates)
-
-    rc_rest = CostDemands.counters(rest)
-
-    {rest_demands, rest_caps} =
+    plan =
       CounterRemoval.flow_inputs(
         state,
         player_id,
         cast_ctx.spell_id,
-        rc_rest,
+        CostDemands.counters(rest),
         already_removed,
         chars_map
       )
 
-    all_caps = Map.merge(rest_caps, first_caps)
-    demands = [{total, first_buckets} | rest_demands]
-
-    case CostSolver.find_capacitated_assignment(demands, all_caps) do
-      {:ok, [first_alloc | _]} -> {:ok, counter_buckets_to_prompt_answer(first_alloc)}
-      :error -> :error
-    end
+    Preme.Stack.CounterPlan.answer({total, candidates}, plan)
   end
 
   def solve(_state, _prompt, _opts), do: :error
@@ -255,12 +245,6 @@ defmodule Preme.Stack.CostAssignment do
   defp reorder_candidates_prefer_non_self(cands, oid) do
     {self_list, non_self} = Enum.split_with(cands, &(&1 == oid))
     non_self ++ self_list
-  end
-
-  defp counter_buckets_to_prompt_answer(bucket_alloc) do
-    Enum.reduce(bucket_alloc, %{}, fn {{oid, kind}, amt}, acc ->
-      Map.update(acc, oid, %{kind => amt}, &Map.put(&1, kind, amt))
-    end)
   end
 
   defp choose_first(demands) do

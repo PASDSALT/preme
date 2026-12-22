@@ -372,7 +372,7 @@ defmodule Preme.Stack.CostFeasibility do
     if rc_costs == [] do
       :ok
     else
-      {demands, capacities} =
+      plan =
         CounterRemoval.flow_inputs(
           state,
           player_id,
@@ -382,7 +382,7 @@ defmodule Preme.Stack.CostFeasibility do
           chars_map
         )
 
-      if CostSolver.capacitated_assignable?(demands, capacities),
+      if Preme.Stack.CounterPlan.feasible?(plan),
         do: :ok,
         else: {:error, :unpayable_cost}
     end

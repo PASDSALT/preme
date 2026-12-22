@@ -1575,12 +1575,15 @@ defmodule Preme.Stack do
   defp lock_and_pay_cast_costs(state, player_id, cast_ctx, events) do
     {updated_ctx, snapshot} = CastCost.lock(state, player_id, cast_ctx)
 
+    # Only permission from the cast plan survives a refresh of live effects.
+    plan_mana_any? = Map.get(cast_ctx, :mana_of_any_type?, false)
+
     with :ok <- HandPlan.check_random_limit(updated_ctx.non_mana_costs) do
-      pay_locked_costs(state, player_id, updated_ctx, snapshot, events)
+      pay_locked_costs(state, player_id, updated_ctx, snapshot, plan_mana_any?, events)
     end
   end
 
-  defp pay_locked_costs(state, player_id, updated_ctx, snapshot, events) do
+  defp pay_locked_costs(state, player_id, updated_ctx, snapshot, plan_mana_any?, events) do
     total_mana = updated_ctx.total_cost
     spell_chars = updated_ctx.spend_context.chars
 
@@ -1616,7 +1619,7 @@ defmodule Preme.Stack do
         state,
         player_id,
         updated_ctx,
-        Map.get(updated_ctx, :mana_of_any_type?, false),
+        plan_mana_any?,
         {__MODULE__, :handle_pay_mana},
         events,
         snapshot.chars

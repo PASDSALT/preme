@@ -48,7 +48,7 @@ defmodule Preme.Stack.CostAssignment do
 
     if cost_kind in [:discard, :reveal_from_hand] do
       remaining = CostDemands.spell_hand(state, player_id, cast_ctx, rest, chars_map)
-      HandPlan.answer(:spell, {cost_kind, count, ordered}, remaining)
+      HandPlan.answer({cost_kind, count, ordered}, remaining)
     else
       rest_demands = CostDemands.spell(state, player_id, cast_ctx, rest, cost_kind, chars_map)
 
@@ -143,7 +143,7 @@ defmodule Preme.Stack.CostAssignment do
         Characteristics.all(state)
       )
 
-    HandPlan.answer(:activation, {kind, count, ordered}, demands)
+    HandPlan.answer({kind, count, ordered}, demands)
   end
 
   defp solve_activation(

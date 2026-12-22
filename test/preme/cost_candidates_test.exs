@@ -30,12 +30,12 @@ defmodule Preme.Stack.CostCandidatesTest do
     %{state: state, chars: chars, cast: cast}
   end
 
-  test "only activation reveals reuse a selected hand card", %{
+  test "spell and activation reveals reuse a selected hand card", %{
     state: state,
     chars: chars,
     cast: cast
   } do
-    assert [4] == CostCandidates.spell(state, 1, :reveal_from_hand, :any, cast, chars)
+    assert [5, 4] == CostCandidates.spell(state, 1, :reveal_from_hand, :any, cast, chars)
 
     assert [5, 4] ==
              CostCandidates.activation(

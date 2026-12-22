@@ -50,6 +50,12 @@ compare() {
       "$expected" > "$out/expected-$label.txt"
     expected="$out/expected-$label.txt"
     echo "Comparing $label with the cycle 47 trigger domains"
+  elif [[ $label == cost-candidates ]]; then
+    # Cycle 49 permits spell reveals to reuse selected hand cards (eight cases).
+    sed 's/^selection 504 e5eb61ffdce6228bfcb8eeec794e29dcf8b56955bea3b9e46a62d16d4a534afe$/selection 504 2b00cb0a8b7c74a68573f2d67485da007e76c69aa5d7362a461cce6cb87f072a/' \
+      "$expected" > "$out/expected-$label.txt"
+    expected="$out/expected-$label.txt"
+    echo "Comparing $label with the cycle 49 reveal rule"
   fi
   if ! mix run --no-compile "scripts/architecture/$script.exs" "$@" > "$out/$label.txt"; then
     failed+=("$label:execution")

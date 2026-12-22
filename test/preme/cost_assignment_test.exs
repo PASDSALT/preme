@@ -98,14 +98,14 @@ defmodule Preme.Stack.CostAssignmentTest do
              )
   end
 
-  test "casting reserves the only eligible random discard while choosing a reveal", %{
+  test "casting reserves the only eligible random discard while choosing a discard", %{
     state: state,
     source: source
   } do
     [first, second] = hand = state.zones[{:hand, :alice}]
 
     ctx = %{
-      cost_kind: :reveal_from_hand,
+      cost_kind: :discard,
       count: 1,
       candidates: hand,
       cast_ctx: %{spell_id: source, selected_cost_oids: MapSet.new()},

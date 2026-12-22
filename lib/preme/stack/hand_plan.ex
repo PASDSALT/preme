@@ -1,40 +1,43 @@
 defmodule Preme.Stack.HandPlan do
   @moduledoc """
-  Joint costs in hand. Activation reveals can precede discards and share
-  cards. Casting currently reserves every selected card. Random demands
-  reserve capacity only, leaving selection to payment.
+  CR 601.2h, 602.2b and 701.20b–c. Reveals can share cards with each
+  other and with discards. Reserve distinct cards for discards. Only
+  payment performs random selection.
   """
   alias Preme.CostSolver.Matching
-  @type route :: :activation | :spell
   @type demand :: {:discard | :reveal_from_hand, non_neg_integer(), [term()]}
 
   @spec remaining(list(), list()) :: list()
-  def remaining(interactive, original) do
-    interactive ++ Enum.filter(original, &match?({:discard_random, _, _}, &1))
+  def remaining(interactive, original), do: interactive ++ Enum.filter(original, &random?/1)
+
+  @spec payment_order(list()) :: list()
+  def payment_order(costs) do
+    {random, ordinary} = Enum.split_with(costs, &random?/1)
+    ordinary ++ random
   end
 
-  @spec feasible?(route(), [demand()]) :: boolean()
-  def feasible?(route, demands), do: match?({:ok, _}, solve(route, demands))
+  defp random?({:discard_random, _, _}), do: true
+  defp random?(_), do: false
 
-  @spec answer(route(), demand(), [demand()]) :: {:ok, list()} | :error
-  def answer(route, first, rest) do
-    case solve(route, [first | rest]) do
-      {:ok, [chosen | _]} -> {:ok, chosen}
+  @spec feasible?([demand()]) :: boolean()
+  def feasible?(demands), do: match?({:ok, _}, solve(demands))
+
+  @spec answer(demand(), [demand()]) :: {:ok, list()} | :error
+  def answer(first, rest) do
+    case solve([first | rest]) do
+      {:ok, [chosen | _]} -> {:ok, Enum.map(chosen, &elem(&1, 1))}
       :error -> :error
     end
   end
 
-  # Separate reveal pools by demand so each card counts once per reveal.
-  defp solve(route, demands) do
+  # A unique pool per reveal keeps distinctness within a single demand.
+  defp solve(demands) do
     pools =
       Enum.with_index(demands, fn {kind, n, ids}, i ->
-        group = if route == :activation and kind == :reveal_from_hand, do: i, else: :reserved
+        group = if kind == :reveal_from_hand, do: i, else: :reserved
         {n, Enum.map(ids, &{group, &1})}
       end)
 
-    case Matching.find_disjoint_assignment(pools) do
-      {:ok, groups} -> {:ok, Enum.map(groups, fn group -> Enum.map(group, &elem(&1, 1)) end)}
-      :error -> :error
-    end
+    Matching.find_disjoint_assignment(pools)
   end
 end

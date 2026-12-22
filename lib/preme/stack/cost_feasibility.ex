@@ -87,7 +87,7 @@ defmodule Preme.Stack.CostFeasibility do
   defp check_hand(state, player_id, obj, cost, excluded_leave, chars_map) do
     demands = CostDemands.activation_hand(state, player_id, obj, cost, excluded_leave, chars_map)
 
-    if HandPlan.feasible?(:activation, demands),
+    if HandPlan.feasible?(demands),
       do: :ok,
       else: {:error, :unpayable_cost}
   end
@@ -331,7 +331,7 @@ defmodule Preme.Stack.CostFeasibility do
 
   defp check_joint_hand_spell_costs(state, player_id, cast_ctx, costs, chars_map) do
     demands = CostDemands.spell_hand(state, player_id, cast_ctx, costs, chars_map)
-    if HandPlan.feasible?(:spell, demands), do: :ok, else: {:error, :unpayable_cost}
+    if HandPlan.feasible?(demands), do: :ok, else: {:error, :unpayable_cost}
   end
 
   defp check_spell_add_counters_other_costs(state, player_id, cast_ctx, costs, chars_map) do

@@ -2,10 +2,11 @@
   "source": "lib/preme/stack/hand_plan.ex",
   "test": "test/preme/stack/hand_plan_test.exs",
   "edits": [
+    {"find":"ordinary ++ random","replace":{"random_first":"random ++ ordinary"}},
     {
-      "find": "route == :activation",
+      "find": "kind == :reveal_from_hand",
       "replace": {
-        "swap_routes": "route == :spell"
+        "consume_reveal": "kind == :discard"
       }
     },
     {

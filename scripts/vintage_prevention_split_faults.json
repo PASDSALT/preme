@@ -5,7 +5,7 @@
     {
       "find": "&match?({_, ^sub, []}, &1)",
       "replace": {
-        "lose_identity": "fn {_, other, keys} -> other.applied == sub.applied and keys == [] end"
+        "lose_identity": "fn {_, other, keys} -> Map.delete(other.event, :source_id) == Map.delete(sub.event, :source_id) and Map.get(other, :applied) == Map.get(sub, :applied) and keys == [] end"
       }
     },
     {

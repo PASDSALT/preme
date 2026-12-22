@@ -54,3 +54,4 @@ test/preme/prevention_overlap_test.exs
 test/preme/replacements/prevention_split_test.exs
 test/preme/stack/target_group_test.exs
 test/preme/stack/hand_plan_test.exs
+test/preme/hand_payment_test.exs

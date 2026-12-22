@@ -12,6 +12,7 @@ defmodule Preme.Stack.CastCost do
   alias Preme.Predicate
   alias Preme.Prompt
   alias Preme.RuleEffects
+  alias Preme.Stack.HandPlan
   alias Preme.Stack.SpellPayment
 
   @doc "Return the locked cast context and the snapshot used to calculate it."
@@ -71,7 +72,7 @@ defmodule Preme.Stack.CastCost do
     updated_ctx = %{
       cast_ctx
       | total_cost: total_mana,
-        non_mana_costs: total_res.non_mana,
+        non_mana_costs: HandPlan.payment_order(total_res.non_mana),
         mana_of_any_type?: mana_any?,
         spend_context: spend_context
     }

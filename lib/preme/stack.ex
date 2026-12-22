@@ -2120,7 +2120,7 @@ defmodule Preme.Stack do
     new_events = CostEvents.selected(state, player_id, cost_kind, oids, meta)
 
     updated_selected_oids =
-      if cost_kind in [:add_counters_other, :tap] do
+      if cost_kind in [:add_counters_other, :tap, :reveal_from_hand] do
         cast_ctx.selected_cost_oids
       else
         Enum.reduce(oids, cast_ctx.selected_cost_oids, &MapSet.put(&2, &1))

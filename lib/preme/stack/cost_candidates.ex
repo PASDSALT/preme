@@ -18,7 +18,9 @@ defmodule Preme.Stack.CostCandidates do
       zone = cost_zone(kind, player_id)
 
       excluded =
-        if kind == :add_counters_other, do: MapSet.new(), else: cast_ctx.selected_cost_oids
+        if kind in [:add_counters_other, :reveal_from_hand],
+          do: MapSet.new(),
+          else: cast_ctx.selected_cost_oids
 
       select(state, zone, ctx, pred, excluded, chars_map)
     end
@@ -38,7 +40,7 @@ defmodule Preme.Stack.CostCandidates do
 
   defp cost_zone(:exile_from_graveyard, player_id), do: {:graveyard, player_id}
 
-  # Activation reveals ignore earlier selections. Spell reveals respect them.
+  # Reveals can precede any selected discard when events are committed.
   def activation(state, player_id, source, kind, pred, excluded, chars_map \\ nil)
 
   def activation(state, player_id, source, kind, pred, excluded, chars_map)

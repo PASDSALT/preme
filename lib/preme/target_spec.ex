@@ -44,6 +44,25 @@ defmodule Preme.TargetSpec do
   @spec slot_ids() :: [slot_id()]
   def slot_ids, do: @slot_ids
 
+  @doc "Does this target filter depend on a previous slot, optionally one of a given set?"
+  @spec references_slot?(term(), :any | MapSet.t()) :: boolean()
+  def references_slot?(filter, slots \\ :any) do
+    find_reference(filter, fn _, id -> slots == :any or MapSet.member?(slots, id) end) || false
+  end
+
+  @doc "Visit target filter references in printed order until the visitor returns a truthy value."
+  @spec find_reference(term(), (atom(), slot_id() -> term())) :: term()
+  def find_reference({tag, id}, visit) when tag in [:attached_to_slot, :not_in_slot],
+    do: visit.(tag, id)
+
+  def find_reference({:controller, {:slot, id}}, visit), do: visit.(:controller_slot, id)
+
+  def find_reference({op, preds}, visit) when op in [:and, :or] and is_list(preds),
+    do: Enum.find_value(preds, &find_reference(&1, visit))
+
+  def find_reference({:not, inner}, visit), do: find_reference(inner, visit)
+  def find_reference(_, _), do: nil
+
   @doc "All valid closed target slot atoms (including `:enchant` for Aura spells)."
   @spec valid_slot_id?(term()) :: boolean()
   def valid_slot_id?(id), do: id in [:t1, :t2, :t3, :t4, :enchant]

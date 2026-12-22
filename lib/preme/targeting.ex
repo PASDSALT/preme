@@ -717,7 +717,7 @@ defmodule Preme.Targeting do
   def satisfiable?(%GameState{} = state, specs, ctx, chars_map) when is_list(specs) do
     cm = chars_map || Characteristics.all(state)
 
-    if Enum.any?(specs, &has_any_cross_slot_ref?(&1.filter)) do
+    if Enum.any?(specs, &TargetSpec.references_slot?(&1.filter)) do
       satisfiable_joint?(state, specs, ctx, Map.get(ctx, :chosen_targets, %{}), cm)
     else
       Enum.all?(specs, &satisfiable_independent_spec?(state, &1, ctx, cm))
@@ -792,7 +792,7 @@ defmodule Preme.Targeting do
 
   defp slot_referenced_later?(rest, slot_id) do
     slot_set = MapSet.new([slot_id])
-    Enum.any?(rest, &filter_references_any_slot?(&1.filter, slot_set))
+    Enum.any?(rest, &TargetSpec.references_slot?(&1.filter, slot_set))
   end
 
   defp clamp_max_targets(:infinity, legal_count), do: legal_count
@@ -1108,7 +1108,7 @@ defmodule Preme.Targeting do
     norm_filter = Predicate.normalize(spec.filter)
 
     if MapSet.size(changed_slots) == 0 or
-         not filter_references_any_slot?(norm_filter, changed_slots) do
+         not TargetSpec.references_slot?(norm_filter, changed_slots) do
       true
     else
       Enum.all?(
@@ -1133,7 +1133,7 @@ defmodule Preme.Targeting do
   end
 
   defp cross_slot_refs_satisfied?(state, pred, ref, ctx, changed, cm) do
-    if filter_references_any_slot?(pred, changed) do
+    if TargetSpec.references_slot?(pred, changed) do
       eval_ref_predicate?(state, pred, ref, ctx, changed, cm)
     else
       true
@@ -1154,7 +1154,7 @@ defmodule Preme.Targeting do
 
   defp eval_ref_predicate?(state, {:and, preds} = pred, ref, ctx, changed, cm)
        when is_list(preds) do
-    if filter_references_any_slot?(pred, changed) do
+    if TargetSpec.references_slot?(pred, changed) do
       Enum.all?(preds, &eval_ref_predicate?(state, &1, ref, ctx, changed, cm))
     else
       matches_non_slot_predicate?(state, pred, ref, ctx, cm)
@@ -1163,7 +1163,7 @@ defmodule Preme.Targeting do
 
   defp eval_ref_predicate?(state, {:or, preds} = pred, ref, ctx, changed, cm)
        when is_list(preds) do
-    if filter_references_any_slot?(pred, changed) do
+    if TargetSpec.references_slot?(pred, changed) do
       Enum.any?(preds, &eval_ref_predicate?(state, &1, ref, ctx, changed, cm))
     else
       matches_non_slot_predicate?(state, pred, ref, ctx, cm)
@@ -1171,7 +1171,7 @@ defmodule Preme.Targeting do
   end
 
   defp eval_ref_predicate?(state, {:not, inner} = pred, ref, ctx, changed, cm) do
-    if filter_references_any_slot?(inner, changed) do
+    if TargetSpec.references_slot?(inner, changed) do
       not eval_ref_predicate?(state, inner, ref, ctx, changed, cm)
     else
       matches_non_slot_predicate?(state, pred, ref, ctx, cm)
@@ -1237,35 +1237,6 @@ defmodule Preme.Targeting do
     end
   end
 
-  defp has_any_cross_slot_ref?({:not_in_slot, _}), do: true
-  defp has_any_cross_slot_ref?({:attached_to_slot, _}), do: true
-  defp has_any_cross_slot_ref?({:controller, {:slot, _}}), do: true
-
-  defp has_any_cross_slot_ref?({comb, preds}) when comb in [:and, :or] and is_list(preds) do
-    Enum.any?(preds, &has_any_cross_slot_ref?/1)
-  end
-
-  defp has_any_cross_slot_ref?({:not, inner}), do: has_any_cross_slot_ref?(inner)
-  defp has_any_cross_slot_ref?(_), do: false
-
-  defp filter_references_any_slot?({:not_in_slot, s}, changed), do: MapSet.member?(changed, s)
-
-  defp filter_references_any_slot?({:attached_to_slot, s}, changed),
-    do: MapSet.member?(changed, s)
-
-  defp filter_references_any_slot?({:controller, {:slot, s}}, changed),
-    do: MapSet.member?(changed, s)
-
-  defp filter_references_any_slot?({comb, preds}, changed)
-       when comb in [:and, :or] and is_list(preds) do
-    Enum.any?(preds, &filter_references_any_slot?(&1, changed))
-  end
-
-  defp filter_references_any_slot?({:not, inner}, changed),
-    do: filter_references_any_slot?(inner, changed)
-
-  defp filter_references_any_slot?(_, _), do: false
-
   @doc """
   CR 115.7a / CR 115.8: Builds retarget prompt options for changing the target(s)
   of `target_stack_oid` (`:change_all` mode). Returns `:no_other_legal_targets`
@@ -1330,7 +1301,7 @@ defmodule Preme.Targeting do
     do: false
 
   defp can_change_all_slots?(state, slots, active_slots, target_ctx, chosen_by_slot, chars_map) do
-    if Enum.any?(active_slots, fn {spec, _} -> has_any_cross_slot_ref?(spec.filter) end) do
+    if Enum.any?(active_slots, fn {spec, _} -> TargetSpec.references_slot?(spec.filter) end) do
       has_valid_joint_retarget?(state, active_slots, target_ctx, chosen_by_slot, chars_map)
     else
       Enum.all?(slots, fn s ->
@@ -1363,7 +1334,7 @@ defmodule Preme.Targeting do
     include_current? = Keyword.get(opts, :include_current?, false)
 
     has_cross_slot? =
-      Enum.any?(active_slots, fn {spec, _} -> has_any_cross_slot_ref?(spec.filter) end)
+      Enum.any?(active_slots, fn {spec, _} -> TargetSpec.references_slot?(spec.filter) end)
 
     {slots, _acc_candidates} =
       Enum.map_reduce(active_slots, %{}, fn {%TargetSpec{id: sid} = spec, current}, acc ->

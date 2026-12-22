@@ -1002,32 +1002,12 @@ defmodule Preme.IR.Validator do
     end
   end
 
-  defp check_pred_slot_refs({tag, ref_id}, seen, _seen_players, spec)
-       when tag in [:not_in_slot, :attached_to_slot] do
-    if Map.has_key?(seen, ref_id) do
-      :ok
-    else
-      {:error, {:invalid_cross_slot_ref, tag, ref_id, spec}}
-    end
+  defp check_pred_slot_refs(filter, seen, seen_players, spec) do
+    TargetSpec.find_reference(filter, fn tag, id ->
+      available = if tag == :controller_slot, do: seen_players, else: seen
+      unless Map.has_key?(available, id), do: {:error, {:invalid_cross_slot_ref, tag, id, spec}}
+    end) || :ok
   end
-
-  defp check_pred_slot_refs({:controller, {:slot, ref_id}}, _seen, seen_players, spec) do
-    if Map.has_key?(seen_players, ref_id) do
-      :ok
-    else
-      {:error, {:invalid_cross_slot_ref, :controller_slot, ref_id, spec}}
-    end
-  end
-
-  defp check_pred_slot_refs({comb, list}, seen, seen_players, spec)
-       when comb in [:and, :or] and is_list(list) do
-    validate_list(list, &check_pred_slot_refs(&1, seen, seen_players, spec))
-  end
-
-  defp check_pred_slot_refs({:not, inner}, seen, seen_players, spec),
-    do: check_pred_slot_refs(inner, seen, seen_players, spec)
-
-  defp check_pred_slot_refs(_other, _seen, _seen_players, _spec), do: :ok
 
   @doc "Validates a single continuous-effect modification."
   @spec validate_modification(term()) :: :ok | {:error, term()}

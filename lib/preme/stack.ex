@@ -519,7 +519,7 @@ defmodule Preme.Stack do
   defp do_prune_slot_dependent_specs(specs, deferred_ids) do
     {newly_deferred, kept} =
       Enum.split_with(specs, fn %TargetSpec{filter: filter} ->
-        filter_references_any_slot?(filter, deferred_ids)
+        TargetSpec.references_slot?(filter, deferred_ids)
       end)
 
     case newly_deferred do
@@ -531,19 +531,6 @@ defmodule Preme.Stack do
         do_prune_slot_dependent_specs(kept, next_ids)
     end
   end
-
-  defp filter_references_any_slot?({:attached_to_slot, sid}, ids), do: MapSet.member?(ids, sid)
-  defp filter_references_any_slot?({:not_in_slot, sid}, ids), do: MapSet.member?(ids, sid)
-  defp filter_references_any_slot?({:controller, {:slot, sid}}, ids), do: MapSet.member?(ids, sid)
-
-  defp filter_references_any_slot?({op, preds}, ids)
-       when op in [:and, :or] and is_list(preds),
-       do: Enum.any?(preds, &filter_references_any_slot?(&1, ids))
-
-  defp filter_references_any_slot?({:not, inner}, ids),
-    do: filter_references_any_slot?(inner, ids)
-
-  defp filter_references_any_slot?(_, _ids), do: false
 
   defp satisfiable_with_optional_chars?(state, specs, target_ctx, nil) do
     Targeting.satisfiable?(state, specs, target_ctx)

@@ -69,3 +69,4 @@ test/preme/stack/mana_types_test.exs
 test/preme/layers/quality_predicates_test.exs
 test/preme/quality_vocabulary_test.exs
 test/preme/player_status_test.exs
+test/preme/template_record_test.exs

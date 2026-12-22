@@ -107,14 +107,7 @@ defmodule Preme.Templates.Coverage do
   end
 
   defp analyze_record(rec, acc, library) do
-    name = Map.get(rec, "name") || ""
-    tl = Map.get(rec, "type_line") || ""
-    supertypes = if String.contains?(tl, "Legendary"), do: [:legendary], else: []
-    spell_card? = String.contains?(tl, "Instant") or String.contains?(tl, "Sorcery")
-    oracle_text = Enum.join(Map.get(rec, "lines") || [], "\n")
-
-    norm_abilities =
-      Normalizer.normalize(oracle_text, %{name: name, supertypes: supertypes, type_line: tl})
+    %{name: name, abilities: norm_abilities, spell_card?: spell_card?} = Normalizer.record(rec)
 
     init_ab = {
       true,
@@ -124,13 +117,13 @@ defmodule Preme.Templates.Coverage do
       acc.unmatched_by_text
     }
 
-    station_card? = Matcher.station_card?(norm_abilities)
+    options = Matcher.card_options(norm_abilities, spell_card?)
 
     {all_ok?, matched_c, unmatched_c, m_map, u_map} =
       Enum.reduce(
         norm_abilities,
         init_ab,
-        &record_ability_match(&1, &2, library, name, spell_card?, station_card?)
+        &record_ability_match(&1, &2, library, name, options)
       )
 
     %{
@@ -143,8 +136,8 @@ defmodule Preme.Templates.Coverage do
     }
   end
 
-  defp record_ability_match(ab, {ok?, mc, uc, mm, um}, library, name, spell_card?, station_card?) do
-    case Matcher.match(library, ab, spell_card?: spell_card?, station_card?: station_card?) do
+  defp record_ability_match(ab, {ok?, mc, uc, mm, um}, library, name, options) do
+    case Matcher.match(library, ab, options) do
       {:ok, _compiled, meta} ->
         {ok?, mc + 1, uc, record_text_hit(mm, ab.text, name, meta.template_ids), um}
 

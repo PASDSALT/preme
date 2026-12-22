@@ -522,11 +522,11 @@ defmodule Preme.Templates.PoolCoverage do
   end
 
   defp match_face_abilities(norm_abilities, library, spell_card?, meta_ctx, keep_compiled?) do
-    station_card? = Matcher.station_card?(norm_abilities)
+    options = Matcher.card_options(norm_abilities, spell_card?)
 
     {rev_results, rev_compiled, all_ok?} =
       Enum.reduce(norm_abilities, {[], [], true}, fn ab, {res_acc, comp_acc, ok?} ->
-        case Matcher.match(library, ab, spell_card?: spell_card?, station_card?: station_card?) do
+        case Matcher.match(library, ab, options) do
           {:ok, compiled, meta} ->
             item = %{
               oracle_id: meta_ctx.oracle_id,

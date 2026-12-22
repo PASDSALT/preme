@@ -823,14 +823,9 @@ defmodule Preme.Templates.Checker do
   end
 
   defp check_record_ambiguity({kind, rec}, library, extractors) do
-    name = Map.get(rec, "name") || ""
-    tl = Map.get(rec, "type_line") || ""
-    supertypes = if String.contains?(tl, "Legendary"), do: [:legendary], else: []
-    spell_card? = String.contains?(tl, "Instant") or String.contains?(tl, "Sorcery")
-    oracle_text = Enum.join(Map.get(rec, "lines") || [], "\n")
+    %{name: name, abilities: abilities, spell_card?: spell_card?} = Normalizer.record(rec)
 
-    oracle_text
-    |> Normalizer.normalize(%{name: name, supertypes: supertypes, type_line: tl})
+    abilities
     |> Enum.flat_map(&check_ability_ambiguity(&1, library, kind, name, spell_card?, extractors))
   end
 

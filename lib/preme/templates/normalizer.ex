@@ -269,6 +269,20 @@ defmodule Preme.Templates.Normalizer do
     }
   end
 
+  @doc "Normalize a line-based card or token record for template reports."
+  def record(rec) do
+    name = Map.get(rec, "name") || ""
+    type_line = Map.get(rec, "type_line") || ""
+    supertypes = if String.contains?(type_line, "Legendary"), do: [:legendary], else: []
+    text = Enum.join(Map.get(rec, "lines") || [], "\n")
+
+    %{
+      name: name,
+      spell_card?: String.contains?(type_line, ["Instant", "Sorcery"]),
+      abilities: normalize(text, %{name: name, supertypes: supertypes, type_line: type_line})
+    }
+  end
+
   @doc """
   Normalizes `oracle_text` for a card or token described by `info`
   (`%{name: String.t(), supertypes: [atom()], types: [atom()], subtypes: [String.t()]}`

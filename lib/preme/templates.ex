@@ -57,10 +57,10 @@ defmodule Preme.Templates do
     norm_abilities = Normalizer.normalize(oracle_text, card_info)
     types = Map.get(card_info, :types, [])
     spell_card? = :instant in types or :sorcery in types
-    station_card? = Matcher.station_card?(norm_abilities)
+    options = Matcher.card_options(norm_abilities, spell_card?)
 
     Enum.reduce_while(norm_abilities, {:ok, []}, fn ab, {:ok, acc} ->
-      case Matcher.match(library, ab, spell_card?: spell_card?, station_card?: station_card?) do
+      case Matcher.match(library, ab, options) do
         {:ok, compiled, _meta} ->
           {:cont, {:ok, acc ++ [compiled]}}
 

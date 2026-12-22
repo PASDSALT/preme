@@ -147,19 +147,12 @@ defmodule Preme.Templates.ScenarioGate do
   # --- Helpers ---
 
   defp collect_record_used_ids(rec, library, acc) do
-    name = Map.get(rec, "name") || ""
-    tl = Map.get(rec, "type_line") || ""
-    supertypes = if String.contains?(tl, "Legendary"), do: [:legendary], else: []
-    spell_card? = String.contains?(tl, "Instant") or String.contains?(tl, "Sorcery")
-    oracle_text = Enum.join(Map.get(rec, "lines") || [], "\n")
+    %{abilities: norm_abilities, spell_card?: spell_card?} = Normalizer.record(rec)
 
-    norm_abilities =
-      Normalizer.normalize(oracle_text, %{name: name, supertypes: supertypes, type_line: tl})
-
-    station_card? = Matcher.station_card?(norm_abilities)
+    options = Matcher.card_options(norm_abilities, spell_card?)
 
     Enum.reduce(norm_abilities, acc, fn ab, inner_acc ->
-      case Matcher.match(library, ab, spell_card?: spell_card?, station_card?: station_card?) do
+      case Matcher.match(library, ab, options) do
         {:ok, _compiled, meta} ->
           meta
           |> Matcher.all_used_template_ids()

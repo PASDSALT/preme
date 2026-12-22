@@ -243,6 +243,11 @@ defmodule Preme.Templates.Matcher do
     end
   end
 
+  @doc "Build whole-card options once before matching individual abilities."
+  def card_options(abilities, spell_card?) do
+    [spell_card?: spell_card?, station_card?: station_card?(abilities)]
+  end
+
   @doc """
   CR 722.1 / CR 702.184a: Returns `true` iff any normalized ability on the card
   is `"Station"`. Used to gate `station_threshold_ability` so die-roll tables

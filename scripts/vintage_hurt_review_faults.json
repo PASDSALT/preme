@@ -3,15 +3,15 @@
   "test": "test/preme/vintage_{hurt,damage_trigger_review}_test.exs",
   "edits": [
     {
-      "find": "payload = damage_payload(batch, query)\n            subjects = subjects_for(state, chars, source, ab, payload)",
+      "find": "payload = Damage.payload(batch, query)\n            subjects = subjects_for(state, chars, source, ab, payload)",
       "replace": {
-        "per_source": "payload = damage_payload(batch, query)\n            subjects = case query do\n              {:received,_} ->\n                DamageBatch.hits(batch,query)\n                |> Enum.group_by(& &1.source_id)\n                |> Enum.flat_map(fn {_,hits} ->\n                  subjects_for(state,chars,source,ab,%{payload | amount: Enum.sum_by(hits,& &1.amount)})\n                end)\n              _ -> subjects_for(state, chars, source, ab, payload)\n            end"
+        "per_source": "payload = Damage.payload(batch, query)\n            subjects = case query do\n              {:received,_} ->\n                DamageBatch.hits(batch,query)\n                |> Enum.group_by(& &1.source_id)\n                |> Enum.flat_map(fn {_,hits} ->\n                  subjects_for(state,chars,source,ab,%{payload | amount: Enum.sum_by(hits,& &1.amount)})\n                end)\n              _ -> subjects_for(state, chars, source, ab, payload)\n            end"
       }
     },
     {
-      "find": "payload = damage_payload(batch, query)\n            subjects = subjects_for(state, chars, source, ab, payload)",
+      "find": "payload = Damage.payload(batch, query)\n            subjects = subjects_for(state, chars, source, ab, payload)",
       "replace": {
-        "require_survival": "payload = damage_payload(batch, query)\n            subjects = case query do\n              {:received,id} -> if state.objects[id].damage_marked >= chars[id].toughness, do: [], else: subjects_for(state,chars,source,ab,payload)\n              _ -> subjects_for(state,chars,source,ab,payload)\n            end"
+        "require_survival": "payload = Damage.payload(batch, query)\n            subjects = case query do\n              {:received,id} -> if state.objects[id].damage_marked >= chars[id].toughness, do: [], else: subjects_for(state,chars,source,ab,payload)\n              _ -> subjects_for(state,chars,source,ab,payload)\n            end"
       }
     }
   ]

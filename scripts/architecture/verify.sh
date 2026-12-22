@@ -42,13 +42,14 @@ compare() {
   local label=${script//_/-}
   shift
   local expected="$reference/$label.txt"
-  # Cycle 44 changed only the three recorded source-damage clause heads.
+  # Cycles 44 and 47 changed recorded damage clauses, domain ordering and
+  # the time-counter map pattern. See docs/architecture/cycle-47.md.
   # Apply that exact delta to the old expectation, keeping t07 immutable.
   if [[ $label == candidate-boundaries ]]; then
-    sed 's/^clauses 2 12e2cef06597aaf46f687b01e96bec3cf2689e773c999866796c32b6ca76fb8d$/clauses 2 daf996c05584ee3152da16e63d990bc667a17336d32bc2285748c99c6633f5b6/' \
+    sed 's/^clauses 2 12e2cef06597aaf46f687b01e96bec3cf2689e773c999866796c32b6ca76fb8d$/clauses 2 f04e72c1933719572bb41632d9c1bc5fc38b3d78baa49a7e96bb2572a1ec2ba7/' \
       "$expected" > "$out/expected-$label.txt"
     expected="$out/expected-$label.txt"
-    echo "Comparing $label with the cycle 44 damage clause change"
+    echo "Comparing $label with the cycle 47 trigger domains"
   fi
   if ! mix run --no-compile "scripts/architecture/$script.exs" "$@" > "$out/$label.txt"; then
     failed+=("$label:execution")

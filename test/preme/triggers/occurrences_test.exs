@@ -14,14 +14,15 @@ defmodule Preme.Triggers.OccurrencesTest do
       expected =
         alternatives
         |> Enum.flat_map(fn arm ->
-          Enum.with_index(arm, fn event, i ->
-            {event, Enum.count(Enum.take(arm, i), &(&1 == event))}
+          Enum.with_index(arm, fn {subject, _} = event, i ->
+            count = Enum.count(Enum.take(arm, i), &(elem(&1, 0) == subject))
+            {{subject, count}, event}
           end)
         end)
-        |> Enum.uniq()
-        |> Enum.map(&elem(&1, 0))
+        |> Enum.uniq_by(&elem(&1, 0))
+        |> Enum.map(&elem(&1, 1))
 
-      assert Occurrences.union(alternatives) == expected
+      assert Occurrences.union(Enum.map(alternatives, fn arm -> {:test, arm} end)) == expected
     end
   end
 end

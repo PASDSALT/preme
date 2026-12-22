@@ -1,12 +1,13 @@
 # Compare complete collection results in a standalone VM. This checks
-# compatibility, including unsettled alternatives. It does not set rules.
+# compatibility, for accepted alternatives. It does not set rules.
 revision = "814fbdea8a8b6b2f734fe859cb4263db8d7e4e37"
 
-for file <- ["damage_batch", "collection"] do
+for file <- ["damage_batch", "occurrences", "collection"] do
   {src, 0} = System.cmd("git", ["show", "#{revision}:lib/preme/triggers/#{file}.ex"])
 
   src
   |> String.replace("Preme.Triggers.DamageBatch", "Prior.DamageBatch")
+  |> String.replace("Preme.Triggers.Occurrences", "Prior.Occurrences")
   |> String.replace("defmodule Preme.Triggers.Collection", "defmodule Prior.Collection")
   |> Code.compile_string()
 end
@@ -25,7 +26,7 @@ abilities =
             :deals_noncombat_damage_to_opponent,
             :becomes_tapped,
             {:any_of, [:deals_damage, :deals_combat_damage]},
-            {:any_of, [:deals_damage, :deals_combat_damage_to_player]}
+            {:any_of, [:deals_combat_damage_to_player, :deals_combat_damage_to_creature]}
           ],
           1
         ) do

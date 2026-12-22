@@ -1,5 +1,5 @@
 {
-  "source": "lib/preme/triggers/collection.ex",
+  "source": "lib/preme/triggers/damage.ex",
   "test": "test/preme/vintage_damage_batch_test.exs",
   "edits": [
     {
@@ -19,10 +19,11 @@
       }
     },
     {
-      "find": "payload = damage_payload(batch, query)\n            subjects = subjects_for(state, chars, source, ab, payload)",
+      "find": "payload = Damage.payload(batch, query)\n            subjects = subjects_for(state, chars, source, ab, payload)",
       "replace": {
-        "per_hit": "payload = damage_payload(batch, query)\n            subjects = case query do\n              {:dealt,_,_} -> Enum.flat_map(DamageBatch.hits(batch,query), fn hit ->\n                subjects_for(state, chars, source, ab, %{payload | amount: hit.amount})\n              end)\n              _ -> subjects_for(state, chars, source, ab, payload)\n            end"
-      }
+        "per_hit": "payload = Damage.payload(batch, query)\n            subjects = case query do\n              {:dealt,_,_} -> Enum.flat_map(DamageBatch.hits(batch,query), fn hit ->\n                subjects_for(state, chars, source, ab, %{payload | amount: hit.amount})\n              end)\n              _ -> subjects_for(state, chars, source, ab, payload)\n            end"
+      },
+      "source": "lib/preme/triggers/collection.ex"
     },
     {
       "find": "%{damage_batch: true, combat?: true, source_id: src} = event",

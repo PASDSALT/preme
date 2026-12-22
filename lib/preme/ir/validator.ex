@@ -3564,7 +3564,8 @@ defmodule Preme.IR.Validator do
          :state_trigger in events do
       {:error, {:invalid_trigger_event_list, events}}
     else
-      validate_list(events, &validate_base_trigger_event/1)
+      with :ok <- validate_list(events, &validate_base_trigger_event/1),
+           do: Preme.Triggers.Definition.validate(events)
     end
   end
 

@@ -1,5 +1,5 @@
 {
-  "source": "lib/preme/triggers/collection.ex",
+  "source": "lib/preme/triggers/queue.ex",
   "test": "test/preme/trigger_snapshot_test.exs",
   "edits": [
     {
@@ -10,16 +10,17 @@
     },
     {
       "source": "lib/preme/triggers/occurrences.ex",
-      "find": "seen ++ (arm -- seen)",
+      "find": "|> Enum.uniq_by(&elem(&1, 0))",
       "replace": {
-        "count_alternatives": "seen ++ arm"
+        "count_alternatives": "|> Enum.to_list()"
       }
     },
     {
       "find": "if first_time_ok?(ab, payload, subject, scan_state),",
       "replace": {
         "ignore_first_cycle": "if is_struct(payload, Events.CardCycled) or first_time_ok?(ab, payload, subject, scan_state),"
-      }
+      },
+      "source": "lib/preme/triggers/subjects.ex"
     }
   ]
 }

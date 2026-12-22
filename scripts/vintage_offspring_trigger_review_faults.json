@@ -1,5 +1,5 @@
 {
-  "source": "lib/preme/triggers/collection.ex",
+  "source": "lib/preme/triggers/subjects.ex",
   "test": "test/preme/vintage_offspring*_test.exs",
   "edits": [
     {

@@ -1,15 +1,15 @@
 {
-  "source": "lib/preme/triggers/collection.ex",
+  "source": "lib/preme/triggers/departure.ex",
   "test": "test/preme/vintage_departures_test.exs",
   "edits": [
     {
-      "find": "         :leaves_battlefield,\n         %Events.MoveZone{from: :battlefield, to: to, object_id: oid} = event,\n         _scan_state\n       )\n       when to != :battlefield and not is_nil(oid) do\n    [{{:object, oid}, event}]",
+      "find": "        :leaves_battlefield,\n        %Events.MoveZone{from: :battlefield, to: to, object_id: oid} = event,\n        _scan_state\n      )\n      when to != :battlefield and not is_nil(oid) do\n    [{{:object, oid}, event}]",
       "replace": {
-        "deaths_only": "         :leaves_battlefield,\n         %Events.MoveZone{from: :battlefield, to: {:graveyard, _}, object_id: oid} = event,\n         _scan_state\n       )\n       when not is_nil(oid) do\n    [{{:object, oid}, event}]",
-        "skip_graveyard": "         :leaves_battlefield,\n         %Events.MoveZone{from: :battlefield, to: to, object_id: oid} = event,\n         _scan_state\n       )\n       when to != :battlefield and (not is_tuple(to) or elem(to, 0) != :graveyard) and not is_nil(oid) do\n    [{{:object, oid}, event}]",
-        "skip_exile": "         :leaves_battlefield,\n         %Events.MoveZone{from: :battlefield, to: to, object_id: oid} = event,\n         _scan_state\n       )\n       when to not in [:battlefield, :exile] and not is_nil(oid) do\n    [{{:object, oid}, event}]",
-        "new_identity": "         :leaves_battlefield,\n         %Events.MoveZone{from: :battlefield, to: to, new_object_id: oid} = event,\n         _scan_state\n       )\n       when to != :battlefield and not is_nil(oid) do\n    [{{:object, oid}, event}]",
-        "double_departure": "         :leaves_battlefield,\n         %Events.MoveZone{from: :battlefield, to: to, object_id: oid} = event,\n         _scan_state\n       )\n       when to != :battlefield and not is_nil(oid) do\n    List.duplicate({{:object, oid}, event}, 2)"
+        "deaths_only": "        :leaves_battlefield,\n        %Events.MoveZone{from: :battlefield, to: {:graveyard, _}, object_id: oid} = event,\n        _scan_state\n      )\n      when not is_nil(oid) do\n    [{{:object, oid}, event}]",
+        "skip_graveyard": "        :leaves_battlefield,\n        %Events.MoveZone{from: :battlefield, to: to, object_id: oid} = event,\n        _scan_state\n      )\n      when to != :battlefield and (not is_tuple(to) or elem(to, 0) != :graveyard) and not is_nil(oid) do\n    [{{:object, oid}, event}]",
+        "skip_exile": "        :leaves_battlefield,\n        %Events.MoveZone{from: :battlefield, to: to, object_id: oid} = event,\n        _scan_state\n      )\n      when to not in [:battlefield, :exile] and not is_nil(oid) do\n    [{{:object, oid}, event}]",
+        "new_identity": "        :leaves_battlefield,\n        %Events.MoveZone{from: :battlefield, to: to, new_object_id: oid} = event,\n        _scan_state\n      )\n      when to != :battlefield and not is_nil(oid) do\n    [{{:object, oid}, event}]",
+        "double_departure": "        :leaves_battlefield,\n        %Events.MoveZone{from: :battlefield, to: to, object_id: oid} = event,\n        _scan_state\n      )\n      when to != :battlefield and not is_nil(oid) do\n    List.duplicate({{:object, oid}, event}, 2)"
       }
     },
     {
@@ -24,7 +24,8 @@
       "replace": {
         "entry_only": "Enum.filter(matchers, &(look_back_matcher?(&1) == look_back?)) |> List.delete(:leaves_battlefield)",
         "exit_only": "Enum.filter(matchers, &(look_back_matcher?(&1) == look_back?)) |> List.delete(:enters_battlefield)"
-      }
+      },
+      "source": "lib/preme/triggers/observation.ex"
     }
   ]
 }

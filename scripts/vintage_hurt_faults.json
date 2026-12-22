@@ -1,9 +1,8 @@
 {
-  "source": "lib/preme/triggers/collection.ex",
+  "source": "lib/preme/triggers/damage_batch.ex",
   "test": "test/preme/vintage_hurt_test.exs",
   "edits": [
     {
-      "source": "lib/preme/triggers/damage_batch.ex",
       "find": "is_integer(n) and n > 0, do: {i, hit}",
       "replace": {
         "ignore_small": "is_integer(n) and n > 2, do: {i, hit}"
@@ -13,13 +12,15 @@
       "find": "%{damage_received_by: id, amount: DamageBatch.amount(batch, key)}",
       "replace": {
         "collapse_amount": "%{damage_received_by: id, amount: min(1, DamageBatch.amount(batch, key))}"
-      }
+      },
+      "source": "lib/preme/triggers/damage.ex"
     },
     {
-      "find": "defp extract_subjects(:is_dealt_damage, %{damage_received_by: id} = event, _state),\n    do: [{{:object, id}, event}]",
+      "find": "def extract_subjects(:is_dealt_damage, %{damage_received_by: id} = event, _state),\n    do: [{{:object, id}, event}]",
       "replace": {
-        "double_trigger": "defp extract_subjects(:is_dealt_damage, %{damage_received_by: id} = event, _state),\n    do: List.duplicate({{:object, id}, event}, 2)"
-      }
+        "double_trigger": "def extract_subjects(:is_dealt_damage, %{damage_received_by: id} = event, _state),\n    do: List.duplicate({{:object, id}, event}, 2)"
+      },
+      "source": "lib/preme/triggers/damage.ex"
     }
   ]
 }

@@ -288,4 +288,80 @@ defmodule Preme.TriggerSnapshotTest do
 
     assert queued == [{1, 1}, {2, 1}, {3, nil}, {1, 1}, {5, 1}, {4, 3}]
   end
+
+  test "IR event registry and occurrence definitions agree for every ordinary atom" do
+    atoms = Preme.IR.TriggerReferences.base_events() -- [:state_trigger]
+    compound = [:nth_card_drawn, :attacks_with_count, :step_begins]
+    assert Enum.sort(atoms ++ compound) == Enum.sort(Triggers.Definition.matchers())
+  end
+
+  test "IR rejects mixed units before scheduling in either order" do
+    damage =
+      for a <- [:deals_damage, :deals_combat_damage],
+          b <- [:deals_combat_damage_to_player, :deals_combat_damage_to_creature],
+          do: [a, b]
+
+    departures = for a <- [:dies, :leaves_battlefield, :sacrificed], do: [a, :sacrificed_batch]
+
+    combat = [
+      [:blocks, :blocks_creature],
+      [:becomes_blocked, :becomes_blocked_by],
+      [:attacks, {:attacks_with_count, 2}]
+    ]
+
+    for pair <- damage ++ departures ++ combat,
+        arms <- [pair, Enum.reverse(pair), [:becomes_tapped | pair]] do
+      assert {:error, {:ambiguous_trigger_grouping, ^arms}} =
+               Preme.IR.Validator.validate_ability(ability({:any_of, arms}))
+    end
+  end
+
+  test "Archfiend of Ifnir ruling, April 18 2017, one trigger per discard including cycling" do
+    for arms <- [[:cycled, :discards_card], [:discards_card, :cycled]] do
+      ab = %{ability({:any_of, arms}) | filter: :controller}
+      cycle = %{ability(:cycled) | id: 2, filter: :controller}
+      state = initial(ab, [101, 102, 103, 104]) |> in_zone([102, 103, 104], {:hand, 1})
+      state = put_in(state.objects[101].base.abilities, [ab, cycle])
+
+      discards =
+        for {id, reason} <- [{102, :cycling}, {103, :effect}, {104, :cycling}],
+            do: %Events.DiscardCard{player_id: 1, object_id: id, reason: reason}
+
+      {out, events} = EventPipeline.apply_all(state, discards)
+      assert Enum.count(events, &is_struct(&1, Events.CardCycled)) == 2
+      assert Enum.map(out.pending_triggers, & &1.ability_id) == [1, 2, 1, 1, 2]
+
+      assert for(
+               %{
+                 ability_id: 1,
+                 triggering_event: %Events.DiscardCard{} = ev,
+                 triggering_subject: {:object, id}
+               } <- out.pending_triggers,
+               id == ev.new_object_id,
+               do: ev.object_id
+             ) == [102, 103, 104]
+    end
+  end
+
+  test "leaving observer sees each sacrifice and the first move per controller in order" do
+    ab = %{ability(:sacrificed_batch) | filter: {:predicate, :any}}
+    single = %{ability({:any_of, [:dies, :sacrificed]}) | id: 2, filter: {:predicate, :any}}
+    state = initial(ab, [101, 102, 103])
+    state = put_in(state.objects[101].base.abilities, [ab, single])
+    state = put_in(state.objects[102].controller_id, 2)
+    moves = for id <- [102, 101, 103], do: %{death(id) | reason: :sacrifice}
+    {out, _} = EventPipeline.apply_all(state, moves)
+
+    assert for(
+             t <- out.pending_triggers,
+             do: {t.ability_id, t.triggering_subject, t.triggering_event.object_id}
+           ) ==
+             [
+               {2, {:object, 102}, 102},
+               {2, {:object, 101}, 101},
+               {2, {:object, 103}, 103},
+               {1, {:player, 2}, 102},
+               {1, {:player, 1}, 101}
+             ]
+  end
 end

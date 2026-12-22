@@ -52,26 +52,27 @@ defmodule Preme.Triggers.DamageBatch do
   @doc """
   Select candidate observations once per ability. Collection checks each
   subject and its filter, including the combat condition on source totals.
-  Distinct views in an alternative keep their historical separate matches.
   """
   @spec candidates(t(), term()) :: [query()]
   def candidates(batch, {:any_of, arms}) when is_list(arms) do
     arms |> Enum.flat_map(&candidates(batch, &1)) |> Enum.uniq()
   end
 
-  def candidates(batch, :is_dealt_damage),
-    do: for({:received, _} = key <- Map.keys(batch.groups), do: key)
+  # Route to the observation unit. Only Damage checks which hits qualify.
+  def candidates(batch, matcher) do
+    case Preme.Triggers.Definition.lookup(matcher) do
+      {Preme.Triggers.Damage, :recipient} ->
+        for {:received, _} = key <- Map.keys(batch.groups), do: key
 
-  def candidates(batch, event) when event in [:deals_damage, :deals_combat_damage],
-    do: for({:dealt, _, _} = key <- Map.keys(batch.groups), do: key)
+      {Preme.Triggers.Damage, :source} ->
+        for {:dealt, _, _} = key <- Map.keys(batch.groups), do: key
 
-  def candidates(batch, :deals_combat_damage_to_player), do: hits_to(batch, :player, true)
-  def candidates(batch, :deals_combat_damage_to_creature), do: hits_to(batch, :object, true)
-  def candidates(batch, :deals_noncombat_damage_to_opponent), do: hits_to(batch, :player, false)
-  def candidates(_, _), do: []
+      {Preme.Triggers.Damage, unit} when unit in [:player_hit, :creature_hit, :opponent_hit] ->
+        for i <- Map.keys(batch.hits), do: {:hit, i}
 
-  defp hits_to(batch, kind, combat?) do
-    for {i, %{target: {^kind, _}, combat?: ^combat?}} <- batch.hits, do: {:hit, i}
+      _ ->
+        []
+    end
   end
 
   @doc "Return the ordered constituent hits, including repeated identical hits."

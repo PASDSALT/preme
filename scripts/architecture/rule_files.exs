@@ -22,8 +22,21 @@
   effects/counter_plan
   effects/zone_plan
   effects/damage_plan
+  triggers/definition
   triggers/damage_batch
   triggers/observer
+  events
+  templates/clause_recorder
+  triggers/counter_batch
+  triggers/damage
+  triggers/discard
+  triggers/combat
+  triggers/counters
+  triggers/spells
+  triggers/player_actions
+  triggers/departure
+  triggers/permanents
+  triggers/observation
   triggers/occurrences
 )
 |> Enum.map(&"lib/preme/#{&1}.ex")

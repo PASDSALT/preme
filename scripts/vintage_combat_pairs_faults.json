@@ -1,5 +1,5 @@
 {
-  "source": "lib/preme/triggers/collection.ex",
+  "source": "lib/preme/triggers/combat.ex",
   "test": "test/preme/vintage_combat_pairs_test.exs",
   "edits": [
     {

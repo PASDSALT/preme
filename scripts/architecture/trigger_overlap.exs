@@ -1,4 +1,4 @@
-# Diagnostic only. Counts here are observations pending rules review.
+# Report validation decisions and the subjects of accepted alternatives.
 alias Preme.{CardDefinition, Engine, EventPipeline, Events, IR.Validator, Triggers.Collection}
 
 sacrifice = fn id ->
@@ -30,47 +30,51 @@ for {arms, filter, events} <- [
     effect: {:change_life, :gain, :controller, 1}
   }
 
-  :ok = Validator.validate_ability(ab)
+  case Validator.validate_ability(ab) do
+    {:error, {:ambiguous_trigger_grouping, arms}} ->
+      IO.inspect({arms, :ambiguous_trigger_grouping})
 
-  observer = %CardDefinition{
-    oracle_id: "watch",
-    name: "Observer",
-    layout: "normal",
-    types: [:creature],
-    power: 3,
-    toughness: 3,
-    abilities: [ab],
-    supported?: true
-  }
-
-  other = %{observer | oracle_id: "other", name: "Other", abilities: []}
-
-  {:ok, state, _} =
-    Engine.from_setup(%{
-      turn_order: [:a, :b],
-      players: %{
-        a: %{battlefield: [%{card_def: observer}]},
-        b: %{battlefield: List.duplicate(%{card_def: other}, 2), hand: [%{card_def: other}]}
+    :ok ->
+      observer = %CardDefinition{
+        oracle_id: "watch",
+        name: "Observer",
+        layout: "normal",
+        types: [:creature],
+        power: 3,
+        toughness: 3,
+        abilities: [ab],
+        supported?: true
       }
-    })
 
-  [1, 2, 3] = state.zones.battlefield
-  # Execute real zone transitions. Supply completed declarations and draws
-  # directly to isolate matching from combat legality and library setup.
-  {out, _} =
-    case events do
-      [%Events.DiscardCard{} = discard] ->
-        [id] = state.zones[{:hand, :b}]
-        EventPipeline.apply_event(state, %{discard | object_id: id})
+      other = %{observer | oracle_id: "other", name: "Other", abilities: []}
 
-      [%Events.MoveZone{} | _] ->
-        EventPipeline.apply_all(state, events)
+      {:ok, state, _} =
+        Engine.from_setup(%{
+          turn_order: [:a, :b],
+          players: %{
+            a: %{battlefield: [%{card_def: observer}]},
+            b: %{battlefield: List.duplicate(%{card_def: other}, 2), hand: [%{card_def: other}]}
+          }
+        })
 
-      _ ->
-        Collection.collect(state, events, state)
-    end
+      [1, 2, 3] = state.zones.battlefield
+      # Execute real zone transitions. Supply completed declarations and draws
+      # directly to isolate matching from combat legality and library setup.
+      {out, _} =
+        case events do
+          [%Events.DiscardCard{} = discard] ->
+            [id] = state.zones[{:hand, :b}]
+            EventPipeline.apply_event(state, %{discard | object_id: id})
 
-  IO.inspect({arms, length(events), Enum.map(out.pending_triggers, & &1.triggering_subject)},
-    width: 120
-  )
+          [%Events.MoveZone{} | _] ->
+            EventPipeline.apply_all(state, events)
+
+          _ ->
+            Collection.collect(state, events, state)
+        end
+
+      IO.inspect({arms, length(events), Enum.map(out.pending_triggers, & &1.triggering_subject)},
+        width: 120
+      )
+  end
 end

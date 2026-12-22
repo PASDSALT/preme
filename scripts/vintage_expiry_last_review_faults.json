@@ -1,5 +1,5 @@
 {
-  "source": "lib/preme/triggers/collection.ex",
+  "source": "lib/preme/triggers/counters.ex",
   "test": "test/preme/vintage_expiry*_test.exs",
   "edits": [
     {

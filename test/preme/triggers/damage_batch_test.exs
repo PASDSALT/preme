@@ -86,8 +86,9 @@ defmodule Preme.Triggers.DamageBatchTest do
     assert DamageBatch.hits(batch, {:dealt, 2, true}) == [hit, hit]
     matches = for observer <- [:a, :b], key <- keys, do: {key, observer}
     assert DamageBatch.schedule(batch, matches) == {%{1 => [:a, :b], 4 => [:a, :b]}, []}
-    assert DamageBatch.candidates(batch, :deals_noncombat_damage_to_opponent) == []
-    assert DamageBatch.candidates(batch, :deals_combat_damage_to_creature) == []
+    # All hit predicates see the same positions. Damage tests qualification.
+    assert DamageBatch.candidates(batch, :deals_noncombat_damage_to_opponent) == keys
+    assert DamageBatch.candidates(batch, :deals_combat_damage_to_creature) == keys
     assert DamageBatch.candidates(batch, :dies) == []
   end
 end

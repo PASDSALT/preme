@@ -408,8 +408,16 @@ defmodule Preme.Stack.CostFeasibility do
              non_mana,
              :tap_objects,
              chars_map
+           ),
+         :ok <-
+           check_joint_battlefield_leaving_spell_costs(
+             state,
+             player_id,
+             cast_ctx,
+             non_mana,
+             chars_map
            ) do
-      check_joint_spell_object_costs(state, player_id, cast_ctx, non_mana, :sacrifice, chars_map)
+      check_spell_add_counters_other_costs(state, player_id, cast_ctx, non_mana, chars_map)
     end
   end
 
@@ -434,6 +442,28 @@ defmodule Preme.Stack.CostFeasibility do
 
       nil ->
         :ok
+    end
+  end
+
+  def before_mana(
+        state,
+        player_id,
+        %Prompt{
+          continuation: {Preme.SpecialActions, :handle_pay_mana, %{action_ctx: action_ctx}}
+        },
+        snapshot
+      ) do
+    chars_map = if snapshot, do: snapshot.chars, else: Characteristics.all(state)
+
+    bf_costs =
+      action_ctx
+      |> Map.get(:non_mana_costs, [])
+      |> DeparturePlan.requirements()
+
+    if bf_costs == [] do
+      :ok
+    else
+      special_objects(state, player_id, action_ctx, bf_costs, chars_map)
     end
   end
 

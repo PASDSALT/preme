@@ -56,6 +56,9 @@ defmodule Preme.Stack.CostAssignment do
         leaves = CostDemands.spell_leaves(state, player_id, cast_ctx, rest, chars_map)
         DeparturePlan.answer({count, ordered}, leaves)
 
+      cost_kind == :add_counters_other ->
+        if length(ordered) >= count, do: {:ok, Enum.take(ordered, count)}, else: :error
+
       true ->
         demands = CostDemands.spell(state, player_id, cast_ctx, rest, cost_kind, chars_map)
         choose_first([{count, ordered} | demands])

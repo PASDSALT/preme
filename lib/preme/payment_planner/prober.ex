@@ -807,7 +807,8 @@ defmodule Preme.PaymentPlanner.Prober do
 
   # Even a measured safe choice can acquire a trigger or replacement after
   # an earlier activation. Check the events of the actual transition too.
-  def safe_transition?(:all_sources, _, _, _, _, events), do: not Events.cancelled?(events)
+  def safe_transition?(:all_sources, _, _, _, {oid, ab_id}, events),
+    do: not Events.cancelled?(events, {:mana_ability, oid, ab_id})
 
   def safe_transition?(policy, base, state, pid, {oid, ab_id}, events) do
     chars = Characteristics.get!(base, oid)

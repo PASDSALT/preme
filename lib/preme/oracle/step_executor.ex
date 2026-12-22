@@ -716,7 +716,12 @@ defmodule Preme.Oracle.StepExecutor do
   defp handle_action_result({:ok, st, evs}, ctx, _pid, act, pool, mode) do
     next_ctx = update_ctx(ctx, st, evs)
 
-    with false <- Events.cancelled?(evs),
+    target =
+      if act.nested?,
+        do: Preme.Prompt.StackContext.action_id(ctx.state.pending_prompt),
+        else: nil
+
+    with false <- Events.cancelled?(evs, target),
          :ok <- verify_action_keys(act, mode) do
       if act.nested?, do: {:nested_done_ok, next_ctx, pool}, else: {:ok, next_ctx, pool}
     else
@@ -2429,6 +2434,9 @@ defmodule Preme.Oracle.StepExecutor do
     case items
          |> Enum.zip(plan)
          |> activate_explicit_pay_items(ctx, initial_prompt, pool, pay_ctx) do
+      {:rejected, _reason, %{event_leak_error: msg} = rej_ctx} when is_binary(msg) ->
+        {:rejected, :event_leak, rej_ctx}
+
       {:rejected, _reason, _rej_ctx} ->
         try_explicit_pay_plans(rest, items, ctx, initial_prompt, pool, pay_ctx)
 
@@ -2459,7 +2467,13 @@ defmodule Preme.Oracle.StepExecutor do
        ) do
     acc_ctx.state
     |> Engine.handle_action(pid, {:activate_ability, oid, ab_id})
-    |> continue_explicit_mana_source(acc_ctx, chosen_mana, rest, pool, pay_ctx)
+    |> continue_explicit_mana_source(
+      acc_ctx,
+      chosen_mana,
+      rest,
+      pool,
+      Map.put(pay_ctx, :current_mana_action, {:mana_ability, oid, ab_id})
+    )
   end
 
   defp continue_explicit_mana_source(
@@ -2473,7 +2487,7 @@ defmodule Preme.Oracle.StepExecutor do
        when kind in [:pay_mana, :pay_optional_cost] do
     next_ctx = update_ctx(acc_ctx, next_st, evs)
 
-    if Events.cancelled?(evs),
+    if Events.cancelled?(evs, Map.get(pay_ctx, :current_mana_action)),
       do: cancel_action_in_engine(next_ctx, pid, :action_cancelled),
       else: activate_explicit_pay_items(rest, next_ctx, next_pr, pool, pay_ctx)
   end

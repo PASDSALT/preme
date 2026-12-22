@@ -1318,11 +1318,14 @@ defmodule Preme.Projection.Events do
   end
 
   defp filter_one(%Events.BecomeRenowned{object_id: oid}, ctx) do
-    if MapSet.member?(ctx.allowed_oids, oid) do
-      [%{type: :become_renowned, card: make_card_ref(oid, resolve_name(ctx, oid, nil, nil))}]
-    else
-      []
-    end
+    card =
+      if MapSet.member?(ctx.allowed_oids, oid) do
+        make_card_ref(oid, resolve_name(ctx, oid, nil, nil))
+      else
+        nil
+      end
+
+    [%{type: :become_renowned, card: card}]
   end
 
   defp filter_one(%Events.AddCounter{} = ev, ctx) do
@@ -1424,7 +1427,9 @@ defmodule Preme.Projection.Events do
   defp filter_one(%Events.CardForetold{} = ev, ctx) do
     card =
       if ctx.viewer == ev.player_id do
-        project_event_object_ref(ctx, ev.object_id, [])
+        ref = project_event_object_ref(ctx, ev.object_id, [])
+        name = ref.name || resolve_face_up_name(ctx, ev.object_id, ev.entity_id)
+        %{ref | name: name}
       else
         nil
       end

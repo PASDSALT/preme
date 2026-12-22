@@ -132,7 +132,7 @@ defmodule Preme.Prompt.PaymentSpec do
        cost: Map.get(ctx, :cost) || %{},
        spend_context: spend_ctx,
        any_type?: any_type?,
-       life_cost: 0,
+       life_cost: pending_life_cost(post_costs),
        locked_abilities: Map.get(ctx, :locked_abilities, MapSet.new()),
        self_tap_excluded: MapSet.new(),
        self_leave_excluded: MapSet.new(),
@@ -175,7 +175,7 @@ defmodule Preme.Prompt.PaymentSpec do
        cost: Map.get(ctx, :cost) || %{},
        spend_context: spend_ctx,
        any_type?: false,
-       life_cost: 0,
+       life_cost: pending_life_cost(post_costs),
        locked_abilities: Map.get(ctx, :locked_abilities, MapSet.new()),
        self_tap_excluded: self_constraints.tap_excluded,
        self_leave_excluded: self_constraints.leave_excluded,
@@ -201,7 +201,7 @@ defmodule Preme.Prompt.PaymentSpec do
        cost: Map.get(ctx, :cost) || %{},
        spend_context: Map.get(ctx, :spend_context, %{kind: :optional_cost, chars: nil}),
        any_type?: false,
-       life_cost: 0,
+       life_cost: pending_life_cost(post_costs),
        locked_abilities: Map.get(ctx, :locked_abilities, MapSet.new()),
        self_tap_excluded: MapSet.new(),
        self_leave_excluded: MapSet.new([ctx.object_id]),
@@ -328,6 +328,39 @@ defmodule Preme.Prompt.PaymentSpec do
          continuation: {Stack, :handle_activate_choose_x, %{act_ctx: act}},
          options: opts
        }) do
+    ability_x_facts(state, pid, snapshot, act, opts)
+  end
+
+  defp announcement_facts(state, pid, snapshot, %Prompt{
+         continuation: {Stack, :handle_mana_ability_choose_x, %{mana_ctx: mana}},
+         options: opts
+       }) do
+    ability_x_facts(state, pid, snapshot, mana, opts)
+  end
+
+  defp announcement_facts(state, pid, snapshot, %Prompt{
+         continuation: {Preme.SpecialActions, :handle_choose_x, ctx}
+       })
+       when is_map(ctx) do
+    post = Map.get(ctx, :non_mana_costs, [])
+    oid = Map.get(ctx, :object_id)
+
+    %{
+      life_cost: pending_life_cost(post),
+      self_leave_excluded: if(is_integer(oid), do: MapSet.new([oid]), else: MapSet.new()),
+      post_conflicts:
+        PaymentConstraints.special_action_conflicts(
+          state,
+          pid,
+          %{object_id: oid, action_ctx: %{non_mana_costs: post}},
+          snapshot
+        )
+    }
+  end
+
+  defp announcement_facts(_, _, _, _), do: %{}
+
+  defp ability_x_facts(state, pid, snapshot, act, opts) do
     id = act.source_oid
     ab = act.ability
     constraints = PaymentConstraints.source_constraints(id, ab, ab.cost, opts)
@@ -335,6 +368,7 @@ defmodule Preme.Prompt.PaymentSpec do
 
     %{
       spend_context: PaymentConstraints.ability_spend_context(state, pid, id, snapshot),
+      life_cost: pending_life_cost(post),
       self_tap_excluded: constraints.tap_excluded,
       self_leave_excluded: constraints.leave_excluded,
       self_counter_reqs: constraints.counter_reqs,
@@ -342,7 +376,14 @@ defmodule Preme.Prompt.PaymentSpec do
     }
   end
 
-  defp announcement_facts(_, _, _, _), do: %{}
+  defp pending_life_cost(costs) when is_list(costs) do
+    Enum.reduce(costs, 0, fn
+      {:pay_life, n}, acc when is_integer(n) and n > 0 -> acc + n
+      _, acc -> acc
+    end)
+  end
+
+  defp pending_life_cost(_), do: 0
 
   def empty_conflicts do
     %{

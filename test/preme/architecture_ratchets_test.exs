@@ -152,6 +152,61 @@ defmodule Preme.ArchitectureRatchetsTest do
     end
   end
 
+  describe "Playtest finding-kind exhaustiveness ratchet" do
+    test "every finding kind emitted in Playtest.Invariants and Playtest.Runner is classified by Reproducer.classify_finding/1" do
+      kinds = discover_playtest_finding_kinds()
+      assert MapSet.size(kinds) > 20
+
+      unclassified =
+        kinds
+        |> Enum.filter(&(Preme.Playtest.Reproducer.classify_finding(&1) == :unknown))
+        |> Enum.sort()
+
+      assert unclassified == [],
+             "Unclassified Playtest finding kind(s) in Reproducer.classify_finding/1: #{inspect(unclassified)}"
+    end
+  end
+
+  defp discover_playtest_finding_kinds do
+    for path <- ["lib/preme/playtest/invariants.ex", "lib/preme/playtest/runner.ex"],
+        reduce: MapSet.new() do
+      acc ->
+        ast = Code.string_to_quoted!(File.read!(path))
+        collect_finding_kinds(ast, acc)
+    end
+  end
+
+  defp collect_finding_kinds(ast, acc) do
+    {_, kinds} =
+      Macro.prewalk(ast, acc, fn
+        {:finding, _, [kind | _]} = node, a when is_atom(kind) ->
+          {node, MapSet.put(a, kind)}
+
+        {:add_finding, _, [_acc, kind | _]} = node, a when is_atom(kind) ->
+          {node, MapSet.put(a, kind)}
+
+        {:duplicate_move_zone_event, _} = node, a ->
+          {node, MapSet.put(a, :duplicate_move_zone_event)}
+
+        {:duplicate_counter_event, _} = node, a ->
+          {node, MapSet.put(a, :duplicate_counter_event)}
+
+        {:duplicate_cast_spell_event, _} = node, a ->
+          {node, MapSet.put(a, :duplicate_cast_spell_event)}
+
+        {:duplicate_resolve_spell_event, _} = node, a ->
+          {node, MapSet.put(a, :duplicate_resolve_spell_event)}
+
+        {:duplicate_resolve_ability_event, _} = node, a ->
+          {node, MapSet.put(a, :duplicate_resolve_ability_event)}
+
+        node, a ->
+          {node, a}
+      end)
+
+    kinds
+  end
+
   defp discover_validated_effect_ops do
     ast = Code.string_to_quoted!(File.read!("lib/preme/ir/validator.ex"))
 

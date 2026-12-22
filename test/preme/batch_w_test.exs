@@ -341,8 +341,15 @@ defmodule Preme.BatchWTest do
       assert alice_ev.type == :card_foretold
       assert alice_ev.player_id == :alice
       assert alice_ev.card != nil
+      assert alice_ev.card.name == "Bear Cub"
       assert bob_ev.card == nil
       assert spec_ev.card == nil
+
+      # Hidden BecomeRenowned emits card: nil matching Oracle.Checks and AddCounter/RemoveCounter
+      renown_ev = %Events.BecomeRenowned{object_id: 999_999}
+
+      assert [%{type: :become_renowned, card: nil}] =
+               ProjectionEvents.filter([renown_ev], state, state, :bob)
     end
 
     test "TurnHistory tracks per-player investigate counts independently" do

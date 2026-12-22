@@ -179,7 +179,97 @@ defmodule Preme.Stack.CostAssignmentTest do
     end
   end
 
+  test "spell add_counters_other cost is reusable across multiple counter demands", %{
+    state: state,
+    source: source
+  } do
+    ctx = %{
+      cost_kind: :add_counters_other,
+      count: 1,
+      candidates: [source],
+      cast_ctx: %{spell_id: 999, selected_cost_oids: MapSet.new()},
+      remaining_non_mana: [{:add_counters_other, :any, "-1/-1", 1}]
+    }
+
+    assert {:ok, [^source]} =
+             Stack.solve_pending_cost_prompt(state, prompt(:handle_pay_cost_objects, ctx))
+  end
+
+  test "PaymentSpec populates life_cost from post-mana pay_life costs and handles mana-ability choose_x",
+       %{state: state, source: source} do
+    spell_pay_prompt =
+      prompt(
+        :handle_pay_mana,
+        %{
+          spell_id: source,
+          cost: %{generic: 1},
+          cast_ctx: %{non_mana_costs: [{:pay_life, 2}]}
+        },
+        :pay_mana
+      )
+
+    {:ok, spec} =
+      Preme.Prompt.PaymentSpec.from_state(%{state | pending_prompt: spell_pay_prompt}, :alice, [])
+
+    assert spec.life_cost == 2
+
+    mana_x_prompt =
+      prompt(
+        :handle_mana_ability_choose_x,
+        %{
+          mana_ctx: %{
+            source_oid: source,
+            ability: %{cost: [{:mana, %{X: 1}}, :tap, {:pay_life, 3}]}
+          }
+        },
+        :choose_x
+      )
+
+    snapshot = Preme.Layers.evaluate_snapshot(state)
+
+    x_spec =
+      Preme.Prompt.PaymentSpec.for_x(
+        %{state | pending_prompt: mana_x_prompt},
+        :alice,
+        snapshot,
+        []
+      )
+
+    assert x_spec.life_cost == 3
+    assert MapSet.member?(x_spec.self_tap_excluded, source)
+  end
+
+  test "SpecialActions.handle_pay_cost_objects rejects improper lists without crashing", %{
+    state: state,
+    source: source
+  } do
+    p = %Prompt{
+      id: 1,
+      player_id: :alice,
+      kind: :pay_cost_objects,
+      message: "Choose",
+      options: %{candidates: [source], count: 1},
+      continuation:
+        {Preme.SpecialActions, :handle_pay_cost_objects,
+         %{
+           action_ctx: %{selected_cost_events: [], selected_cost_oids: MapSet.new()},
+           cost_kind: :sacrifice,
+           filtered_cost?: false,
+           count: 1,
+           candidates: [source],
+           remaining_non_mana: []
+         }}
+    }
+
+    assert {:error, :invalid_cost_object} =
+             Preme.Engine.handle_action(
+               %{state | pending_prompt: p},
+               :alice,
+               {:respond, [source | :bad]}
+             )
+  end
+
   defp prompt(fun, ctx, kind \\ :pay_cost_objects) do
-    struct(Prompt, player_id: :alice, kind: kind, continuation: {Stack, fun, ctx})
+    struct(Prompt, player_id: :alice, kind: kind, options: %{}, continuation: {Stack, fun, ctx})
   end
 end

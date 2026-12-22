@@ -106,6 +106,11 @@ defmodule Preme.Prompt.StackContext do
       }),
       do: {:mana_ability, oid, ab_id}
 
+  def action_id(%Prompt{
+        continuation: {_mod, :handle_choose_mana, %{ctx: %{source_entity_id: eid}}}
+      }),
+      do: {:choose_mana, eid}
+
   def action_id(%Prompt{continuation: {_mod, _fun, ctx}}) when is_map(ctx),
     do: action_id(ctx)
 

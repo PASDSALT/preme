@@ -356,5 +356,15 @@ defmodule Preme.AnnouncementRefreshTest do
                &1
              )
            )
+
+    # Playtest.Session unwinds the enclosing cancelled frame rather than blacklisting the committed Taxed response
+    session = Preme.Playtest.Session.new()
+    {_, _, session} = Preme.Playtest.Session.run(session, state, :carol, :concede)
+
+    {{:ok, _, _}, rec, session} =
+      Preme.Playtest.Session.run(session, live, :alice, {:respond, taxed_p.id, :auto_pay})
+
+    assert rec.outcome == :ok
+    assert MapSet.size(session.cancelled) == 0
   end
 end

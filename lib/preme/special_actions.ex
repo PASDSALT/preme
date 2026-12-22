@@ -988,6 +988,9 @@ defmodule Preme.SpecialActions do
     cand_set = MapSet.new(candidates)
 
     cond do
+      List.improper?(oids) ->
+        {:error, :invalid_cost_object}
+
       length(oids) != count ->
         {:error, :wrong_cost_object_count}
 
@@ -1140,9 +1143,17 @@ defmodule Preme.SpecialActions do
       EventPipeline.apply_all_and_continue(
         state,
         cost_events,
-        {__MODULE__, :after_turn_face_up_costs, ctx}
+        {__MODULE__, :after_turn_face_up_costs, ctx},
+        [],
+        on_illegal_filtered_discard:
+          {__MODULE__, :rollback_illegal_special_discard, %{player_id: ctx.player_id, ctx: ctx}}
       )
     end
+  end
+
+  @doc false
+  def rollback_illegal_special_discard(state, %{player_id: player_id, ctx: ctx}) do
+    Cancellation.special(state, ctx.pre_action_state, player_id, ctx.entity_id, ctx)
   end
 
   @doc false

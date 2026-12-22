@@ -1429,14 +1429,13 @@ defmodule Preme.Replacements do
     end
   end
 
-  defp accept_optional_life_payment?(true), do: true
-  defp accept_optional_life_payment?({:auto_pay, _}), do: true
-
   defp accept_optional_life_payment?(%{pay: pay}) when is_map(pay) and map_size(pay) == 0,
     do: true
 
   defp accept_optional_life_payment?(map) when is_map(map) and map_size(map) == 0, do: true
-  defp accept_optional_life_payment?(_), do: false
+
+  defp accept_optional_life_payment?(answer),
+    do: match?({:ok, _}, Preme.Stack.PaymentAnswer.auto_policy(answer, true))
 
   # Bind the grant to the new object at entry. It is neither copiable
   # nor tied to control of the permanent or continued presence of Riot.
@@ -3407,7 +3406,8 @@ defmodule Preme.Replacements do
     player = Map.get(state.players, pid)
     reserved = Map.get(Map.get(cand, :reserved_life_paid, %{}), pid, 0)
 
-    if player != nil and not player.lost? and player.life - reserved >= n do
+    if player != nil and not player.lost? and
+         Preme.LifePayment.payable?(player.life - reserved, n) do
       {:choose_optional_pay_life_or_tapped, pid, n}
     else
       {:event, %{ev | enters_tapped?: true}}

@@ -91,4 +91,76 @@ defmodule Preme.VintageDiscardRollbackTest do
       end
     end
   end
+
+  test "CR 701.9c rolls back a turn-face-up filtered discard redirected to a hidden zone without reveal" do
+    morph_card = %Preme.CardDefinition{
+      oracle_id: "morph-filtered-discard",
+      name: "Filtered Morph",
+      layout: "normal",
+      types: [:creature],
+      power: 2,
+      toughness: 2,
+      mana_cost: %{generic: 2},
+      mana_value: 2,
+      abilities: [
+        %{
+          id: {:line, 1},
+          line: 1,
+          kind: :morph,
+          cost: [{:discard, {:type, :land}, 1}],
+          megamorph?: false
+        }
+      ],
+      supported?: true
+    }
+
+    {:ok, s, _} =
+      Engine.from_setup(%{
+        step: :precombat_main,
+        turn_order: [:a, :b],
+        players: %{
+          a: %{
+            battlefield: [%{card_def: morph_card, face_down?: true, face_down_kind: :morph}],
+            hand: [entry("Mountain")]
+          },
+          b: %{battlefield: [entry("Bear Cub")]}
+        }
+      })
+
+    morph_oid = Enum.find(s.zones.battlefield, &(s.objects[&1].controller_id == :a))
+    [land_oid] = s.zones[{:hand, :a}]
+
+    s =
+      update_in(s.objects[morph_oid], fn obj ->
+        %{obj | face_down?: true, meta: %{obj.meta | face_down_kind: :morph}}
+      end)
+
+    hide_replacement = %ReplacementEffect{
+      id: 60,
+      controller_id: :b,
+      source_object_id: Enum.find(s.zones.battlefield, &(s.objects[&1].controller_id == :b)),
+      text: "Put on bottom without revealing",
+      timestamp: 5,
+      kind: :replacement,
+      duration: :permanent,
+      pattern: {:zone_move, %{object: :any, from: :any, to: :graveyard}},
+      modification: {:redirect, :owner_library, %{position: :bottom, reveal?: false}}
+    }
+
+    s = %{s | replacement_effects: [hide_replacement]}
+
+    assert {:awaiting_input, :a, %{kind: :pay_cost_objects} = pr, ask, _} =
+             Engine.handle_action(s, :a, {:special_action, morph_oid, :turn_face_up})
+
+    assert {:ok, rolled_back, evs} =
+             Engine.handle_action(ask, :a, {:respond, pr.id, [land_oid]})
+
+    assert rolled_back.objects[morph_oid].face_down?
+    assert rolled_back.zones[{:hand, :a}] == [land_oid]
+
+    assert single_event!(evs, Events.ActionCancelled).action ==
+             {:special, s.objects[morph_oid].entity_id}
+
+    refute Enum.any?(evs, &is_struct(&1, Events.TurnedFaceUp))
+  end
 end

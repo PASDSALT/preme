@@ -4,12 +4,20 @@ Card expansion is paused. The immediate priority is to make individual
 rule decisions understandable and verifiable without running a game.
 Keep the independent Oracle and the full engine tests for interactions.
 
-**Current checkpoint.** [Cycles 61–63](cycle-63.md) followed repeated decisions
-inside functions and tables. The [current report](health-742407d.md) lists
-53 isolated rule files. Review the remaining duplication candidates before
-taking on dependency cycles. Keep separate observations when sharing a decision.
+**Current checkpoint.** [Cycle 64](cycle-64.md) moved prompt description
+onto `Projection`, enforced one-way view boundaries (returning the largest
+mutually dependent group from 47 to 28 files), unified face-down base
+characteristics, auto-payment answers and IR scope boundaries, moved
+determinization checks to continuation owners, made simultaneous derived
+sub-batches cleanly resumable, scoped nested announcement cancellation
+checks, and cleanly re-baselined the release snapshots. The
+[current report](health-6fe8fff.md) lists 54 standalone rule files (plus
+2 shared leaf support files) and 100% `@spec` coverage (`53 / 53`) on
+selected public APIs.
 
-**Earlier checkpoints.** [Cycles 56–60](cycle-60.md) addressed all 12 policy
+**Earlier checkpoints.** [Cycles 61–63](cycle-63.md) followed repeated
+decisions inside functions and tables ([report](health-742407d.md)).
+[Cycles 56–60](cycle-60.md) addressed all 12 policy
 overlaps identified by the [decision ownership audit](decision-audit.md).
 See [competing payments and independent review](cycle-54.md),
 [turn-face-up costs](cycle-50.md),
@@ -65,6 +73,9 @@ implementations.
 | Is this division valid? | [Division](../../lib/preme/division.ex) | Targeting delegates allocation checks. Effects supply surviving references at resolution. Retargeting has separate positional rules in Targeting. |
 | Which hits may share a shield automatically? | [PreventionSplit](../../lib/preme/replacements/prevention_split.ex) | Compare live hits before execution. Translate allocation indices back to plan items. |
 | Can a turn-face-up cost be paid by the engine? | [TurnFaceUpCost](../../lib/preme/turn_face_up_cost.ex) | Check the supported forms after spell syntax. The same object categories control reservation and prompts. |
+| What are a face-down object's base characteristics? | [FaceDown](../../lib/preme/face_down.ex) | `Stack` uses `:cast` (ward `{2}` on `:disguise` only); `Layers.Base` uses `:permanent` (ward `{2}` on `:disguise` and `:cloak`). |
+| Which auto-payment answer policy applies? | [Stack.PaymentAnswer](../../lib/preme/stack/payment_answer.ex) | `Stack`, `SpecialActions` and `Effects.VM` share `:auto_pay`, `{:auto_pay, :auto \| :lands_only}` and `:auto_pay_x`; optional payments also accept `true`. |
+| Which IR subtrees cross an ability scope boundary? | [IR.EffectScope](../../lib/preme/ir/effect_scope.ex) | Classifies `:nested_ability`, `:isolated` and `:transparent` subtrees; `TargetSpec`, `IR.TriggerReferences`, `Triggers.EventObject` and `Templates.Matcher` each apply their own policy over `classify/1`. |
 | What consumes a card in hand? | [HandPlan](../../lib/preme/stack/hand_plan.ex) | Reserve distinct discards and allow reuse across reveals. Pay random costs last. |
 | Which targets can share a slot? | [TargetGroup](../../lib/preme/stack/target_group.ex) | Targeting gathers zone and controller keys for the relevant instant. |
 | Can fixed taps and crew both be paid? | [TapPlan](../../lib/preme/stack/tap_plan.ex) | CostDemands supplies the pending offer and remaining demands. Matching assigns each permanent at most once. |

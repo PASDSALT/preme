@@ -67,12 +67,14 @@ supplied digest. Treat ETF bundles as trusted private inputs.
 
 ### Observations and decisions
 
-* `Prompt.describe(state, viewer)` returns nil unless the viewer owns the
+* `Projection.describe_prompt(state, viewer)` returns nil unless the viewer owns the
   active question. Its [choice specification](../../lib/preme/prompt/choices.ex)
   uses exact reply values. Subsets take lists, partitions take maps and
   integer ranges with a nil maximum have no fixed upper bound. Custom
   questions carry the projected options for context-specific formats such
   as payment, damage allocation, counter removal, naming and retargeting.
+  Proliferate subsets distinguish permanent (`:object`) and player (`:player`)
+  recipients.
 * For `:choose_prevention_split`, map each projected entry's `index` to an
   integer from zero through its `amount`. Missing entries receive zero.
   Use exactly `total_to_prevent` across all entries. Two hits of two with
@@ -96,9 +98,11 @@ supplied digest. Treat ETF bundles as trusted private inputs.
   bonuses, conditional outputs and spending limits require the planner.
 * [Determinize.sample/4](../../lib/preme/determinize.ex) supports open
   decklists. Always handle an error, including another seat's private
-  choice, earlier private answers, incompatible saved states or a changed
-  observation. Discard the branch on error. Never substitute the true
-  hidden state. Search options use canonical ID order. Scry and surveil
+  choice, earlier private answers, non-empty `suspended_prompts`, incompatible
+  saved states or a changed observation. Discard the branch on error. Never
+  substitute the true hidden state. Each prompt continuation owner implements
+  `determinize_prompt/3` so unknown handlers or batched private choices fail
+  closed. Search options use canonical ID order. Scry and surveil
   preserve known top positions. The first answering seat can sample a
   simultaneous scry or surveil. Empty libraries do not count as private
   answers. Pending seats receive the corresponding
@@ -117,9 +121,9 @@ supplied digest. Treat ETF bundles as trusted private inputs.
 
 The [driver](../../test/preme/driver_api_test.exs), [engine API](../../test/preme/engine_api_test.exs)
 and [legacy replay](../../test/preme/replay_identity_test.exs) tests cover
-the main integration paths. The frozen release comparisons remove only
-the newly added projection fields through a [fixture adapter](../../scripts/architecture/release_projection.exs).
-The Oracle still checks the full public projection.
+the main integration paths. The re-baselined release comparisons exercise
+the full `Preme.Projection` output directly (including additive driver fields)
+without any projection-stripping shim. The Oracle still checks the full public projection.
 
 Run `MIX_ENV=test mix run scripts/architecture/rollout.exs` to compare
 two passes with separate and shared seat projections. The script checks
@@ -212,7 +216,7 @@ private attempt log must never be part of a policy observation.
 
 ### 3. Make prompt offers authoritative
 
-Add a viewer-safe `Prompt.describe/2` through the projection boundary.
+Add a viewer-safe `Projection.describe_prompt/2` through the projection boundary.
 Preserve callback names and saved contexts. Expose ID, owner, stage
 (pregame, announcement, payment, resolution, combat or state-based action),
 cancellation and mana permissions, projected source, any forced answer,

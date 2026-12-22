@@ -15,12 +15,16 @@ CI and both modes of `verify.sh` use it. The checks require no card snapshot.
   the application. The compiled xref graph also checks unexercised paths. Every
   project edge from a registered file must end in another registered file.
   Board queries such as Combat.BlockPair belong outside this set.
-* [Private representation checks](../../scripts/architecture/boundaries.exs)
+* [Private representation and direction checks](../../scripts/architecture/boundaries.exs)
   restrict the three reserved binding atoms to their specific writers, readers
   and name escaper. Driver, compiler and Oracle directories cannot inspect the
   continuation key except for the Oracle's forbidden-key lists and three
   independent verification functions. Policy implementations cannot directly
-  depend on GameState, Stack, Effects.VM or EventPipeline.
+  depend on GameState, Stack, Effects.VM or EventPipeline. Runtime modules
+  cannot depend back on the view layer (`Projection.*` view/details/events/facts
+  and `Prompt.Choices`), and `Templates.*` cannot add new runtime coordinator
+  edges outside the explicitly tracked `ManifestGaps` and `RuntimeSemantics`
+  audit modules.
 * These are checks on literal source references and compiled file edges.
   They cannot establish the safety of dynamic dispatch, indirect data flow
   or code in other repositories. Review external consumers against the
@@ -62,8 +66,11 @@ to improve a measure.
 * Specs are matched to distinct public module, name and declared arity
   combinations, counting a default argument at full arity. Generated code
   and macros are outside the intended measure. The API set is listed in
-  [health.exs](../../scripts/architecture/health.exs). Review actual fact
-  and result types, especially where a map crosses an ownership boundary.
+  [health.exs](../../scripts/architecture/health.exs). Shared leaf support
+  (`events.ex`, `templates/clause_recorder.ex`) is reported separately from
+  standalone rule kernels so struct and macro counts do not inflate rule
+  isolation metrics. Review actual fact and result types, especially where a
+  map crosses an ownership boundary.
 * Change frequency uses the last 50 non-merge commits touching lib, counting
   currently tracked source paths. Renames start a new history. The report
   highlights pairs touched together at least three times with no direct edge
@@ -73,13 +80,12 @@ to improve a measure.
 
 ## Initial observations
 
-The largest group grew from 28 to 47 files between 9419942 and 587a0b1.
-Compile edges stayed at 41. Export edges grew from 385 to 393 and runtime
-edges from 805 to 831. Removing the two edges from Prompt to Projection and
-Prompt.Choices in a graph simulation returns the largest group to 28.
-Prompt.describe improves local reasoning for consumers. Revisit where the
-description is built when changing prompt ownership, preserving the public
-API and saved callbacks. A smaller group alone would not justify indirection.
+The largest group grew from 28 to 47 files between 9419942 and 587a0b1
+because `Prompt.describe/2` lived on the low-level `Prompt` struct module
+and called `Projection` and `Prompt.Choices`. Moving prompt description to
+`Projection.describe_prompt/2` returned the largest group to 28 files
+(freeing 19 files) without indirection, and `boundaries.exs` now keeps the
+view layer one-way.
 
 Runner and Reproducer changed together in four commits. Both depend on
 attempt semantics. Keep a shared replay witness and check each format change

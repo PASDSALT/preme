@@ -4,7 +4,12 @@ Card expansion is paused. The immediate priority is to make individual
 rule decisions understandable and verifiable without running a game.
 Keep the independent Oracle and the full engine tests for interactions.
 
-**Current checkpoint.** See [competing payments and independent review](cycle-54.md),
+**Current checkpoint.** The [decision ownership audit](decision-audit.md)
+covers ten domains. It identified 12 policy overlaps among 44 reviewed
+questions. Begin with zone entry and owner normalization, then slot
+dependencies. Keep both observation points when sharing a decision.
+
+**Earlier checkpoints.** See [competing payments and independent review](cycle-54.md),
 [turn-face-up costs](cycle-50.md),
 [prevention, payment and targeting](cycle-49.md),
 the [audit](cycle-48.md), [trigger domains](cycle-47.md) and the
@@ -313,6 +318,12 @@ compare Runner and the stepper on one seeded game. Downstream drivers
 should verify their own traces before replacing their loops.
 
 ## Remaining work
+
+Follow the [audit priorities and acceptance checks](decision-audit.md#refactoring-order-and-acceptance-checks)
+before considering an expansion trial. Preserve parser and IR acceptance
+separately while extracting common cost rules. The audit also covers
+activation eligibility, mana arithmetic, menace, copy bases and player
+status. Revisit the inventory when a new interaction crosses owners.
 
 The [cycle 48 audit](cycle-48.md) led to three local owners and a
 [departure comparison](cycle-49.md#departure-and-layers). [Cycle 50](cycle-50.md) aligned

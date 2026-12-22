@@ -1,5 +1,9 @@
 # PREME module guide
 
+For decisions that cross these modules, see the [ten-domain audit](decision-audit.md).
+It records which checks are duplicated, which already share an owner
+and which must remain independent.
+
 This guide started at revision E. See the [local rule contracts](local-reasoning.md) for current decision boundaries. Names omit the `Preme.` prefix.
 For examples of missing inputs and stale answers see the [independent review](decision-review.md#independent-review-of-1035a71).
 For rule decisions and history see [Core Design](../CORE.md).

@@ -9,6 +9,7 @@
   combat/block_requirements
   layers/dependency_solver
   division
+  face_down
   zone_entry
   cost_limits
   life_payment
@@ -28,6 +29,7 @@
   stack/target_plan
   stack/target_group
   stack/cast_choice
+  stack/payment_answer
   stack/payment_source
   stack/payment_recovery
   stack/rollback_plan

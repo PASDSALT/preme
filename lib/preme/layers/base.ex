@@ -260,51 +260,17 @@ defmodule Preme.Layers.Base do
   defp maybe_apply_bestow_fast(_obj, types, subtypes, base_abilities, keywords, intrinsic),
     do: {types, subtypes, base_abilities, keywords, intrinsic}
 
-  def face_down_base_definition(kind) when kind in [:disguise, :cloak] do
-    %CardDefinition{
-      oracle_id: "face_down:disguise",
-      name: "",
-      layout: "normal",
-      mana_cost: nil,
-      mana_value: 0,
-      supertypes: [],
-      types: [:creature],
-      subtypes: [],
-      colors: [],
-      power: 2,
-      toughness: 2,
-      loyalty: nil,
-      defense: nil,
-      abilities: [
-        %{
-          id: :disguise_ward,
-          line: 1,
-          kind: :keyword,
-          keywords: [{:ward, [{:mana, %{generic: 2}}]}]
-        }
-      ],
-      supported?: true
-    }
-  end
+  def face_down_base_definition(kind) do
+    fields = Preme.FaceDown.base_fields(kind, :permanent)
 
-  def face_down_base_definition(_kind) do
-    %CardDefinition{
-      oracle_id: "face_down:morph",
-      name: "",
-      layout: "normal",
-      mana_cost: nil,
-      mana_value: 0,
-      supertypes: [],
-      types: [:creature],
-      subtypes: [],
-      colors: [],
-      power: 2,
-      toughness: 2,
-      loyalty: nil,
-      defense: nil,
-      abilities: [],
-      supported?: true
-    }
+    struct!(
+      CardDefinition,
+      Map.merge(fields, %{
+        oracle_id: Preme.FaceDown.oracle_id(kind, :permanent),
+        layout: "normal",
+        supported?: true
+      })
+    )
   end
 
   defp fast_pt_normalized(%GameObject{zone: :battlefield} = obj, types, norm_p, norm_t) do

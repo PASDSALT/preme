@@ -1634,16 +1634,6 @@ defmodule Preme.Stack do
   def handle_pay_mana(
         %GameState{} = state,
         %Prompt{player_id: player_id},
-        answer,
-        %{cost: _cost}
-      )
-      when answer in [:auto_pay, {:auto_pay, :auto}, {:auto_pay, :lands_only}] do
-    execute_auto_pay_mana(state, player_id, answer)
-  end
-
-  def handle_pay_mana(
-        %GameState{} = state,
-        %Prompt{player_id: player_id},
         %{pay: _} = answer,
         %{cost: _} = ctx
       ) do
@@ -1687,14 +1677,24 @@ defmodule Preme.Stack do
     end
   end
 
+  def handle_pay_mana(
+        %GameState{} = state,
+        %Prompt{player_id: player_id},
+        answer,
+        %{cost: _cost}
+      ) do
+    execute_auto_pay_mana(state, player_id, answer)
+  end
+
   def handle_pay_mana(_state, _prompt, _answer, _ctx) do
     {:error, :invalid_mana_payment_response}
   end
 
   defp execute_auto_pay_mana(state, player_id, answer) do
-    policy = if answer == {:auto_pay, :lands_only}, do: :lands_only, else: :auto
-
-    PaymentPlanner.auto_pay(state, player_id, sources: policy)
+    case Preme.Stack.PaymentAnswer.auto_policy(answer) do
+      {:ok, policy} -> PaymentPlanner.auto_pay(state, player_id, sources: policy)
+      :error -> {:error, :invalid_mana_payment_response}
+    end
   end
 
   # CR 601.2h: Static "spend mana as though it were mana of any type" effects are checked
@@ -2756,22 +2756,21 @@ defmodule Preme.Stack do
   def handle_activate_pay_mana(
         %GameState{} = state,
         %Prompt{player_id: player_id},
-        answer,
-        %{cost: _cost}
-      )
-      when answer in [:auto_pay, {:auto_pay, :auto}, {:auto_pay, :lands_only}] do
-    execute_auto_pay_mana(state, player_id, answer)
-  end
-
-  def handle_activate_pay_mana(
-        %GameState{} = state,
-        %Prompt{player_id: player_id},
         %{pay: _} = answer,
         %{cost: _} = ctx
       ) do
     with {:ok, validated, updated} <- validate_activation_payment(state, player_id, answer, ctx) do
       pay_non_mana_activation_costs(state, player_id, validated, updated)
     end
+  end
+
+  def handle_activate_pay_mana(
+        %GameState{} = state,
+        %Prompt{player_id: player_id},
+        answer,
+        %{cost: _cost}
+      ) do
+    execute_auto_pay_mana(state, player_id, answer)
   end
 
   def handle_activate_pay_mana(_state, _prompt, _answer, _ctx) do
@@ -3363,22 +3362,21 @@ defmodule Preme.Stack do
   def handle_mana_ability_pay_mana(
         %GameState{} = state,
         %Prompt{player_id: player_id},
-        answer,
-        %{cost: _cost}
-      )
-      when answer in [:auto_pay, {:auto_pay, :auto}, {:auto_pay, :lands_only}] do
-    execute_auto_pay_mana(state, player_id, answer)
-  end
-
-  def handle_mana_ability_pay_mana(
-        %GameState{} = state,
-        %Prompt{player_id: player_id},
         %{pay: _} = answer,
         %{cost: _} = ctx
       ) do
     with {:ok, validated, updated} <- validate_activation_payment(state, player_id, answer, ctx) do
       finish_mana_ability_payment(state, player_id, validated, updated)
     end
+  end
+
+  def handle_mana_ability_pay_mana(
+        %GameState{} = state,
+        %Prompt{player_id: player_id},
+        answer,
+        %{cost: _cost}
+      ) do
+    execute_auto_pay_mana(state, player_id, answer)
   end
 
   def handle_mana_ability_pay_mana(_state, _prompt, _answer, _ctx) do
@@ -5699,42 +5697,7 @@ defmodule Preme.Stack do
   end
 
   defp face_down_cast_characteristics(%Characteristics{} = chars, kind) do
-    disguise? = kind == :disguise
-
-    ward_abilities =
-      if disguise? do
-        [
-          %{
-            id: :disguise_ward,
-            line: 1,
-            kind: :keyword,
-            keywords: [{:ward, [{:mana, %{generic: 2}}]}]
-          }
-        ]
-      else
-        []
-      end
-
-    ward_kws =
-      if disguise?, do: MapSet.new([{:ward, [{:mana, %{generic: 2}}]}]), else: MapSet.new()
-
-    %{
-      chars
-      | name: "",
-        names: [],
-        mana_cost: nil,
-        mana_value: 0,
-        supertypes: [],
-        types: [:creature],
-        subtypes: [],
-        colors: [],
-        power: 2,
-        toughness: 2,
-        loyalty: nil,
-        defense: nil,
-        abilities: ward_abilities,
-        keywords: ward_kws
-    }
+    Map.merge(chars, Preme.FaceDown.cast_characteristics(kind))
   end
 
   @doc false

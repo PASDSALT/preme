@@ -812,18 +812,6 @@ defmodule Preme.SpecialActions do
   def handle_pay_mana(
         %GameState{} = state,
         %Prompt{player_id: player_id},
-        answer,
-        %{cost: _cost}
-      )
-      when answer in [:auto_pay, {:auto_pay, :auto}, {:auto_pay, :lands_only}] do
-    policy = if answer == {:auto_pay, :lands_only}, do: :lands_only, else: :auto
-
-    PaymentPlanner.auto_pay(state, player_id, sources: policy)
-  end
-
-  def handle_pay_mana(
-        %GameState{} = state,
-        %Prompt{player_id: player_id},
         %{pay: allocation} = answer,
         %{cost: cost, action_ctx: action_ctx} = ctx
       ) do
@@ -851,6 +839,18 @@ defmodule Preme.SpecialActions do
           updated_ctx
         )
       end
+    end
+  end
+
+  def handle_pay_mana(
+        %GameState{} = state,
+        %Prompt{player_id: player_id},
+        answer,
+        %{cost: _cost}
+      ) do
+    case Preme.Stack.PaymentAnswer.auto_policy(answer) do
+      {:ok, policy} -> PaymentPlanner.auto_pay(state, player_id, sources: policy)
+      :error -> {:error, :invalid_mana_payment_response}
     end
   end
 

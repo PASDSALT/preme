@@ -70,3 +70,5 @@ test/preme/layers/quality_predicates_test.exs
 test/preme/quality_vocabulary_test.exs
 test/preme/player_status_test.exs
 test/preme/template_record_test.exs
+test/preme/effects/face_down_characteristics_test.exs
+test/preme/stack/payment_answer_test.exs

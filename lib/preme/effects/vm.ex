@@ -912,33 +912,6 @@ defmodule Preme.Effects.VM do
   def handle_pay_optional_cost(
         %GameState{} = state,
         %Prompt{player_id: pid},
-        answer,
-        %{
-          mana_cost: mana_cost,
-          life_cost: life_cost,
-          frames: rest,
-          ctx: ctx,
-          env: env,
-          on_complete: on_complete
-        } = meta
-      )
-      when answer in [true, :auto_pay, {:auto_pay, :auto}, {:auto_pay, :lands_only}] do
-    opt_costs = OptionalPayment.meta_opt_costs(meta, mana_cost, life_cost)
-    policy = if answer == {:auto_pay, :lands_only}, do: :lands_only, else: :auto
-
-    if ManaCost.zero?(mana_cost) do
-      with :ok <- OptionalPayment.check_optional_non_mana_costs(state, pid, opt_costs, ctx) do
-        cont = %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
-        record_or_apply_optional_payment(state, pid, %{}, opt_costs, meta, cont)
-      end
-    else
-      execute_auto_pay_optional(state, pid, policy, [])
-    end
-  end
-
-  def handle_pay_optional_cost(
-        %GameState{} = state,
-        %Prompt{player_id: pid},
         %{pay: allocation} = answer,
         %{
           mana_cost: mana_cost,
@@ -971,6 +944,37 @@ defmodule Preme.Effects.VM do
         meta,
         cont
       )
+    end
+  end
+
+  def handle_pay_optional_cost(
+        %GameState{} = state,
+        %Prompt{player_id: pid},
+        answer,
+        %{
+          mana_cost: mana_cost,
+          life_cost: life_cost,
+          frames: rest,
+          ctx: ctx,
+          env: env,
+          on_complete: on_complete
+        } = meta
+      ) do
+    case Preme.Stack.PaymentAnswer.auto_policy(answer, true) do
+      {:ok, policy} ->
+        opt_costs = OptionalPayment.meta_opt_costs(meta, mana_cost, life_cost)
+
+        if ManaCost.zero?(mana_cost) do
+          with :ok <- OptionalPayment.check_optional_non_mana_costs(state, pid, opt_costs, ctx) do
+            cont = %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
+            record_or_apply_optional_payment(state, pid, %{}, opt_costs, meta, cont)
+          end
+        else
+          execute_auto_pay_optional(state, pid, policy, [])
+        end
+
+      :error ->
+        {:error, :invalid_optional_cost_response}
     end
   end
 
@@ -5492,49 +5496,25 @@ defmodule Preme.Effects.VM do
 
   def handle_may_pay_cost(
         %GameState{} = state,
-        %Prompt{player_id: _pid},
-        {:auto_pay_x, x_val},
-        %{has_x?: true} = meta
-      )
-      when is_integer(x_val) and x_val >= 0 do
-    handle_may_pay_cost(state, state.pending_prompt, {:auto_pay_x, x_val, :auto}, meta)
-  end
-
-  def handle_may_pay_cost(
-        %GameState{} = state,
-        %Prompt{player_id: pid},
-        {:auto_pay_x, x_val, policy},
-        %{has_x?: true, mana_cost: mana_cost, life_cost: life_cost, ctx: ctx} = meta
-      )
-      when is_integer(x_val) and x_val >= 0 and policy in [:auto, :lands_only] do
-    opt_costs = OptionalPayment.meta_opt_costs(meta, mana_cost, life_cost)
-    resolved_mana = ManaCost.substitute_x(mana_cost, x_val)
-
-    if ManaCost.zero?(resolved_mana) do
-      with :ok <- OptionalPayment.check_optional_non_mana_costs(state, pid, opt_costs, ctx) do
-        record_may_payment(state, pid, %{}, opt_costs, x_val, meta)
-      end
-    else
-      execute_auto_pay_optional(state, pid, policy, x_value: x_val)
-    end
-  end
-
-  def handle_may_pay_cost(
-        %GameState{} = state,
         %Prompt{player_id: pid},
         answer,
-        %{has_x?: false, mana_cost: mana_cost, life_cost: life_cost, ctx: ctx} = meta
-      )
-      when answer in [true, :auto_pay, {:auto_pay, :auto}, {:auto_pay, :lands_only}] do
-    opt_costs = OptionalPayment.meta_opt_costs(meta, mana_cost, life_cost)
-    policy = if answer == {:auto_pay, :lands_only}, do: :lands_only, else: :auto
+        %{has_x?: true, mana_cost: mana_cost, life_cost: life_cost, ctx: ctx} = meta
+      ) do
+    case Preme.Stack.PaymentAnswer.auto_x_policy(answer) do
+      {:ok, x_val, policy} ->
+        opt_costs = OptionalPayment.meta_opt_costs(meta, mana_cost, life_cost)
+        resolved_mana = ManaCost.substitute_x(mana_cost, x_val)
 
-    if ManaCost.zero?(mana_cost) do
-      with :ok <- OptionalPayment.check_optional_non_mana_costs(state, pid, opt_costs, ctx) do
-        record_may_payment(state, pid, %{}, opt_costs, nil, meta)
-      end
-    else
-      execute_auto_pay_optional(state, pid, policy, [])
+        if ManaCost.zero?(resolved_mana) do
+          with :ok <- OptionalPayment.check_optional_non_mana_costs(state, pid, opt_costs, ctx) do
+            record_may_payment(state, pid, %{}, opt_costs, x_val, meta)
+          end
+        else
+          execute_auto_pay_optional(state, pid, policy, x_value: x_val)
+        end
+
+      :error ->
+        {:error, :invalid_optional_cost_response}
     end
   end
 
@@ -5563,6 +5543,29 @@ defmodule Preme.Effects.VM do
         nil,
         meta
       )
+    end
+  end
+
+  def handle_may_pay_cost(
+        %GameState{} = state,
+        %Prompt{player_id: pid},
+        answer,
+        %{has_x?: false, mana_cost: mana_cost, life_cost: life_cost, ctx: ctx} = meta
+      ) do
+    case Preme.Stack.PaymentAnswer.auto_policy(answer, true) do
+      {:ok, policy} ->
+        opt_costs = OptionalPayment.meta_opt_costs(meta, mana_cost, life_cost)
+
+        if ManaCost.zero?(mana_cost) do
+          with :ok <- OptionalPayment.check_optional_non_mana_costs(state, pid, opt_costs, ctx) do
+            record_may_payment(state, pid, %{}, opt_costs, nil, meta)
+          end
+        else
+          execute_auto_pay_optional(state, pid, policy, [])
+        end
+
+      :error ->
+        {:error, :invalid_optional_cost_response}
     end
   end
 
@@ -6200,47 +6203,6 @@ defmodule Preme.Effects.VM do
   def handle_may_pay_branch(
         %GameState{} = state,
         %Prompt{player_id: pid},
-        answer,
-        %{
-          mana_cost: mana_cost,
-          life_cost: life_cost,
-          branch_acc: branch_acc,
-          frames: rest,
-          ctx: ctx,
-          env: env,
-          on_complete: on_complete
-        } = meta
-      )
-      when answer in [true, :auto_pay, {:auto_pay, :auto}, {:auto_pay, :lands_only}] do
-    opt_costs = OptionalPayment.meta_opt_costs(meta, mana_cost, life_cost)
-    policy = if answer == {:auto_pay, :lands_only}, do: :lands_only, else: :auto
-
-    if ManaCost.zero?(mana_cost) do
-      with :ok <- OptionalPayment.check_optional_non_mana_costs(state, pid, opt_costs, ctx) do
-        {next_state, raw_evs} =
-          OptionalPayment.build_optional_payment_events(state, pid, %{}, opt_costs, ctx)
-
-        pay_evs = Enum.map(raw_evs, &{pid, &1})
-        cont = %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
-
-        continue_may_pay_branch(
-          %{next_state | pending_prompt: nil},
-          branch_acc,
-          [pid | branch_acc.paid_pids],
-          branch_acc.unpaid_pids,
-          branch_acc.payment_events ++ pay_evs,
-          [],
-          cont
-        )
-      end
-    else
-      execute_auto_pay_optional(state, pid, policy, [])
-    end
-  end
-
-  def handle_may_pay_branch(
-        %GameState{} = state,
-        %Prompt{player_id: pid},
         %{pay: allocation} = answer,
         %{
           mana_cost: mana_cost,
@@ -6283,6 +6245,51 @@ defmodule Preme.Effects.VM do
         [],
         cont
       )
+    end
+  end
+
+  def handle_may_pay_branch(
+        %GameState{} = state,
+        %Prompt{player_id: pid},
+        answer,
+        %{
+          mana_cost: mana_cost,
+          life_cost: life_cost,
+          branch_acc: branch_acc,
+          frames: rest,
+          ctx: ctx,
+          env: env,
+          on_complete: on_complete
+        } = meta
+      ) do
+    case Preme.Stack.PaymentAnswer.auto_policy(answer, true) do
+      {:ok, policy} ->
+        opt_costs = OptionalPayment.meta_opt_costs(meta, mana_cost, life_cost)
+
+        if ManaCost.zero?(mana_cost) do
+          with :ok <- OptionalPayment.check_optional_non_mana_costs(state, pid, opt_costs, ctx) do
+            {next_state, raw_evs} =
+              OptionalPayment.build_optional_payment_events(state, pid, %{}, opt_costs, ctx)
+
+            pay_evs = Enum.map(raw_evs, &{pid, &1})
+            cont = %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
+
+            continue_may_pay_branch(
+              %{next_state | pending_prompt: nil},
+              branch_acc,
+              [pid | branch_acc.paid_pids],
+              branch_acc.unpaid_pids,
+              branch_acc.payment_events ++ pay_evs,
+              [],
+              cont
+            )
+          end
+        else
+          execute_auto_pay_optional(state, pid, policy, [])
+        end
+
+      :error ->
+        {:error, :invalid_optional_cost_response}
     end
   end
 

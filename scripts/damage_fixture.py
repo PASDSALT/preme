@@ -1,4 +1,4 @@
-"""Run with PYTHONPATH pointing to the independent damage_engine_grid and damage_model modules."""
+"""Regenerate test/fixtures/damage.jsonl with python3 scripts/damage_fixture.py."""
 import json
 import random
 from collections import defaultdict

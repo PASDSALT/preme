@@ -1754,7 +1754,14 @@ defmodule Preme.IR.Validator do
           :ok | {:error, term()}
   def validate_effect(effect, allowed_slots \\ MapSet.new(), bound_vars \\ %{}) do
     slots = normalize_slot_set(allowed_slots)
-    do_validate_effect(effect, slots, bound_vars)
+    validate_scoped_effect(effect, slots, bound_vars)
+  end
+
+  defp validate_scoped_effect(effect, slots, vars) do
+    case Preme.IR.EffectScope.classify(effect) do
+      :unknown -> {:error, {:unsupported_effect, effect}}
+      _ -> do_validate_effect(effect, slots, vars)
+    end
   end
 
   defp do_validate_effect({:add_mana, {:chosen, :color}, mult} = eff, slots, vars) do
@@ -1787,7 +1794,7 @@ defmodule Preme.IR.Validator do
          true <-
            (has_only_for? or persist? or has_on_spend?) ||
              {:error, {:empty_add_mana_opts, opts, eff}},
-         :ok <- do_validate_effect({:add_mana, color_or_map, mult}, slots, vars),
+         :ok <- validate_scoped_effect({:add_mana, color_or_map, mult}, slots, vars),
          :ok <- if(has_only_for?, do: validate_mana_restriction(opts.only_for, eff), else: :ok) do
       if(has_on_spend?,
         do: validate_on_spend_effect(opts.on_spend_effect, eff, slots),
@@ -1816,7 +1823,7 @@ defmodule Preme.IR.Validator do
   defp do_validate_effect({:add_mana_choice, allowed, mult, opts} = eff, slots, vars)
        when is_list(allowed) and is_map(opts) and not is_struct(opts) do
     with :ok <- validate_add_mana_choice_opts(opts, eff),
-         :ok <- do_validate_effect({:add_mana_choice, allowed, mult}, slots, vars) do
+         :ok <- validate_scoped_effect({:add_mana_choice, allowed, mult}, slots, vars) do
       if Map.has_key?(opts, :only_for),
         do: validate_mana_restriction(opts.only_for, eff),
         else: :ok
@@ -2014,7 +2021,7 @@ defmodule Preme.IR.Validator do
          true <-
            is_boolean(Map.get(opts, :tapped?, false)) ||
              {:error, {:invalid_create_token_opts, opts, eff}} do
-      do_validate_effect({:create_token, subj, spec, amt}, slots, vars)
+      validate_scoped_effect({:create_token, subj, spec, amt}, slots, vars)
     end
   end
 
@@ -2259,7 +2266,7 @@ defmodule Preme.IR.Validator do
          vars
        )
        when map_size(mana) == 1 and map_size(branch) == 3 do
-    do_validate_effect(paid_op, slots, vars)
+    validate_scoped_effect(paid_op, slots, vars)
   end
 
   defp do_validate_effect(
@@ -2277,8 +2284,8 @@ defmodule Preme.IR.Validator do
          true <- is_boolean(bind_flag) || {:error, {:invalid_may_pay_cost_bind, bind_flag, eff}},
          :ok <- validate_player_subject_expr(payer_subj, eff, slots, vars),
          :ok <- validate_optional_cost_list(costs, :branch),
-         :ok <- if(is_nil(paid_op), do: :ok, else: do_validate_effect(paid_op, slots, vars)) do
-      if(is_nil(not_paid_op), do: :ok, else: do_validate_effect(not_paid_op, slots, vars))
+         :ok <- if(is_nil(paid_op), do: :ok, else: validate_scoped_effect(paid_op, slots, vars)) do
+      if(is_nil(not_paid_op), do: :ok, else: validate_scoped_effect(not_paid_op, slots, vars))
     end
   end
 
@@ -2336,22 +2343,22 @@ defmodule Preme.IR.Validator do
   defp do_validate_effect({:add_extra_phase, :combat, :after_current}, _slots, _vars), do: :ok
 
   defp do_validate_effect({:let, var, producer_op, body_op}, slots, vars) when is_atom(var) do
-    with :ok <- do_validate_effect(producer_op, slots, vars) do
-      do_validate_effect(body_op, slots, Map.put(vars, var, :events))
+    with :ok <- validate_scoped_effect(producer_op, slots, vars) do
+      validate_scoped_effect(body_op, slots, Map.put(vars, var, :events))
     end
   end
 
   defp do_validate_effect({:let_objects, var, subj, body_op} = eff, slots, vars)
        when is_atom(var) do
     with :ok <- validate_object_subject_expr(subj, eff, slots, vars) do
-      do_validate_effect(body_op, slots, Map.put(vars, var, :objects))
+      validate_scoped_effect(body_op, slots, Map.put(vars, var, :objects))
     end
   end
 
   defp do_validate_effect({:let_int, var, value_expr, body_op} = eff, slots, vars)
        when is_atom(var) do
     with :ok <- validate_value_expr(value_expr, eff, slots, vars) do
-      do_validate_effect(body_op, slots, Map.put(vars, var, :int))
+      validate_scoped_effect(body_op, slots, Map.put(vars, var, :int))
     end
   end
 
@@ -2425,7 +2432,7 @@ defmodule Preme.IR.Validator do
            valid_permanent_counter_kind?(kind) ||
              {:error, {:unsupported_counter_kind, kind, eff}},
          true <- (is_integer(n) and n > 0) || {:error, {:non_positive_literal, n, eff}} do
-      do_validate_effect(body, slots, vars)
+      validate_scoped_effect(body, slots, vars)
     end
   end
 
@@ -2824,14 +2831,14 @@ defmodule Preme.IR.Validator do
 
   defp do_validate_effect({:if, cond_expr, then_op, else_op} = eff, slots, vars) do
     with :ok <- validate_cond_expr(cond_expr, eff, slots, vars),
-         :ok <- do_validate_effect(then_op, slots, vars) do
-      if(is_nil(else_op), do: :ok, else: do_validate_effect(else_op, slots, vars))
+         :ok <- validate_scoped_effect(then_op, slots, vars) do
+      if(is_nil(else_op), do: :ok, else: validate_scoped_effect(else_op, slots, vars))
     end
   end
 
   defp do_validate_effect({:may, subj, inner} = eff, slots, vars) do
     with :ok <- validate_player_subject_expr(subj, eff, slots, vars) do
-      do_validate_effect(inner, slots, vars)
+      validate_scoped_effect(inner, slots, vars)
     end
   end
 
@@ -2839,7 +2846,7 @@ defmodule Preme.IR.Validator do
     if effects == [] or List.improper?(effects) do
       {:error, {:invalid_seq, eff}}
     else
-      validate_list(effects, &do_validate_effect(&1, slots, vars))
+      validate_list(effects, &validate_scoped_effect(&1, slots, vars))
     end
   end
 

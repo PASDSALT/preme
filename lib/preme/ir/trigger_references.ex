@@ -252,7 +252,8 @@ defmodule Preme.IR.TriggerReferences do
           validate_list(isolated, &validate_trigger_referents(&1, @no_trigger_refs, root))
         end
 
-      :transparent ->
+      # Walkers also visit non-effect operands (subjects, predicates and values).
+      kind when kind in [:transparent, :unknown] ->
         validate_transparent(term, allowed, root)
     end
   end

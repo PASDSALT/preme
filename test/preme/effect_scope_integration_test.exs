@@ -197,4 +197,11 @@ defmodule Preme.EffectScopeIntegrationTest do
 
     assert Preme.Characteristics.mana_ability?(emblem_mana)
   end
+
+  test "unclassified effects fail validation even inside a sequence" do
+    op = {:new_effect, :controller}
+    assert :unknown = Preme.IR.EffectScope.classify(op)
+    assert :unknown = Preme.IR.EffectScope.classify({:destroy, :self, %{}, :new_scope})
+    assert {:error, {:unsupported_effect, ^op}} = Preme.IR.Validator.validate_effect({:seq, [op]})
+  end
 end

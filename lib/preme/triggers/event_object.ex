@@ -128,7 +128,8 @@ defmodule Preme.Triggers.EventObject do
       {_, %{outer: outer}} ->
         Enum.any?(outer, &ir_references_event_object?/1)
 
-      :transparent ->
+      # Walkers also visit non-effect operands (subjects, predicates and values).
+      kind when kind in [:transparent, :unknown] ->
         transparent_references_event_object?(term)
     end
   end

@@ -10,7 +10,9 @@ defmodule Preme.IR.EffectScope do
       static or future-evaluated sub-expressions that have no outer trigger referents
       (mana options, continuous/replacement filters, move-zone entry effects, static rules,
       CDAs, protection/hexproof qualities).
-    * `:transparent` — ordinary containers and leaves evaluated in the enclosing scope.
+    * `:transparent` — ordinary effects evaluated in the enclosing scope.
+    * `:unknown` — rejected in effect position. Generic walkers also visit operands
+      such as subjects and values, which have no effect classification.
 
   Callers keep their own policy explicit: slot remapping stops at `:nested_ability`,
   trigger referent validation checks `:outer` in the enclosing context and `:isolated`
@@ -18,7 +20,8 @@ defmodule Preme.IR.EffectScope do
   """
 
   @type parts :: %{outer: [term()], isolated: [term()]}
-  @type classification :: {:nested_ability, parts()} | {:isolated, parts()} | :transparent
+  @type classification ::
+          {:nested_ability, parts()} | {:isolated, parts()} | :transparent | :unknown
 
   @isolated_rule_tags [
     :cant_be_blocked_by,
@@ -128,7 +131,128 @@ defmodule Preme.IR.EffectScope do
   def classify({:layer7a, {:set_pt_cda_pair, p_expr, t_expr}}),
     do: {:isolated, %{outer: [], isolated: [p_expr, t_expr]}}
 
-  def classify(_), do: :transparent
+  def classify({tag, _, _}) when tag in [:add_mana, :add_mana_choice], do: :transparent
+  def classify({:may_pay_cost, _, _, branch}) when is_map(branch), do: :transparent
+  def classify({:move_zone, _, _, opts}) when is_map(opts), do: :transparent
+
+  def classify(:end_turn), do: :transparent
+
+  def classify({tag})
+      when tag in [
+             :encore_create_tokens,
+             :myriad,
+             :proliferate,
+             :put_self_onto_bf_tapped_and_attacking,
+             :station_add_charge_counters
+           ],
+      do: :transparent
+
+  def classify({tag, _})
+      when tag in [
+             :attach_self,
+             :become_renowned,
+             :cascade,
+             :choose_keep_per_type_and_sacrifice,
+             :counter_stack_object,
+             :deal_damage_batch,
+             :destroy,
+             :discard_hand,
+             :living_swap,
+             :lose_game,
+             :lose_unspent_mana,
+             :mobilize,
+             :phase_out,
+             :regenerate,
+             :reveal_hand,
+             :sacrifice,
+             :sacrifice_by_controller,
+             :seq,
+             :skip_next_untap_mass_player,
+             :tap,
+             :tap_mana_lands,
+             :unearth_return,
+             :untap,
+             :win_game
+           ],
+      do: :transparent
+
+  def classify({tag, _, _})
+      when tag in [
+             :add_extra_phase,
+             :attach,
+             :backup_resolve,
+             :choose_color_and_grant_protection,
+             :choose_keep_per_type_and_sacrifice,
+             :cloak,
+             :copy_spell,
+             :counter_and_suspend,
+             :cumulative_upkeep,
+             :deal_damage,
+             :destroy,
+             :discard_cards,
+             :discard_cards_random,
+             :double_counters,
+             :double_power,
+             :draw_cards,
+             :exile_and_suspend,
+             :exile_top,
+             :exile_until,
+             :explore,
+             :fight,
+             :investigate,
+             :manifest_dread,
+             :may,
+             :mill,
+             :retarget,
+             :sacrifice_by,
+             :scry,
+             :shuffle_zone_into_library,
+             :skip_next_untap,
+             :skip_next_untap_mass,
+             :surveil
+           ],
+      do: :transparent
+
+  def classify({tag, _, _, _})
+      when tag in [
+             :cast_from_objects,
+             :change_life,
+             :choose_and_sacrifice,
+             :choose_and_untap,
+             :choose_exile_from_hand_and_plot,
+             :counter_unless_pays,
+             :create_token,
+             :deal_damage_from,
+             :grant_play_permission,
+             :if,
+             :let,
+             :let_int,
+             :let_objects,
+             :manifest,
+             :move_counter,
+             :reveal_hand_and_choose_discard,
+             :reveal_hand_and_choose_exile,
+             :reveal_until_and_move,
+             :search_library,
+             :unless_player_acts
+           ],
+      do: :transparent
+
+  def classify({tag, _, _, _, _})
+      when tag in [
+             :create_token,
+             :look_top_and_pick,
+             :look_top_and_pile_split,
+             :modify_counters,
+             :modify_player_counters,
+             :move_random_card,
+             :remove_counter_if_you_do
+           ],
+      do: :transparent
+
+  def classify({tag, _, _, _, _, _}) when tag in [:choose_and_move], do: :transparent
+
+  def classify(_), do: :unknown
 
   @doc """
   Maps `fun` over direct children within the enclosing ability's scope, rewriting

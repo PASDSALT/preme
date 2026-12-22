@@ -120,6 +120,47 @@ defmodule Preme.ManaPrerequisiteTest do
     assert reversed.players[1].life == 20
   end
 
+  test "graveyard ordering cannot drop the tap dependency or emit the tap twice" do
+    consumer = %{
+      obj(12, [:tap, {:sacrifice, :self}, :discard_hand], {:add_mana, :U, 1})
+      | tapped?: true
+    }
+
+    spare = %{obj(13, [:tap], {:add_mana, :G, 1}) | zone: {:hand, 1}}
+    state = initial(:tap, [])
+
+    state = %{
+      state
+      | objects: Map.merge(state.objects, %{12 => consumer, 13 => spare}),
+        zones: Map.put(state.zones, {:hand, 1}, [13])
+    }
+
+    {:awaiting_input, 1, _, paying, _} = activate(state, 10)
+    {:awaiting_input, 1, _, enabled, _} = activate(paying, 11)
+
+    assert {:awaiting_input, 1, %{kind: :order_graveyard_cards} = order, paused, events} =
+             activate(enabled, 12)
+
+    tap? = &match?(%Preme.Events.TapPermanent{object_id: 12, changed?: true}, &1)
+    assert Enum.count(events, tap?) == 1
+
+    assert {:awaiting_input, 1, p, spent, more} =
+             Engine.handle_action(
+               paused,
+               1,
+               {:respond, order.id, Enum.reverse(order.options.cards)}
+             )
+
+    refute Enum.any?(more, tap?)
+
+    assert {:ok, retained, _} =
+             Engine.handle_action(spent, 1, {:respond, p.id, {:cancel, keep: [12]}})
+
+    assert retained.players[1].life == 19
+    assert retained.players[1].mana_pool.mana[:R] == 1
+    assert retained.players[1].mana_pool.mana[:U] == 1
+  end
+
   test "retaining tap cost retains prerequisite untap" do
     check_dependency(:tap, [])
   end

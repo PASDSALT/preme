@@ -9,14 +9,16 @@ defmodule Preme.AnnouncementRefreshTest do
     )
   end
 
-  defp announcement(abilities) do
+  defp announcement(abilities, kind \\ :spell) do
     spell =
       card("Choice",
-        types: [:sorcery],
+        types: if(kind == :spell, do: [:sorcery], else: [:artifact]),
         mana_cost: %{generic: 0},
         mana_value: 0,
         abilities: abilities
       )
+
+    zone = if kind == :spell, do: :hand, else: :battlefield
 
     {:ok, s, _} =
       Engine.from_setup(%{
@@ -25,7 +27,7 @@ defmodule Preme.AnnouncementRefreshTest do
         step: :precombat_main,
         seed: 17,
         players: %{
-          alice: %{hand: [%{card_def: spell}]},
+          alice: %{zone => [%{card_def: spell}]},
           bob: %{},
           carol: %{
             battlefield: [%{card_def: card("Target", types: [:creature], power: 2, toughness: 2)}]
@@ -33,12 +35,21 @@ defmodule Preme.AnnouncementRefreshTest do
         }
       })
 
-    [id] = Zones.ids(s, {:hand, :alice})
-    {:awaiting_input, :alice, _, next, _} = Engine.handle_action(s, :alice, {:cast_spell, id})
+    action =
+      case kind do
+        :spell ->
+          {:cast_spell, hd(Zones.ids(s, {:hand, :alice}))}
+
+        :activated ->
+          source = Enum.find(Zones.ids(s, :battlefield), &(s.objects[&1].controller_id == :alice))
+          {:activate_ability, source, {:line, 1}}
+      end
+
+    {:awaiting_input, :alice, _, next, _} = Engine.handle_action(s, :alice, action)
     next
   end
 
-  defp modal_spell(count) do
+  defp modal(count, kind) do
     target = %Preme.TargetSpec{id: :t1, filter: {:and, [:permanent, {:type, :creature}]}}
 
     modes = [
@@ -51,21 +62,26 @@ defmodule Preme.AnnouncementRefreshTest do
       %Preme.ModeSpec{id: 2, label: "Gain", effect: {:change_life, :gain, :controller, 1}}
     ]
 
-    announcement([
-      %{
-        kind: :spell,
-        id: {:line, 1},
-        line: 1,
-        targets: [],
-        modes: modes,
-        mode_count: count,
-        effect: nil
-      }
-    ])
+    announcement(
+      [
+        %{
+          kind: kind,
+          cost: [],
+          source_zones: [:battlefield],
+          id: {:line, 1},
+          line: 1,
+          targets: [],
+          modes: modes,
+          mode_count: count,
+          effect: nil
+        }
+      ],
+      kind
+    )
   end
 
   test "losing a required mode cancels once and preserves the departure" do
-    pending = modal_spell(2)
+    pending = modal(2, :spell)
     assert %{kind: :choose_modes} = Prompt.describe(pending, :alice)
     [stack_id] = Zones.ids(pending, :stack)
     entity = pending.objects[stack_id].entity_id
@@ -80,20 +96,22 @@ defmodule Preme.AnnouncementRefreshTest do
              Enum.filter(events, &is_struct(&1, Preme.Events.ActionCancelled))
   end
 
-  test "a departure refreshes the pending mode subset with the same question ID" do
-    state = modal_spell(1)
+  for kind <- [:spell, :activated] do
+    test "a departure refreshes #{kind} modes with the same question ID" do
+      state = modal(1, unquote(kind))
 
-    %{id: id, kind: :choose_modes, choice_spec: {:subset, %{candidates: before}}} =
-      Prompt.describe(state, :alice)
+      %{id: id, kind: :choose_modes, choice_spec: {:subset, %{candidates: before}}} =
+        Prompt.describe(state, :alice)
 
-    assert Enum.map(before, & &1.value) == [1, 2]
-    assert {:awaiting_input, :alice, _, live, _} = Engine.handle_action(state, :carol, :concede)
+      assert Enum.map(before, & &1.value) == [1, 2]
+      assert {:awaiting_input, :alice, _, live, _} = Engine.handle_action(state, :carol, :concede)
 
-    assert %{id: ^id, choice_spec: {:subset, %{candidates: [%{value: 2}]}}} =
-             Prompt.describe(live, :alice)
+      assert %{id: ^id, choice_spec: {:subset, %{candidates: [%{value: 2}]}}} =
+               Prompt.describe(live, :alice)
 
-    assert {:error, :invalid_modes} = Engine.handle_action(live, :alice, {:respond, id, 1})
-    assert {:ok, _, _} = Engine.handle_action(live, :alice, {:respond, id, 2})
+      assert {:error, :invalid_modes} = Engine.handle_action(live, :alice, {:respond, id, 1})
+      assert {:ok, _, _} = Engine.handle_action(live, :alice, {:respond, id, 2})
+    end
   end
 
   test "plan positions and sparse cost indices survive departure before or after a plan locks" do

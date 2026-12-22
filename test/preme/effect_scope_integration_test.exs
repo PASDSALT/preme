@@ -198,6 +198,28 @@ defmodule Preme.EffectScopeIntegrationTest do
     assert Preme.Characteristics.mana_ability?(emblem_mana)
   end
 
+  test "adding a structurally valid instruction without a scope still fails validation" do
+    # All shipped instructions are classified. Let the fallback accept any
+    # future instruction in an isolated copy, leaving the scope gate intact.
+    source = File.read!("lib/preme/ir/validator.ex")
+
+    rejection =
+      "defp do_validate_effect(other, _slots, _vars), do: {:error, {:unsupported_effect, other}}"
+
+    assert source =~ rejection
+    module = Module.concat(__MODULE__, "FutureValidator")
+
+    source
+    |> String.replace("defmodule Preme.IR.Validator do", "defmodule #{inspect(module)} do")
+    |> String.replace(rejection, "defp do_validate_effect(_, _, _), do: :ok")
+    |> Code.compile_string()
+
+    assert :unknown = Preme.IR.EffectScope.classify(:future_leaf)
+
+    assert {:error, {:unsupported_effect, :future_leaf}} =
+             module.validate_effect({:seq, [:future_leaf]})
+  end
+
   test "unclassified effects fail validation even inside a sequence" do
     op = {:new_effect, :controller}
     assert :unknown = Preme.IR.EffectScope.classify(op)

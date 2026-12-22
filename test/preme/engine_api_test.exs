@@ -373,6 +373,36 @@ defmodule Preme.EngineApiTest do
     end
   end
 
+  test "the last seat cannot sample earlier reflexive payments or sacrifices" do
+    state = game([], 2)
+    [source | _] = state.zones.battlefield
+    ctx = %{controller_id: :alice, source_object_id: source}
+    body = %{targets: [], effect: {:change_life, :gain, :controller, 1}}
+
+    op =
+      {:may_pay_cost, :each_player, [{:mana, %{X: 1}}, {:pay_life, 2}],
+       {:reflexive_trigger, body}}
+
+    {:awaiting_input, :alice, _, first, _} = VM.run(state, op, ctx)
+
+    {:awaiting_input, :bob, p, last, _} =
+      Engine.handle_action(first, :alice, {:respond, {:pay_x, 0}})
+
+    assert {VM, :handle_may_pay_cost, %{more_pids: [], paid_entries: [_]}} = p.continuation
+    assert {:error, :batched_private_choices} = Determinize.sample(last, :bob, 41)
+
+    {:awaiting_input, :alice, p, first, _} =
+      VM.run(state, {:choose_keep_per_type_and_sacrifice, :each_player}, ctx)
+
+    answer = Map.new(p.options.candidates_by_type, fn {type, [oid | _]} -> {type, oid} end)
+    {:awaiting_input, :bob, p, last, _} = Engine.handle_action(first, :alice, {:respond, answer})
+
+    assert {VM, :handle_choose_keep_per_type, %{remaining_players: [], sac_oids: [_]}} =
+             p.continuation
+
+    assert {:error, :batched_private_choices} = Determinize.sample(last, :bob, 41)
+  end
+
   test "attempt failures stay linked without consuming steps" do
     s = game()
 

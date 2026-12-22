@@ -25,6 +25,48 @@ defmodule Preme.PhaseBDepartureTest do
   end
 
   describe "Triggers departure refresh unified via TargetPlan / TargetAnnouncement" do
+    test "departure removes a trigger whose remaining mandatory slot has no legal target" do
+      {:ok, s, _} =
+        Engine.from_setup(%{
+          turn_order: [:alice, :bob, :carol],
+          active_player_id: :alice,
+          step: :precombat_main,
+          players: %{
+            alice: %{battlefield: [%{card_def: card("Source", types: [:artifact])}]},
+            bob: %{battlefield: [%{card_def: creature("Bear", 2, 2)}]},
+            carol: %{}
+          }
+        })
+
+      [src, bear] = s.zones.battlefield
+
+      trigger = %PendingTrigger{
+        id: 1,
+        controller_id: :alice,
+        source_object_id: src,
+        source_entity_id: s.objects[src].entity_id,
+        source_name: "Source",
+        ability_id: {:line, 1},
+        line: 1,
+        event: :enters_battlefield,
+        targets: [%TargetSpec{id: :t1, filter: {:type, :creature}, count: 1}],
+        effect: {:destroy, {:slot, :t1}}
+      }
+
+      {:awaiting_input, :alice, p, choosing, _} =
+        Triggers.flush_pending(
+          %{s | pending_triggers: [trigger]},
+          [],
+          {Preme.Turn, :grant_priority_with_sba, %{player_id: :alice}}
+        )
+
+      assert p.options.legal_targets == [{:object, bear}]
+      assert {:ok, final, events} = Engine.handle_action(choosing, :bob, :concede)
+      assert is_nil(final.pending_prompt)
+      assert final.zones.stack == []
+      assert Enum.any?(events, &match?(%Events.TriggerRemoved{}, &1))
+    end
+
     test "handle_trigger_choose_targets keeps trigger when a prior slot's target departs" do
       {:ok, state, _} =
         Engine.from_setup(%{

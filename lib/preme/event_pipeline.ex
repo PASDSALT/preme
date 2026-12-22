@@ -660,34 +660,38 @@ defmodule Preme.EventPipeline do
         finish_batch_and_continue(final_state, new_events, k, prior_events, with_batch?)
 
       {:next, {:draw, %Events.DrawCard{player_id: pid} = draw_ev}, next_batch} ->
-        case List.first(Zones.card_ids(state, {:library, pid})) do
-          nil ->
-            # CR 121.4 / CR 704.5b: Mark player as having attempted to draw from empty library.
-            player = Map.fetch!(state.players, pid)
-            players = Map.put(state.players, pid, %{player | drew_from_empty_library?: true})
-            next_state = %{state | players: players}
+        if Player.live?(state.players, pid) do
+          case List.first(Zones.card_ids(state, {:library, pid})) do
+            nil ->
+              # CR 121.4 / CR 704.5b: Mark player as having attempted to draw from empty library.
+              player = Map.fetch!(state.players, pid)
+              players = Map.put(state.players, pid, %{player | drew_from_empty_library?: true})
+              next_state = %{state | players: players}
 
-            advance_sub_batches(
-              next_state,
-              Batch.append_emitted(next_batch, [%{draw_ev | failed?: true}]),
-              k,
-              prior_events,
-              with_batch?
-            )
+              advance_sub_batches(
+                next_state,
+                Batch.append_emitted(next_batch, [%{draw_ev | failed?: true}]),
+                k,
+                prior_events,
+                with_batch?
+              )
 
-          top_oid ->
-            move = CompoundMove.for_draw(pid, top_oid)
+            top_oid ->
+              move = CompoundMove.for_draw(pid, top_oid)
 
-            advance_draw_sub_batch(
-              state,
-              %{draw_ev | object_id: top_oid},
-              move,
-              next_batch,
-              batch_id,
-              k,
-              prior_events,
-              with_batch?
-            )
+              advance_draw_sub_batch(
+                state,
+                %{draw_ev | object_id: top_oid},
+                move,
+                next_batch,
+                batch_id,
+                k,
+                prior_events,
+                with_batch?
+              )
+          end
+        else
+          advance_sub_batches(state, next_batch, k, prior_events, with_batch?)
         end
 
       {:next, {:draw_move, draw_ev, move}, next_batch} ->
@@ -3004,10 +3008,12 @@ defmodule Preme.EventPipeline do
 
   defp maybe_mark_creature_damage(state, _obj, false, _amt, _deathtouch?), do: state
 
+  # RemoveCounter has no replacement choices. Apply it inline so the next hit
+  # in this batch sees the remaining loyalty or defense for CR 120.10.
   # CR 120.3c: Damage dealt to a planeswalker removes that many loyalty counters
   # (evaluated independently of :creature so creature-planeswalkers get both).
   defp maybe_remove_planeswalker_loyalty(state, oid, true, amt, pre_lki) do
-    execute_damage_counter_sub_event(
+    execute_sub_event(
       state,
       %Events.RemoveCounter{object_id: oid, kind: "loyalty", amount: amt},
       pre_lki
@@ -3019,7 +3025,7 @@ defmodule Preme.EventPipeline do
   # CR 120.3h / CR 310.6: Damage dealt to a battle removes that many defense counters
   # (evaluated independently of :creature / :planeswalker for multi-type permanents).
   defp maybe_remove_battle_defense(state, oid, true, amt, pre_lki) do
-    execute_damage_counter_sub_event(
+    execute_sub_event(
       state,
       %Events.RemoveCounter{object_id: oid, kind: "defense", amount: amt},
       pre_lki

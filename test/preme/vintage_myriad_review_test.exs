@@ -97,6 +97,17 @@ defmodule Preme.VintageMyriadReviewTest do
     out
   end
 
+  test "myriad skips a lost current or queued opponent on refresh", c do
+    {start, source, _} = start(c, [:a, :b, :c, :d], :a, [])
+    {pending, _} = start |> attack(source, {:player, :b}) |> pass_round()
+    assert pending.pending_prompt.options.opponent_id == :c
+    {next, _} = act(pending, :c, :concede)
+    assert next.pending_prompt.options.opponent_id == :d
+    {other, _} = act(pending, :d, :concede)
+    {_, :handle_myriad, meta} = other.pending_prompt.continuation
+    assert meta.remaining == []
+  end
+
   defp decisions(s, accepted, opponents) do
     Enum.reduce(opponents, pass_round(s), fn p, {pending, events} ->
       assert %{

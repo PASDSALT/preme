@@ -703,7 +703,7 @@ defmodule Preme.Combat do
         Map.has_key?(combat.attackers, aid),
         Map.has_key?(state.objects, aid),
         live_blockers = MapSet.new(Map.get(combat.blocked_by, aid, [])),
-        live_target = live_attack_target_for_prune(state, chars_map, combat.attackers[aid]),
+        live_target <- [live_attack_target_for_prune(state, chars_map, combat.attackers[aid])],
         Enum.all?(dist, fn {rec, _amt} ->
           (is_integer(rec) and MapSet.member?(live_blockers, rec)) or
             (not is_nil(live_target) and rec == live_target)

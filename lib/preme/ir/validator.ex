@@ -1468,7 +1468,7 @@ defmodule Preme.IR.Validator do
       {:error, {:invalid_ward_cost_list, costs}}
     else
       with :ok <- validate_list(costs, &validate_ward_cost_element/1) do
-        validate_unique_cost_kinds(costs)
+        Preme.CostLimits.check(costs, :ir)
       end
     end
   end
@@ -1501,7 +1501,7 @@ defmodule Preme.IR.Validator do
       {:error, {:invalid_optional_cost_list, costs}}
     else
       with :ok <- validate_list(costs, &validate_reflexive_optional_cost_element/1) do
-        validate_unique_cost_kinds(costs)
+        Preme.CostLimits.check(costs, :ir)
       end
     end
   end
@@ -1511,7 +1511,7 @@ defmodule Preme.IR.Validator do
       {:error, {:invalid_optional_cost_list, costs}}
     else
       with :ok <- validate_list(costs, &validate_branch_optional_cost_element/1) do
-        validate_unique_cost_kinds(costs)
+        Preme.CostLimits.check(costs, :ir)
       end
     end
   end
@@ -1572,7 +1572,7 @@ defmodule Preme.IR.Validator do
       {:error, {:invalid_spell_cost_list, costs}}
     else
       with :ok <- validate_list(costs, &validate_spell_cost_element/1) do
-        validate_unique_cost_kinds(costs)
+        Preme.CostLimits.check(costs, :ir)
       end
     end
   end
@@ -1660,7 +1660,7 @@ defmodule Preme.IR.Validator do
       {:error, {:invalid_cost_list, costs}}
     else
       with :ok <- validate_list(costs, &validate_cost_element/1) do
-        validate_unique_cost_kinds(costs)
+        Preme.CostLimits.check(costs, :ir)
       end
     end
   end
@@ -4424,35 +4424,6 @@ defmodule Preme.IR.Validator do
   end
 
   defp validate_source_zones(other), do: {:error, {:invalid_source_zones, other}}
-
-  defp validate_unique_cost_kinds(costs) do
-    checks = [
-      {:duplicate_tap_cost, &(&1 == :tap)},
-      {:duplicate_tap_grantor_cost, &(&1 == {:tap_object, :grantor})},
-      {:duplicate_tap_objects_cost, &match?({:tap_objects, _, _}, &1)},
-      {:duplicate_tap_creatures_total_power_cost, &match?({:tap_creatures_total_power, _}, &1)},
-      {:duplicate_sacrifice_self_cost, &(&1 == {:sacrifice, :self})},
-      {:duplicate_sacrifice_cost, &match?({:sacrifice, _, _}, &1)},
-      {:duplicate_discard_self_cost, &(&1 == {:discard, :self})},
-      {:duplicate_discard_hand_cost, &(&1 == :discard_hand)},
-      {:duplicate_discard_cost, &match?({:discard, _, _}, &1)},
-      {:duplicate_discard_random_cost, &match?({:discard_random, _, _}, &1)},
-      {:duplicate_mana_cost, &match?({:mana, _}, &1)},
-      {:duplicate_loyalty_cost, &match?({:loyalty, _}, &1)},
-      {:duplicate_pay_life_cost, &match?({:pay_life, _}, &1)},
-      {:duplicate_pay_energy_cost, &match?({:pay_energy, _}, &1)},
-      {:duplicate_reveal_self_cost, &(&1 == :reveal_self_from_hand)},
-      {:duplicate_return_unblocked_attacker_cost, &match?({:return_unblocked_attacker, _}, &1)}
-    ]
-
-    Enum.reduce_while(checks, :ok, fn {err_tag, matcher}, :ok ->
-      if Enum.count(costs, matcher) > 1 do
-        {:halt, {:error, {err_tag, costs}}}
-      else
-        {:cont, :ok}
-      end
-    end)
-  end
 
   defp validate_exclude_from_var(nil, _eff, _slots, _vars), do: :ok
 

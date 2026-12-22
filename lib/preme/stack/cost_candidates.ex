@@ -8,6 +8,15 @@ defmodule Preme.Stack.CostCandidates do
   alias Preme.GameObject
   alias Preme.Predicate
 
+  alias Preme.Stack.HandPlan
+
+  defp reusable?(kind), do: kind == :add_counters_other or HandPlan.reusable?(kind)
+
+  defp exclusions(kind, selected), do: if(reusable?(kind), do: MapSet.new(), else: selected)
+
+  def reserve(kind, ids, selected),
+    do: if(reusable?(kind), do: selected, else: Enum.into(ids, selected))
+
   def spell(state, player_id, kind, pred, cast_ctx, chars_map \\ nil) do
     ctx = %{controller_id: player_id, source_object_id: cast_ctx.spell_id}
 
@@ -17,18 +26,14 @@ defmodule Preme.Stack.CostCandidates do
     else
       zone = cost_zone(kind, player_id)
 
-      excluded =
-        if kind in [:add_counters_other, :reveal_from_hand],
-          do: MapSet.new(),
-          else: cast_ctx.selected_cost_oids
-
+      excluded = exclusions(kind, cast_ctx.selected_cost_oids)
       select(state, zone, ctx, pred, excluded, chars_map)
     end
   end
 
   def special_action(state, player_id, kind, pred, action_ctx, chars_map) do
     ctx = %{controller_id: player_id, source_object_id: action_ctx.object_id}
-    excluded = if kind == :reveal_from_hand, do: MapSet.new(), else: action_ctx.selected_cost_oids
+    excluded = exclusions(kind, action_ctx.selected_cost_oids)
     select(state, cost_zone(kind, player_id), ctx, pred, excluded, chars_map)
   end
 
@@ -53,8 +58,9 @@ defmodule Preme.Stack.CostCandidates do
     graveyard(state, player_id, source, pred, excluded, chars_map)
   end
 
-  def activation(state, player_id, source, :reveal_from_hand, pred, _excluded, chars_map) do
-    discard(state, player_id, source, pred, MapSet.new(), chars_map)
+  def activation(state, player_id, source, kind, pred, excluded, chars_map)
+      when kind in [:discard, :discard_random, :reveal_from_hand] do
+    discard(state, player_id, source, pred, exclusions(kind, excluded), chars_map)
   end
 
   def controlled_permanents(state, player_id, source, pred, excluded, chars_map \\ nil) do

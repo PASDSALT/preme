@@ -896,7 +896,7 @@ defmodule Preme.SpecialActions do
     player = Map.fetch!(state.players, player_id)
     already_paid = CostFeasibility.paid_life(action_ctx.selected_cost_events, player_id)
 
-    if player.life - already_paid < amount do
+    unless CostFeasibility.can_pay_life?(player.life - already_paid, amount) do
       {:error, :unpayable_cost}
     else
       life_ev = %Events.LifeChange{
@@ -1021,10 +1021,7 @@ defmodule Preme.SpecialActions do
           action_ctx
           | selected_cost_events: action_ctx.selected_cost_events ++ new_events,
             selected_cost_oids:
-              if(cost_kind == :reveal_from_hand,
-                do: action_ctx.selected_cost_oids,
-                else: Enum.into(oids, action_ctx.selected_cost_oids)
-              )
+              CostCandidates.reserve(cost_kind, oids, action_ctx.selected_cost_oids)
         }
 
         with :ok <- check_non_mana_costs(state, player_id, updated_ctx, rest, nil) do

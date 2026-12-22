@@ -150,17 +150,6 @@ defmodule Preme.Stack.ActivationCost do
   end
 
   defp check_element(
-         {:reveal_from_hand, pred, count},
-         %{state: state, player_id: player_id, obj: obj, chars_map: chars_map}
-       )
-       when is_integer(count) and count >= 0 do
-    require_count(
-      CostCandidates.discard(state, player_id, obj, pred, MapSet.new(), chars_map),
-      count
-    )
-  end
-
-  defp check_element(
          {:add_counters_other, pred, kind, count},
          %{state: state, player_id: player_id, obj: obj, chars_map: chars_map}
        )
@@ -192,10 +181,14 @@ defmodule Preme.Stack.ActivationCost do
          {kind, pred, count},
          %{state: state, player_id: player_id, obj: obj, cost: cost, chars_map: chars_map}
        )
-       when kind in [:discard, :discard_random] and is_integer(count) and count >= 0 do
+       when kind in [:discard, :discard_random, :reveal_from_hand] and is_integer(count) and
+              count >= 0 do
     excluded = CostFeasibility.excluded_leavers(obj.object_id, cost)
 
-    require_count(CostCandidates.discard(state, player_id, obj, pred, excluded, chars_map), count)
+    require_count(
+      CostCandidates.activation(state, player_id, obj, kind, pred, excluded, chars_map),
+      count
+    )
   end
 
   defp check_element({:add_counters, :self, kind, n}, %{obj: obj})
@@ -219,7 +212,7 @@ defmodule Preme.Stack.ActivationCost do
   defp check_element({:pay_life, n}, %{state: state, player_id: player_id})
        when is_integer(n) and n >= 0 do
     player = Map.fetch!(state.players, player_id)
-    if n > 0 and player.life < n, do: {:error, :insufficient_life}, else: :ok
+    if CostFeasibility.can_pay_life?(player.life, n), do: :ok, else: {:error, :insufficient_life}
   end
 
   defp check_element({:pay_energy, n}, %{state: state, player_id: player_id})

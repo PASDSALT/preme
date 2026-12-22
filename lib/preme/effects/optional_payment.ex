@@ -298,10 +298,8 @@ defmodule Preme.Effects.OptionalPayment do
     end
   end
 
-  defp check_optional_life_cost(_player, 0), do: :ok
-
-  defp check_optional_life_cost(%Player{life: life}, n) when is_integer(n) and n > 0 do
-    if life >= n, do: :ok, else: {:error, :insufficient_life}
+  defp check_optional_life_cost(%Player{life: life}, n) when is_integer(n) and n >= 0 do
+    if Preme.LifePayment.payable?(life, n), do: :ok, else: {:error, :insufficient_life}
   end
 
   defp check_optional_energy_cost(_player, 0), do: :ok

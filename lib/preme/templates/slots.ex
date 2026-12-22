@@ -2141,7 +2141,7 @@ defmodule Preme.Templates.Slots do
       {:error, {invalid_tag, raw}}
     else
       with {:ok, costs} <- parse_each_cost_element(parts, parser_fn),
-           :ok <- check_unique_costs(costs) do
+           :ok <- Preme.CostLimits.check(costs, :text) do
         {:ok, costs}
       end
     end
@@ -5402,34 +5402,6 @@ defmodule Preme.Templates.Slots do
       true ->
         {:error, {:unsupported_ward_cost_element, seg}}
     end
-  end
-
-  defp check_unique_costs(costs) do
-    checks = [
-      {:duplicate_tap_cost, &(&1 == :tap)},
-      {:duplicate_tap_grantor_cost, &(&1 == {:tap_object, :grantor})},
-      {:duplicate_tap_objects_cost, &match?({:tap_objects, _, _}, &1)},
-      {:duplicate_sacrifice_self_cost, &(&1 == {:sacrifice, :self})},
-      {:duplicate_sacrifice_cost, &match?({:sacrifice, _, _}, &1)},
-      {:duplicate_discard_self_cost, &(&1 == {:discard, :self})},
-      {:duplicate_discard_hand_cost, &(&1 == :discard_hand)},
-      {:duplicate_discard_cost, &match?({:discard, _, _}, &1)},
-      {:duplicate_discard_random_cost, &match?({:discard_random, _, _}, &1)},
-      {:duplicate_exile_self_cost, &(&1 == {:exile, :self})},
-      {:duplicate_exile_from_graveyard_cost, &(&1 == {:exile_from_graveyard, :self})},
-      {:duplicate_return_to_hand_cost, &(&1 == {:return_to_hand, :self})},
-      {:duplicate_return_to_hand_other_cost, &match?({:return_to_hand, _, _}, &1)},
-      {:duplicate_reveal_from_hand_cost, &match?({:reveal_from_hand, _, _}, &1)},
-      {:duplicate_mana_cost, &match?({:mana, _}, &1)},
-      {:duplicate_pay_life_cost, &match?({:pay_life, _}, &1)},
-      {:duplicate_pay_energy_cost, &match?({:pay_energy, _}, &1)},
-      {:duplicate_remove_counters_cost, &match?({:remove_counters, :self, _, _}, &1)},
-      {:duplicate_add_counters_cost, &match?({:add_counters, :self, _, _}, &1)}
-    ]
-
-    Enum.find_value(checks, :ok, fn {err_tag, pred} ->
-      if Enum.count(costs, pred) > 1, do: {:error, {err_tag, costs}}
-    end)
   end
 
   # --- Batch J Helpers: Token Extra Types, Activation Conditions, Costs, Trace ---

@@ -43,7 +43,7 @@ defmodule Preme.Stack.CostFeasibility do
 
   @doc "CR 119.4, 119.4b: a player needs that much life to pay it, but can always pay 0 life."
   @spec can_pay_life?(integer(), integer()) :: boolean()
-  def can_pay_life?(life, amount), do: amount <= 0 or life >= amount
+  defdelegate can_pay_life?(life, amount), to: Preme.LifePayment, as: :payable?
 
   defp check_total_energy_cost(state, player_id, cost) do
     total_energy =
@@ -207,7 +207,7 @@ defmodule Preme.Stack.CostFeasibility do
       when is_list(non_mana_costs) do
     chars_map = chars_map || Characteristics.all(state)
 
-    with :ok <- HandPlan.check_random_limit(non_mana_costs),
+    with :ok <- Preme.CostLimits.check(non_mana_costs, :locked),
          :ok <- check_supported_spell_non_mana_costs(non_mana_costs),
          :ok <-
            check_joint_spell_object_costs(
@@ -308,7 +308,10 @@ defmodule Preme.Stack.CostFeasibility do
     else
       player = Map.fetch!(state.players, player_id)
       already_paid = paid_life(cast_ctx.selected_cost_events, player_id)
-      if player.life - already_paid >= needed, do: :ok, else: {:error, :unpayable_cost}
+
+      if can_pay_life?(player.life - already_paid, needed),
+        do: :ok,
+        else: {:error, :unpayable_cost}
     end
   end
 

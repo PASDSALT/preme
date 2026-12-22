@@ -58,8 +58,7 @@ defmodule Preme.Stack.CostDemands do
 
   def activation_hand(state, player_id, obj, costs, excluded, chars) do
     hand(costs, fn kind, pred ->
-      blocked = if kind == :reveal_from_hand, do: MapSet.new(), else: excluded
-      CostCandidates.discard(state, player_id, obj, pred, blocked, chars)
+      CostCandidates.activation(state, player_id, obj, kind, pred, excluded, chars)
     end)
   end
 

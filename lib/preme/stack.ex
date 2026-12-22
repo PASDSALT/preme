@@ -34,7 +34,6 @@ defmodule Preme.Stack do
   alias Preme.Stack.Cancellation
   alias Preme.Stack.CastChoice
   alias Preme.Stack.CastCost
-  alias Preme.Stack.HandPlan
   alias Preme.Stack.CastPlans
   alias Preme.Stack.CostAssignment
   alias Preme.Stack.CostCandidates
@@ -1565,7 +1564,7 @@ defmodule Preme.Stack do
     # Only permission from the cast plan survives a refresh of live effects.
     plan_mana_any? = Map.get(cast_ctx, :mana_of_any_type?, false)
 
-    with :ok <- HandPlan.check_random_limit(updated_ctx.non_mana_costs) do
+    with :ok <- Preme.CostLimits.check(updated_ctx.non_mana_costs, :locked) do
       pay_locked_costs(state, player_id, updated_ctx, snapshot, plan_mana_any?, events)
     end
   end
@@ -1758,7 +1757,7 @@ defmodule Preme.Stack do
     player = Map.fetch!(state.players, player_id)
     already_paid = CostFeasibility.paid_life(cast_ctx.selected_cost_events, player_id)
 
-    if player.life - already_paid < amount do
+    unless CostFeasibility.can_pay_life?(player.life - already_paid, amount) do
       {:error, :unpayable_cost}
     else
       life_ev = %Events.LifeChange{
@@ -2117,24 +2116,10 @@ defmodule Preme.Stack do
   defp apply_selected_cost_objects(state, player_id, cast_ctx, cost_kind, oids, meta) do
     new_events = CostEvents.selected(state, player_id, cost_kind, oids, meta)
 
-    updated_selected_oids =
-      if cost_kind in [:add_counters_other, :tap, :reveal_from_hand] do
-        cast_ctx.selected_cost_oids
-      else
-        Enum.reduce(oids, cast_ctx.selected_cost_oids, &MapSet.put(&2, &1))
-      end
-
-    updated_ctx = %{
-      cast_ctx
-      | selected_cost_events: cast_ctx.selected_cost_events ++ new_events,
-        selected_cost_oids: updated_selected_oids
-    }
-
-    if cost_kind == :tap do
-      update_selected_cost_oids(updated_ctx, :tap, oids)
-    else
-      maybe_record_revealed_cost_objects(updated_ctx, cost_kind, oids)
-    end
+    cast_ctx
+    |> Map.put(:selected_cost_events, cast_ctx.selected_cost_events ++ new_events)
+    |> update_selected_cost_oids(cost_kind, oids)
+    |> maybe_record_revealed_cost_objects(cost_kind, oids)
   end
 
   # CR 734.1: Revealing a card from hand is reversible (only cards revealed from a library
@@ -2978,10 +2963,6 @@ defmodule Preme.Stack do
     end
   end
 
-  defp update_selected_cost_oids(pay_ctx, kind, _oids)
-       when kind in [:add_counters_other, :reveal_from_hand],
-       do: pay_ctx
-
   defp update_selected_cost_oids(pay_ctx, :tap, oids) do
     Map.put(
       pay_ctx,
@@ -2990,11 +2971,11 @@ defmodule Preme.Stack do
     )
   end
 
-  defp update_selected_cost_oids(pay_ctx, _cost_kind, oids) do
+  defp update_selected_cost_oids(pay_ctx, cost_kind, oids) do
     Map.put(
       pay_ctx,
       :selected_cost_oids,
-      Enum.reduce(oids, pay_ctx.selected_cost_oids, &MapSet.put(&2, &1))
+      CostCandidates.reserve(cost_kind, oids, pay_ctx.selected_cost_oids)
     )
   end
 

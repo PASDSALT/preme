@@ -125,4 +125,47 @@ defmodule Preme.HandPaymentTest do
     assert final.zones[{:hand, :a}] == [only]
     assert Enum.count(events, &is_struct(&1, Events.CardsShown)) == 2
   end
+
+  test "both activation routes allow the same card to be revealed and discarded" do
+    reveal = {:reveal_from_hand, :card, 1}
+
+    for route <- [:activate_ability, :activate_mana_ability],
+        kind <- [:discard, :discard_random],
+        discard = {kind, :card, 1},
+        costs <- [[reveal, discard], [discard, reveal]] do
+      effect =
+        if route == :activate_ability,
+          do: {:change_life, :gain, :controller, 1},
+          else: {:add_mana, :G, 1}
+
+      ability = %{kind: :activated, id: {:line, 1}, line: 1, cost: costs, effect: effect}
+      assert :ok = Validator.validate_ability(ability)
+      {source, other} = cards([reveal], :additional_cost)
+
+      player = %{
+        battlefield: [%{card_def: %{source | abilities: [ability]}}],
+        hand: [%{card_def: other}]
+      }
+
+      {:ok, state, _} =
+        Engine.from_setup(%{
+          turn_order: [:a, :b],
+          active_player_id: :a,
+          step: :precombat_main,
+          players: %{a: player, b: %{}}
+        })
+
+      [id] = state.zones.battlefield
+      [only] = state.zones[{:hand, :a}]
+      next = Engine.handle_action(state, :a, {route, id, ability.id}) |> choose(only)
+      assert {:ok, paid, events} = if(kind == :discard, do: choose(next, only), else: next)
+      assert paid.zones[{:hand, :a}] == []
+
+      assert [%Events.CardsShown{}, %Events.DiscardCard{object_id: ^only}] =
+               Enum.filter(
+                 events,
+                 &(is_struct(&1, Events.CardsShown) or is_struct(&1, Events.DiscardCard))
+               )
+    end
+  end
 end

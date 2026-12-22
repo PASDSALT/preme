@@ -621,31 +621,25 @@ defmodule Preme.PaymentPlanner.Prober do
     # Prefer non-self candidates so we don't misclassify a general object cost
     # (e.g. "Sacrifice a Goblin") as a fixed self-sacrifice or self-tap, while
     # respecting any remaining interactive costs via the shared CostSolver.
-    picked =
-      case Stack.solve_pending_cost_prompt(mid_state, pr, prefer_non_self: meta.oid) do
-        {:ok, chosen} ->
-          chosen
+    case Stack.solve_pending_cost_prompt(mid_state, pr, prefer_non_self: meta.oid) do
+      :error ->
+        # An incomplete probe leaves the ordinary search available.
+        {[], true}
 
-        :error ->
-          non_self = Enum.reject(cands, &(&1 == meta.oid))
+      {:ok, picked} ->
+        spec = %{kind: kind, count: count, candidates: cands}
 
-          if length(non_self) >= count,
-            do: Enum.take(non_self, count),
-            else: Enum.take(cands, count)
-      end
+        next_trace =
+          trace
+          |> Map.update!(:object_costs, &(&1 ++ [spec]))
+          |> record_probe_picked(kind, picked)
 
-    spec = %{kind: kind, count: count, candidates: cands}
+        {mod, fun, ctx} = pr.continuation
 
-    next_trace =
-      trace
-      |> Map.update!(:object_costs, &(&1 ++ [spec]))
-      |> record_probe_picked(kind, picked)
-
-    {mod, fun, ctx} = pr.continuation
-
-    mod
-    |> apply(fun, [mid_state, pr, picked, ctx])
-    |> drive_probe(base, pid, meta, next_trace, acc_events ++ mid_events, depth + 1)
+        mod
+        |> apply(fun, [mid_state, pr, picked, ctx])
+        |> drive_probe(base, pid, meta, next_trace, acc_events ++ mid_events, depth + 1)
+    end
   end
 
   defp drive_probe(

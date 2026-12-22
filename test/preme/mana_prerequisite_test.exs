@@ -161,6 +161,47 @@ defmodule Preme.ManaPrerequisiteTest do
     assert retained.players[1].mana_pool.mana[:U] == 1
   end
 
+  test "a retained counter payment still needs its enabler after sacrifice and graveyard ordering" do
+    consumer =
+      obj(
+        12,
+        [{:remove_counters, :self, "charge", 1}, {:sacrifice, :self}, :discard_hand],
+        {:add_mana, :U, 1}
+      )
+
+    spare = %{obj(13, [:tap], {:add_mana, :G, 1}) | zone: {:hand, 1}}
+    state = initial(:counter, [])
+
+    state = %{
+      state
+      | objects: Map.merge(state.objects, %{12 => consumer, 13 => spare}),
+        zones: Map.put(state.zones, {:hand, 1}, [13])
+    }
+
+    {:awaiting_input, 1, _, paying, _} = activate(state, 10)
+    assert {:error, _} = activate(paying, 12)
+    {:awaiting_input, 1, _, enabled, _} = activate(paying, 11)
+
+    {:awaiting_input, 1, %{kind: :order_graveyard_cards} = order, paused, _} =
+      activate(enabled, 12)
+
+    for cards <- [order.options.cards, Enum.reverse(order.options.cards)] do
+      {:awaiting_input, 1, p, spent, _} =
+        Engine.handle_action(paused, 1, {:respond, order.id, cards})
+
+      assert {:ok, all, _} =
+               Engine.handle_action(spent, 1, {:respond, p.id, {:cancel, keep: :all}})
+
+      assert {:ok, retained, _} =
+               Engine.handle_action(spent, 1, {:respond, p.id, {:cancel, keep: [12]}})
+
+      assert retained.players[1].life == 19
+      assert retained.players == all.players
+      assert retained.objects == all.objects
+      assert retained.zones == all.zones
+    end
+  end
+
   test "retaining tap cost retains prerequisite untap" do
     check_dependency(:tap, [])
   end

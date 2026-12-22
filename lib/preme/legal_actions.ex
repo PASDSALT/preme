@@ -439,18 +439,12 @@ defmodule Preme.LegalActions do
   defp drive_prompt(
          state,
          pid,
-         %Prompt{kind: :remove_counters, options: %{candidates: cands, total: total}} = prompt,
+         %Prompt{kind: :remove_counters} = prompt,
          outer_id,
          depth,
          acc
        ) do
-    answer_res =
-      case Stack.solve_pending_cost_prompt(state, prompt) do
-        {:ok, alloc} -> {:ok, alloc}
-        :error -> build_remove_counters_answer(cands, total)
-      end
-
-    case answer_res do
+    case Stack.solve_pending_cost_prompt(state, prompt) do
       {:ok, alloc} -> try_prompt_answers(state, pid, [alloc], outer_id, depth, acc)
       :error -> {@rejected, acc}
     end
@@ -769,39 +763,4 @@ defmodule Preme.LegalActions do
   end
 
   defp build_division_answer(_targets, _total), do: :error
-
-  defp build_remove_counters_answer(candidates, total) do
-    {alloc, rem_need} =
-      Enum.reduce_while(candidates, {%{}, total}, &accumulate_remove_counter_candidate/2)
-
-    if rem_need == 0, do: {:ok, alloc}, else: :error
-  end
-
-  defp accumulate_remove_counter_candidate(_cand, {acc, need}) when need <= 0 do
-    {:halt, {acc, 0}}
-  end
-
-  defp accumulate_remove_counter_candidate(%{object_id: oid, counters: c_map}, {acc, need}) do
-    {obj_alloc, next_need} = allocate_counters_on_object(c_map, need)
-    next_acc = if map_size(obj_alloc) > 0, do: Map.put(acc, oid, obj_alloc), else: acc
-    {:cont, {next_acc, next_need}}
-  end
-
-  defp allocate_counters_on_object(counters_map, need) do
-    counters_map
-    |> Enum.sort_by(&elem(&1, 0))
-    |> Enum.reduce_while({%{}, need}, fn {kind, avail}, {acc, rem_n} ->
-      cond do
-        rem_n <= 0 ->
-          {:halt, {acc, 0}}
-
-        avail > 0 ->
-          take = min(avail, rem_n)
-          {:cont, {Map.put(acc, kind, take), rem_n - take}}
-
-        true ->
-          {:cont, {acc, rem_n}}
-      end
-    end)
-  end
 end

@@ -1,6 +1,12 @@
 ## 6. Characteristics Read Path (`Preme.Characteristics`)
 
-All rules logic, combat, SBAs, and projections query effective characteristics exclusively via `Characteristics.get/2`, `Characteristics.get!/2`, and `Characteristics.all/1` — never reading `obj.base` or `obj.controller_id` directly.
+Use `ObjectInfo.characteristics/2` when the source may have left its zone
+(CR 113.7a, 608.2h). It returns computed characteristics while live and
+the final computed values after departure. During layer evaluation pass
+the current working map as the third argument. A missing live entry uses
+`Layers.fast_characteristics/1` to avoid recursively evaluating layers.
+
+For live objects, rules logic, combat, SBAs, and projections query effective characteristics via `Characteristics.get/2`, `Characteristics.get!/2`, and `Characteristics.all/1` — never reading `obj.base` or `obj.controller_id` directly.
 
 - Returns `%Preme.Characteristics{name, mana_cost, mana_value, supertypes, types, subtypes, colors, power, toughness, loyalty, defense, keywords, abilities, controller_id}`.
 - A battle has its printed defense outside the battlefield and its current count of defense counters on the battlefield (CR 310.4). Other objects have `defense: nil`. If a copy exception removes the battle type, it clears defense on both the definition and its first face (CR 707.9b).

@@ -27,6 +27,19 @@ Root immutable struct (`format_version: 1`). Serializable via `:erlang.term_to_b
 
 ### 2.2 Objects, Identity & LKI (`Preme.GameObject`, `Preme.LKI`)
 
+`Preme.ObjectInfo.fetch/2` takes an object id. It returns the live object in its
+original zone, its departure record, or `nil` if neither exists. Moving creates
+a new id even when the card immediately returns (CR 400.7). Identity, choices
+and counters use the same rule. Only battlefield objects have attachments.
+`attached_to/2` includes player attachments and `host_id/2` selects object ids.
+Phased-out objects remain in the phasing table and yield no current or last
+known information. Callers supply defaults for missing information.
+
+Use `record/2` only for a question specifically about departure. The pipeline
+captures simultaneous departures before applying the batch. Cleanup retains
+records reachable from game state, including indirect references. Integer
+matches may conservatively retain extra records.
+
 - **CR 400.7 identity:** `object_id` identifies a zone-scoped object; `entity_id` (always non-nil for cards, tokens, and emblems; `nil` only for stack abilities/copies) tracks the physical card/token/emblem across zone changes while `kind` (`:card | :token | :emblem | :ability | :copy`) distinguishes cards from tokens under CR 108.2b / 111.6. Every `MoveZone` to a different zone:
   1. Captures `%Preme.LKI{}` from the live object and its **computed** `%Preme.Characteristics{}` (CR 608.2h), storing it in `state.lki[old_oid]`.
   2. Deletes `old_oid` from `state.objects` and removes it from the source zone.

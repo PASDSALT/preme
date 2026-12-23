@@ -11,6 +11,7 @@ For comparison commands and frozen inputs see [the experiment](README.md).
 
 | Task | Start here | Follow the decision |
 | --- | --- | --- |
+| Read an object after a zone change | `ObjectInfo` | Call `fetch/2` with the original object id. Pass the working map to `characteristics/3` during layers. The event pipeline captures departure records. Projection owns visibility. |
 | Submit a game action | `Engine` | `LegalActions` enumerates options. `Stack` coordinates casts and activations. Keep saved prompt callbacks callable under their original names. |
 | Check player status | `Player.status/2` | Use `live?/2` for a recipient and `lost?/2` when only a recorded loss prohibits an action. Missing players satisfy neither predicate. |
 | Select the effective copy base | `GameObject.effective_copy_base/2` | GameObject supplies the current override. LKI supplies the captured one. |

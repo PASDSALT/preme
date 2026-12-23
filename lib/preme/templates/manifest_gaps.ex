@@ -424,7 +424,7 @@ defmodule Preme.Templates.ManifestGaps do
         Map.get(lc, "decode_copy_exceptions_ir/1", [])
 
     loader_copy_exc_ref_only? =
-      Enum.all?(loader_copy_exc_clauses, fn c -> c.allowed_keys == [] end)
+      nonempty_all?(loader_copy_exc_clauses, fn c -> c.allowed_keys == [] end)
 
     if val_has_copy_exc_map? and loader_copy_exc_ref_only? do
       [
@@ -688,7 +688,7 @@ defmodule Preme.Templates.ManifestGaps do
     only_ref? =
       loader_mods
       |> Enum.filter(&String.contains?(List.first(&1.head) || "", "\"set_base_pt\""))
-      |> Enum.all?(fn c ->
+      |> nonempty_all?(fn c ->
         Enum.any?(c.head, &String.contains?(&1, "ref")) and
           not Enum.any?(c.body_patterns, &String.contains?(&1, "["))
       end)
@@ -721,7 +721,7 @@ defmodule Preme.Templates.ManifestGaps do
         h = List.first(c.head) || ""
         String.contains?(h, "\"grant_keyword\"") and String.contains?(h, "\"layer6\"")
       end)
-      |> Enum.all?(fn c -> Enum.any?(c.guards, &String.contains?(&1, "is_binary")) end)
+      |> nonempty_all?(fn c -> Enum.any?(c.guards, &String.contains?(&1, "is_binary")) end)
 
     if val_param_kws? and binary_only? do
       [
@@ -772,7 +772,7 @@ defmodule Preme.Templates.ManifestGaps do
     loader_ref_only? =
       loader_mods
       |> Enum.filter(&String.contains?(List.first(&1.head) || "", "\"set_name\""))
-      |> Enum.all?(fn c ->
+      |> nonempty_all?(fn c ->
         String.contains?(List.first(c.head) || "", "ref") and c.body_patterns == []
       end)
 
@@ -1740,4 +1740,7 @@ defmodule Preme.Templates.ManifestGaps do
     |> String.trim_leading(":")
     |> String.trim_trailing("?")
   end
+
+  defp nonempty_all?([], _predicate), do: false
+  defp nonempty_all?(clauses, predicate), do: Enum.all?(clauses, predicate)
 end

@@ -310,7 +310,6 @@ defmodule Preme.Templates.Manifest do
       "card_filter" => stringify_map(st.card_filter),
       "hand_cycling_card_filter" => stringify_map(st.hand_cycling_card_filter),
       "cycling_type" => stringify_map(st.cycling_type_card_types),
-      "discard_card_filter_types" => stringify_map(st.discard_card_filter_types),
       "protection_quality_list" => stringify_map(st.protection_quality),
       "sac_permanent_filter" => stringify_map(st.sac_permanent_filter),
       "dynamic_pt_mod" => stringify_map(st.dynamic_pt_mod),
@@ -321,6 +320,14 @@ defmodule Preme.Templates.Manifest do
       "for_each_value" => stringify_map(st.for_each_value),
       "player_keyword" => stringify_map(st.player_keyword)
     }
+
+    case Map.keys(table_map) -- slot_type_strs do
+      [] ->
+        :ok
+
+      unused ->
+        raise "templates/manifest.ex has closed values for unknown slots: #{inspect(unused)}"
+    end
 
     parse_value_clauses = Map.fetch!(sc, "parse_value/3")
 
@@ -355,6 +362,7 @@ defmodule Preme.Templates.Manifest do
 
     %{
       "slot_types" => slot_type_strs,
+      "discard_card_filter_types" => stringify_map(st.discard_card_filter_types),
       "literal_braces_regex" => st.literal_braces_regex,
       "canonical_mana_cost_regex" => st.canonical_mana_cost_regex,
       "canonical_mana_cost_x_regex" => st.canonical_mana_cost_x_regex,

@@ -135,6 +135,79 @@ defmodule Preme.DamageGridTest do
 
   def done(s, _, events), do: {:ok, s, events}
 
+  test "protection removes one source before the recipient total is recorded" do
+    target =
+      body(
+        %{"name" => "x", "kw" => [], "toxic" => 0, "p" => 1, "t" => 8, "pro" => "red"},
+        [],
+        nil
+      )
+
+    {s, l} =
+      game(
+        %{
+          alice: %{battlefield: [x: target]},
+          bob: %{battlefield: [red: "Hill Giant", green: "Bear Cub"]}
+        },
+        [:alice, :bob]
+      )
+
+    hits =
+      for {src, n} <- [{l.red, 4}, {l.green, 2}],
+          do: %Events.DealDamage{source_id: src, target: {:object, l.x}, amount: n}
+
+    {u, _} = Preme.EventPipeline.apply_all(s, hits)
+    assert u.objects[l.x].damage_marked == 2
+    assert [%{text: "is dealt", triggering_event: %{amount: 2}}] = u.pending_triggers
+  end
+
+  test "dealing and receiving in one batch queue independent totals in order" do
+    watcher = %{card("Hill Giant") | abilities: [watch("deals", 1), watch("is dealt", 2)]}
+
+    {s, l} =
+      game(%{alice: %{battlefield: [x: watcher]}, bob: %{battlefield: [y: "Bear Cub"]}}, [
+        :alice,
+        :bob
+      ])
+
+    hits =
+      for {src, to, n} <- [{l.x, l.y, 3}, {l.y, l.x, 2}],
+          do: %Events.DealDamage{source_id: src, target: {:object, to}, amount: n}
+
+    {u, _} = Preme.EventPipeline.apply_all(s, hits)
+
+    assert Enum.map(u.pending_triggers, &{&1.text, &1.triggering_event.amount}) == [
+             {"is dealt", 2},
+             {"deals", 3}
+           ]
+  end
+
+  defp unblocked(keywords, changes) do
+    attacker = %{"name" => "a1", "p" => 2, "t" => 4, "kw" => keywords, "toxic" => 0}
+
+    [result] =
+      run(%{"a" => [attacker], "b" => [], "attacks" => [["a1", "B", []]], "changes" => changes})
+
+    result
+  end
+
+  test "a creature you control triggers once in each double strike damage step" do
+    assert %{steps: [first, second]} = unblocked(["double strike"], [])
+
+    for step <- [first, second] do
+      assert Enum.filter(step.triggers, &(hd(&1) == "side")) ==
+               [["side", "yours combat", 2], ["side", "yours to player", 2]]
+    end
+  end
+
+  test "Furnace doubles infect damage before poison and damage triggers" do
+    result = unblocked(["infect"], [["furnace"]])
+    assert result.poison == %{"B" => 4}
+    assert result.life["B"] == 60
+    assert [step] = result.steps
+    assert ["a1", "deals", 4] in step.triggers
+  end
+
   # Generated with scripts/damage_fixture.py from an independent model.
   test "all and only the predicted damage outcomes are reachable" do
     for line <- File.stream!(Path.expand("../fixtures/damage.jsonl", __DIR__)) do

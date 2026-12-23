@@ -7,6 +7,7 @@ the order of replacement and prevention effects and how a shield is spread (616.
 
 Usage: python3 damage_model.py check            rules examples and rulings
        python3 damage_model.py faults           break the model on purpose; the checks must notice
+       python3 damage_model.py triggers > test/fixtures/damage_triggers.json
        python3 damage_model.py grid OUT.jsonl   predictions for generated combinations
 """
 import dataclasses, itertools, json, sys
@@ -78,13 +79,16 @@ class Trigger:
 
     def fire(self, hits):
         """Amounts of each occurrence, one entry per trigger (603.2c, 120.9)."""
+        return tuple(sorted(n for _, _, n in self.observations(hits)))
+
+    def observations(self, hits):
         got = defaultdict(int)
         for h in hits:
             if (not self.src or h.src in self.src) and (not self.to or h.to in self.to) and self.combat in (None, h.combat):
                 gs = self.group_src and FAULT != "passive trigger counts sources"
                 gt = self.group_to and FAULT != "source trigger counts recipients"
                 got[(None if gs else h.src, None if gt else h.to)] += h.n
-        return tuple(sorted(n for n in got.values() if n >= self.least))
+        return [(a, b, n) for (a, b), n in got.items() if n >= self.least]
 
 
 @dataclass
@@ -386,6 +390,43 @@ def invariants(cell):
     return bad
 
 
+def trigger_grid():
+    """Independent observations after prevention. x is the observer, y an ally,
+    z an opposing creature and w a planeswalker. C has left on alternate boards.
+    The engine test compares both endpoints, including absent grouped endpoints.
+    """
+    settings = []
+    for src, to, status in itertools.product(("self", "predicate", "controller", "any", "opponent"),
+                                              ("any", "player", "opponent", "creature", "self"),
+                                              ("either", "combat", "noncombat")):
+        passive = to == "self"
+        allowed = (src == "self" and status == "either" if passive else
+                   src in ("self", "predicate") or (src == "controller" and to == "opponent"))
+        settings.append([src, to, status, allowed])
+
+    boards = []
+    for combat, left, change, pairs in itertools.product(
+            (True, False), (False, True),
+            (None, Effect("prevent", "each", 1), Effect("fog", "all"), Effect("twice", "double")),
+            ([("x", "B", 2)], [("x", "B", 2), ("x", "C", 3)],
+             [("y", "x", 1), ("z", "x", 4), ("x", "z", 3), ("y", "w", 2)],
+             [("x", "A", 1), ("y", "B", 4), ("z", "B", 2), ("x", "B", 3)])):
+        hits = [Hit(a, b, n, combat) for a, b, n in pairs if not (left and b == "C")]
+        [(dealt, _)] = settle(hits, [change] if change else [])
+        expected = []
+        for src, to, status, allowed in settings:
+            if not allowed:
+                continue
+            sources = () if to == "self" else ("x",) if src == "self" else ("x", "y")
+            targets = dict(any=(), player=("A", "B", "C"), opponent=("B", "C"),
+                           creature=("x", "y", "z"), self=("x",))[to]
+            trigger = Trigger("watch", sources, targets, dict(combat=True, noncombat=False).get(status),
+                              group_src=to == "self", group_to=to == "any")
+            expected.append(trigger.observations(dealt))
+        boards.append([left, combat, [[h.src, h.to, h.n] for h in dealt], expected])
+    return [settings, boards]
+
+
 def main():
     global FAULT
     cmd = sys.argv[1] if len(sys.argv) > 1 else "check"
@@ -398,6 +439,8 @@ def main():
         for f in FAULTS:
             FAULT = f; hit = [n for n, _, g, w in checks() if g != w]; print(("caught" if hit else "MISSED"), f, "->", "; ".join(hit))
         FAULT = None
+    if cmd == "triggers":
+        print(json.dumps(trigger_grid(), separators=(",", ":")))
     if cmd == "grid":
         n = multi = bad = 0; kinds = defaultdict(int)
         with open(sys.argv[2], "w") as fh:

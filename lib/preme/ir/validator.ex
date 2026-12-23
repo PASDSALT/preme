@@ -887,10 +887,15 @@ defmodule Preme.IR.Validator do
     do: :ok
 
   # CR 614.12a: A subtype chosen as the source entered ("of the chosen type").
-  defp do_validate_predicate({:subtype, {:chosen, :creature_type}}, _root, _mode), do: :ok
+  defp do_validate_predicate({:subtype, {:chosen, :creature_type}}, _root, mode)
+       when mode != :payment, do: :ok
+
   defp do_validate_predicate({:supertype, st}, _root, _mode) when st in @supertypes, do: :ok
   defp do_validate_predicate({:color, c}, _root, _mode) when c in @card_colors, do: :ok
-  defp do_validate_predicate({:color, {:chosen, :color}}, _root, _mode), do: :ok
+
+  defp do_validate_predicate({:color, {:chosen, :color}}, _root, mode) when mode != :payment,
+    do: :ok
+
   defp do_validate_predicate({:keyword, kw}, _root, _mode), do: validate_queryable_keyword(kw)
 
   defp do_validate_predicate({:controller, rel}, _root, _mode)
@@ -977,12 +982,13 @@ defmodule Preme.IR.Validator do
     end
   end
 
-  defp do_validate_predicate({:mana_value_eq, :x}, _root, _mode), do: :ok
+  defp do_validate_predicate({:mana_value_eq, :x}, _root, mode) when mode != :payment, do: :ok
 
   defp do_validate_predicate({:mana_value_eq, n}, _root, _mode) when is_integer(n) and n >= 0,
     do: :ok
 
-  defp do_validate_predicate({:mana_value_cmp, op, :x}, _root, _mode) when op in @cmp_ops, do: :ok
+  defp do_validate_predicate({:mana_value_cmp, op, :x}, _root, mode)
+       when mode != :payment and op in @cmp_ops, do: :ok
 
   defp do_validate_predicate({:first_spell_cast_this_turn, zone_req}, _root, _mode)
        when zone_req in [:any, :exile],
@@ -1768,17 +1774,17 @@ defmodule Preme.IR.Validator do
 
   defp validate_spell_cost_element({:sacrifice, pred, count})
        when is_integer(count) and count > 0 do
-    validate_predicate(pred)
+    do_validate_predicate(pred, nil, :payment)
   end
 
   defp validate_spell_cost_element({:discard, pred, count})
        when is_integer(count) and count > 0 do
-    validate_predicate(pred)
+    do_validate_predicate(pred, nil, :payment)
   end
 
   defp validate_spell_cost_element({:discard_random, pred, count})
        when is_integer(count) and count > 0 do
-    validate_predicate(pred)
+    do_validate_predicate(pred, nil, :payment)
   end
 
   defp validate_spell_cost_element({:pay_life, n}) when is_integer(n) and n > 0, do: :ok
@@ -1786,13 +1792,13 @@ defmodule Preme.IR.Validator do
   defp validate_spell_cost_element({kind, pred, count})
        when kind in [:return_to_hand, :exile_from_graveyard, :exile_permanent, :reveal_from_hand] and
               is_integer(count) and count > 0 do
-    validate_predicate(pred)
+    do_validate_predicate(pred, nil, :payment)
   end
 
   defp validate_spell_cost_element({:add_counters_other, pred, kind, count})
        when is_binary(kind) and is_integer(count) and count > 0 do
     if valid_permanent_counter_kind?(kind) do
-      validate_predicate(pred)
+      do_validate_predicate(pred, nil, :payment)
     else
       {:error, {:unsupported_counter_kind, kind}}
     end
@@ -1800,13 +1806,13 @@ defmodule Preme.IR.Validator do
 
   defp validate_spell_cost_element({:remove_counters_among, pred, :any, count})
        when is_integer(count) and count > 0 do
-    validate_predicate(pred)
+    do_validate_predicate(pred, nil, :payment)
   end
 
   defp validate_spell_cost_element({:remove_counters_among, pred, kind, count})
        when is_binary(kind) and is_integer(count) and count > 0 do
     if valid_permanent_counter_kind?(kind) do
-      validate_predicate(pred)
+      do_validate_predicate(pred, nil, :payment)
     else
       {:error, {:unsupported_counter_kind, kind}}
     end
@@ -1848,7 +1854,7 @@ defmodule Preme.IR.Validator do
 
   def validate_cost_element({:tap_objects, pred, count} = elem)
       when is_integer(count) and count > 0 do
-    validate_predicate(pred, elem)
+    do_validate_predicate(pred, elem, :payment)
   end
 
   def validate_cost_element({:tap_creatures_total_power, n}) when is_integer(n) and n > 0, do: :ok
@@ -1868,31 +1874,31 @@ defmodule Preme.IR.Validator do
   end
 
   def validate_cost_element({:sacrifice, pred, count}) when is_integer(count) and count > 0 do
-    validate_predicate(pred)
+    do_validate_predicate(pred, nil, :payment)
   end
 
   def validate_cost_element({:discard, :self}), do: :ok
   def validate_cost_element(:discard_hand), do: :ok
 
   def validate_cost_element({:discard, pred, count}) when is_integer(count) and count > 0 do
-    validate_predicate(pred)
+    do_validate_predicate(pred, nil, :payment)
   end
 
   def validate_cost_element({:discard_random, pred, count})
       when is_integer(count) and count > 0 do
-    validate_predicate(pred)
+    do_validate_predicate(pred, nil, :payment)
   end
 
   def validate_cost_element({kind, pred, count})
       when kind in [:return_to_hand, :exile_from_graveyard, :exile_permanent, :reveal_from_hand] and
              is_integer(count) and count > 0 do
-    validate_predicate(pred)
+    do_validate_predicate(pred, nil, :payment)
   end
 
   def validate_cost_element({:add_counters_other, pred, kind, count})
       when is_binary(kind) and is_integer(count) and count > 0 do
     if valid_permanent_counter_kind?(kind),
-      do: validate_predicate(pred),
+      do: do_validate_predicate(pred, nil, :payment),
       else: {:error, {:unsupported_counter_kind, kind}}
   end
 

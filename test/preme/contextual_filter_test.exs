@@ -2,6 +2,121 @@ defmodule Preme.ContextualFilterTest do
   use ExUnit.Case, async: true
   alias Preme.{CombatState, GameState, Predicate}
 
+  test "contextual predicates select the same objects for payments, effects and counts" do
+    alias Preme.Stack.{CostCandidates, CounterRemoval}
+    alias Preme.IR.Eval
+
+    card = %Preme.CardDefinition{
+      name: "Body",
+      oracle_id: "body",
+      layout: "normal",
+      types: [:creature],
+      power: 2,
+      toughness: 2,
+      supported?: true
+    }
+
+    obj = %{card_def: card, counters: %{"charge" => 1}}
+    board = %{battlefield: [obj, Map.put(obj, :tapped?, true)]}
+
+    {:ok, s, _} =
+      Preme.Engine.from_setup(%{
+        turn_order: [:alice, :bob],
+        active_player_id: :alice,
+        step: :precombat_main,
+        seed: 1,
+        players: %{alice: board, bob: %{}}
+      })
+
+    [src, oid] = s.zones.battlefield
+    s = put_in(s.turn_history.damage_dealt_this_turn, MapSet.new([{src, oid}]))
+    s = %{s | combat: %CombatState{attackers: %{oid => {:player, :bob}}}}
+    ctx = %{controller_id: :alice, source_object_id: src}
+
+    cast = %{
+      spell_id: src,
+      object_id: src,
+      selected_cost_events: [],
+      selected_cost_oids: MapSet.new()
+    }
+
+    chars = Preme.Characteristics.all(s)
+
+    for pred <- [
+          :attacking,
+          :attacking_or_blocking,
+          :tapped,
+          :was_dealt_damage,
+          :dealt_damage_by_self_this_turn,
+          :other,
+          :self,
+          :nontoken,
+          :token,
+          {:has_counter, "charge"}
+        ],
+        filter <- [pred, {:not, pred}] do
+      expected =
+        Enum.filter([src, oid], fn id ->
+          positive =
+            case pred do
+              :self -> id == src
+              :token -> false
+              :nontoken -> true
+              {:has_counter, _} -> true
+              _ -> id == oid
+            end
+
+          positive == (filter == pred)
+        end)
+
+      assert expected == CostCandidates.spell(s, :alice, :sacrifice, filter, cast, chars),
+             inspect(filter)
+
+      assert expected ==
+               CostCandidates.activation(
+                 s,
+                 :alice,
+                 s.objects[src],
+                 :sacrifice,
+                 filter,
+                 MapSet.new(),
+                 chars
+               ),
+             inspect(filter)
+
+      assert expected == CostCandidates.special_action(s, :alice, :sacrifice, filter, cast, chars),
+             inspect(filter)
+
+      assert expected ==
+               Enum.map(
+                 CounterRemoval.candidates(s, :alice, filter, :any, cast, chars),
+                 & &1.object_id
+               ),
+             inspect(filter)
+
+      assert expected ==
+               Preme.Effects.ObjectChoices.controlled_battlefield_candidates(
+                 s,
+                 :alice,
+                 filter,
+                 ctx
+               ),
+             inspect(filter)
+
+      assert length(expected) ==
+               Eval.eval_int(s, {:count, {:objects_in, :battlefield, filter}}, ctx, %{}),
+             inspect(filter)
+
+      assert Eval.eval_bool(
+               s,
+               {:any_player_satisfies, :any_player, {:controls_count_cmp, filter, :gte, 1}},
+               ctx,
+               %{}
+             ) == (expected != []),
+             inspect(filter)
+    end
+  end
+
   test "live and departed objects supply combat and history facts under negation" do
     obj = %{
       object_id: 7,
@@ -57,6 +172,19 @@ defmodule Preme.ContextualFilterTest do
         assert Predicate.matches_object?(chars, pred, ctx), inspect(pred)
         refute Predicate.matches_object?(chars, {:not, pred}, ctx), inspect(pred)
       end
+    end
+  end
+
+  test "payment predicates cannot depend on unavailable choices or X" do
+    for pred <- [
+          {:color, {:chosen, :color}},
+          {:subtype, {:chosen, :creature_type}},
+          {:mana_value_eq, :x},
+          {:mana_value_cmp, :lte, :x}
+        ] do
+      cost = {:sacrifice, {:and, [:permanent, {:not, pred}]}, 1}
+      assert {:error, _} = Preme.IR.Validator.validate_cost_element(cost)
+      assert {:error, _} = Preme.IR.Validator.validate_spell_cost_list([cost])
     end
   end
 

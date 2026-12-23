@@ -162,6 +162,7 @@ defmodule Preme.Templates.DryRun do
       format_errors("Decode errors (per proposed entry)", res.decode_errors) ++
         format_errors("D18/D19 template check errors", res.check_errors) ++
         format_errors("Pool ambiguity errors", res.pool_ambiguity_errors) ++
+        format_errors("Rejected abilities", Map.get(res, :rejected_abilities, [])) ++
         format_foundations_changes(res.foundations_changes) ++
         format_unused_proposed(Map.get(res, :unused_proposed_ids, [])) ++
         format_exile_link_warnings(Map.get(res, :exile_link_warnings, [])) ++
@@ -403,6 +404,7 @@ defmodule Preme.Templates.DryRun do
        decode_errors: [],
        check_errors: [],
        pool_ambiguity_errors: pool_amb_errs,
+       rejected_abilities: Enum.flat_map(chunk_results, & &1.rejected_abilities),
        proposed_ids: proposed_ids,
        unused_proposed_ids: unused_proposed_ids,
        exile_link_warnings: exile_link_warnings,
@@ -433,6 +435,12 @@ defmodule Preme.Templates.DryRun do
       no_longer_compiling: nlc,
       changed_cards: cc,
       exile_link_warnings: warnings,
+      rejected_abilities:
+        for(
+          %{validation_error: error} = ab <- merged_res.abilities,
+          not is_nil(error),
+          do: {ab.card_name, ab.line, error}
+        ),
       merged_ability_keys: merged_keys
     }
   end

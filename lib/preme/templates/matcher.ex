@@ -278,6 +278,33 @@ defmodule Preme.Templates.Matcher do
     end
   end
 
+  @doc "Like match/3, returning the first validator rejection if every candidate fails."
+  def match_with_reason(library, ab, opts) do
+    # Candidates are tried through several nested parsers. Keep the diagnostic
+    # local to this call, including when a quoted ability starts another match.
+    key = {__MODULE__, :validation}
+    previous = Process.put(key, :collecting)
+
+    try do
+      case {match(library, ab, opts), Process.get(key)} do
+        {:nomatch, {:error, reason}} -> {:invalid_ability, reason}
+        {result, _} -> result
+      end
+    after
+      if previous == nil, do: Process.delete(key), else: Process.put(key, previous)
+    end
+  end
+
+  defp validate_candidate(ability, opts \\ []) do
+    result = Validator.validate_ability(ability, opts)
+    key = {__MODULE__, :validation}
+
+    if match?({:error, _}, result) and Process.get(key) == :collecting,
+      do: Process.put(key, result)
+
+    result
+  end
+
   @doc """
   Computes whole-card matcher options (`[spell_card?: ..., station_card?: ...]`)
   once per card before matching its individual normalized abilities.
@@ -478,7 +505,7 @@ defmodule Preme.Templates.Matcher do
           source_zones: [:battlefield]
         }
 
-        if Validator.validate_ability(ab) == :ok,
+        if validate_candidate(ab) == :ok,
           do: [{%{targets: specs, effect: effect, text: text}, raw_ids}],
           else: []
       end)
@@ -607,7 +634,7 @@ defmodule Preme.Templates.Matcher do
   defp build_keyword_ability_matches({:ok, [_ | _] = kws, tids}, line) do
     compiled = %{id: {:line, line}, line: line, kind: :keyword, keywords: kws}
 
-    if Validator.validate_ability(compiled) == :ok do
+    if validate_candidate(compiled) == :ok do
       [
         {compiled,
          %{
@@ -930,7 +957,7 @@ defmodule Preme.Templates.Matcher do
          false <-
            Map.get(default_ctx, :forbid_self_other?, false) and
              ir_contains_other_atom?(compiled),
-         :ok <- Validator.validate_ability(compiled, allow_grantor?: allow_grantor?) do
+         :ok <- validate_candidate(compiled, allow_grantor?: allow_grantor?) do
       trace_tags = apply_resolved_subject_trace(trace_tags, resolved_info)
       {_, sub_ids, nested_ids, breakdowns} = split_trace_ids(trace_tags)
 
@@ -1035,7 +1062,7 @@ defmodule Preme.Templates.Matcher do
       statics: stamped
     }
 
-    if Validator.validate_ability(compiled, allow_grantor?: allow_grantor?) == :ok do
+    if validate_candidate(compiled, allow_grantor?: allow_grantor?) == :ok do
       [
         {compiled,
          %{
@@ -1188,7 +1215,7 @@ defmodule Preme.Templates.Matcher do
       |> Map.merge(%{id: {:line, line}, line: line, text: text, targets: specs, effect: effect})
       |> apply_composed_restrictions(restrictions)
 
-    if Validator.validate_ability(compiled, allow_grantor?: allow_grantor?) == :ok do
+    if validate_candidate(compiled, allow_grantor?: allow_grantor?) == :ok do
       extra = restriction_template_ids(restrictions)
 
       {clause_ids, sub_ids, nested_ids, breakdowns} =
@@ -1280,7 +1307,7 @@ defmodule Preme.Templates.Matcher do
         effect: effect
       }
 
-      if Validator.validate_ability(compiled) == :ok do
+      if validate_candidate(compiled) == :ok do
         {clause_ids, sub_ids, nested_ids, breakdowns} = split_trace_ids(raw_clause_ids)
 
         [
@@ -1519,7 +1546,7 @@ defmodule Preme.Templates.Matcher do
         do: Map.merge(compiled, %{targets: [], effect: nil}),
         else: compiled
 
-    if Validator.validate_ability(compiled) == :ok do
+    if validate_candidate(compiled) == :ok do
       {clause_ids, sub_ids, nested_ids, breakdowns} = split_trace_ids(raw_clause_ids)
       {p_own, p_sub, p_nest, _} = split_trace_ids(p_trace)
       header_line_ids = normalize_id_list([header_id | p_own ++ p_sub ++ p_nest])

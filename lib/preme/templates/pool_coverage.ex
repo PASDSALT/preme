@@ -285,6 +285,7 @@ defmodule Preme.Templates.PoolCoverage do
       "normalized" => ab.normalized,
       "spell_card" => ab.spell_card?,
       "matched" => ab.matched?,
+      "validation_error" => Map.get(ab, :validation_error),
       "stage" => if(ab.stage, do: Atom.to_string(ab.stage), else: nil),
       "template_ids" => ab.template_ids,
       "subject_template_ids" => Map.get(ab, :subject_template_ids, []),
@@ -565,7 +566,7 @@ defmodule Preme.Templates.PoolCoverage do
 
     {rev_results, rev_compiled, all_ok?} =
       Enum.reduce(norm_abilities, {[], [], true}, fn ab, {res_acc, comp_acc, ok?} ->
-        case Matcher.match(library, ab, options) do
+        case Matcher.match_with_reason(library, ab, options) do
           {:ok, compiled, meta} ->
             item = %{
               oracle_id: meta_ctx.oracle_id,
@@ -591,8 +592,13 @@ defmodule Preme.Templates.PoolCoverage do
 
             {[item | res_acc], [compiled | comp_acc], ok?}
 
-          :nomatch ->
+          failure ->
             item = %{
+              validation_error:
+                case failure do
+                  {:invalid_ability, reason} -> inspect(reason)
+                  :nomatch -> nil
+                end,
               oracle_id: meta_ctx.oracle_id,
               card_name: meta_ctx.card_name,
               layout: meta_ctx.layout,

@@ -79,9 +79,12 @@ defmodule Preme.Templates do
     options = Matcher.card_options(norm_abilities, spell_card?)
 
     Enum.reduce_while(norm_abilities, {:ok, []}, fn ab, {:ok, acc} ->
-      case Matcher.match(library, ab, options) do
+      case Matcher.match_with_reason(library, ab, options) do
         {:ok, compiled, _meta} ->
           {:cont, {:ok, acc ++ [compiled]}}
+
+        {:invalid_ability, reason} ->
+          {:halt, {:unsupported, {:invalid_ability, ab.line, ab.text, reason}}}
 
         :nomatch ->
           {:halt, {:unsupported, {:unmatched_ability, ab.line, ab.text}}}

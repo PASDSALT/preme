@@ -3,15 +3,8 @@
 # inputs to Collection, so the executor does not need to produce every ordering.
 revision = "569870802f8549b6f3f897ee8e9e5a2c85bbc3da"
 
-for file <- ["damage_batch", "occurrences", "collection"] do
-  {src, 0} = System.cmd("git", ["show", "#{revision}:lib/preme/triggers/#{file}.ex"])
-
-  src
-  |> String.replace("Preme.Triggers.DamageBatch", "Prior.DamageBatch")
-  |> String.replace("Preme.Triggers.Occurrences", "Prior.Occurrences")
-  |> String.replace("defmodule Preme.Triggers.Collection", "defmodule Prior.Collection")
-  |> Code.compile_string()
-end
+Code.require_file("prior_triggers.exs", __DIR__)
+PriorTriggers.load(revision)
 
 alias Preme.{CardDefinition, Engine, Events, IR.Validator, Triggers.Collection}
 
@@ -30,7 +23,16 @@ expected =
       record
   end)
 
-true = Enum.sort(expected) == Enum.sort(new["extract_subjects/3"])
+# Six literal predicates became three observation shapes. Compare the
+# unchanged inventory separately from the behavioral parity check below.
+partition = fn records ->
+  Enum.split_with(records, fn %{head: [tag | _]} -> String.starts_with?(tag, "{:damage,") end)
+end
+
+{before_damage, expected} = partition.(expected)
+{after_damage, actual} = partition.(new["extract_subjects/3"])
+{6, 3} = {length(before_damage), length(after_damage)}
+true = Enum.sort(expected) == Enum.sort(actual)
 IO.puts("Matched #{length(expected)} predicate records")
 
 abilities =
@@ -45,9 +47,9 @@ abilities =
             {{:any_of, [:attacks, :attacks_alone]}, :self},
             {{:any_of, [:draws_card, {:nth_card_drawn, 2}]}, :any},
             {{:any_of, [:time_counter_removed, :last_time_counter_removed]}, :self},
-            {:deals_damage, :self},
-            {:is_dealt_damage, :self},
-            {:deals_combat_damage_to_player, :self},
+            {{:damage, {:either, :any}}, :self},
+            {{:damage, {:either, :self}}, :self},
+            {{:damage, {:combat, :player}}, :self},
             {:becomes_tapped, :self},
             {:cast_spell, :any},
             {:life_gained, :any},

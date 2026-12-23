@@ -55,13 +55,7 @@ defmodule Preme.IR.TriggerReferences do
     becomes_blocked: :object,
     blocks_creature: :object,
     becomes_blocked_by: :object,
-    is_dealt_damage: :object,
-    deals_combat_damage_to_player: :both,
-    deals_combat_damage_to_creature: :object,
-    deals_damage: :object,
     activates_nonmana_ability: :player,
-    deals_combat_damage: :object,
-    deals_noncombat_damage_to_opponent: :neither,
     cast_spell: :both,
     becomes_targeted: :both,
     becomes_tapped: :object,
@@ -84,6 +78,8 @@ defmodule Preme.IR.TriggerReferences do
 
   defp supports?({:any_of, events}, ref) when is_list(events),
     do: events != [] and Enum.all?(events, &supports?(&1, ref))
+
+  defp supports?({:damage, _} = event, ref), do: Preme.IR.DamageTrigger.supports?(event, ref)
 
   defp supports?({tag, _}, :player)
        when tag in [:step_begins, :nth_card_drawn, :attacks_with_count], do: true

@@ -3574,6 +3574,9 @@ defmodule Preme.IR.Validator do
   defp validate_base_trigger_event({:attacks_with_count, n}) when is_integer(n) and n >= 1,
     do: :ok
 
+  defp validate_base_trigger_event({:damage, _} = event),
+    do: Preme.IR.DamageTrigger.validate(event)
+
   defp validate_base_trigger_event(other), do: {:error, {:unsupported_trigger_event, other}}
 
   defp validate_trigger_filter(filter, _root)
@@ -3611,22 +3614,9 @@ defmodule Preme.IR.Validator do
   defp validate_trigger_event_filter_compat(:blocks_creature, {:predicate, _}), do: :ok
   defp validate_trigger_event_filter_compat(:becomes_blocked_by, :self), do: :ok
   defp validate_trigger_event_filter_compat(:becomes_blocked_by, {:predicate, _}), do: :ok
-  defp validate_trigger_event_filter_compat(:is_dealt_damage, :self), do: :ok
-  defp validate_trigger_event_filter_compat(:deals_combat_damage_to_player, :self), do: :ok
 
-  defp validate_trigger_event_filter_compat(:deals_combat_damage_to_player, {:predicate, _}),
-    do: :ok
-
-  defp validate_trigger_event_filter_compat(:deals_combat_damage_to_creature, :self), do: :ok
-
-  defp validate_trigger_event_filter_compat(:deals_combat_damage_to_creature, {:predicate, _}),
-    do: :ok
-
-  defp validate_trigger_event_filter_compat(:deals_damage, :self), do: :ok
   defp validate_trigger_event_filter_compat(:activates_nonmana_ability, :any), do: :ok
 
-  defp validate_trigger_event_filter_compat(:deals_combat_damage, :self), do: :ok
-  defp validate_trigger_event_filter_compat(:deals_combat_damage, {:predicate, _}), do: :ok
   defp validate_trigger_event_filter_compat(:cast_spell, :self), do: :ok
   defp validate_trigger_event_filter_compat(:cast_spell, {:predicate, _}), do: :ok
   defp validate_trigger_event_filter_compat(:cast_spell, :any), do: :ok
@@ -3671,9 +3661,6 @@ defmodule Preme.IR.Validator do
   defp validate_trigger_event_filter_compat(:draws_card, :controller), do: :ok
   defp validate_trigger_event_filter_compat(:draws_card, :any), do: :ok
 
-  defp validate_trigger_event_filter_compat(:deals_noncombat_damage_to_opponent, :controller),
-    do: :ok
-
   defp validate_trigger_event_filter_compat({:attacks_with_count, _}, :controller), do: :ok
   defp validate_trigger_event_filter_compat({:step_begins, _}, :controller), do: :ok
   defp validate_trigger_event_filter_compat({:step_begins, _}, :opponent), do: :ok
@@ -3681,6 +3668,9 @@ defmodule Preme.IR.Validator do
   defp validate_trigger_event_filter_compat({:nth_card_drawn, _}, :opponent), do: :ok
   defp validate_trigger_event_filter_compat({:nth_card_drawn, _}, :controller), do: :ok
   defp validate_trigger_event_filter_compat({:nth_card_drawn, _}, :any), do: :ok
+
+  defp validate_trigger_event_filter_compat({:damage, _} = event, filter),
+    do: Preme.IR.DamageTrigger.validate_filter(event, filter)
 
   defp validate_trigger_event_filter_compat(event, filter),
     do: {:error, {:incompatible_trigger_filter, event, filter}}
@@ -4844,7 +4834,7 @@ defmodule Preme.IR.Validator do
       pred ->
         if trigger_event_includes?(event, :blocks_creature) or
              trigger_event_includes?(event, :becomes_blocked_by) or
-             trigger_event_includes?(event, :deals_combat_damage_to_creature) do
+             Preme.IR.DamageTrigger.names_creature?(event) do
           validate_predicate(pred, ab)
         else
           {:error, {:invalid_other_filter, pred, event, ab}}

@@ -221,7 +221,7 @@ defmodule Preme.Batch12Test do
       assert :ok =
                Validator.validate_ability(%{
                  kind: :triggered,
-                 event: :deals_combat_damage_to_player,
+                 event: {:damage, {:combat, :player}},
                  filter: :self,
                  targets: [spec],
                  effect: {:destroy, {:slot, :t1}}

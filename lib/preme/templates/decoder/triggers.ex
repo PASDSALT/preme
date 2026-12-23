@@ -110,6 +110,9 @@ defmodule Preme.Templates.Decoder.Triggers do
     fetch_closed(Tables.trigger_event_atoms(), str, :unknown_trigger_event)
   end
 
+  def decode_trigger_event(["damage", status, recipient]),
+    do: Preme.IR.DamageTrigger.decode(status, recipient)
+
   def decode_trigger_event(["step_begins", step_raw]) when is_binary(step_raw) do
     case decode_slot_ref(step_raw) do
       {:ok, ref} ->

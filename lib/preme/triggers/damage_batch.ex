@@ -62,7 +62,7 @@ defmodule Preme.Triggers.DamageBatch do
 
   defp requested?({:received, _}, units), do: :recipient in units
   defp requested?({:dealt, _, _}, units), do: :source in units
-  defp requested?({:hit, _}, units), do: :hit in units or :opponent_hit in units
+  defp requested?({:hit, _}, units), do: :hit in units
 
   @doc "Return the ordered constituent hits, including repeated identical hits."
   @spec hits(t(), query()) :: [hit()]

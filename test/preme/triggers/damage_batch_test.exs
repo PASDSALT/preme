@@ -22,7 +22,7 @@ defmodule Preme.Triggers.DamageBatchTest do
           amount <- [0, 1, 2],
           do: hit(source, target, combat?, amount)
 
-    assert queries(batch([]), :deals_damage) == []
+    assert queries(batch([]), {:damage, {:either, :any}}) == []
 
     for a <- alphabet,
         b <- alphabet,
@@ -50,7 +50,8 @@ defmodule Preme.Triggers.DamageBatchTest do
       keys =
         queries(
           batch,
-          {:any_of, [:deals_damage, :is_dealt_damage, :deals_combat_damage]}
+          {:any_of,
+           [{:damage, {:either, :any}}, {:damage, {:either, :self}}, {:damage, {:combat, :any}}]}
         )
 
       {empty, ordered} = DamageBatch.schedule(batch, Enum.map(keys, &{&1, &1}))
@@ -86,14 +87,14 @@ defmodule Preme.Triggers.DamageBatchTest do
   test "distinct positions survive identical hits and unrelated intervening events" do
     hit = hit(2, {:player, :a}, true, 3)
     batch = DamageBatch.new([{1, hit}, {4, hit}])
-    keys = queries(batch, :deals_combat_damage_to_player)
+    keys = queries(batch, {:damage, {:combat, :player}})
     assert Enum.sort(keys) == [hit: 1, hit: 4]
     assert DamageBatch.hits(batch, {:dealt, 2, true}) == [hit, hit]
     matches = for observer <- [:a, :b], key <- keys, do: {key, observer}
     assert DamageBatch.schedule(batch, matches) == {%{1 => [:a, :b], 4 => [:a, :b]}, []}
     # All hit predicates see the same positions. Damage tests qualification.
-    assert queries(batch, :deals_noncombat_damage_to_opponent) == keys
-    assert queries(batch, :deals_combat_damage_to_creature) == keys
+    assert queries(batch, {:damage, {:noncombat, :opponent}}) == keys
+    assert queries(batch, {:damage, {:combat, :creature}}) == keys
     assert queries(batch, :dies) == []
   end
 end

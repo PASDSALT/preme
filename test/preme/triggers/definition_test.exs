@@ -48,13 +48,16 @@ defmodule Preme.Triggers.DefinitionTest do
           do: match
     end
 
-    for arms <- [[:deals_damage, :deals_combat_damage], [:deals_combat_damage, :deals_damage]] do
+    for arms <- [
+          [{:damage, {:either, :any}}, {:damage, {:combat, :any}}],
+          [{:damage, {:combat, :any}}, {:damage, {:either, :any}}]
+        ] do
       assert [{{:object, 3}, %{amount: 6}}] = select.(arms)
     end
 
     assert Enum.sort(
              Enum.map(
-               select.([:deals_combat_damage_to_player, :deals_combat_damage_to_creature]),
+               select.([{:damage, {:combat, :player}}, {:damage, {:combat, :creature}}]),
                &elem(&1, 0)
              )
            ) ==
@@ -139,9 +142,9 @@ defmodule Preme.Triggers.DefinitionTest do
       player? = target == {:player, :b}
 
       for {matcher, qualifies?} <- [
-            {:deals_combat_damage_to_player, combat? and player?},
-            {:deals_combat_damage_to_creature, combat? and not player?},
-            {:deals_noncombat_damage_to_opponent, not combat? and player?}
+            {{:damage, {:combat, :player}}, combat? and player?},
+            {{:damage, {:combat, :creature}}, combat? and not player?},
+            {{:damage, {:noncombat, :opponent}}, not combat? and player?}
           ] do
         assert Damage.extract_subjects(matcher, hit, %{}) != [] == (qualifies? and amount > 0)
       end
@@ -165,9 +168,9 @@ defmodule Preme.Triggers.DefinitionTest do
 
   test "source-grouped and opponent-hit damage predicates conflict under any_of" do
     assert {:error, {:ambiguous_trigger_grouping, _}} =
-             Definition.validate([:deals_damage, :deals_noncombat_damage_to_opponent])
+             Definition.validate([{:damage, {:either, :any}}, {:damage, {:noncombat, :opponent}}])
 
     assert {:error, {:ambiguous_trigger_grouping, _}} =
-             Definition.validate([:deals_combat_damage, :deals_noncombat_damage_to_opponent])
+             Definition.validate([{:damage, {:combat, :any}}, {:damage, {:noncombat, :opponent}}])
   end
 end

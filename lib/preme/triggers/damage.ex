@@ -2,6 +2,7 @@ defmodule Preme.Triggers.Damage do
   @moduledoc "CR 120 and 510. Source totals, object totals and individual hits."
   use Preme.Templates.ClauseRecorder, functions: [:extract_subjects]
   alias Preme.Events
+  alias Preme.IR.DamageTrigger
   alias Preme.Triggers.DamageBatch
 
   # These are the historical trigger payloads used by IR.Eval and saved
@@ -19,56 +20,45 @@ defmodule Preme.Triggers.Damage do
       amount: DamageBatch.amount(batch, key)
     }
 
-  def extract_subjects(:is_dealt_damage, %{damage_received_by: id} = event, _state),
+  def extract_subjects({:damage, {:either, :self}}, %{damage_received_by: id} = event, _state),
     do: [{{:object, id}, event}]
 
-  # CR 510.3a: Deals combat damage to a creature (once per damaged creature).
-  def extract_subjects(
-        :deals_combat_damage_to_creature,
-        %Events.DealDamage{combat?: true, amount: amt, source_id: src, target: {:object, tgt}} =
-          event,
-        _scan_state
-      )
-      when is_integer(amt) and amt > 0 and is_integer(src) and is_integer(tgt) do
-    [{{:combat_pair, src, tgt}, event}]
+  def extract_subjects({:damage, {status, :any}}, %{damage_batch: true} = event, _) do
+    if DamageTrigger.matches?(status, event.combat?),
+      do: [{{:object, event.source_id}, event}],
+      else: []
   end
 
-  # CR 510.2: Deals combat damage to a player (once per player dealt combat damage).
   def extract_subjects(
-        :deals_combat_damage_to_player,
-        %Events.DealDamage{combat?: true, amount: amt, source_id: src, target: {:player, _}} =
-          event,
-        _scan_state
+        {:damage, {status, recipient}},
+        %Events.DealDamage{amount: n, source_id: src} = hit,
+        ctx
       )
-      when is_integer(amt) and amt > 0 and not is_nil(src) do
-    [{{:object, src}, event}]
+      when is_integer(n) and n > 0 and is_integer(src) do
+    if DamageTrigger.matches?(status, hit.combat?) do
+      subject(recipient, hit.target, src, hit, ctx)
+    else
+      []
+    end
   end
-
-  # CR 120.3 / CR 603.2: "Whenever a source you control deals noncombat damage to an opponent".
-  def extract_subjects(
-        :deals_noncombat_damage_to_opponent,
-        %Events.DealDamage{
-          combat?: false,
-          amount: amt,
-          source_id: src,
-          target: {:player, victim}
-        } =
-          event,
-        _scan_state
-      )
-      when is_integer(amt) and amt > 0 and not is_nil(src) and not is_nil(victim) do
-    [{{:noncombat_damage, src, victim}, event}]
-  end
-
-  def extract_subjects(:deals_damage, %{damage_batch: true, source_id: src} = event, _state),
-    do: [{{:object, src}, event}]
-
-  def extract_subjects(
-        :deals_combat_damage,
-        %{damage_batch: true, combat?: true, source_id: src} = event,
-        _state
-      ),
-      do: [{{:object, src}, event}]
 
   def extract_subjects(_, _, _), do: []
+
+  # Subjects checks creature characteristics and other_filter on the pair.
+  defp subject(:creature, {:object, id}, src, hit, _) when is_integer(id),
+    do: [{{:combat_pair, src, id}, hit}]
+
+  defp subject(:player, {:player, _}, src, hit, _), do: [{{:object, src}, hit}]
+
+  defp subject(:opponent, {:player, victim}, src, hit, ctx) when not is_nil(victim) do
+    cond do
+      victim == Map.get(ctx, :ctrl) -> []
+      # Preserve the subject in saved controller-filtered triggers. Subjects
+      # resolves control from characteristics or last known information.
+      Map.get(ctx, :filter) == :controller -> [{{:noncombat_damage, src, victim}, hit}]
+      true -> [{{:object, src}, hit}]
+    end
+  end
+
+  defp subject(_, _, _, _, _), do: []
 end

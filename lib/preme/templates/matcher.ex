@@ -3538,7 +3538,8 @@ defmodule Preme.Templates.Matcher do
     do: evs != [] and Enum.all?(evs, &combat_other_creature_event?/1)
 
   defp combat_other_creature_event?(ev),
-    do: ev in [:blocks_creature, :becomes_blocked_by, :deals_combat_damage_to_creature]
+    do:
+      ev in [:blocks_creature, :becomes_blocked_by] or Preme.IR.DamageTrigger.names_creature?(ev)
 
   defp trigger_filter_matches_card?({:predicate, pred}), do: card_matching_filter?(pred)
   defp trigger_filter_matches_card?(pred), do: card_matching_filter?(pred)
@@ -3835,8 +3836,8 @@ defmodule Preme.Templates.Matcher do
     evs != [] and Enum.all?(evs, &trigger_event_yields_that_player?(&1, filter, caster))
   end
 
-  defp trigger_event_yields_that_player?(:deals_combat_damage_to_player, _filter, _caster),
-    do: true
+  defp trigger_event_yields_that_player?({:damage, _} = event, _filter, _caster),
+    do: Preme.IR.DamageTrigger.supports?(event, :player)
 
   defp trigger_event_yields_that_player?(:becomes_targeted, filter, _caster),
     do: filter not in [:controller, :you]

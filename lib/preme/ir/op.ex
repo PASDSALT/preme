@@ -379,13 +379,8 @@ defmodule Preme.IR.Op do
           | :blocks_creature
           | :becomes_blocked_by
           | {:attacks_with_count, pos_integer()}
-          | :deals_damage
+          | Preme.IR.DamageTrigger.event()
           | :activates_nonmana_ability
-          | :is_dealt_damage
-          | :deals_combat_damage_to_player
-          | :deals_combat_damage_to_creature
-          | :deals_combat_damage
-          | :deals_noncombat_damage_to_opponent
           | :cast_spell
           | :becomes_targeted
           | :becomes_tapped

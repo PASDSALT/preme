@@ -31,9 +31,9 @@
     },
     {
       "source": "lib/preme/triggers/definition.ex",
-      "find": "_ -> {:error, {:ambiguous_trigger_grouping, arms}}",
+      "find": "length(damage_units) > 1 or conflict?",
       "replace": {
-        "allow_mixed_units": "_ -> :ok"
+        "allow_mixed_units": "length(damage_units) > 1 and conflict?"
       }
     }
   ]

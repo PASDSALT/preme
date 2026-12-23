@@ -1069,7 +1069,7 @@ defmodule Preme.QualityGateReviewPass2Test do
         id: {:line, 1},
         line: 1,
         kind: :triggered,
-        event: :deals_combat_damage_to_player,
+        event: {:damage, {:combat, :player}},
         filter: :self,
         effect:
           {:register_effect, :continuous,

@@ -911,7 +911,7 @@ defmodule Preme.Batch5Test do
       }
 
       assert {:ok, compiled_dmg, _trace} = Matcher.match(lib, dmg_ab)
-      assert compiled_dmg.event == :deals_combat_damage_to_player
+      assert compiled_dmg.event == {:damage, {:combat, :player}}
       assert compiled_dmg.effect == {:discard_cards, :triggering_player, 1}
 
       {state, labels} =

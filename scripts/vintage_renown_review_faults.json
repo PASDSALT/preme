@@ -3,11 +3,11 @@
   "test": "test/preme/vintage_renown*_test.exs",
   "edits": [
     {
-      "find": "event: :deals_combat_damage_to_player,\n      filter: :self,\n      condition: :not_renowned,",
+      "find": "event: {:damage, {:combat, :player}},\n      filter: :self,\n      condition: :not_renowned,",
       "replace": {
-        "other_source_hit": "event: :deals_combat_damage_to_player,\n      filter: :any,\n      condition: :not_renowned,",
-        "existing_counter_blocks": "event: :deals_combat_damage_to_player,\n      filter: :self,\n      condition: {:and, [:not_renowned, {:not, {:matches, :self, {:has_counter, \"+1/+1\"}}}]},",
-        "skip_resolution_check": "event: :deals_combat_damage_to_player,\n      filter: :self,\n      trigger_condition: :not_renowned,"
+        "other_source_hit": "event: {:damage, {:combat, :player}},\n      filter: :any,\n      condition: :not_renowned,",
+        "existing_counter_blocks": "event: {:damage, {:combat, :player}},\n      filter: :self,\n      condition: {:and, [:not_renowned, {:not, {:matches, :self, {:has_counter, \"+1/+1\"}}}]},",
+        "skip_resolution_check": "event: {:damage, {:combat, :player}},\n      filter: :self,\n      trigger_condition: :not_renowned,"
       }
     },
     {

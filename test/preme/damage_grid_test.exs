@@ -210,14 +210,6 @@ defmodule Preme.DamageGridTest do
     "yours combat" => "Quilled Greatwurm",
     "noncombat to opponent" => "Chandra's Pyreling"
   }
-  @events [
-    :deals_damage,
-    :deals_combat_damage,
-    :deals_combat_damage_to_player,
-    :deals_combat_damage_to_creature,
-    :is_dealt_damage,
-    :deals_noncombat_damage_to_opponent
-  ]
   @body ["deals", "combat", "combat to player", "combat to creature", "is dealt"]
   @side ["yours to player", "yours combat", "noncombat to opponent"]
   @perm %{
@@ -245,7 +237,7 @@ defmodule Preme.DamageGridTest do
   }
 
   defp watch(name, line) do
-    ab = Enum.find(card(@watch[name]).abilities, &(&1[:event] in @events))
+    ab = Enum.find(card(@watch[name]).abilities, &match?({:damage, _}, &1[:event]))
 
     %{
       ab

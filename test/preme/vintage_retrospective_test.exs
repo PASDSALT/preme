@@ -6,7 +6,7 @@ defmodule Preme.VintageRetrospectiveTest do
   alias Preme.Playtest.Policy.Heuristic
 
   test "taking damage names an object and an amount without naming a player" do
-    refs = TriggerReferences.trigger_event_refs(:is_dealt_damage)
+    refs = TriggerReferences.trigger_event_refs({:damage, {:either, :self}})
     assert refs.allow_object? and refs.allow_damage_amount? and refs.allow_event_amount?
 
     assert {:error, {:invalid_triggering_player_context, :body}} =

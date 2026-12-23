@@ -1667,7 +1667,7 @@ defmodule Preme.Characteristics do
       id: trig_id,
       line: line,
       kind: :triggered,
-      event: :deals_combat_damage_to_player,
+      event: {:damage, {:combat, :player}},
       filter: :self,
       condition: :not_renowned,
       effect: {:seq, [{:modify_counters, :add, :self, "+1/+1", n}, {:become_renowned, :self}]},

@@ -146,7 +146,7 @@ defmodule Preme.Batch9AuditFixesTest do
                })
 
       # Combat-damage triggers remain accepted
-      for ok_event <- [:deals_combat_damage, :deals_combat_damage_to_player] do
+      for ok_event <- [{:damage, {:combat, :any}}, {:damage, {:combat, :player}}] do
         ab = %{
           id: {:line, 1},
           line: 1,
@@ -1352,7 +1352,7 @@ defmodule Preme.Batch9AuditFixesTest do
         id: {:line, 1},
         line: 1,
         kind: :triggered,
-        event: :deals_combat_damage,
+        event: {:damage, {:combat, :any}},
         filter: {:predicate, {:and, [{:type, :creature}, {:controller, :you}]}},
         effect: {:modify_counters, :add, :triggering_object, "+1/+1", :triggering_damage_amount},
         targets: [],

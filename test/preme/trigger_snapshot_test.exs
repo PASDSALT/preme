@@ -260,11 +260,11 @@ defmodule Preme.TriggerSnapshotTest do
   end
 
   test "damage matches keep hit positions, live limits and recipient-before-source totals" do
-    hit = ability(:deals_combat_damage_to_player)
+    hit = ability({:damage, {:combat, :player}})
     limited = Map.merge(hit, %{id: 2, max_triggers_per_turn: 1})
     tap = %{ability(:becomes_tapped) | id: 3}
-    total = %{ability(:deals_damage) | id: 4}
-    hurt = %{ability(:is_dealt_damage) | id: 5}
+    total = %{ability({:damage, {:either, :any}}) | id: 4}
+    hurt = %{ability({:damage, {:either, :self}}) | id: 5}
 
     for ab <- [limited, tap, total, hurt],
         do: assert(:ok == Preme.IR.Validator.validate_ability(ab))
@@ -291,14 +291,14 @@ defmodule Preme.TriggerSnapshotTest do
 
   test "IR event registry and occurrence definitions agree for every ordinary atom" do
     atoms = Preme.IR.TriggerReferences.base_events() -- [:state_trigger]
-    compound = [:nth_card_drawn, :attacks_with_count, :step_begins]
+    compound = [:damage, :nth_card_drawn, :attacks_with_count, :step_begins]
     assert Enum.sort(atoms ++ compound) == Enum.sort(Triggers.Definition.matchers())
   end
 
   test "IR rejects mixed units before scheduling in either order" do
     damage =
-      for a <- [:deals_damage, :deals_combat_damage],
-          b <- [:deals_combat_damage_to_player, :deals_combat_damage_to_creature],
+      for a <- [{:damage, {:either, :any}}, {:damage, {:combat, :any}}],
+          b <- [{:damage, {:combat, :player}}, {:damage, {:combat, :creature}}],
           do: [a, b]
 
     departures = for a <- [:dies, :leaves_battlefield, :sacrificed], do: [a, :sacrificed_batch]

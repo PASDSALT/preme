@@ -2,15 +2,8 @@
 # compatibility, for accepted alternatives. It does not set rules.
 revision = "814fbdea8a8b6b2f734fe859cb4263db8d7e4e37"
 
-for file <- ["damage_batch", "occurrences", "collection"] do
-  {src, 0} = System.cmd("git", ["show", "#{revision}:lib/preme/triggers/#{file}.ex"])
-
-  src
-  |> String.replace("Preme.Triggers.DamageBatch", "Prior.DamageBatch")
-  |> String.replace("Preme.Triggers.Occurrences", "Prior.Occurrences")
-  |> String.replace("defmodule Preme.Triggers.Collection", "defmodule Prior.Collection")
-  |> Code.compile_string()
-end
+Code.require_file("prior_triggers.exs", __DIR__)
+PriorTriggers.load(revision)
 
 alias Preme.{Engine, CardDefinition, Events}
 
@@ -18,15 +11,15 @@ abilities =
   for {event, id} <-
         Enum.with_index(
           [
-            :deals_damage,
-            :deals_combat_damage,
-            :is_dealt_damage,
-            :deals_combat_damage_to_player,
-            :deals_combat_damage_to_creature,
-            :deals_noncombat_damage_to_opponent,
+            {:damage, {:either, :any}},
+            {:damage, {:combat, :any}},
+            {:damage, {:either, :self}},
+            {:damage, {:combat, :player}},
+            {:damage, {:combat, :creature}},
+            {:damage, {:noncombat, :opponent}},
             :becomes_tapped,
-            {:any_of, [:deals_damage, :deals_combat_damage]},
-            {:any_of, [:deals_combat_damage_to_player, :deals_combat_damage_to_creature]}
+            {:any_of, [{:damage, {:either, :any}}, {:damage, {:combat, :any}}]},
+            {:any_of, [{:damage, {:combat, :player}}, {:damage, {:combat, :creature}}]}
           ],
           1
         ) do
@@ -35,7 +28,7 @@ abilities =
       id: id,
       line: id,
       event: event,
-      filter: if(event == :deals_noncombat_damage_to_opponent, do: :controller, else: :self),
+      filter: if(event == {:damage, {:noncombat, :opponent}}, do: :controller, else: :self),
       effect: {:change_life, :gain, :controller, 1}
     }
 
@@ -43,7 +36,7 @@ abilities =
     ab
   end
 
-hit = Enum.find(abilities, &(&1.event == :deals_combat_damage_to_player))
+hit = Enum.find(abilities, &(&1.event == {:damage, {:combat, :player}}))
 limited = Map.merge(hit, %{id: :limited, line: length(abilities) + 1, max_triggers_per_turn: 1})
 :ok = Preme.IR.Validator.validate_ability(limited)
 

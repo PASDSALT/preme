@@ -91,7 +91,7 @@ defmodule Preme.VintageCounterTriggerTest do
   test "one match per batch even with an alternative matcher and multiple eligible placements" do
     {state, oid} =
       game(%{
-        event: {:any_of, [:counters_put, :is_dealt_damage]},
+        event: {:any_of, [:counters_put, {:damage, {:either, :self}}]},
         counter_kind: nil,
         filter: :self
       })
@@ -220,7 +220,7 @@ defmodule Preme.VintageCounterTriggerTest do
 
     damage = %{
       ab
-      | event: {:any_of, [:counters_put, :is_dealt_damage]},
+      | event: {:any_of, [:counters_put, {:damage, {:either, :self}}]},
         effect: {:change_life, :gain, :controller, :triggering_damage_amount}
     }
 

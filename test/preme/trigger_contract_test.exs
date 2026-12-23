@@ -178,11 +178,11 @@ defmodule Preme.TriggerContractTest do
     {:becomes_blocked, :self, @block, 1, nil},
     {:blocks_creature, @pred, @block, 1, nil},
     {:becomes_blocked_by, :self, @block, 2, nil},
-    {:deals_combat_damage_to_creature, :self, @hit, 2, nil},
-    {:deals_combat_damage_to_player, :self, %{@hit | target: {:player, :b}}, 1, :b},
-    {:deals_damage, :self, %{@hit | combat?: false}, 1, nil},
-    {:deals_combat_damage, :self, @hit, 1, nil},
-    {:is_dealt_damage, :self, %{@hit | source_id: 2, target: {:object, 1}}, 1, nil},
+    {{:damage, {:combat, :creature}}, :self, @hit, 2, nil},
+    {{:damage, {:combat, :player}}, :self, %{@hit | target: {:player, :b}}, 1, :b},
+    {{:damage, {:either, :any}}, :self, %{@hit | combat?: false}, 1, nil},
+    {{:damage, {:combat, :any}}, :self, @hit, 1, nil},
+    {{:damage, {:either, :self}}, :self, %{@hit | source_id: 2, target: {:object, 1}}, 1, nil},
     {:life_gained, :any, %Events.LifeChange{player_id: :b, delta: 1, new_life: 21}, nil, :b},
     {:life_lost, :any, %Events.LifeChange{player_id: :b, delta: -1, new_life: 19}, nil, :b},
     {:draws_card, :any, @draw, nil, :b},
@@ -248,9 +248,9 @@ defmodule Preme.TriggerContractTest do
         turned_face_up: {true, true},
         investigate: {false, true},
         sacrificed_batch: {false, true},
-        state_trigger: {false, false},
-        deals_noncombat_damage_to_opponent: {false, false}
+        state_trigger: {false, false}
       })
+      |> Map.put({:damage, {:noncombat, :opponent}}, {false, false})
 
     assert MapSet.new(TriggerReferences.base_events()) ==
              MapSet.new(Enum.filter(Map.keys(expected), &is_atom/1))

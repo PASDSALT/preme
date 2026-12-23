@@ -2280,7 +2280,7 @@ abilities:
     pattern: "Whenever {SELF} deals damage, you gain that much life."
     ir:
       kind: "triggered"
-      event: "deals_damage"
+      event: ["damage", "either", "any"]
       filter: "self"
       effect: ["change_life", "gain", "controller", "triggering_damage_amount"]
 
@@ -2315,7 +2315,7 @@ abilities:
     pattern: "Whenever equipped creature deals combat damage, put two charge counters on {SELF}."
     ir:
       kind: "triggered"
-      event: "deals_combat_damage"
+      event: ["damage", "combat", "any"]
       filter: ["predicate", ["and", ["attached", ["type", "creature"]]]]
       effect: ["modify_counters", "add", "self", "charge", 2]
 

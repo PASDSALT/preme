@@ -78,7 +78,10 @@ defmodule Preme.Triggers.Subjects do
 
     matcher
     |> expand_matchers_for_pass(look_back?)
-    |> Occurrences.select(event, scan_state)
+    |> Occurrences.select(
+      event,
+      if(is_struct(event, Events.DealDamage), do: ctx, else: scan_state)
+    )
     |> Enum.flat_map(fn {subject, payload} = match ->
       if first_time_ok?(ab, payload, subject, scan_state),
         do: match_extracted_subject(match, ctx),
@@ -375,7 +378,7 @@ defmodule Preme.Triggers.Subjects do
 
   defp matches_filter?(
          :controller,
-         {:noncombat_damage, src_oid, victim_pid},
+         {:noncombat_damage, src_oid, _victim_pid},
          _source_oid,
          ctrl,
          scan_state,
@@ -393,7 +396,7 @@ defmodule Preme.Triggers.Subjects do
           end
       end
 
-    src_ctrl == ctrl and victim_pid != ctrl
+    src_ctrl == ctrl
   end
 
   defp matches_filter?(:any, _subject, _source_oid, _ctrl, _scan_state, _chars_map), do: true

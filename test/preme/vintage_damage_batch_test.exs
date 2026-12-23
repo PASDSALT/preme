@@ -42,7 +42,12 @@ defmodule Preme.VintageDamageBatchTest do
   end
 
   test "simultaneous split damage and sequential control" do
-    s = board(:deals_damage, :self, {:change_life, :gain, :controller, :triggering_damage_amount})
+    s =
+      board(
+        {:damage, {:either, :any}},
+        :self,
+        {:change_life, :gain, :controller, :triggering_damage_amount}
+      )
 
     events =
       for i <- [2, 3], do: %Events.DealDamage{source_id: 1, target: {:object, i}, amount: i}
@@ -100,7 +105,7 @@ defmodule Preme.VintageDamageBatchTest do
     do: Enum.map(s.pending_triggers, &{&1.source_object_id, &1.triggering_event.amount})
 
   test "interleaved sources stay separate and raw hits retain their recipients" do
-    s = board(:deals_damage, :self, gain(), [1, 2])
+    s = board({:damage, {:either, :any}}, :self, gain(), [1, 2])
 
     hits = [
       hit(2, {:player, :a}, 2),
@@ -120,7 +125,7 @@ defmodule Preme.VintageDamageBatchTest do
   end
 
   test "combat-only watchers ignore noncombat hits" do
-    s = board(:deals_combat_damage, :self, gain())
+    s = board({:damage, {:combat, :any}}, :self, gain())
     hits = [hit(1, {:object, 2}, 2), hit(1, {:object, 3}, 3)]
     {t, _} = EventPipeline.apply_all(s, hits)
     assert summary(t) == []
@@ -129,7 +134,7 @@ defmodule Preme.VintageDamageBatchTest do
   end
 
   test "opponent-specific watchers see each opponent separately" do
-    s = board(:deals_noncombat_damage_to_opponent, :controller, gain())
+    s = board({:damage, {:noncombat, :opponent}}, :controller, gain())
 
     {t, _} =
       EventPipeline.apply_all(s, [
@@ -143,7 +148,7 @@ defmodule Preme.VintageDamageBatchTest do
   end
 
   test "shielded damage is counted after prevention" do
-    s = board(:deals_damage, :self, gain())
+    s = board({:damage, {:either, :any}}, :self, gain())
 
     shield =
       {:register_effect, :prevention,

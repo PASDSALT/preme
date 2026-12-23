@@ -109,7 +109,7 @@ prefixes:
     pattern: "Whenever {SELF} deals combat damage to a player, "
     envelope:
       kind: "triggered"
-      event: "deals_combat_damage_to_player"
+      event: ["damage", "combat", "player"]
       filter: "self"
       source_zones: ["battlefield"]
 
@@ -118,7 +118,7 @@ prefixes:
     pattern: "Whenever {who:attached_creature_subject} deals combat damage to a player, "
     envelope:
       kind: "triggered"
-      event: "deals_combat_damage_to_player"
+      event: ["damage", "combat", "player"]
       filter: ["predicate", "$who"]
       source_zones: ["battlefield"]
 
@@ -224,7 +224,7 @@ prefixes:
     pattern: "Whenever {who:permanent_trigger_filter} deals combat damage {turn:turn_timing}, "
     envelope:
       kind: "triggered"
-      event: "deals_combat_damage"
+      event: ["damage", "combat", "any"]
       filter: "$who"
       during: "$turn"
       source_zones: ["battlefield"]
@@ -255,7 +255,7 @@ prefixes:
     pattern: "Whenever {who:permanent_trigger_filter} deals combat damage to a player, "
     envelope:
       kind: "triggered"
-      event: "deals_combat_damage_to_player"
+      event: ["damage", "combat", "player"]
       filter: "$who"
       source_zones: ["battlefield"]
 
@@ -335,7 +335,7 @@ prefixes:
     pattern: "Whenever a source you control deals noncombat damage to an opponent, "
     envelope:
       kind: "triggered"
-      event: "deals_noncombat_damage_to_opponent"
+      event: ["damage", "noncombat", "opponent"]
       filter: "controller"
       source_zones: ["battlefield"]
 
@@ -473,7 +473,7 @@ prefixes:
     pattern: "Whenever {SELF} is dealt damage, "
     envelope:
       kind: "triggered"
-      event: "is_dealt_damage"
+      event: ["damage", "either", "self"]
       filter: "self"
       source_zones: ["battlefield"]
 
@@ -482,7 +482,7 @@ prefixes:
     pattern: "When {SELF} deals combat damage, "
     envelope:
       kind: "triggered"
-      event: "deals_combat_damage"
+      event: ["damage", "combat", "any"]
       filter: "self"
       source_zones: ["battlefield"]
 
@@ -696,7 +696,7 @@ prefixes:
   - id: "trigger_self_combat_damage_creature"
     kind: "triggered"
     pattern: "Whenever {SELF} deals combat damage to a creature, "
-    envelope: {"event": "deals_combat_damage_to_creature", "filter": "self", "kind": "triggered", "source_zones": ["battlefield"]}
+    envelope: {"event": ["damage", "combat", "creature"], "filter": "self", "kind": "triggered", "source_zones": ["battlefield"]}
 
   # --- Batch R: Mechanics wave 3 prefixes ---
 

@@ -40,6 +40,7 @@
   effects/counter_plan
   effects/zone_plan
   effects/damage_plan
+  ir/damage_trigger
   triggers/definition
   triggers/damage_batch
   triggers/observer

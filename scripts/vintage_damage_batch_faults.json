@@ -26,9 +26,10 @@
       "source": "lib/preme/triggers/collection.ex"
     },
     {
-      "find": "%{damage_batch: true, combat?: true, source_id: src} = event",
+      "source": "lib/preme/ir/damage_trigger.ex",
+      "find": "def matches?(:combat, combat?), do: combat?",
       "replace": {
-        "ignore_combat_filter": "%{damage_batch: true, source_id: src} = event"
+        "ignore_combat_filter": "def matches?(:combat, _), do: true"
       }
     }
   ]

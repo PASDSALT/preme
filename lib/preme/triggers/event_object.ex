@@ -95,7 +95,6 @@ defmodule Preme.Triggers.EventObject do
     :enlist,
     :blocks_creature,
     :becomes_blocked_by,
-    :deals_combat_damage_to_creature,
     :becomes_targeted
   ]
 
@@ -107,7 +106,7 @@ defmodule Preme.Triggers.EventObject do
   defp event_names_other_object?({:any_of, evs}) when is_list(evs),
     do: Enum.any?(evs, &event_names_other_object?/1)
 
-  defp event_names_other_object?(_), do: false
+  defp event_names_other_object?(ev), do: Preme.IR.DamageTrigger.names_creature?(ev)
 
   # Scope boundaries are owned by `Preme.IR.EffectScope`.
   defp ir_references_event_object?(:triggering_object), do: true

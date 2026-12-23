@@ -6,23 +6,16 @@ defmodule Preme.IR.TriggerAmounts do
   """
   alias Preme.Events
 
-  @damage [
-    :deals_damage,
-    :deals_combat_damage,
-    :is_dealt_damage,
-    :deals_combat_damage_to_player,
-    :deals_combat_damage_to_creature,
-    :deals_noncombat_damage_to_opponent
-  ]
   @life [:life_gained, :life_lost]
   @counters [:player_counters_added, :counters_put]
 
   def supports?({:any_of, events}, ref) when is_list(events),
     do: events != [] and Enum.all?(events, &supports?(&1, ref))
 
-  def supports?(event, :triggering_damage_amount), do: event in @damage
+  def supports?({:damage, _} = event, ref), do: Preme.IR.DamageTrigger.supports?(event, ref)
+  def supports?(_, :triggering_damage_amount), do: false
   def supports?(event, :triggering_life_amount), do: event in @life
-  def supports?(event, :triggering_event_amount), do: event in (@damage ++ @life ++ @counters)
+  def supports?(event, :triggering_event_amount), do: event in (@life ++ @counters)
 
   def read(%Events.LifeChange{delta: d}, ref)
       when ref in [:triggering_life_amount, :triggering_event_amount] and is_integer(d),

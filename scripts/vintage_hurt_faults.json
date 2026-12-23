@@ -16,9 +16,9 @@
       "source": "lib/preme/triggers/damage.ex"
     },
     {
-      "find": "def extract_subjects(:is_dealt_damage, %{damage_received_by: id} = event, _state),\n    do: [{{:object, id}, event}]",
+      "find": "def extract_subjects({:damage, {:either, :self}}, %{damage_received_by: id} = event, _state),\n    do: [{{:object, id}, event}]",
       "replace": {
-        "double_trigger": "def extract_subjects(:is_dealt_damage, %{damage_received_by: id} = event, _state),\n    do: List.duplicate({{:object, id}, event}, 2)"
+        "double_trigger": "def extract_subjects({:damage, {:either, :self}}, %{damage_received_by: id} = event, _state),\n    do: List.duplicate({{:object, id}, event}, 2)"
       },
       "source": "lib/preme/triggers/damage.ex"
     }

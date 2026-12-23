@@ -2,8 +2,8 @@
 # Grouping is a property of the definition, independent of future hit counts.
 alias Preme.IR.Validator
 
-for total <- [:deals_damage, :deals_combat_damage],
-    recipient <- [:deals_combat_damage_to_player, :deals_combat_damage_to_creature],
+for total <- [{:damage, {:either, :any}}, {:damage, {:combat, :any}}],
+    recipient <- [{:damage, {:combat, :player}}, {:damage, {:combat, :creature}}],
     arms <- [[total, recipient], [recipient, total]] do
   ability = %{
     kind: :triggered,

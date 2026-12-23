@@ -16,7 +16,7 @@ defmodule PreventionProbe do
       kind: :triggered,
       id: :watch,
       line: 1,
-      event: :deals_damage,
+      event: {:damage, {:either, :any}},
       filter: :self,
       effect: {:change_life, :gain, :controller, n}
     }

@@ -17,12 +17,7 @@ defmodule Preme.Triggers.Definition do
   }
 
   @definitions %{
-    deals_damage: {Damage, :source},
-    deals_combat_damage: {Damage, :source},
-    deals_combat_damage_to_player: {Damage, :hit},
-    deals_combat_damage_to_creature: {Damage, :hit},
-    deals_noncombat_damage_to_opponent: {Damage, :opponent_hit},
-    is_dealt_damage: {Damage, :recipient},
+    damage: {Damage, :dynamic},
     discards_card: {Discard, :card},
     cycled: {Discard, :card},
     dies: {Departure, :object},
@@ -63,6 +58,7 @@ defmodule Preme.Triggers.Definition do
   def domains,
     do: @definitions |> Map.values() |> Enum.map(&elem(&1, 0)) |> Enum.uniq() |> Enum.sort()
 
+  def lookup({:damage, _} = event), do: {Damage, Preme.IR.DamageTrigger.unit(event)}
   def lookup({tag, _}), do: lookup(tag)
   def lookup(matcher), do: Map.get(@definitions, matcher)
 
@@ -88,8 +84,6 @@ defmodule Preme.Triggers.Definition do
   # A single alternative cannot give the same fact incompatible units
   # or payloads. Opposite directions of a combat pair are independent.
   @conflicts [
-    {Damage, :source, :hit},
-    {Damage, :source, :opponent_hit},
     {Departure, :object, :sacrificer},
     {Combat, :blocker, :block_pair},
     {Combat, :blocked, :blocked_pair},
@@ -99,11 +93,15 @@ defmodule Preme.Triggers.Definition do
   def validate(arms) do
     units = Enum.map(arms, &lookup/1)
 
-    case Enum.find(@conflicts, fn {domain, a, b} ->
-           {domain, a} in units and {domain, b} in units
-         end) do
-      nil -> :ok
-      _ -> {:error, {:ambiguous_trigger_grouping, arms}}
-    end
+    damage_units = for {Damage, unit} <- units, uniq: true, do: unit
+
+    conflict? =
+      Enum.any?(@conflicts, fn {domain, a, b} ->
+        {domain, a} in units and {domain, b} in units
+      end)
+
+    if length(damage_units) > 1 or conflict?,
+      do: {:error, {:ambiguous_trigger_grouping, arms}},
+      else: :ok
   end
 end

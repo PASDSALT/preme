@@ -16,6 +16,18 @@ echo "Saving comparison to $out"
 scripts/check_oracle.sh
 scripts/architecture/check.sh
 failed=()
+mix format --check-formatted || failed+=(format)
+mix preme.manifest --write-snapshot --snapshot "$out/compiler_manifest.json"
+(cd "$out" && sha256sum -c "$OLDPWD/baselines/compiler_manifest.sha256") || failed+=(compiler-manifest)
+# Coverage checks the live cards against this same header and per-card baseline below.
+read -r _ _ _ size count foundations < baselines/pool_coverage.tsv
+LC_ALL=C awk -v total="${size#*=}" -v count="${count#*=}" -v fdn="${foundations#*=}" '
+  function pretty(n) {return int(n/1000) "," sprintf("%03d", n%1000)}
+  BEGIN { row = pretty(count) " / " pretty(total) " (" sprintf("%.2f",count*100/total) "%)" }
+  /Vintage.*card compilation/ && index($0,row) && index($0,pretty(total-count) " cards remain") {v=1}
+  index($0,"all " fdn " *Foundations* cards and " sprintf("%.2f",count*100/total) "%") {f=1}
+  END {if (!v || !f) {print "README.md expected " row ", Foundations " fdn; exit 1}}
+' README.md || failed+=(readme)
 mix preme.mutate --check || failed+=(oracle-mutations)
 mix preme.mutations --check-plans || failed+=(mutation-plans)
 sha256sum -c "$reference/inputs.sha256" || failed+=(inputs)
@@ -56,6 +68,7 @@ for fixture in revision_e face_down layer_vm oracle_targets departure_choices ca
 done
 
 if [[ $mode == --full ]]; then
+  mix preme.coverage --pool vintage --fail-on-diff || failed+=(pool-coverage)
   compare compiler_pool
   # Run serially so the oracle does not compete with the latency tests.
   mix test --no-compile --seed 1701 --timeout 240000 | tee "$out/tests.log" || failed+=(tests)

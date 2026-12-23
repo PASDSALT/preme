@@ -35,8 +35,6 @@ defmodule Preme.NestedUndoTest do
     fields =
       Map.from_struct(state.turn_history) |> Map.drop([:attack_window_closed?, :next_cast_seq])
 
-    assert map_size(fields) == 22
-
     for {key, value} <- fields do
       changed =
         case value do
@@ -44,6 +42,7 @@ defmodule Preme.NestedUndoTest do
           %{} -> %{1 => 1}
           [] -> [%{seq: 1}]
           0 -> 1
+          other -> flunk("add a mutation for TurnHistory.#{key} (#{inspect(other)})")
         end
 
       after_state = put_in(state.turn_history, Map.put(state.turn_history, key, changed))
@@ -104,7 +103,7 @@ defmodule Preme.NestedUndoTest do
     fields = Map.drop(Map.from_struct(record), excluded)
 
     assert Map.keys(fields) |> Enum.sort() == Enum.sort(Map.keys(changes)),
-           "classify #{inspect(record.__struct__)} fields in nested_undo_test.exs for stack/undo_diff.ex"
+           "classify #{inspect(record.__struct__)} fields #{inspect(MapSet.symmetric_difference(MapSet.new(Map.keys(fields)), MapSet.new(Map.keys(changes))))} in nested_undo_test.exs for stack/undo_diff.ex"
 
     for {key, value} <- changes, do: refute(Map.fetch!(fields, key) == value)
   end

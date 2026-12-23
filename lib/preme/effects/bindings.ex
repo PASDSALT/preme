@@ -6,6 +6,7 @@ defmodule Preme.Effects.Bindings do
   saved and restored across a lexical scope. Recorded producer event history (`:"$let_stack"`)
   and public zone-move tracking (`:"$moved_objects"`) intentionally outlive the inner body.
   """
+  alias Preme.Events
   alias Preme.IR.Eval
   alias Preme.IR.Variables
 
@@ -73,14 +74,66 @@ defmodule Preme.Effects.Bindings do
   """
   def start_capture(env), do: Map.update(env, @stack, [[]], &[[] | &1])
 
+  defp record_batch_events(env, batch_events) when is_list(batch_events) do
+    env
+    |> record(batch_events)
+    |> record_public_zone_moves(batch_events)
+  end
+
   @doc """
-  Appends `batch` to the innermost active `:let` capture frame, or leaves `env` unchanged when
-  no capture is active.
+  Updates `{ctx, env}` after an `EventPipeline` batch completes.
+
+  Records `batch_events` in `env` via `record_batch_events/2` and sets
+  `ctx[:effect_non_reversible?]` to `true` if either `caller_events` or `batch_events`
+  contains a non-reversible event (CR 730.1).
   """
-  def record(%{@stack => [top | tail]} = env, batch),
+  def after_batch(ctx, env, caller_events, batch_events) do
+    env = record_batch_events(env, batch_events)
+    {mark_ctx_non_reversible_if_needed(ctx, caller_events, batch_events), env}
+  end
+
+  defp mark_ctx_non_reversible_if_needed(ctx, caller_events, batch_events) do
+    if Map.get(ctx, :effect_non_reversible?, false) or Events.non_reversible?(batch_events) or
+         Events.non_reversible?(caller_events) do
+      Map.put(ctx, :effect_non_reversible?, true)
+    else
+      ctx
+    end
+  end
+
+  # CR 400.7j: Record public-zone object identity transitions caused by this effect
+  # so subsequent instructions in the same effect can find the new object.
+  defp record_public_zone_moves(env, []), do: env
+
+  defp record_public_zone_moves(env, batch_events) when is_list(batch_events) do
+    updates =
+      Enum.reduce(batch_events, %{}, fn
+        %Events.MoveZone{object_id: old_oid, new_object_id: new_oid, to: to}, acc
+        when is_integer(old_oid) and is_integer(new_oid) and new_oid != old_oid ->
+          if public_zone_dest?(to), do: Map.put(acc, old_oid, new_oid), else: acc
+
+        _, acc ->
+          acc
+      end)
+
+    if map_size(updates) == 0 do
+      env
+    else
+      existing = Map.get(env, :"$moved_objects", %{})
+      Map.put(env, :"$moved_objects", Map.merge(existing, updates))
+    end
+  end
+
+  defp public_zone_dest?(:battlefield), do: true
+  defp public_zone_dest?(:stack), do: true
+  defp public_zone_dest?(:exile), do: true
+  defp public_zone_dest?({:graveyard, _}), do: true
+  defp public_zone_dest?(_), do: false
+
+  defp record(%{@stack => [top | tail]} = env, batch),
     do: Map.put(env, @stack, [top ++ batch | tail])
 
-  def record(env, _batch), do: env
+  defp record(env, _batch), do: env
 
   @doc """
   Pops the innermost `:let` capture frame and returns `{captured, next_env}`.

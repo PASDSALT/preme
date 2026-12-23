@@ -144,7 +144,7 @@ defmodule Architecture.Boundaries do
       {"lib/preme/effects/bindings.ex", :stack, :"$let_stack"} ->
         false
 
-      {"lib/preme/effects/execution_context.ex", :record_public_zone_moves, :"$moved_objects"} ->
+      {"lib/preme/effects/bindings.ex", :record_public_zone_moves, :"$moved_objects"} ->
         false
 
       {"lib/preme/ir/eval.ex", :follow_effect_zone_moves, :"$moved_objects"} ->

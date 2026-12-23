@@ -280,8 +280,8 @@ defmodule Preme.Templates.Matcher do
 
   @doc "Like match/3, returning the first validator rejection if every candidate fails."
   def match_with_reason(library, ab, opts) do
-    # Candidates are tried through several nested parsers. Keep the diagnostic
-    # local to this call, including when a quoted ability starts another match.
+    # Nested parsers share a process-dictionary slot for the first rejection.
+    # Restore the previous value on exit, including exceptions and nested calls.
     key = {__MODULE__, :validation}
     previous = Process.put(key, :collecting)
 

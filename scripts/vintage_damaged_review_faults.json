@@ -1,12 +1,12 @@
 {
-  "source": "lib/preme/targeting.ex",
+  "source": "lib/preme/predicate.ex",
   "test": "test/preme/vintage_{damaged,damage_history_review}_test.exs",
   "edits": [
     {
-      "find": "damage_pairs: state.turn_history.damage_dealt_this_turn,",
+      "find": "damage_pairs: history.damage_dealt_this_turn,",
       "replace": {
-        "marks_only": "damage_pairs: (if obj.damage_marked > 0, do: [{nil, oid}], else: []),",
-        "entity_alias": "damage_pairs: Enum.map(state.turn_history.damage_dealt_this_turn, fn {src, victim} -> {src, if(victim == obj.entity_id, do: oid, else: victim)} end),"
+        "marks_only": "damage_pairs: (if Map.get(obj, :damage_marked, 0) > 0, do: [{nil, oid}], else: []),",
+        "entity_alias": "damage_pairs: Enum.map(history.damage_dealt_this_turn, fn {src, victim} -> {src, if(victim == obj.entity_id, do: oid, else: victim)} end),"
       }
     }
   ]

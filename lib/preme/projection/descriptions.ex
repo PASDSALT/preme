@@ -98,6 +98,7 @@ defmodule Preme.Projection.Descriptions do
 
   # Plain-English phrases for IR effect tags shown in `:confirm_may` prompts.
   @may_action_descriptions %{
+    explore_graveyard: "put the revealed card into your graveyard",
     myriad: "create an attacking token copy",
     add_mana: "add mana",
     add_mana_choice: "add mana",

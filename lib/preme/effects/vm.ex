@@ -2409,6 +2409,7 @@ defmodule Preme.Effects.VM do
         message: "#{player.name}: Put the revealed card into your graveyard?",
         allow_mana_abilities?: false,
         options: %{
+          action: :explore_graveyard,
           reason: :explore_graveyard,
           card_object_id: top_oid,
           card_entity_id: top_eid,

@@ -1,8 +1,18 @@
 defmodule Preme.Playtest.Reproducer do
   @moduledoc """
-  Saves and deterministically replays zero-API reproducer bundles for any
-  engine crash, `PaymentPlanner` crash, invariant violation, or high-confidence
-  rules-audit flag discovered during playtesting.
+  Classifies playtest findings, persists self-contained `.etf` + `.json`
+  reproducer bundles, and deterministically replays saved bundles against
+  `Preme.Engine` and `Preme.PaymentPlanner` with zero policy or model API calls.
+
+  ## Bundle versions
+
+    * **Version 2** — legacy bundles containing only `action_log` (completed
+      `{player_id, action}` pairs, each expected to succeed).
+    * **Version 3** — tuple-based `attempts` log (`{step_before, pid, action,
+      expected_outcome}`) alongside `action_log`.
+    * **Version 4** — structured `t:Preme.Playtest.Attempt.t/0` maps capturing
+      step counters, prompt metadata, recovery links, source filters, and
+      CR 734.1 cancellation rollbacks.
   """
 
   alias Preme.CardStore
@@ -13,6 +23,14 @@ defmodule Preme.Playtest.Reproducer do
 
   alias Preme.Playtest.Session
 
+  @doc """
+  Classifies an attempt record, finding map, or finding-kind atom as
+  `:engine_defect`, `:policy_mistake`, or `:unknown`.
+
+  For structured attempt records, crashes and errors/cancellations on
+  `confirmed_legal?: true` actions classify as `:engine_defect`, whereas
+  rejected `:policy` prompt responses classify as `:policy_mistake`.
+  """
   @spec classify_finding(map() | atom()) :: :engine_defect | :policy_mistake | :unknown
   def classify_finding(%{outcome: {:crash, _, _}}), do: :engine_defect
 
@@ -75,6 +93,14 @@ defmodule Preme.Playtest.Reproducer do
 
   def classify_finding(_), do: :unknown
 
+  @doc """
+  Persists a binary `.etf` replay bundle and a companion `.json` summary into
+  `<out_dir>/findings/`, returning the written `.etf` file path.
+
+  Selects bundle version `2`, `3`, or `4` based on the shape of
+  `result[:attempts]`, storing decks by card name, `turn_order`, `seed`,
+  `action_log`, `attempts`, `findings`, `audit_flags`, and `extra_meta`.
+  """
   @spec save_bundle(Path.t(), map(), map(), map()) :: Path.t()
   def save_bundle(out_dir, decks, result, extra_meta \\ %{}) do
     findings_dir = Path.join(out_dir, "findings")
@@ -162,10 +188,22 @@ defmodule Preme.Playtest.Reproducer do
   end
 
   @doc """
-  Deterministically replays a saved `.etf` bundle directly against `Preme.Engine`
-  and `Preme.PaymentPlanner` with zero model calls, returning `:reproduced` if an
-  original finding recurs at the recorded position. Incomplete and divergent
-  histories are errors. Version 2 has only the completed action log.
+  Deterministically replays a saved `.etf` bundle directly against
+  `Preme.Engine` and `Preme.PaymentPlanner` with zero model calls.
+
+  Verifies `meta.card_store_digest` when present, validates attempt-log
+  completeness for bundle versions 2–4, checks `Preme.Playtest.Invariants`
+  (with `probe_rollback?: true`) after each completed step, and runs shadow
+  legal-action probes at the target step when replaying a `shadow_*` finding.
+
+  Returns:
+
+    * `{:reproduced, details}` — the primary recorded finding recurred at its
+      exact step, action, and metadata.
+    * `{:clean, steps}` — the full bundle replayed cleanly with no target
+      finding and matching final turn/outcome.
+    * `{:error, reason}` — the card store digest mismatched, the bundle history
+      was incomplete, or replay diverged from recorded outcomes or findings.
   """
   @spec verify_bundle(Path.t(), CardStore.t()) ::
           {:reproduced, term()} | {:clean, non_neg_integer()} | {:error, term()}
@@ -381,6 +419,8 @@ defmodule Preme.Playtest.Reproducer do
        else: {:halt, {:error, {:diverged, index, findings}}}
   end
 
+  # Only trigger shadow legal-action probing on the exact step recorded for a
+  # `shadow_*` finding so replay stays deterministic and fast.
   defp shadow_findings(state, step, pid, %{step: step, kind: kind}, opts) do
     if String.starts_with?(Atom.to_string(kind), "shadow_") and state.status == :in_progress and
          is_nil(state.pending_prompt) and state.priority_player_id == pid do

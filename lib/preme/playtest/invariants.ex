@@ -1,7 +1,29 @@
 defmodule Preme.Playtest.Invariants do
   @moduledoc """
-  Zero-false-positive structural, projection, event-filtering, and CR 734.1
-  rollback checks executed during playtest games.
+  Zero-false-positive structural, projection, event-filtering, serialization,
+  layer-determinism, multiplayer-departure, and CR 734.1 rollback invariant
+  checks executed during playtest games (`Preme.Playtest.Runner`) and replay
+  verification (`Preme.Playtest.Reproducer`).
+
+  ## Invariant families
+
+    * **Per-transition checks (`check_transition/5`)** — zone/object bijection,
+      live-player and post-SBA (CR 117.5) battlefield attachment integrity,
+      duplicate single-step event detection, life-total vs `LifeChange` event
+      accounting, and projection / event-filter leak checks (rejecting structs,
+      `:entity_id`, and unrendered `{SELF}` / `{GRANTOR}` placeholders).
+    * **Periodic deep checks (every 25 steps in `check_transition/5`)** —
+      `Preme.GameState.to_binary/1` / `from_binary/1` exact equality round-trip,
+      `Preme.Layers.evaluate_snapshot/1` determinism, and
+      `Preme.Projection.omniscient/1` crash safety.
+    * **Shadow rollback & departure probes (`probe_rollback?: true`)** —
+      forked CR 734.1 `:cancel` and `{:cancel, keep: :all}` rollback checks
+      (including after activating an allowed mana ability) and CR 104.3a /
+      CR 800.4a non-game-ending `:concede` probes in 3+ player games.
+    * **Targeted probes** — `check_shadow_legal_actions/6` (forked execution of
+      confirmed-legal priority actions), `check_checkpoint/4` (exact
+      announcement rollback equality), and `check_hidden_swap/4`
+      (hidden-information indistinguishability).
   """
 
   alias Preme.Engine
@@ -12,6 +34,16 @@ defmodule Preme.Playtest.Invariants do
   alias Preme.Prompt
   alias Preme.Zones
 
+  @typedoc """
+  Structured defect report emitted when an invariant check fails:
+
+    * `:kind` — machine-readable finding atom classified by
+      `Preme.Playtest.Reproducer.classify_finding/1`.
+    * `:step` — completed-step index where the failure was observed.
+    * `:turn` — `state.turn_number` at the failure point.
+    * `:detail` — human-readable diagnostic summary.
+    * `:meta` — structured context map for triage and replay matching.
+  """
   @type finding :: %{
           kind: atom(),
           step: non_neg_integer(),
@@ -20,6 +52,23 @@ defmodule Preme.Playtest.Invariants do
           meta: map()
         }
 
+  @doc """
+  Runs all per-transition invariant checks on `after_state` and `events` at
+  `step`, returning any findings in check order.
+
+  `before_state` may be `nil` when validating an initial state (skipping
+  delta-based life and event-filter checks). Every 25th step additionally runs
+  binary serialization round-trip, layer-snapshot determinism, and omniscient
+  projection checks.
+
+  ## Options
+
+    * `:probe_rollback?` — when `true`, forks the state to run CR 734.1
+      cancellable-prompt rollback probes and (in 3+ live-player games)
+      CR 104.3a / CR 800.4a departure probes (default `false`).
+    * `:engine_opts` — keyword options forwarded to forked
+      `Preme.Engine.handle_action/4` probes (default `[]`).
+  """
   @spec check_transition(
           GameState.t() | nil,
           GameState.t(),
@@ -77,9 +126,12 @@ defmodule Preme.Playtest.Invariants do
 
   @doc """
   Shadow-probes up to 12 confirmed-legal (non-unsure, non-pass, non-concede)
-  actions on a forked priority state, verifying zero crashes, zero rejections,
-  zero unexpected cancellations, clean projections/zones, and exact CR 734.1
-  `:cancel` state restoration when an action opens a cancellable prompt.
+  priority actions on a forked state.
+
+  Verifies zero crashes, zero rejections, zero immediate cancellations, clean
+  zone bijection and projections, and CR 734.1 `:cancel` state restoration when
+  an action opens a cancellable prompt. Returns `[]` unless `state` is
+  `:in_progress` with no `pending_prompt`.
   """
   @spec check_shadow_legal_actions(
           GameState.t(),
@@ -253,8 +305,8 @@ defmodule Preme.Playtest.Invariants do
                 end
             end
 
-          # At priority (after CR 117.5 SBAs), every permanent on :battlefield attached to
-          # an object_id must point to an object currently on :battlefield.
+          # At priority (after CR 117.5 SBAs), every battlefield permanent
+          # attached to an object ID must reference an object on :battlefield.
           dangling =
             state
             |> Zones.ids(:battlefield)
@@ -567,8 +619,12 @@ defmodule Preme.Playtest.Invariants do
   end
 
   @doc """
-  Fork a reversible announcement at any prompt. The caller supplies the
-  state at its start, even after intermediate answers and mana payments.
+  Verifies binary serialization round-trip on `state` and, when
+  `state.pending_prompt` is cancellable, forks a `:cancel` response (CR 734.1)
+  and asserts exact `==` equality against `before`.
+
+  The caller supplies `before` from the start of the reversible announcement,
+  even after intermediate prompt answers and mana payments have occurred.
   """
   def check_checkpoint(before, %GameState{pending_prompt: %Prompt{} = prompt} = state, step, opts) do
     findings = check_serialization_roundtrip([], state, step)
@@ -580,7 +636,14 @@ defmodule Preme.Playtest.Invariants do
     end
   end
 
-  @doc "Compare everything visible to a player in two otherwise indistinguishable games."
+  @doc """
+  Compares every observation visible to `viewer` (`Preme.Projection.for_player/2`,
+  `Preme.Projection.describe_prompt/2`, and `Preme.Engine.legal_actions/2`)
+  between `state` and `swapped`, which differ only in hidden cards.
+
+  Returns `[]` when the observations match or a single `:hidden_card_leak`
+  finding when hidden information affected any visible output.
+  """
   def check_hidden_swap(state, swapped, viewer, step) do
     observe = fn s ->
       {Projection.for_player(s, viewer), Projection.describe_prompt(s, viewer),
@@ -615,9 +678,9 @@ defmodule Preme.Playtest.Invariants do
 
       acc = run_cancel_probe(state, prompt, :cancel, step, engine_opts, expected_fp, nil, acc)
 
-      # CR 734.1 deeper probe: if mana abilities are allowed during this prompt,
-      # activate one legal mana ability on the forked state and test BOTH full :cancel
-      # and partial {:cancel, keep: :all} rollback!
+      # CR 734.1 deeper probe: when mana abilities are permitted during this
+      # prompt, activate one legal mana ability on the forked state and test
+      # both full `:cancel` and partial `{:cancel, keep: :all}` rollback.
       if prompt.allow_mana_abilities? do
         legal = Engine.legal_actions(state, prompt.player_id)
 
@@ -1079,7 +1142,8 @@ defmodule Preme.Playtest.Invariants do
     end
   end
 
-  # Walks projected plain data and rejects structs, forbidden internal keys, and unrendered placeholders.
+  # Walks projected plain data and rejects Elixir structs, forbidden internal
+  # keys (`:entity_id`), and unrendered `{SELF}` / `{GRANTOR}` placeholders.
   defp find_projection_leak(%mod{}, path), do: {"struct #{inspect(mod)}", Enum.reverse(path)}
 
   defp find_projection_leak(map, path) when is_map(map) do

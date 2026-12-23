@@ -1,18 +1,56 @@
 defmodule Mix.Tasks.Preme.Meaning do
-  @shortdoc "Write a deterministic meaning-review dump (D5 Tier 1) for a list of card names"
+  @shortdoc "Write a deterministic meaning-review dump for a list of card names"
   @moduledoc """
-  Reads a file of card names (one per line) and writes a deterministic blind
-  meaning-review dump under `--out-dir`:
-    * `index.md` — templates ranked by ability count, CR 607.2a linked-exile
-      warnings, cards that do not compile in full, and unknown card names;
-    * `templates/<file>.md` — one file per template ID used (own, subject, and
-      nested) with the template's pattern, raw IR, and every ability using it
-      side by side with full Oracle text and pretty-printed compiled IR.
+  Reads a newline-delimited list of card names and writes a deterministic
+  Markdown meaning-review bundle under `--out-dir` via
+  `Preme.Templates.MeaningDump`.
+
+  Emits zero timestamps, durations, or absolute paths so repeated runs on the
+  same input produce identical bytes.
 
   ## Usage
 
       HEX_OFFLINE=1 mix preme.meaning NAMES_FILE --out-dir /tmp/meaning_dump
       HEX_OFFLINE=1 mix preme.meaning NAMES_FILE --out-dir /tmp/meaning_dump --pool vintage
+      HEX_OFFLINE=1 mix preme.meaning NAMES_FILE --out-dir /tmp/meaning_dump --by-ability
+
+  ## Output layouts
+
+    * **Default (template-grouped)**:
+      * `index.md` — templates ranked by ability count, compiling cards with no
+        template abilities (including CR 305.6 intrinsic land mana abilities),
+        CR 607.2a linked-exile warnings, non-compiling cards, and unknown card
+        names.
+      * `templates/<file>.md` — one file per template ID used (in own, subject,
+        or nested roles) with its pattern, raw IR, and every matching ability
+        side by side with full Oracle text, official rulings, runtime semantics,
+        and pretty-printed compiled IR.
+    * **`--by-ability` (ability-deduplicated)**:
+      * `index.md` — summary counts, ability-file table, CR 607.2a warnings,
+        non-compiling/unknown cards, and an inline or sharded card index.
+      * `abilities/<group>_NN.md` — abilities deduplicated by
+        `{normalized_text, semantic_ir}` and packed under `--max-file-bytes`.
+      * `cards/cards_NN.md` — sharded card index emitted when the card index
+        exceeds `--max-file-bytes`.
+
+  ## Options
+
+    * `--out-dir DIR` — required output directory. Rejected if it targets the
+      repository root or `templates/`, `oracle/`, or `lib/` (including via
+      `DIR/templates`).
+    * `--pool NAME` — target card pool: `vintage` (default) or `foundations`.
+    * `--dir DIR` — template library directory (default `templates/`).
+    * `--by-ability` — emit the deduplicated `--by-ability` bundle instead of
+      template-grouped files (default `false`).
+    * `--max-file-bytes N` — positive integer soft byte cap per output file in
+      `--by-ability` mode (default `120_000`; ignored without `--by-ability`).
+
+  ## Exit behavior
+
+  Raises non-zero on invalid options, missing `NAMES_FILE` or `--out-dir`,
+  forbidden output directories, unknown pool names, non-positive
+  `--max-file-bytes` in `--by-ability` mode, or input/pool/library/metadata/write
+  errors.
   """
 
   use Mix.Task

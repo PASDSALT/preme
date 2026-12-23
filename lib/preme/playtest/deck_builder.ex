@@ -1,7 +1,13 @@
 defmodule Preme.Playtest.DeckBuilder do
   @moduledoc """
-  Builds playable 60-card 2-color Magic decks from PREME's compiled card pool
-  (Foundations or full Vintage) with sane mana curves and optional coverage weighting.
+  Constructs playable 60-card 2- or 3-color decks from PREME's compiled card
+  store (`:foundations` or `:vintage` pool) for automated playtesting.
+
+  Decks target 36 spells (split between creatures and non-creatures by thematic
+  cluster) and 24 lands (combining coverage-weighted nonbasic lands with
+  pip-proportional basic lands). Sampling weights combine mana-curve preference,
+  ability density, thematic stress-test cluster affinity (`clusters/0`), and
+  inverse exposure counts from `Preme.Playtest.Coverage`.
   """
 
   alias Preme.CardDefinition
@@ -26,6 +32,16 @@ defmodule Preme.Playtest.DeckBuilder do
     green: :G
   }
 
+  @typedoc """
+  Loaded deck-building context produced by `load_context/1`:
+
+    * `:store` — compiled `Preme.CardStore` instance.
+    * `:pool_name` — active card pool (`:foundations` or `:vintage`).
+    * `:playable_cards` — sorted list of `Preme.CardDefinition` structs passing
+      `Preme.Deck.Pool.playable_card?/1` and the pool filter.
+    * `:basics` — map from color atom (`:white`, `:blue`, `:black`, `:red`,
+      `:green`) to its basic land `%Preme.CardDefinition{}`.
+  """
   @type context :: %{
           store: CardStore.t(),
           pool_name: :foundations | :vintage,
@@ -33,6 +49,19 @@ defmodule Preme.Playtest.DeckBuilder do
           basics: %{required(atom()) => CardDefinition.t()}
         }
 
+  @doc """
+  Loads the compiled card store (reading from or caching to
+  `_build/playtest_card_store_v1.etf`), filters playable cards for the chosen
+  pool, and resolves the five basic land definitions.
+
+  ## Options
+
+    * `:root` — project root directory used to locate compiled card data and
+      `_build` cache (defaults to `File.cwd!()`).
+    * `:pool` — `:foundations` (default, restricted to the Foundations baseline
+      pool via `Preme.CardPool.foundations_oracle_ids/1`) or `:vintage` (all
+      playable compiled cards).
+  """
   @spec load_context(keyword()) :: {:ok, context()} | {:error, term()}
   def load_context(opts \\ []) do
     root = Keyword.get(opts, :root, File.cwd!())
@@ -60,6 +89,8 @@ defmodule Preme.Playtest.DeckBuilder do
     end
   end
 
+  # Cache the loaded CardStore on disk under `_build` to avoid reparsing the full
+  # catalog on every playtest campaign invocation.
   defp load_or_cache_store(root) do
     cache_path = Path.join([root, "_build", "playtest_card_store_v1.etf"])
 
@@ -99,12 +130,26 @@ defmodule Preme.Playtest.DeckBuilder do
     :nonbasic_lands_layers
   ]
 
+  @doc """
+  Returns the list of thematic stress-test cluster atoms supported by the
+  `:cluster` option of `build_deck/3`.
+
+  Each cluster boosts cards whose types, layouts, or text exercise a specific
+  rules subsystem (layers/copy/control, replacement/prevention, modal and
+  alternative costs, triggers/sacrifice/graveyard, combat/planeswalkers,
+  library/mana choices, stack interaction, rare prompts, wild mechanics, and
+  nonbasic lands).
+  """
   @spec clusters() :: [atom()]
   def clusters, do: @clusters
 
   @doc """
-  Builds a 60-card deck from an explicit `[{count, card_name}]` list, padding
-  to 60 with basics if any card is absent from `ctx.store`.
+  Builds a 60-card deck from an explicit `[{count, card_name}]` list using
+  `ctx.store`.
+
+  Unknown card names are skipped; lists shorter than 60 cards are padded with
+  `ctx.basics[:blue]`, and lists longer than 60 are truncated to 60. Returns
+  `{deck, meta, rng}` without advancing `rng`.
   """
   @spec build_deck_from_list(context(), [{pos_integer(), String.t()}], atom(), :rand.state()) ::
           {[CardDefinition.t()], map(), :rand.state()}
@@ -142,8 +187,22 @@ defmodule Preme.Playtest.DeckBuilder do
   end
 
   @doc """
-  Builds a 60-card 2- or 3-color deck (36 spells + 24 lands, including coverage-
-  weighted nonbasic lands) using `rng` and optional `coverage_counts` and `:cluster`.
+  Builds a 60-card 2- or 3-color deck (targeting 36 spells and 24 lands,
+  including coverage-weighted nonbasic lands and pip-proportional basics).
+
+  Returns `{deck, meta, next_rng}` where `meta` summarizes chosen colors,
+  cluster, unique nonland count, creature/non-creature split, land counts, and
+  average spell mana value.
+
+  ## Options
+
+    * `:coverage_counts` — `%{card_name => exposure}` map (such as from
+      `Preme.Playtest.Coverage.weights_map/1`) used for `1 / (1 + seen)`
+      inverse weighting.
+    * `:cluster` — `:balanced` (default) or one of `clusters/0`.
+    * `:colors` — explicit list of at least two valid color atoms
+      (`:white`, `:blue`, `:black`, `:red`, `:green`); when omitted or invalid,
+      colors are sampled randomly (allowing 3-color decks in `:vintage`).
   """
   @spec build_deck(context(), :rand.state(), keyword()) ::
           {[CardDefinition.t()], map(), :rand.state()}
@@ -224,6 +283,8 @@ defmodule Preme.Playtest.DeckBuilder do
     {Enum.take(shuffled, count), rng}
   end
 
+  # Zero-cost / no-mana-cost spells (such as modal DFCs, split/adventure faces,
+  # or suspend-only cards) remain eligible if their color identity fits the deck.
   defp spell_fits_colors?(%CardDefinition{mana_cost: nil} = defn, allowed_colors, _allowed_mana) do
     txt = String.downcase(defn.oracle_text || "")
 
@@ -256,7 +317,7 @@ defmodule Preme.Playtest.DeckBuilder do
   defp pick_spell_slots([], _target, _coverage, _cluster, rng), do: {[], rng}
 
   defp pick_spell_slots(pool, target_cards, coverage, cluster, rng) do
-    # Precompute static weights once per deck (instead of re-scanning oracle_text on every pick!)
+    # Precompute static weights once per deck rather than rescanning card text on every pick.
     scored =
       Enum.map(pool, fn c ->
         seen = Map.get(coverage, c.name, 0)
@@ -319,6 +380,8 @@ defmodule Preme.Playtest.DeckBuilder do
     end
   end
 
+  # Sample 2-3 copies per pick (capped at 2 for legendaries, 4 total per card)
+  # to keep decks cohesive while staying within the 4-of constructed limit.
   defp pick_copy_count(card, max_add, rng) do
     cap = if :legendary in card.supertypes, do: min(2, max_add), else: min(3, max_add)
     low = min(2, cap)
@@ -657,6 +720,8 @@ defmodule Preme.Playtest.DeckBuilder do
     end
   end
 
+  # Allocate basic land counts proportionally to colored mana pips across the
+  # spell list, guaranteeing a small floor per color and adjusting rounding drift.
   defp build_basic_lands(ctx, colors, spells, basic_count) when basic_count > 0 do
     pips =
       Enum.map(colors, fn c ->

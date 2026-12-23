@@ -1,10 +1,30 @@
 defmodule Preme.Oracle.TriggerModes do
-  @moduledoc "Consumes modal trigger choices and queues their targets in printed order."
+  @moduledoc """
+  Consumes modal trigger choices for `Preme.Oracle.StepExecutor` and queues
+  per-mode targets in printed mode order (CR 700.2d).
+
+  Top-level `"mode"` choices are accepted only when every chosen mode takes no
+  targets; modal triggers whose chosen modes require targets are resolved from
+  matching `trigger_targets` entries, with optional `divide` maps bound per
+  trigger instance so targets and divisions cannot leak across instances.
+  """
 
   alias Preme.Oracle.ChoicePool
   alias Preme.Oracle.TargetDivision
   alias Preme.Oracle.TargetSlots
 
+  @doc """
+  Pops a modal choice for a triggered ability `:choose_modes` prompt from
+  `pool`.
+
+  Checks top-level `"mode"` first (rejecting it if any chosen mode requires
+  targets), then falls back to matching `trigger_targets` entries for
+  `{opts.source_entity_id, opts.line}` and `from_opts`. For list modes and
+  single-integer modes carrying `"divide"`, binds any `"divide"` and stashes
+  per-mode target queues on `pool` keyed by `{pid, opts.trigger_id}`.
+
+  Returns `{:ok, mode_val, next_pool}`, `:none`, or `{:fail, reason}`.
+  """
   def pop(pool, pid, opts, labels, from_opts) do
     case ChoicePool.pop_legal(pool, pid, "mode") do
       {:ok, mode_val, next_pool} ->
@@ -43,12 +63,11 @@ defmodule Preme.Oracle.TriggerModes do
 
       {:ok, %{"mode" => mode_val, "targets" => targets} = entry, next_pool} ->
         if Map.has_key?(entry, "divide") do
-          # Review (Finding 3): a single-integer mode carrying a `divide` is stashed per
-          # trigger instance like a mode list, so neither its targets nor its divide can leak
-          # onto another instance of the same trigger. `TargetSlots.mode_queues/3` wants one
-          # mode and one target list per chosen mode, so the entry is wrapped for the queues
-          # only: the answer handed back to `:choose_modes` is still the scalar `mode_val`
-          # (SCENARIOS.md: `new_targets` is flat for a single-integer `mode`).
+          # A single-integer mode carrying a `divide` is stashed per trigger instance like a
+          # mode list so neither its targets nor its division can leak onto another instance of
+          # the same trigger. `TargetSlots.mode_queues/3` expects list-shaped inputs, so the
+          # entry is wrapped only for queuing while `:choose_modes` still receives the scalar
+          # `mode_val` (keeping `new_targets` flat for single-integer modes).
           stash_modal_trigger_targets(
             next_pool,
             pid,
@@ -108,6 +127,14 @@ defmodule Preme.Oracle.TriggerModes do
     end
   end
 
+  @doc """
+  Records a list-shaped mode selection order on `ctx.trigger_mode_orders` keyed
+  by `opts.trigger_id` so later retargeting (`new_targets`) can align nested
+  target lists with the originally chosen mode order.
+
+  Scalar mode choices and prompts without an integer `trigger_id` leave `ctx`
+  unchanged.
+  """
   def record_order(ctx, opts, mode_val) when is_list(mode_val) do
     case Map.get(opts, :trigger_id) do
       tid when is_integer(tid) ->

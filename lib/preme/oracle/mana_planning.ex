@@ -1,8 +1,31 @@
 defmodule Preme.Oracle.ManaPlanning do
-  @moduledoc "Enumerates explicit oracle payment plans in scenario order, including fallback choices."
+  @moduledoc """
+  Enumerates candidate explicit mana-payment plans in scenario order for
+  `Preme.Oracle.StepExecutor`.
+
+  Given an ordered list of explicit mana sources (each carrying one or more
+  candidate mana abilities), the player's current mana pool map, and a target
+  mana cost, computes bounded activation/choice sequences (up to 64 plans) that
+  cover the remaining deficit after spending mana already in the pool. Supports
+  hybrid mana expansion (CR 107.4e), mana abilities with color or combination
+  choices, and cost-reduction helpers (convoke, improvise, delve) with snow mana
+  and any-type spending tracking.
+  """
   alias Preme.CostSolver
   alias Preme.ManaPool
 
+  @doc """
+  Enumerates up to 64 candidate `{ability_id, mana_choice}` activation plans in
+  the exact source order given by `items`.
+
+  When `plan_opts` contains non-empty `:helpers` (`:convoke`, `:improvise`, or
+  `:delve`), searches pruned branch combinations validated against
+  `Preme.CostSolver.solve_pool_with_helpers/6` (tracking snow mana and
+  `:any_type?`). Otherwise expands hybrid symbols (CR 107.4e), subtracts
+  existing pool mana first, and backtracks over fixed-source outcomes. Falls
+  back to default or enumerated branch plans when no exact plan is found so the
+  engine can perform final payment validation.
+  """
   def plans(items, pool_map, cost, plan_opts) do
     case Map.get(plan_opts, :helpers) do
       %{convoke: conv, improvise: imp, delve: delve}
@@ -94,7 +117,7 @@ defmodule Preme.Oracle.ManaPlanning do
     end)
   end
 
-  # Finding 1: Deduplicate outcomes strictly within each candidate ability (`cand.ab_id`),
+  # Deduplicate outcomes strictly within each candidate ability (`cand.ab_id`),
   # keeping relevant-color outcomes first and at most one generic-only representative per
   # candidate ability so distinct mana abilities on the same permanent are never collapsed.
   defp dedup_candidate_mana_branches(cand, obj, snow?, relevant_colors) do
@@ -337,6 +360,9 @@ defmodule Preme.Oracle.ManaPlanning do
     end)
   end
 
+  # Mana already in the player's mana pool is spent first (for both specific and
+  # generic/snow requirements), leaving only the remaining deficit for newly
+  # activated sources.
   defp compute_deficit(pool_map, cost) do
     {specific_needed, remaining_pool_total} =
       Enum.reduce(ManaPool.mana_types(), {%{}, 0}, fn mt, {def_acc, rem_total} ->
@@ -354,7 +380,14 @@ defmodule Preme.Oracle.ManaPlanning do
      max(Map.get(cost, :generic, 0) + Map.get(cost, :S, 0) - remaining_pool_total, 0)}
   end
 
-  # Returns list of `{choice_atom_or_nil, produced_mana_map}` outcomes for a mana ability.
+  @doc """
+  Returns the list of `{choice_or_nil, produced_mana_map}` outcomes a compiled
+  mana ability can produce for `obj`.
+
+  Handles fixed mana, chosen-color mana (reading `obj.choices.color`), tracked
+  mana, single-color or combination mana choices, and sequential (`:seq`)
+  effects. Unrecognized or dynamic effects yield `[{nil, %{}}]`.
+  """
   def ability_mana_outcomes(%{effect: {:add_mana, {:chosen, :color}, amt}}, obj)
       when is_integer(amt) and amt > 0 do
     case chosen_color_to_mana_type(obj) do
@@ -518,10 +551,10 @@ defmodule Preme.Oracle.ManaPlanning do
     end)
   end
 
-  # SCENARIOS.md: Mana already in the player's mana pool is always spent first
-  # (for both specific and generic costs), drawing only the remaining deficit from
-  # newly produced mana.
-  # CR 107.4e: Expands hybrid mana symbols into every equivalent concrete cost map.
+  @doc """
+  Expands every hybrid mana symbol (`{:hybrid, a, b}` and `{:hybrid_2, c}`) in
+  `cost` into all equivalent concrete mana cost maps (CR 107.4e).
+  """
   def expand_hybrid_costs(cost) do
     {hybrids, base} =
       Enum.split_with(cost, fn {k, _} ->

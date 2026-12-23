@@ -1,14 +1,30 @@
 defmodule Mix.Tasks.Preme.Oracle do
   @shortdoc "Runs PREME oracle scenarios and deck cases against the rules engine"
   @moduledoc """
-  Runs oracle scenario and deck-legality YAML files against `Preme.Engine` and `Preme.Deck`.
+  Runs oracle scenario and deck-legality YAML files against `Preme.Engine` and
+  `Preme.Deck`.
+
+  ## Usage
 
       HEX_OFFLINE=1 mix preme.oracle [PATH...]
 
-  With no paths, runs every scenario under `oracle/scenarios/` (cards, core,
-  interactions, and templates) and every deck case under `oracle/decks/`. Prints
-  one line per item that does not pass (`[FAIL]`, `[PENDING]`, `[BLOCKED]`),
-  followed by summary totals (`passed`, `failed`, `pending`, `blocked`).
+  ## Arguments
+
+    * With no paths, discovers and executes every scenario under
+      `oracle/scenarios/` (cards, core, interactions, and templates) and every
+      deck case under `oracle/decks/`, and checks `baselines/oracle_pending.tsv`
+      for stale entries.
+    * With one or more `PATH` arguments, runs only those YAML files or
+      directories (forwarding arguments directly to `Runner.run/1` and skipping
+      full-suite stale-pending checks).
+
+  ## Output and exit behavior
+
+  Prints one line per non-passing item (`[FAIL]`, `[PENDING]`, `[BLOCKED]`),
+  followed by overall totals and a per-kind breakdown (`scenarios`,
+  `template scenarios`, `tier1`, `tier2`, and `decks`). Raises non-zero if the
+  runner returns an error or if one or more items finish with status `:fail`
+  (pending and blocked items do not raise on their own).
   """
 
   use Mix.Task

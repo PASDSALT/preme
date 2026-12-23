@@ -1,17 +1,28 @@
 defmodule Preme.Oracle.Bind do
   @moduledoc """
-  Handles `expect.bind` and `expect.bind_any` label bindings over unlabeled
-  cards, tokens, and emblems (`oracle/docs/SCENARIOS.md`).
+  Evaluates scenario label bindings (`expect.bind` and `expect.bind_any`) and
+  `choose` matcher entries against unlabeled objects in the omniscient
+  projection.
+
+  Called by the expectation checker and step executor to bind newly created or
+  previously unlabeled cards, tokens, emblems, and copies to scenario labels
+  (`%{label => entity_id}`).
   """
 
-  # SCENARIOS.md `bind`: "a bind finds tokens, copies and cards that were never labeled".
+  # Label bindings may match cards, tokens, emblems, and copies that are not yet labeled.
   @bindable_kinds [:card, :token, :emblem, :copy]
 
   @doc """
-  Evaluates `"bind"` (exact 1 match) and `"bind_any"` (`>= 1` match) entries
-  from `expect` in deterministic label order, threading the updated `labels`
-  map across entries and rejecting already-defined label names or already-labeled
-  objects.
+  Evaluates `"bind"` (exact single match) and `"bind_any"` (one or more matches,
+  selecting the lowest `object_id`) entries from `expect` in deterministic order.
+
+  `"bind"` entries run before `"bind_any"` entries, each sorted alphabetically by
+  label name. The updated `labels` map is threaded across entries so a label name
+  cannot be redefined and the same entity cannot be bound twice; matcher
+  predicates evaluate against the pre-bind `labels` snapshot via
+  `check_obj_key_fn`.
+
+  Returns `{:ok, updated_labels}` or `{:fail, reason}`.
   """
   @spec apply_binds(
           term(),
@@ -112,8 +123,11 @@ defmodule Preme.Oracle.Bind do
     do: {:fail, "bind_any #{label}: matched 0 unlabeled objects"}
 
   @doc """
-  SCENARIOS.md `choose: [{ match: {...} }]`: the unlabeled objects among `oids` that match
-  `matcher` (the same keys as `bind`).
+  Returns the object IDs from `oids` that are currently unlabeled (their
+  `entity_id` is absent from `labels`) and satisfy every key/value predicate in
+  `matcher` via `check_obj_key_fn`.
+
+  Used for `choose: [{ match: {...} }]` entries, preserving the order of `oids`.
   """
   @spec matching_unlabeled(term(), map(), map(), map(), [term()], function(), map()) :: [term()]
   def matching_unlabeled(state, view, matcher, labels, oids, check_obj_key_fn, shown_to \\ %{})

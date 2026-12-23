@@ -1,11 +1,25 @@
 defmodule Preme.Oracle.TargetDivision do
-  @moduledoc "Enumerates legal divisions and checks the binding of trigger division entries."
+  @moduledoc """
+  Handles target-division computations, label translation, and `trigger_targets.divide`
+  strictness checks (CR 601.2d, CR 603.3d).
+
+  Called by `Preme.Oracle.StepExecutor`, `Preme.Oracle.TriggerAnswers`, and
+  `Preme.Oracle.TriggerModes` to auto-answer unambiguous divisions, enumerate
+  bounded positive-integer compositions when probing `illegal` actions, and
+  ensure trigger division maps match their entry and divided-slot targets before
+  the engine is called.
+  """
 
   alias Preme.Oracle.ChoicePool
   alias Preme.Oracle.TargetRefs
 
   @max_illegal_division_branches 256
 
+  @doc """
+  Returns the unique legal positive-integer division when only one exists
+  (either a single target receiving all of `total`, or `total` distinct targets
+  each receiving `1`), or `:ambiguous` otherwise (CR 601.2d).
+  """
   def single([only_ref], total) when is_integer(total) and total >= 1 do
     {:ok, %{only_ref => total}}
   end
@@ -21,6 +35,14 @@ defmodule Preme.Oracle.TargetDivision do
 
   def single(_targets, _total), do: :ambiguous
 
+  @doc """
+  Enumerates all positive-integer division maps assigning at least `1` to each
+  distinct target in `targets` summing to `total` (CR 601.2d).
+
+  Returns `{:ok, maps}` (empty list when `targets` is empty, contains
+  duplicates, or has more targets than `total`), or `:unsupported` when the
+  number of compositions `C(total - 1, length(targets) - 1)` exceeds 256.
+  """
   def enumerate(targets, total)
       when is_list(targets) and is_integer(total) and total >= 1 do
     k = length(targets)
@@ -50,6 +72,12 @@ defmodule Preme.Oracle.TargetDivision do
     Enum.reduce(1..m, 1, fn i, acc -> div(acc * (n - m + i), i) end)
   end
 
+  @doc """
+  Translates a label-keyed `divide` map into a target-ref-keyed map via
+  `Preme.Oracle.TargetRefs.one/3`.
+
+  Returns `{:ok, ref_map}` or `{:fail, reason}`.
+  """
   def translate(view, labels, map) when is_map(map) do
     Enum.reduce_while(map, {:ok, %{}}, fn {lbl, amt}, {:ok, acc} ->
       case TargetRefs.one(view, labels, lbl) do
@@ -59,12 +87,12 @@ defmodule Preme.Oracle.TargetDivision do
     end)
   end
 
-  # --- SCENARIOS.md `trigger_targets.divide` strictness (CR 601.2d, 603.3d) ---
+  # --- Trigger division strictness (CR 601.2d, 603.3d) ---
   #
-  # A `divide` on a `trigger_targets` entry must name exactly the targets of the entry, and
-  # exactly the targets of the divided slot it belongs to. Every check below runs before the
-  # engine is called, so a malformed `divide` can never pass as an engine refusal under
-  # `illegal`.
+  # A `divide` on a `trigger_targets` entry must name a subset of the entry's
+  # targets and match the exact targets of the divided slot it belongs to. These
+  # checks run before the engine is called so a malformed `divide` never passes
+  # as an engine refusal under `illegal`.
 
   defp flatten_trigger_entry_targets(targets) when is_list(targets) do
     Enum.flat_map(targets, fn
@@ -87,6 +115,12 @@ defmodule Preme.Oracle.TargetDivision do
     end
   end
 
+  @doc """
+  Verifies that `divide_map` keys match `slot_labels` as a set for the divided
+  slot described by `opts`.
+
+  Returns `:ok` or `{:fail, reason}`.
+  """
   def validate_slot_labels(opts, slot_labels, divide_map, pid) do
     named = MapSet.new(Map.keys(divide_map))
     slot = MapSet.new(slot_labels)
@@ -99,6 +133,12 @@ defmodule Preme.Oracle.TargetDivision do
     end
   end
 
+  @doc """
+  Verifies that the translated target refs in `div_map` match the engine's
+  `prompt_targets` set for a `:divide_among_targets` prompt.
+
+  Returns `:ok` or `{:fail, reason}`.
+  """
   def verify_prompt_keys(div_map, prompt_targets, raw_div, pid) do
     if MapSet.new(Map.keys(div_map)) == MapSet.new(prompt_targets || []) do
       :ok
@@ -113,8 +153,14 @@ defmodule Preme.Oracle.TargetDivision do
   defp require_trigger_id(_trigger_id, where),
     do: {:fail, "#{where} entry carries a divide but its trigger has no instance id"}
 
-  # Binds a legal `trigger_targets` entry's `divide` to its trigger instance. `nil` (no
-  # `divide`) leaves the pool untouched; anything else is validated and bound, or fails.
+  @doc """
+  Validates and binds a legal `trigger_targets` entry's `divide` map to
+  `{pid, trigger_id}` in `pool`.
+
+  A `nil` `divide_map` leaves `pool` unchanged. When present, every key in
+  `divide_map` must appear in `entry_targets` and `trigger_id` must be an
+  integer; returns `{:ok, next_pool}` or `{:fail, reason}`.
+  """
   def bind(pool, _pid, _trigger_id, _entry_targets, nil, _where), do: {:ok, pool}
 
   def bind(pool, pid, trigger_id, entry_targets, divide_map, where)
@@ -125,8 +171,14 @@ defmodule Preme.Oracle.TargetDivision do
     end
   end
 
-  # The same validation for an `illegal.trigger_targets` entry, whose division is offered to
-  # the engine directly and so is never stashed in the pool.
+  @doc """
+  Validates an optional `"divide"` map on an `illegal.trigger_targets` entry
+  without stashing it in the choice pool (since illegal probes are submitted
+  directly to the engine).
+
+  Returns `{:ok, divide_map | nil}` or `{:fail, reason}` if `"divide"` is not a
+  map, lacks a sibling `"targets"` key, or names labels outside `"targets"`.
+  """
   def check_illegal_entry(entry, pid) do
     case Map.fetch(entry, "divide") do
       :error ->

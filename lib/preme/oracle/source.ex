@@ -1,9 +1,24 @@
 defmodule Preme.Oracle.Source do
   @moduledoc """
-  Resolve a read-only oracle checkout to the expansion for its exact revision.
-  Test fixtures and older checkouts have standalone YAML and no Mix project.
+  Resolves the read-only `oracle/` checkout to its expanded local YAML build
+  and translates file paths between reporting keys and build paths.
+
+  Used by `Preme.Oracle.Runner` so expanded builds under `data/oracle/current`
+  are verified against the exact fingerprint of `oracle/`, while standalone YAML
+  fixtures without a Mix project are read directly.
   """
 
+  @doc """
+  Returns the directory containing expanded oracle scenarios and decks under
+  `root`.
+
+  When `oracle/mix.exs` is present, verifies that `data/oracle/current` exists,
+  contains `inputs.json` and `scenarios/cards`, and matches the SHA-256
+  `fingerprint/1` recorded in `source.sha256`; raises if the build is missing
+  or stale. Raises if `.gitmodules` is present without an initialized
+  `oracle/scenarios` directory. Otherwise returns the expanded `oracle/` path
+  directly.
+  """
   def directory!(root) do
     source = Path.expand("oracle", root)
 
@@ -29,8 +44,14 @@ defmodule Preme.Oracle.Source do
     end
   end
 
-  # Agent workspaces can read the checkout but cannot run Git. Include filenames
-  # as well as content so a moved scenario invalidates its old reporting key.
+  @doc """
+  Computes a deterministic lowercase hex SHA-256 digest of the oracle source
+  tree at `source`.
+
+  Hashes both relative paths and file contents across `mix.exs`, `mix.lock`,
+  `lib/**/*.ex`, `scenarios/*/*.yaml`, and `decks/*.yaml` so moving or editing
+  any source file invalidates a stale build without relying on Git.
+  """
   def fingerprint(source) do
     ~w(mix.exs mix.lock lib/**/*.ex scenarios/*/*.yaml decks/*.yaml)
     |> Enum.flat_map(&Path.wildcard(Path.join(source, &1)))
@@ -46,6 +67,13 @@ defmodule Preme.Oracle.Source do
     |> Base.encode16(case: :lower)
   end
 
+  @doc """
+  Resolves a user-supplied scenario or deck `path` relative to `root` into the
+  expanded oracle build `directory` when it points under `oracle/`.
+
+  Paths outside `oracle/` (such as temporary fixtures) are returned expanded
+  unchanged.
+  """
   def resolve(path, root, directory) do
     expanded = Path.expand(path, root)
 
@@ -59,6 +87,11 @@ defmodule Preme.Oracle.Source do
     end
   end
 
+  @doc """
+  Converts an absolute or build-directory `path` into a canonical reporting
+  path (`"oracle/scenarios/..."` or `"oracle/decks/..."`), or relative to
+  `root` if outside `directory`.
+  """
   def report_path(path, root, directory) do
     case Path.relative_to(path, directory) do
       "scenarios/" <> _ = rel -> Path.join("oracle", rel)

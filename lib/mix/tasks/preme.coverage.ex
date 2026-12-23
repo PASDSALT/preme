@@ -1,17 +1,52 @@
 defmodule Mix.Tasks.Preme.Coverage do
-  @shortdoc "Run template coverage over any pool (foundations or vintage) and diff baselines"
+  @shortdoc "Run template coverage over a card pool and diff or update baselines"
   @moduledoc """
-  Covers every card, face, and ability of a card pool (`foundations` or `vintage`),
-  reporting matched/unmatched abilities, layout/mana/stat blockers, and optional
-  baseline diffs.
+  Analyzes every card, face, and normalized ability in a card pool
+  (`vintage` or `foundations`) against the template library via
+  `Preme.Templates.PoolCoverage`, reporting matched and unmatched abilities,
+  compilation blockers, optional JSONL exports, and optional baseline diffs or
+  updates via `Preme.Templates.Baseline`.
 
   ## Usage
 
       HEX_OFFLINE=1 mix preme.coverage --pool vintage
       HEX_OFFLINE=1 mix preme.coverage --pool vintage --out-dir /tmp/cov
+      HEX_OFFLINE=1 mix preme.coverage --pool vintage --jsonl /tmp/cov.jsonl
       HEX_OFFLINE=1 mix preme.coverage --pool vintage --diff
+      HEX_OFFLINE=1 mix preme.coverage --pool vintage --fail-on-diff
       HEX_OFFLINE=1 mix preme.coverage --pool vintage --write-baseline
       HEX_OFFLINE=1 mix preme.coverage --pool foundations
+
+  ## Options
+
+    * `--pool NAME` — card pool to analyze: `vintage` (default) or
+      `foundations`.
+    * `--include-un` — include silver-bordered / acorn cards when loading the
+      pool (default `false`). Cannot be combined with `--write-baseline`,
+      `--diff`, or `--fail-on-diff`.
+    * `--out-dir DIR` — write `cards.jsonl`, `abilities.jsonl`, and
+      `summary.json` into `DIR`.
+    * `--jsonl PATH` — write combined card and ability JSONL records to `PATH`,
+      or `-` to stream JSONL to stdout (which routes the text summary to stderr).
+    * `--top N` — number of top unmatched abilities and blockers to include in
+      the printed summary (default `20`).
+    * `--diff` — compare compiling cards and IR fingerprints against the
+      baseline TSV and print the diff.
+    * `--fail-on-diff` — run the baseline diff and raise if any card change is
+      detected.
+    * `--write-baseline` — write the baseline TSV after verifying that 100% of
+      Foundations cards compiled.
+    * `--baseline PATH` — baseline TSV path (default
+      `baselines/pool_coverage.tsv`).
+    * `--dir DIR` — template library directory (default `templates/`).
+
+  ## Exit behavior
+
+  Raises non-zero on invalid options, unexpected positional arguments, unknown
+  pool names, `--include-un` combined with baseline flags, library/pool/baseline
+  load errors, refusing `--write-baseline` when any Foundations card fails to
+  compile, baseline pool mismatches, any Foundations change during `--diff` or
+  `--fail-on-diff`, or any diff at all under `--fail-on-diff`.
   """
 
   use Mix.Task
@@ -124,6 +159,7 @@ defmodule Mix.Tasks.Preme.Coverage do
     end
   end
 
+  # Keep stdout pure JSONL when streaming combined records to "-".
   defp print_summary(report, opts) do
     if Keyword.get(opts, :jsonl) == "-" do
       IO.puts(:stderr, PoolCoverage.format_summary(report))
@@ -132,6 +168,8 @@ defmodule Mix.Tasks.Preme.Coverage do
     end
   end
 
+  # Guard baseline updates so an incomplete Foundations compile can never be
+  # committed as the new reference snapshot.
   defp maybe_write_baseline(report, fdn_ids, baseline_path, opts) do
     if Keyword.get(opts, :write_baseline, false) do
       fdn_compiled =
@@ -178,6 +216,8 @@ defmodule Mix.Tasks.Preme.Coverage do
     end
   end
 
+  # Foundations invariance is always enforced during diffing; other pool diffs
+  # only fail the task when --fail-on-diff is explicitly requested.
   defp enforce_diff_gate!(%{foundations_ok?: false, foundations_changes: changes}, _fail?) do
     Mix.raise("Baseline diff failed: #{length(changes)} Foundations card change(s) detected")
   end

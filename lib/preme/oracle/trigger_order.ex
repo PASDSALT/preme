@@ -1,18 +1,33 @@
 defmodule Preme.Oracle.TriggerOrder do
   @moduledoc """
-  Matches scenario descriptions to pending trigger IDs using stable entity IDs.
+  Translates scenario trigger ordering specifications into engine stacking
+  order for `:order_triggers` prompts (CR 603.3b) on behalf of
+  `Preme.Oracle.StepExecutor`.
 
-  Explicit entries consume one instance at a time. The original batch remains
-  available for detecting ambiguous event objects even after an earlier entry
-  has matched. Target entries are only evidence of order, so the choice pool
-  must remain available for the later targeting prompts.
+  Explicit `trigger_order` entries list triggers top-of-stack first and consume
+  one pending trigger instance at a time, while preserving the full initial
+  batch to detect ambiguous event objects (`for_entity_id`) even after earlier
+  entries match. When `trigger_order` is omitted for a single-ability batch,
+  `order_from_trigger_targets/4` peeks at `trigger_targets` without consuming
+  the choice pool so later targeting prompts still see their entries.
   """
 
   alias Preme.Oracle.ChoicePool
 
-  @doc "Translate an explicit order into engine stacking order. The engine checks completeness."
-  # SCENARIOS.md: `trigger_order` is top-of-stack first; engine `:order_triggers`
-  # expects bottom-to-top stacking order, so we match each entry and reverse.
+  @doc """
+  Translates an explicit top-of-stack-first `trigger_order` list into the
+  bottom-to-top trigger ID stacking order expected by `:order_triggers`
+  (CR 603.3b).
+
+  Each entry may be a bare source label or a map with `"trigger"` and optional
+  `"from"`, `"line"`, and `"for"` keys. Disambiguates granted triggers by
+  grantor line, breaks ties in favor of delayed own triggers (`line: nil`) when
+  `"from"` and `"line"` are omitted, and fails when multiple pending abilities
+  or distinct event objects remain ambiguous. Completeness against the full
+  pending trigger set is checked by the engine.
+
+  Returns `{:ok, trigger_ids}` or `{:fail, reason}`.
+  """
   def translate_trigger_order(labels, triggers, order_list) when is_list(order_list) do
     res =
       Enum.reduce_while(order_list, {:ok, [], triggers}, fn entry,
@@ -37,9 +52,9 @@ defmodule Preme.Oracle.TriggerOrder do
     {:fail, "invalid trigger_order choice: #{inspect(other)}"}
   end
 
-  # SCENARIOS.md 2026-12-10: A `trigger_order` entry is the source's label, or a map with
-  # any of `trigger`, `from`, `line`, and `for`. Validated here (not only in `Preflight`) so
-  # a malformed entry fails loudly even when the executor is driven without preflight.
+  # A `trigger_order` entry is either a bare source label or a map with `"trigger"` and
+  # optional `"from"`, `"line"`, and `"for"` keys. Validated here as well as in
+  # `Preflight` so malformed entries fail loudly even when invoked without preflight.
   defp match_trigger_order_entry(labels, remaining, all_triggers, lbl) when is_binary(lbl) do
     case Map.fetch(labels, lbl) do
       {:ok, eid} -> match_bare_trigger_order_eid(remaining, all_triggers, eid, lbl)
@@ -104,8 +119,8 @@ defmodule Preme.Oracle.TriggerOrder do
   defp fetch_optional_trigger_order_label(labels, lbl, entry),
     do: fetch_trigger_order_label(labels, lbl, entry)
 
-  # SCENARIOS.md 2026-12-10: `for` names the object this entry's trigger event names, so it
-  # matches exactly one instance; an entry whose `for` names no pending instance fails loudly
+  # `for` names the event object referenced by this trigger instance, so it must match
+  # an instance carrying that `for_entity_id`; failing to match reports an explicit error
   # rather than falling back to another instance.
   defp match_trigger_order_with_for(remaining, entry, norm, origin_pred, for_eid) do
     pred = fn t -> origin_pred.(t) and Map.get(t, :for_entity_id) == for_eid end
@@ -142,11 +157,10 @@ defmodule Preme.Oracle.TriggerOrder do
     end
   end
 
-  # SCENARIOS.md 2026-12-10: an entry without `for` cannot disambiguate instances of
-  # one ability of one source whose trigger events name different objects the text
-  # refers to; once the ability signature is resolved from `remaining`, the event-object
-  # check runs over every pending instance of that `(source, sig)` in `all_triggers`,
-  # not only what earlier entries left and without conflating distinct abilities.
+  # An entry without `for` cannot disambiguate instances of the same ability whose trigger
+  # events name different objects; once the ability signature is resolved from `remaining`,
+  # the event-object ambiguity check runs over every pending instance of `(source, sig)` in
+  # `all_triggers`, not only the unconsumed remainder, without conflating distinct abilities.
   defp match_trigger_order_without_for(remaining, all_triggers, entry, norm, origin_pred) do
     matches = Enum.filter(remaining, origin_pred)
     delayed_tiebreak? = is_nil(norm.from) and is_nil(norm.line)
@@ -177,7 +191,7 @@ defmodule Preme.Oracle.TriggerOrder do
   # Resolves the single `{from_entity_id, from_line, line}` ability signature an entry
   # targets from `matches` (in `remaining`). When multiple signatures remain and the entry
   # names an own trigger with no `line`, a delayed own trigger (`{nil, nil, nil}`) wins
-  # because delayed triggers take no `line` (SCENARIOS.md `stack` row).
+  # because delayed triggers carry no source line number.
   defp resolve_trigger_order_sig(matches, allow_delayed_tiebreak?) do
     case matches |> Enum.map(&trigger_order_line_sig/1) |> Enum.uniq() do
       [] -> :none
@@ -232,12 +246,11 @@ defmodule Preme.Oracle.TriggerOrder do
     own_pred = fn t -> t.source_entity_id == eid and is_nil(Map.get(t, :from_entity_id)) end
     matches = trigger_order_source_candidates(remaining, eid, own_pred)
 
-    # SCENARIOS.md 2026-12-10: a bare label cannot disambiguate instances of one
-    # ability whose trigger events name different objects the text refers to; once
-    # the ability signature the bare label resolves to is determined from `remaining`,
-    # the event-object check runs over every pending instance of that `(source, sig)`
-    # in `all_triggers` (covering both own and granted triggers without conflating a
-    # delayed `line: nil` trigger with the source's other lines).
+    # A bare label cannot disambiguate instances of one ability whose trigger events name
+    # different objects; once the ability signature is resolved from `remaining`, check
+    # event-object ambiguity across all pending instances of `(source, sig)` in
+    # `all_triggers` (covering own and granted triggers without conflating a delayed
+    # `line: nil` trigger with the source's numbered lines).
     case resolve_trigger_order_sig(matches, true) do
       {:ok, sig} ->
         sig_pred = fn t -> t.source_entity_id == eid and trigger_order_line_sig(t) == sig end
@@ -262,12 +275,12 @@ defmodule Preme.Oracle.TriggerOrder do
       else: Enum.filter(triggers, &(&1.source_entity_id == eid))
   end
 
-  # Returns true when an un-`for`'d entry cannot stand for a trigger instance that carries
-  # a non-nil `for_entity_id`: either two or more distinct labelable event objects exist in
-  # the ability's pending batch, or a labelable instance shares the batch with an
+  # Returns true when an entry omitting `for` cannot stand for a trigger instance that
+  # carries a non-nil `for_entity_id`: either two or more distinct labelable event objects
+  # exist in the ability's pending batch, or a labelable instance shares the batch with an
   # unlabelable (`for_entity_id: nil`) instance (such as a spell alongside a stack ability
-  # targeting a Ward permanent). When every instance has `for_entity_id: nil`, `for` can
-  # never match any of them, so omitting `for` must be permitted.
+  # targeting a permanent with ward). When every instance has `for_entity_id: nil`, `for`
+  # can never match any of them, so omitting `for` is permitted.
   defp ambiguous_for_entity_ids?(matches) do
     non_nil =
       matches
@@ -290,13 +303,20 @@ defmodule Preme.Oracle.TriggerOrder do
     end
   end
 
-  @doc "Peek at target entries without consuming them. Returns false if they imply no order."
-  # SCENARIOS.md 2026-12-10: With `trigger_order` omitted, every pending trigger of one
-  # `(source_entity_id, line, from_entity_id, from_line)` instance whose `trigger_targets`
-  # entries number exactly as many as the triggers answers their stacking order. When two
-  # or more referring instances name different event objects, every entry must carry `for`
-  # and the order comes from the `for` labels; otherwise the engine's order stands (and any
-  # `for` present must still resolve and match).
+  @doc """
+  Infers trigger stacking order by peeking at `pid`'s legal `trigger_targets`
+  in `pool` without consuming them, when `trigger_order` was omitted.
+
+  Applies only when every pending trigger in `triggers` originates from the
+  same `(source_entity_id, line, from_entity_id, from_line)` ability and the
+  number of matching `trigger_targets` entries equals `length(triggers)`. When
+  instances name distinct event objects (`for_entity_id`), derives bottom-to-top
+  order from each entry's `"for"` label; otherwise keeps the engine's order
+  after verifying any present `"for"` labels match pending instances.
+
+  Returns `{:ok, trigger_ids}`, `{:fail, reason}`, or `false` if no order can
+  be inferred.
+  """
   def order_from_trigger_targets([first | rest] = triggers, pool, pid, labels)
       when rest != [] do
     first_from_eid = Map.get(first, :from_entity_id)
@@ -463,9 +483,9 @@ defmodule Preme.Oracle.TriggerOrder do
     end)
   end
 
-  # An entry's `"from"` must name the instance's granter (or be absent for an ungranted
-  # instance) and its `"line"` is the granter's line when `from` is present, else the
-  # source's own line (SCENARIOS.md `stack` row), mirroring `ChoicePool`'s origin match.
+  # An entry's `"from"` must name the instance's grantor (or be absent for an ungranted
+  # instance), and its `"line"` refers to the grantor's line when `"from"` is present or
+  # the source's own line otherwise, mirroring `Preme.Oracle.ChoicePool`'s origin match.
   defp tt_from_line_matches?(entry, labels, first_from_eid, first_from_line, first_line) do
     from_matched? =
       case Map.fetch(entry, "from") do

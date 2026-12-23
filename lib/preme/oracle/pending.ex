@@ -1,24 +1,31 @@
 defmodule Preme.Oracle.Pending do
   @moduledoc """
-  Checked pending-scenario list for post-Foundations oracle runs (`baselines/oracle_pending.tsv`).
+  Checked pending-scenario manifest for post-Foundations oracle runs
+  (`baselines/oracle_pending.tsv`).
 
-  Oracle files past Foundations are written ahead of the engine, so some scenarios
-  depend on a card the engine does not compile yet, or are under an active rules
-  challenge (`docs/oracle-challenges.md`). Each row in `baselines/oracle_pending.tsv`
-  names `<rel_path>#<id>` and one checked reason:
+  Scenarios beyond the Foundations baseline may depend on a card that does not
+  compile yet, or may be under an active rules or scenario-format challenge.
+  Each row in `baselines/oracle_pending.tsv` maps `<rel_path>#<id>` to one
+  checked reason:
 
-    * `card <name>` — the scenario fails **only** because `<name>` does not compile yet;
-    * `challenge` — the scenario fails on a contested rule/format issue documented in
-      `docs/oracle-challenges.md` (not a card-compilation failure).
+    * `card <name>` — the scenario fails only because `<name>` does not compile
+      yet;
+    * `challenge` — the scenario fails on a contested rule or scenario-format
+      issue (never a card-compilation failure, parse/setup error, exception, or
+      engine invariant violation).
 
-  Pending entries never suppress Tier 1 or Tier 2 card-level checks (`:tier1` / `:tier2`),
-  and a listed scenario that passes, fails for a different reason than listed, or is
-  missing from a full run fails the run so the list stays exact.
+  Pending entries never suppress Tier 1, Tier 2, or deck-level checks
+  (`:tier1`, `:tier2`, `:deck`). Any listed scenario that passes, blocks, fails
+  for a different reason than recorded, or disappears from a full run fails the
+  run so the manifest stays exact.
   """
 
   @default_rel Path.join(["baselines", "oracle_pending.tsv"])
 
+  @typedoc "Expected failure category recorded for a pending scenario entry."
   @type reason :: {:card, String.t()} | :challenge
+
+  @typedoc "Map from `<rel_path>#<id>` scenario keys to their expected pending `reason()`."
   @type entries :: %{optional(String.t()) => reason()}
 
   @doc "Default path of the committed pending-scenarios TSV."
@@ -108,7 +115,7 @@ defmodule Preme.Oracle.Pending do
 
   def failure_matches_reason?(_actual_reason, _expected), do: false
 
-  # --- Parsing Helpers ---
+  # --- Parsing helpers ---
 
   defp parse_line({raw, line_no}, {:ok, acc}) do
     line = String.trim(raw)
@@ -172,7 +179,7 @@ defmodule Preme.Oracle.Pending do
     end
   end
 
-  # --- Result Application Helpers ---
+  # --- Result application helpers ---
 
   defp apply_one(%{file: file, id: id} = res, pending, seen) do
     key = "#{file}##{id}"

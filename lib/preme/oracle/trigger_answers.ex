@@ -1,5 +1,14 @@
 defmodule Preme.Oracle.TriggerAnswers do
-  @moduledoc "Resolves trigger target queues and probes illegal choices before the executor submits an answer."
+  @moduledoc """
+  Resolves `:choose_targets` prompts for triggered abilities on behalf of
+  `Preme.Oracle.StepExecutor`.
+
+  Enforces per-trigger isolation of queued multi-slot targets and `divide` maps,
+  probes matching `illegal.trigger_targets` entries (including multi-slot chains
+  and follow-up `:divide_among_targets` prompts) without mutating the live game
+  state, partitions multi-slot target lists via `Preme.Oracle.TargetSlots`, and
+  applies unambiguous default answers when no explicit choice is provided.
+  """
   alias Preme.Engine
   alias Preme.Oracle.ChoicePool
   alias Preme.Oracle.TargetDivision
@@ -9,6 +18,19 @@ defmodule Preme.Oracle.TriggerAnswers do
   alias Preme.Prompt
   alias Preme.TargetSpec
 
+  @doc """
+  Computes the target response for a triggered ability's `:choose_targets`
+  prompt for `pid`.
+
+  On slot 1, verifies no leftover multi-slot target or division state remains
+  from an earlier trigger and probes any matching `illegal.trigger_targets`
+  entry first. Then consumes either stashed continuation targets for this
+  `trigger_id` or a matching legal `trigger_targets` entry from `pool`, falling
+  back to an unambiguous default (or `{:try_illegal, pool}` when `mode == :illegal`).
+
+  Returns `{:submit, target_refs, next_pool}`, `{:try_illegal, pool}`, or
+  `{:fail, reason}`.
+  """
   def answer(ctx, pid, prompt, pool, mode) do
     view = Projection.omniscient(ctx.state)
     opts = prompt.options
@@ -230,6 +252,15 @@ defmodule Preme.Oracle.TriggerAnswers do
     end
   end
 
+  @doc """
+  Probes an `illegal.trigger_targets` target list (and optional `bad_divide`)
+  against `state`, stepping through any multi-slot `:choose_targets` chain and
+  subsequent `:divide_among_targets` prompt for the same `trigger_id`.
+
+  Returns `{:ok, next_pool}` when the engine rejects either a target slot or
+  the division, or `{:fail, reason}` if the engine accepts the complete trigger
+  or the division/labels fail adapter-side validation.
+  """
   def run_illegal_trigger_targets(
         state,
         pid,
@@ -259,8 +290,8 @@ defmodule Preme.Oracle.TriggerAnswers do
          {:ok, bad_refs} <- TargetRefs.list(view, labels, slot_labels) do
       case Engine.handle_action(state, pid, {:respond, bad_refs}) do
         {:error, _reason} ->
-          # The game refused the targets before it ever asked for a division, so the
-          # refused `divide` is not an unused answer (SCENARIOS.md).
+          # The engine refused the targets before asking for a division, so the
+          # refused `divide` is not treated as an unused answer.
           {:ok, next_pool}
 
         {:awaiting_input, ^pid, %Prompt{kind: :choose_targets} = next_prompt, next_state, _evs}
@@ -340,8 +371,7 @@ defmodule Preme.Oracle.TriggerAnswers do
     end
   end
 
-  # `trial` carries the pool, the acceptance message and the refused division together, so this
-  # continuation stays within Credo's parameter limit.
+  # `trial` bundles `{next_pool, accept_msg, bad_divide}` for the multi-slot continuation.
   defp continue_illegal_trigger_targets(
          next_state,
          pid,

@@ -1,8 +1,41 @@
 defmodule Preme.Oracle.StepExecutor do
   @moduledoc """
-  Executes scenario steps against `Preme.Engine.handle_action/3`, reading state
-  exclusively through `Preme.Projection` and never performing ad-hoc adapter
-  rollbacks (CR 734.1 rollback happens inside `Preme.Engine`).
+  Executes the `steps` list of a parsed oracle scenario against `Preme.Engine`.
+
+  This module is the main step-level coordinator for oracle scenarios (invoked by
+  `Preme.Oracle.Runner`). It translates each YAML step action (`play_land`, `cast`,
+  `activate`, `special`, `pass`, `concede`, `attack`, `block`, `pass_until`, `expect`,
+  and `illegal`) into `Preme.Engine.handle_action/3` and `Preme.Engine.begin_game/1`
+  calls, drives interactive action and resolution prompts from step `choices`, and runs
+  post-transition invariants.
+
+  ## Contracts and invariants
+
+    * **Opaque state & engine-owned rollback:** Reads engine state through
+      `Preme.Projection.omniscient/1` and never performs ad-hoc adapter rollbacks;
+      action cancellation unwinds inside `Preme.Engine` via `{:respond, :cancel}`
+      (CR 734.1).
+    * **Strict answer accounting:** Every choice in `Preme.Oracle.ChoicePool` and every
+      tracked action key (`mode`, `x`, `targets`, `divide`, `pay`, `kicked`, `squad`,
+      `convoke`, `improvise`, `delve`, `mana`, `sacrifice`, `tap`) must be consumed
+      during the step unless the step is an `illegal` step refused before prompting, or
+      an unused `replacement_order` / `may` is settled by an engine-emitted
+      `ReplacementsOrdered` or `OptionalActionDeclined` event.
+    * **No guessing on ambiguous choices:** Outside `illegal` steps, prompts are
+      auto-answered only when a unique legal answer exists or all candidates are strictly
+      interchangeable unlabeled objects or triggers. Under `illegal`, unanswered prompts
+      are exhaustively branched across legal candidate answers to confirm every branch
+      is rejected.
+    * **Per-transition verification (`Preme.Oracle.Checks`):** Every engine transition
+      checks per-viewer event leaks across `:alice`, `:bob`, and `:spectator`; normal
+      and bare-illegal `play_land`, `cast`, `activate`, and `special` steps are verified
+      against `Preme.Engine.legal_actions/2`; omitted-`pay` steps verify lands-only
+      auto-payment.
+    * **Cross-step metadata:** Maintains live label bindings (`Preme.Oracle.LiveLabels`),
+      inter-`expect` card visibility (`shown_to` and `entered_public_face_up`),
+      `ceased_tokens` for illegal reference tests, `auto_ordered_batches` for
+      stack-order-insensitive trigger expectations, and `cast_mode_orders` /
+      `trigger_mode_orders` for mode-ordered retargeting.
   """
 
   import Preme.Oracle.LiveLabels, only: [resolve_label: 3, translate_label_list: 3]
@@ -64,6 +97,18 @@ defmodule Preme.Oracle.StepExecutor do
 
   @max_pass_iterations 250
 
+  @doc """
+  Runs a sequence of oracle scenario `steps` against an opaque engine `state`.
+
+  `labels` maps scenario label strings to entity IDs (`Preme.Oracle.LiveLabels`).
+  Supported `opts` include `:card_store` or `:valid_card_names`, forwarded through
+  `Preme.CardStore.valid_names_from_options/1` when answering `:choose_card_name`
+  prompts.
+
+  Returns `:ok` if every action, `illegal` check, choice constraint, per-transition
+  visibility check, and `expect` assertion succeeds; otherwise returns `{:fail, reason}`
+  at the first failing step.
+  """
   @spec run_steps(term(), [map()], map(), keyword()) :: :ok | {:fail, String.t()}
   def run_steps(state, steps, labels, opts \\ []) do
     ctx = initial_context(state, labels, opts)
@@ -102,6 +147,10 @@ defmodule Preme.Oracle.StepExecutor do
   defp engine_opts(%{valid_card_names: %MapSet{} = names}), do: [valid_card_names: names]
   defp engine_opts(_), do: []
 
+  # Internal test helper for driving an already-paused engine prompt to completion
+  # using a raw `choices_map` without running a full scenario step list. Assumes
+  # `Projection.omniscient(state).pending_prompt` is non-nil; settles auto-ordered
+  # replacements and auto-declined optional actions before checking unused choices.
   @doc false
   def resolve_pending_prompt(state, labels, choices_map, opts \\ []) do
     view = Projection.omniscient(state)
@@ -202,7 +251,7 @@ defmodule Preme.Oracle.StepExecutor do
     end
   end
 
-  # --- Illegal Step Handling (SCENARIOS.md) ---
+  # --- Illegal step handling ---
 
   defp run_illegal_step(ctx, inner_map, pool) do
     [{action, val}] = Map.to_list(inner_map)
@@ -220,11 +269,11 @@ defmodule Preme.Oracle.StepExecutor do
   end
 
   defp finalize_rejected_illegal_step(ctx, next_ctx, action, inner_map) do
-    # Per SCENARIOS.md: "The step must be rejected, with nothing changed."
-    # Compare opaque engine state directly (D16-safe) rather than only the projected view,
-    # so mutations to unprojected fields (RNG, counters, triggers, etc.) cannot escape.
-    # For `attack` and `block`, passing to the declaration step still happens;
-    # those clauses verify the rejected declaration leaves that state unchanged.
+    # An illegal step must be rejected with no state change. Compare the opaque engine
+    # state directly rather than only its projected view so mutations to unprojected
+    # internal fields (PRNG, counters, triggers, etc.) cannot escape detection.
+    # For `attack` and `block`, passing to reach the declaration step still happens;
+    # a rejected declaration leaves that declaration-step state untouched.
     cond do
       is_binary(next_ctx[:event_leak_error]) ->
         {:fail, next_ctx.event_leak_error}
@@ -236,14 +285,14 @@ defmodule Preme.Oracle.StepExecutor do
         {:fail, "illegal step modified game state before rejection: #{inspect(inner_map)}"}
 
       true ->
-        # Per SCENARIOS.md: answers never asked because the game refused first are not unused.
-        # Return baseline `ctx` untouched so rejected illegal steps never leak `shown_to`,
-        # `ceased_tokens`, or other adapter metadata into subsequent steps.
+        # Choices never asked because the engine refused first do not count as unused.
+        # Return the baseline `ctx` untouched so a rejected illegal step never leaks
+        # `shown_to`, `ceased_tokens`, or other adapter metadata into later steps.
         {:ok, ctx}
     end
   end
 
-  # --- Action Dispatch ---
+  # --- Action dispatch ---
 
   defp execute_action(ctx, "play_land", label, pool, mode) when is_binary(label) do
     execute_action(ctx, "play_land", %{"card" => label}, pool, mode)
@@ -326,7 +375,7 @@ defmodule Preme.Oracle.StepExecutor do
   defp execute_action(ctx, "pass", player_str, pool, mode) do
     pid = Map.fetch!(@player_map, player_str)
 
-    # Send directly to Engine.handle_action/3 without an adapter priority pre-check.
+    # Forward directly to Engine.handle_action/3 so the engine itself enforces priority (CR 117.1).
     case Engine.handle_action(ctx.state, pid, :pass_priority) do
       {:ok, st, evs} ->
         {:ok, update_ctx(ctx, st, evs), pool}
@@ -414,8 +463,8 @@ defmodule Preme.Oracle.StepExecutor do
         |> maybe_mark_consumed("face")
         |> maybe_mark_consumed("extra")
 
-      # Review Finding #1 & #4: omitting `using` strictly requires `:normal` mana-cost casting;
-      # `with` passes the public live `object_id` of the permission source (never `entity_id`).
+      # Omitting `using` requires `:normal` mana-cost casting rather than matching alternative
+      # costs; `with` passes the live public `object_id` of the permission source (never `entity_id`).
       cast_opts =
         %{using: using_method, face: face, extra: extra_list}
         |> maybe_put(:as, as_type)
@@ -439,7 +488,7 @@ defmodule Preme.Oracle.StepExecutor do
   end
 
   defp execute_action(ctx, "attack", attack_spec, pool, mode) do
-    # Per SCENARIOS.md: passing that reaches declare_attackers happens even under `illegal`.
+    # Passing to reach the declare attackers step (CR 508.1) still happens under `illegal`.
     with {:ok, ctx_at_prompt, pool} <- pass_until_prompt(ctx, :declare_attackers, pool),
          view = Projection.omniscient(ctx_at_prompt.state),
          prompt = view.pending_prompt,
@@ -560,6 +609,8 @@ defmodule Preme.Oracle.StepExecutor do
   defp verify_step_legal_actions(other, _ctx, _pid, _kind, _match_info, _raw_spec, _mode),
     do: other
 
+  # CR 111.7 / CR 704.5d: Under `illegal`, allow referencing a token that already ceased
+  # to exist by sending a guaranteed-absent object ID so the engine itself rejects it.
   defp handle_missing_activate_label(ctx, view, pid, label, line, :illegal, err) do
     if ceased_token_label?(ctx, view, label) do
       missing_oid = (view.objects |> Map.keys() |> Enum.max(fn -> 0 end)) + 1
@@ -599,7 +650,7 @@ defmodule Preme.Oracle.StepExecutor do
         resolve_prompts(update_ctx(ctx_at_prompt, st, evs), p, pr, pool, false, mode)
 
       {:error, reason} ->
-        # Keep ctx_at_prompt (passing still happened per SCENARIOS.md).
+        # Return ctx_at_prompt because pre-declaration priority passes still took effect.
         {:rejected, reason, ctx_at_prompt}
     end
   end
@@ -701,7 +752,7 @@ defmodule Preme.Oracle.StepExecutor do
 
   defp extra_targets_remaining?(_spec, _consumed, _cursor, _mode_queues), do: false
 
-  # --- Cast / Activate Action-Level Prompt Loop (CR 601.2b/c/g, CR 602.2, CR 734.1) ---
+  # --- Action-level prompt loop (CR 601.2b/c/g, CR 602.2, CR 734.1) ---
 
   defp respond_action(ctx, pid, answer, act, pool, mode) do
     case Engine.handle_action(ctx.state, pid, {:respond, answer}) do
@@ -862,8 +913,8 @@ defmodule Preme.Oracle.StepExecutor do
     if mode == :illegal do
       branch_illegal_action_prompt(next_ctx, pid, alternatives, act, pool)
     else
-      # CR 601.2b + SCENARIOS.md: Prefer nonhybrid equivalents that spend mana already in
-      # the player's mana pool first (tie-breaking on smallest remaining deficit).
+      # CR 601.2b / CR 107.4e: Prefer non-hybrid equivalents that spend mana already in
+      # the player's mana pool first, breaking ties by smallest remaining deficit.
       view = Projection.omniscient(next_ctx.state)
       pool_map = view.players |> Map.fetch!(pid) |> Map.get(:mana_pool, %{})
       ordered = sort_hybrid_alternatives_for_pool(alternatives, pool_map)
@@ -958,10 +1009,10 @@ defmodule Preme.Oracle.StepExecutor do
     handle_activate_choose_mana(next_ctx, pid, prompt, next_act, pool, mode)
   end
 
-  # A mana ability's cost can put two or more cards into a graveyard at the same time
-  # (CR 404.3), so this prompt can arrive while an action is still open. The cards belong to
-  # their owner, who may be anyone, and the action's own answers (`mana`, `targets`, ...) stay
-  # live: SCENARIOS.md fails a step on an unused answer, so `act` must still be checked.
+  # CR 404.3: A mana ability's cost can put two or more cards into a graveyard at the
+  # same time, so this prompt can arrive while an action is still open. The cards belong
+  # to their owner (who may not be the acting player), and the open action tracker `act`
+  # must remain live so its own answers (`mana`, `targets`, etc.) are still checked.
   defp handle_action_result(
          {:awaiting_input, prompt_pid, %Prompt{kind: :order_graveyard_cards} = prompt, st, evs},
          ctx,
@@ -1208,8 +1259,8 @@ defmodule Preme.Oracle.StepExecutor do
 
     cond do
       length(distinct_perm) > 1 ->
-        # Review Finding #9: Never silently pick among distinct `as_type` or `permission_source`
-        # cast plans outside `illegal` — the scenario must disambiguate with `as` or `with`.
+        # Outside `illegal`, never guess among distinct `as_type` or `permission_source`
+        # cast plans — the scenario must disambiguate them via `as` or `with`.
         {:fail,
          "ambiguous choose_cast_plan prompt on #{next_act.name}: #{length(distinct_perm)} distinct permission/type plans match"}
 
@@ -1252,9 +1303,9 @@ defmodule Preme.Oracle.StepExecutor do
   end
 
   defp try_distinct_cost_cast_plans(next_ctx, pid, filtered, next_act, pool, mode) do
-    # Batch 11: Multiple distinct-cost plans of the same method (e.g., two Flashback
-    # costs on one card). Only `{:rejected, _, _}` counts as unpayable; any `{:fail, _}`
-    # (unanswered question, unused choice, etc.) propagates immediately.
+    # When multiple distinct-cost plans share a casting method (such as two flashback
+    # costs on one card), probe each plan: only `{:rejected, _, _}` counts as unpayable,
+    # while any `{:fail, _}` (unanswered question, unused choice, leak) propagates immediately.
     results =
       Enum.map(filtered, fn p ->
         {p, respond_action(next_ctx, pid, p.id, next_act, pool, mode)}
@@ -1604,8 +1655,8 @@ defmodule Preme.Oracle.StepExecutor do
     translate_illegal_cost_label(ctx, view, label, fallback, acc)
   end
 
-  # Spell helpers come from the player's choices. Activated abilities
-  # have a dedicated activate.tap field, even when paying a mana ability.
+  # Spell tap-cost helpers read from step `choices` (`choose`), whereas activated
+  # abilities use the dedicated `activate.tap` key (or `tap` choice).
   defp pay_cost_objects_choice_key(%{source_kind: :spell, cost_kind: :tap}), do: "choose"
 
   defp pay_cost_objects_choice_key(%{cost_kind: kind})
@@ -1677,8 +1728,8 @@ defmodule Preme.Oracle.StepExecutor do
   end
 
   defp pay_cost_objects_min_power_default(ctx, pid, opts, cost_key, act, pool, mode) do
-    # Review Finding #12b: Auto-answer Crew only when a UNIQUE legal subset meets
-    # min_power (never guess among multiple legal subsets).
+    # CR 702.122a: Auto-answer minimum-total-power costs (such as crew) only when a
+    # single legal subset meets `min_power`; never guess among multiple legal subsets.
     legal_subsets = legal_power_subsets(opts.candidates, opts.candidate_powers, opts.min_power)
 
     cond do
@@ -1922,7 +1973,7 @@ defmodule Preme.Oracle.StepExecutor do
     end
   end
 
-  # CR 601.2d / SCENARIOS.md `divide: { label: n }`.
+  # CR 601.2d: Translates action-level `divide: %{label => amount}` allocations.
   defp handle_action_divide_among_targets(ctx, pid, prompt, act, pool, mode) do
     view = Projection.omniscient(ctx.state)
 
@@ -1937,6 +1988,8 @@ defmodule Preme.Oracle.StepExecutor do
     end
   end
 
+  # CR 601.2d: Each target must receive at least 1, so a unique legal division exists
+  # only when there is 1 target or `length(targets) == total` (`TargetDivision.single/2`).
   defp divide_among_targets_default(ctx, pid, opts, act, pool, mode) do
     targets = Map.get(opts, :targets)
     total = Map.get(opts, :total)
@@ -1963,8 +2016,7 @@ defmodule Preme.Oracle.StepExecutor do
     end
   end
 
-  # CR 601.2d / SCENARIOS.md: Each distinct target must receive at least 1, so there is
-  # exactly one legal division iff there is 1 target or length(targets) == total.
+  # Enumerates candidate subsets whose summed power satisfies `min_power` (CR 702.122a).
   defp legal_power_subsets(cands, cand_powers, min_power) do
     cands
     |> all_subsets()
@@ -1981,7 +2033,7 @@ defmodule Preme.Oracle.StepExecutor do
     rest ++ Enum.map(rest, &[h | &1])
   end
 
-  # --- Mana Choice & Casting/Activation Payment (CR 601.2g + CR 734.1) ---
+  # --- Mana choice and payment (CR 601.2g, CR 734.1) ---
 
   defp handle_activate_choose_mana(ctx, pid, prompt, act, pool, mode) do
     case Map.get(act.spec, "mana") do
@@ -2156,8 +2208,9 @@ defmodule Preme.Oracle.StepExecutor do
     end
   end
 
-  # Prefer the driver's conservative choice. SCENARIOS.md also allows
-  # tapping a land with an activation cost or a side effect (CR 601.2g).
+  # CR 601.2g: Try conservative lands-only auto-payment first, then fall back to the
+  # full planner over land mana abilities (including lands with activation costs or
+  # side effects) if conservative payment cannot cover the cost.
   defp omitted_payment(ctx, pid, answer, x) do
     result = Engine.handle_action(ctx.state, pid, {:respond, answer}, engine_opts(ctx))
 
@@ -2328,10 +2381,10 @@ defmodule Preme.Oracle.StepExecutor do
     usable_map = Map.get(current_prompt.options, :usable_pool, current_prompt.options.pool)
     usable_snow = Map.get(current_prompt.options, :usable_snow_pool, %{})
 
-    # Always submit a payment attempt to Engine.handle_action/3 so the engine
-    # itself validates color, restriction, and amount requirements (D19).
-    # SCENARIOS.md: Mana already in the player's mana pool is always spent first.
-    # Only cancel after the engine explicitly rejects payment with {:error, _}.
+    # Always submit a payment attempt to Engine.handle_action/3 so the engine itself
+    # validates color, restriction, snow, and amount rules (CR 106.6, CR 107.4h, CR 601.2h).
+    # Mana already in the player's mana pool is spent before newly produced mana, and
+    # cancellation only runs after the engine explicitly rejects payment with `{:error, _}`.
     allocation_to_try =
       choose_payment_allocation(
         initial_pool,
@@ -2347,8 +2400,8 @@ defmodule Preme.Oracle.StepExecutor do
   end
 
   defp cancel_action_in_engine(ctx, pid, reason) do
-    # Engine itself performs CR 734.1 rollback; loop until all nested action prompts
-    # have unwound back to priority (or to an outer `:choose_cast_from_exile` prompt).
+    # CR 734.1: Delegate rollback to the engine, unwinding nested action prompts until
+    # control returns to priority (or an enclosing `:choose_cast_from_exile` prompt).
     case Engine.handle_action(ctx.state, pid, {:respond, :cancel}) do
       {:ok, rolled_back_state, evs} ->
         finish_cancel_outcome(update_ctx(ctx, rolled_back_state, evs), reason)
@@ -2401,9 +2454,9 @@ defmodule Preme.Oracle.StepExecutor do
     pool_map = Map.get(initial_prompt.options, :usable_pool, initial_prompt.options.pool)
     snow_pool = Map.get(initial_prompt.options, :usable_snow_pool, %{})
 
-    # Resolve all entries up front so choice-mana permanents (e.g. Guildgates) and
-    # multi-ability lands (e.g. painlands, restricted mana) get exact backtracking
-    # assignments against the remaining cost.
+    # Resolve all entries up front so multi-color choice lands and multi-ability mana
+    # sources (such as restricted or life-cost lands) receive exact backtracking
+    # assignments from `Preme.Oracle.ManaPlanning` against the remaining cost.
     with {:ok, items} <- resolve_pay_entries(view, ctx.labels, pay_entries) do
       candidate_plans =
         ManaPlanning.plans(
@@ -2976,9 +3029,9 @@ defmodule Preme.Oracle.StepExecutor do
         alloc
 
       :cannot_pay ->
-        # Try a cost-sized allocation from the raw pool (which may include restricted or
-        # non-snow mana) so the engine exercises CR 106.6 / CR 107.4h checks rather than
-        # failing early on allocation total mismatch (D19).
+        # Fall back to a cost-sized allocation from the raw mana pool (which may include
+        # restricted or non-snow mana) so the engine itself exercises CR 106.6 and
+        # CR 107.4h validation rather than rejecting early on a total-amount mismatch.
         relaxed_cost = fold_snow_into_generic(solver_cost)
 
         case choose_pool_allocation(ManaPool.from_map(raw_pool), relaxed_cost) do
@@ -3023,7 +3076,7 @@ defmodule Preme.Oracle.StepExecutor do
     end
   end
 
-  # --- Pass Loops & Prompt Resolution ---
+  # --- Pass loops and prompt resolution ---
 
   defp maybe_begin_game(ctx, pool, mode) do
     view = Projection.omniscient(ctx.state)
@@ -3100,6 +3153,8 @@ defmodule Preme.Oracle.StepExecutor do
     end
   end
 
+  # `moved?` ensures `pass_until` advances to the next occurrence when already at `target`;
+  # callers transitioning out of `:pregame` pass `moved? = true` once the game has begun.
   defp pass_until_step(_ctx, target, _pool, _moved?, _mode, iter)
        when iter >= @max_pass_iterations do
     {:fail, "pass_until #{inspect(target)} exceeded #{@max_pass_iterations} transitions"}
@@ -3422,9 +3477,8 @@ defmodule Preme.Oracle.StepExecutor do
     do: {:fail, "unanswered prompt #{inspect(other)} for #{pid}"}
 
   defp answer_divide_among_targets(ctx, pid, %Prompt{options: opts} = prompt, pool, auto, mode) do
-    # SCENARIOS.md `trigger_targets.divide`: an explicit division bound to this trigger
-    # instance is answered first, so it is consumed and validated even where the rules
-    # would leave exactly one legal division.
+    # CR 601.2d / CR 603.3d: Consume and validate any explicit `trigger_targets.divide`
+    # bound to this trigger instance first, even when only one legal division exists.
     case ChoicePool.pop_trigger_divide(pool, pid, Map.get(opts, :trigger_id)) do
       {:ok, raw_div, next_pool} ->
         answer_bound_trigger_divide(ctx, pid, opts, raw_div, next_pool, auto, mode)
@@ -3501,10 +3555,9 @@ defmodule Preme.Oracle.StepExecutor do
     end
   end
 
-  # SCENARIOS.md 2026-12-10: `scry` / `surveil` answers, one per scry or surveil in the
-  # order they happen. Each prompt re-projects the state fresh (through `answer_scry/6`
-  # and `answer_surveil/6`), so labels resolve against the library as it stands at that
-  # point in the sequence.
+  # CR 701.22 / CR 701.25: `scry` and `surveil` answers are consumed FIFO, one per
+  # prompt in resolution order. Each prompt re-projects state fresh (`answer_scry/6`,
+  # `answer_surveil/6`) so labels resolve against the current library state.
   defp answer_choice_prompt(ctx, pid, _prompt, pool, auto, mode, %{
          key: key,
          translate: translate,
@@ -3587,9 +3640,8 @@ defmodule Preme.Oracle.StepExecutor do
     optional? = Map.get(prompt.options, :optional?, false)
 
     cond do
-      # Review Finding #3: Optional discard ("unless they discard a card") always has
-      # declining (`[]`) as a second legal choice whenever `length(hand) >= count`, so
-      # never auto-answer it.
+      # Optional discard ("unless they discard a card") always allows declining (`[]`) as
+      # a second legal choice whenever `length(hand) >= count`, so never auto-answer it.
       optional? ->
         {:fail, "unanswered question: optional discard for #{pid}"}
 
@@ -3855,10 +3907,10 @@ defmodule Preme.Oracle.StepExecutor do
   end
 
   defp answer_opening_hand(ctx, pid, prompt, pool, auto_empty_combat?, mode) do
-    # CR 103.6 / SCENARIOS.md: The engine asks every live player `:opening_hand` publicly to
-    # avoid leaking hand contents, but `opening_hand` is only given in scenarios for a player
-    # who holds a card with an opening-hand action. When `candidates == []`, submit `[]`
-    # directly without touching `pool` so spurious `opening_hand` answers fail as unused.
+    # CR 103.6: The engine prompts every live player for `:opening_hand` so hand contents
+    # are not leaked, while scenarios only specify `opening_hand` for players holding a
+    # card with an opening-hand action. When `candidates == []`, submit `[]` directly
+    # without touching `pool` so spurious `opening_hand` choices still fail as unused.
     if Map.get(prompt.options, :candidates, []) == [] do
       submit_prompt_answer(ctx, pid, [], pool, auto_empty_combat?, mode)
     else
@@ -3945,7 +3997,7 @@ defmodule Preme.Oracle.StepExecutor do
         try_all_illegal_prompt_answers(ctx, pid, prompt, pool, auto_empty_combat?)
 
       prompt.options.min == 0 and prompt.options.max == 0 ->
-        # SCENARIOS.md: Unique legal answer ([] when no legal candidates exist).
+        # Unique legal answer: `[]` when no legal search candidates exist.
         submit_prompt_answer(ctx, pid, [], pool, auto_empty_combat?, mode)
 
       true ->
@@ -3953,13 +4005,12 @@ defmodule Preme.Oracle.StepExecutor do
     end
   end
 
-  # SCENARIOS.md `replacement_order` (CR 616.1): the list names "every effect that competes
-  # at the start", so the first `:choose_replacement` of an event (`round == 0`) must offer
-  # exactly the listed effects' sources (a listed one it lacks is unused; a candidate the
-  # list lacks is an effect the scenario says does not apply). Each subsequent round of the
-  # same event (`round > 0`) takes the first remaining label whose source is a candidate,
-  # skipping labels whose effect stopped applying (CR 616.1f). A new event (`round == 0`)
-  # never reuses leftover labels from an earlier event.
+  # CR 616.1: `replacement_order` names every replacement effect competing at the start
+  # of the event. On `round == 0`, the offered candidates must match the listed sources
+  # exactly (an absent listed source is unused; an unlisted candidate is an unexpected
+  # effect). On subsequent rounds of the same event (`round > 0`), pick the first
+  # remaining label still offered, skipping effects that stopped applying (CR 616.1f).
+  # A fresh event (`round == 0`) clears any leftover continuation from an earlier event.
   defp answer_replacement_order(ctx, pid, prompt, pool, auto_empty_combat?, mode) do
     if Map.get(prompt.options, :round, 0) == 0 do
       answer_replacement_round_zero(ctx, pid, prompt, pool, auto_empty_combat?, mode)
@@ -4192,9 +4243,8 @@ defmodule Preme.Oracle.StepExecutor do
     end
   end
 
-  # SCENARIOS.md: The engine already auto-orders genuinely interchangeable effects
-  # (same text and modification) in `Replacements.interchangeable?/2`, so any
-  # `:choose_replacement` prompt reaching the adapter is non-interchangeable and
+  # The engine auto-orders genuinely interchangeable replacement effects itself, so any
+  # `:choose_replacement` prompt that reaches the adapter is non-interchangeable and
   # requires an explicit `replacement_order` outside `mode == :illegal`.
   defp answer_replacement_without_list(ctx, pid, prompt, pool, auto_empty_combat?, mode) do
     if mode == :illegal do
@@ -4204,7 +4254,7 @@ defmodule Preme.Oracle.StepExecutor do
     end
   end
 
-  # CR 614.12a: "As this enters, choose a creature type" (SCENARIOS.md `creature_type`).
+  # CR 614.12a / CR 205.3e: Answers a creature-type choice via the `creature_type` key.
   defp answer_creature_type(ctx, pid, prompt, pool, auto_empty_combat?, mode) do
     with {:ok, pool} <-
            maybe_test_illegal_choice(ctx, pid, pool, "creature_type", fn bad -> {:ok, bad} end) do
@@ -4237,7 +4287,7 @@ defmodule Preme.Oracle.StepExecutor do
     end
   end
 
-  # CR 303.4f / SCENARIOS.md `attach: { aura: label }`.
+  # CR 303.4f: Answers an aura-attachment prompt via `attach: %{aura_label => host_label}`.
   defp answer_choose_attach(ctx, pid, prompt, pool, auto_empty_combat?, mode) do
     view = Projection.omniscient(ctx.state)
     aura_eid = prompt.options.aura_entity_id
@@ -4320,12 +4370,12 @@ defmodule Preme.Oracle.StepExecutor do
         try_all_illegal_prompt_answers(ctx, pid, prompt, pool, auto_empty_combat?)
 
       match?([_single], legal_targets) ->
-        # SCENARIOS.md: Unique legal answer.
+        # Unique legal attachment target.
         submit_prompt_answer(ctx, pid, hd(legal_targets), pool, auto_empty_combat?, mode)
 
       is_list(all_object_oids) and length(all_object_oids) > 1 and
           interchangeable_unlabeled?(view, ctx.labels, all_object_oids, ctx.shown_to) ->
-        # SCENARIOS.md: Choice among interchangeable unlabeled objects.
+        # All legal hosts are interchangeable unlabeled objects.
         submit_prompt_answer(ctx, pid, hd(legal_targets), pool, auto_empty_combat?, mode)
 
       true ->
@@ -4358,7 +4408,7 @@ defmodule Preme.Oracle.StepExecutor do
     if is_binary(aura_label) and Map.has_key?(attach_map, aura_label) do
       test_illegal_attach_entry(ctx, view, pid, aura_label, attach_map, next_pool)
     else
-      # Entry is for a different Aura; put it back untouched for its prompt (or unused check).
+      # Entry is for a different aura; restore it untouched for its prompt (or unused check).
       {:ok, orig_pool}
     end
   end
@@ -4400,7 +4450,7 @@ defmodule Preme.Oracle.StepExecutor do
     end
   end
 
-  # CR 614.12a: "As this enters, choose a color" (SCENARIOS.md `color`).
+  # CR 614.12a / CR 105.4: Answers a color choice via the `color` key.
   defp answer_choose_color(ctx, pid, prompt, pool, auto_empty_combat?, mode) do
     answer_choice_prompt(ctx, pid, prompt, pool, auto_empty_combat?, mode, %{
       key: "color",
@@ -4410,17 +4460,17 @@ defmodule Preme.Oracle.StepExecutor do
   end
 
   defp translate_color_choice(str) when is_binary(str) do
-    # Valid MTG colors map to atoms (strictly lowercase per SCENARIOS.md); invalid or
-    # wrong-case strings pass straight to the engine so CR 105.4 validation rejects them.
+    # Valid lowercase color names map to atoms; invalid or wrong-case strings pass
+    # through to the engine so CR 105.4 validation rejects them.
     {:ok, Map.get(@color_str_map, str, str)}
   end
 
   defp translate_color_choice(other), do: {:ok, other}
 
-  # CR 707.10c / SCENARIOS.md `new_targets`: `keep`, or labels in the order the original's
-  # `targets` lists them (for a spell cast with a list of modes, one list per chosen mode).
-  # SCENARIOS.md (2026-12-05): Auto-answer `:keep` only when every slot has only one
-  # legal answer (identical to its current targets, with no unequal divided shares).
+  # CR 707.10c / CR 115.7: Translates `new_targets` (`"keep"` or replacement target
+  # labels ordered like the original's `targets`, with one list per mode for multi-mode
+  # spells). Auto-answers `:keep` only when every slot has a single legal target assignment
+  # equal to its current targets and no unequal divided shares.
   defp answer_new_targets(ctx, pid, prompt, pool, auto_empty_combat?, mode) do
     view = Projection.omniscient(ctx.state)
 
@@ -4550,9 +4600,9 @@ defmodule Preme.Oracle.StepExecutor do
     end
   end
 
-  # CR 608.2g / SCENARIOS.md `casts`: casting any number of spells from exile during resolution.
-  # Review Finding #2: `illegal.casts` of length k requires entries 1..(k-1) to succeed and
-  # entry k to be rejected; every legal entry tracks unused action keys.
+  # CR 608.2g: Casts spells from exile (or another permitted zone) during resolution via
+  # `casts`. An `illegal.casts` list of length `k` requires entries `1..(k - 1)` to succeed
+  # and entry `k` to be rejected; every legal entry checks for unused action keys.
   defp answer_cast_from_exile(ctx, pid, prompt, pool, auto_empty_combat?, mode) do
     with {:ok, pool} <- maybe_test_illegal_exile_casts(ctx, pid, prompt, pool) do
       case ChoicePool.pop_legal(pool, pid, "casts") do
@@ -4830,11 +4880,10 @@ defmodule Preme.Oracle.StepExecutor do
     end
   end
 
-  # SCENARIOS.md: a scenario may answer the order of interchangeable effects itself, and the
-  # answer is not unused although the engine never asks, "but the question must exist in
-  # the rules". The engine reports the effects it ordered itself (`ReplacementsOrdered`);
-  # a list the engine never asked about counts as used only when such a report for that
-  # player names exactly the listed sources.
+  # CR 616.1: A scenario may supply `replacement_order` even when the engine auto-ordered
+  # interchangeable effects without prompting. Settle an unused list only if an engine
+  # `ReplacementsOrdered` event for that player named the exact same source set, proving
+  # the ordering question actually arose during the step.
   defp settle_replacement_order(ctx, pool) do
     Enum.reduce(ChoicePool.unused_legal(pool, "replacement_order"), pool, fn {pid, labels}, acc ->
       maybe_settle_player_replacement_order(ctx, pid, labels, acc)
@@ -4859,10 +4908,9 @@ defmodule Preme.Oracle.StepExecutor do
     Enum.any?(self_ordered, fn {p, eids} -> p == pid and MapSet.equal?(eids, listed) end)
   end
 
-  # SCENARIOS.md: a scenario may answer a single-legal-answer `may` with `may: false`
-  # (and/or test refusal via `illegal: { may: true }`) even when the engine auto-declined
-  # it without prompting (`OptionalActionDeclined`). `may: true` and `illegal: { may: false }`
-  # are never settled so they still fail loudly.
+  # Settles an unused `may: false` (or `illegal.may: true`) when the engine emitted
+  # `OptionalActionDeclined` for that player without prompting. `may: true` and
+  # `illegal.may: false` are never settled so invalid expectations still fail loudly.
   defp settle_auto_declined_mays(ctx, pool) do
     declined = Map.get(ctx, :auto_declined_mays, MapSet.new())
 
@@ -4909,8 +4957,8 @@ defmodule Preme.Oracle.StepExecutor do
 
       prompt.options[:action] == :search_library and
           ChoicePool.has_unused_legal_choice?(pool, pid, "search") ->
-        # SCENARIOS.md: `search: [...]` or `search: []` accepts the optional search,
-        # while `may: false` declines the search and shuffle.
+        # CR 701.23a: Supplying `search: [...]` or `search: []` implicitly accepts the optional
+        # search, whereas `may: false` declines both the search and the resulting shuffle.
         submit_prompt_answer(ctx, pid, true, pool, auto_empty_combat?, mode)
 
       true ->
@@ -4936,9 +4984,9 @@ defmodule Preme.Oracle.StepExecutor do
         try_all_illegal_prompt_answers(ctx, pid, prompt, pool, auto_empty_combat?)
 
       interchangeable_triggers?(triggers, ctx) ->
-        # SCENARIOS.md: Auto-order strictly interchangeable triggers and track their
-        # trigger_ids across any subsequent :choose_targets prompts so their stacked
-        # object IDs are recorded into `auto_ordered_batches` once stacked.
+        # CR 603.3b: Auto-order strictly interchangeable triggers and track their
+        # `trigger_ids` across subsequent `:choose_targets` prompts so their stacked
+        # object IDs are promoted into `auto_ordered_batches` once all are stacked.
         ids = prompt.options.trigger_ids
         pending_batch = %{remaining: MapSet.new(ids), stack_oids: MapSet.new()}
         tracked_ctx = %{ctx | pending_auto_batches: [pending_batch | ctx.pending_auto_batches]}
@@ -4947,9 +4995,9 @@ defmodule Preme.Oracle.StepExecutor do
       true ->
         case TriggerOrder.order_from_trigger_targets(triggers, pool, pid, ctx.labels) do
           {:ok, ids} ->
-            # SCENARIOS.md: Multiple instances of one trigger with different targets listed
-            # top-of-stack first in `trigger_targets` also answer their stacking order;
-            # with `for` entries the order comes from the `for` labels (2026-12-10).
+            # CR 603.3b: Multiple instances of one trigger with distinct targets listed
+            # top-of-stack first in `trigger_targets` also determine stacking order (using
+            # `for` labels when entries carry explicit `for` bindings).
             submit_prompt_answer(ctx, pid, ids, pool, auto_empty_combat?, mode)
 
           {:fail, msg} ->
@@ -5028,9 +5076,9 @@ defmodule Preme.Oracle.StepExecutor do
         {:ok, next_pool}
 
       {:awaiting_input, ^pid, %Prompt{kind: :choose_targets} = trial_prompt, trial_state, _evs} ->
-        # Review (Finding 2): the trial prompt must belong to the entry's own trigger. A legal
-        # targetless mode stacks this trigger and hands back the next trigger's prompt, which
-        # must not be offered this entry's targets or divide.
+        # The trial prompt must belong to this same trigger instance: a legal targetless mode
+        # stacks this trigger and advances to the next trigger's prompt, which must not receive
+        # this entry's `targets` or `divide`.
         if same_trigger_instance?(trial_prompt, prompt) do
           verify_illegal_trigger_mode_targets(
             trial_state,
@@ -5190,12 +5238,12 @@ defmodule Preme.Oracle.StepExecutor do
         try_all_illegal_prompt_answers(ctx, pid, prompt, pool, auto_empty_combat?)
 
       has_x? ->
-        # Review Finding #2: paying X=0 ({0}) is always legal (CR 118.5) and puts the
-        # reflexive trigger on the stack, so there is never a unique legal answer.
+        # CR 118.5: Paying X=0 ({0}) is always legal alongside declining (and can fire
+        # reflexive triggers), so an `{X}` optional cost never has a unique legal answer.
         {:fail, "unanswered question: pay_optional_cost (X) for #{pid}"}
 
       not optional_cost_payable?(ctx, pid, prompt) ->
-        # SCENARIOS.md: Unique legal answer (false when player cannot pay).
+        # Unique legal answer: `false` when the player cannot pay the optional cost.
         submit_prompt_answer(ctx, pid, false, pool, auto_empty_combat?, mode)
 
       true ->
@@ -5468,7 +5516,7 @@ defmodule Preme.Oracle.StepExecutor do
     "planeswalker" => :planeswalker
   }
 
-  # CR 101.4 / SCENARIOS.md `keep: { permanent_type: label }`.
+  # CR 101.4: Answers a choose-one-per-type prompt via `keep: %{type_str => label}`.
   defp answer_choose_keep_per_type(ctx, pid, prompt, pool, auto_empty_combat?, mode) do
     view = Projection.omniscient(ctx.state)
 
@@ -5536,8 +5584,7 @@ defmodule Preme.Oracle.StepExecutor do
     end
   end
 
-  # SCENARIOS.md `choose`: a label, or `{ match: {...} }` for an unlabeled object (such as
-  # a token copy the legend rule keeps); several matches must be interchangeable.
+  # CR 701.34a: Splits proliferate `choose` entries into player references and object choices.
   defp translate_proliferate(ctx, entries, candidates) when is_list(entries) do
     players = Map.new(ctx.state.turn_order, &{to_string(&1), &1})
     {people, cards} = Enum.split_with(entries, &Map.has_key?(players, &1))
@@ -5551,6 +5598,9 @@ defmodule Preme.Oracle.StepExecutor do
 
   defp translate_proliferate(_, _, _), do: {:fail, "expected a list of proliferate choices"}
 
+  # Translates `choose` entries: either a label string or `%{"match" => matcher}` for an
+  # unlabeled object (such as a token copy kept under CR 704.5j). Multiple matches must
+  # be strictly interchangeable.
   defp translate_choose_entries(ctx, view, entries, candidates) when is_list(entries) do
     Enum.reduce_while(entries, {:ok, []}, fn entry, {:ok, acc} ->
       case translate_choose_entry(ctx, view, entry, candidates -- acc) do
@@ -5602,8 +5652,8 @@ defmodule Preme.Oracle.StepExecutor do
     end
   end
 
-  # SCENARIOS.md: When an `illegal` step raises a prompt before refusing and no
-  # `choices` are supplied, every offered legal answer must be refused.
+  # When an `illegal` step raises a prompt before refusing and no `choices` are supplied,
+  # exhaustively test every offered legal answer and verify the engine refuses them all.
   defp try_all_illegal_prompt_answers(ctx, pid, prompt, pool, auto_empty_combat?) do
     result =
       case enumerate_prompt_answers(prompt) do
@@ -5853,7 +5903,7 @@ defmodule Preme.Oracle.StepExecutor do
     end
   end
 
-  # --- Helpers ---
+  # --- Action parsing, combat answers, and interchangeability helpers ---
 
   defp parse_cast_using(nil), do: {:ok, :normal}
   defp parse_cast_using("flashback"), do: {:ok, :flashback}
@@ -5980,11 +6030,10 @@ defmodule Preme.Oracle.StepExecutor do
   defp translate_surveil_spec(view, labels, spec),
     do: translate_look_spec(view, labels, spec, "surveil", "graveyard", :graveyard)
 
-  # SCENARIOS.md `scry` / `surveil`: resolves each label to a live object id and forwards
-  # the partition to the engine, which rejects any entry naming a card that scry or
-  # surveil did not look at (`VM.handle_scry/4`, `LibraryActions.handle_surveil/4`).
-  # Preflight validates the shape; the `is_list` guards keep a malformed answer that
-  # bypassed Preflight a clean `{:fail, _}` rather than a raise.
+  # CR 701.22 / CR 701.25: Resolves `scry` and `surveil` partition labels to live object
+  # IDs and forwards them to the engine, which rejects cards not among the looked-at set.
+  # `Preme.Oracle.Preflight` validates shape up front; the `is_list` guard ensures direct
+  # calls with malformed input return `{:fail, _}` cleanly instead of raising.
   defp translate_look_spec(view, labels, spec, kind, bottom_key, bottom_atom) when is_map(spec) do
     bad_keys = Map.keys(spec) -- ["top", bottom_key]
     top_labels = Map.get(spec, "top", [])
@@ -6008,12 +6057,11 @@ defmodule Preme.Oracle.StepExecutor do
   defp translate_look_spec(_view, _labels, other, kind, _bottom_key, _bottom_atom),
     do: {:fail, "invalid #{kind} choice: #{inspect(other)}"}
 
-  # SCENARIOS.md: Triggered abilities are interchangeable iff they have the same
-  # normalized text / compiled trigger spec, every target chosen as they are put on
-  # the stack has at most one legal answer (unambiguous_targets?), and — where the
-  # text refers to the object their trigger event names — they either name the same
-  # object or each names a distinct live interchangeable unlabeled object (not on
-  # the stack, where order and `stack_data` distinguish entries).
+  # CR 603.3b: Simultaneous triggers are interchangeable iff they share the same
+  # normalized text and compiled trigger spec, every target chosen on stacking has at
+  # most one legal answer (`unambiguous_targets?`), and — when the text refers to the
+  # triggering object — they either reference the same object or distinct live
+  # interchangeable unlabeled non-stack objects.
   defp interchangeable_triggers?([first | rest] = triggers, ctx) when rest != [] do
     sig = trigger_interchange_signature(first)
 
@@ -6114,9 +6162,10 @@ defmodule Preme.Oracle.StepExecutor do
     end
   end
 
-  # SCENARIOS.md: Objects are interchangeable iff unlabeled and identical in all
-  # characteristics, counters, damage, attachments (outgoing and incoming),
-  # rule effects, summoning sickness, combat status, visibility, and per-turn activation history.
+  # Objects are interchangeable iff every candidate is unlabeled and all candidates share
+  # an identical signature across characteristics, counters, damage, outgoing/incoming
+  # attachments, stack references, rule effects, summoning sickness, combat state,
+  # visibility, and activation/trigger/damage history.
   defp interchangeable_unlabeled?(view, labels, oids, shown_to) do
     labeled_eids = MapSet.new(Map.values(labels))
     objs = Enum.map(oids, &Map.fetch!(view.objects, &1))
@@ -6482,6 +6531,9 @@ defmodule Preme.Oracle.StepExecutor do
 
   defp stack_target_slots_for(_targets, _pos, _oid), do: []
 
+  # Computes a conservative finite upper bound on payable X values when exhaustively
+  # testing an unbounded `:choose_x` prompt under `illegal`, returning `:unbounded` if
+  # any mana ability or cost reduction cannot be safely bounded.
   defp illegal_x_ceiling(ctx, pid, prompt_opts) do
     view = Projection.omniscient(ctx.state)
     player = Map.fetch!(view.players, pid)
@@ -6695,9 +6747,9 @@ defmodule Preme.Oracle.StepExecutor do
     {view.turn_number, view.phase, view.step, view.combat_damage_step}
   end
 
-  # SCENARIOS.md `activate`: without `from`, `line` names one of the card's own
-  # (printed or intrinsic) abilities, never one another object grants; with `from`,
-  # it names the ability that object's text grants, at that text's line.
+  # For `activate`, `line` without `from` matches only the object's own (printed or
+  # intrinsic) activated abilities; with `from`, it matches an ability granted by that
+  # labeled source at the granting object's text line.
   defp resolve_from_entity(_labels, nil), do: {:ok, nil}
 
   defp resolve_from_entity(labels, from_label) when is_binary(from_label) do
@@ -6754,12 +6806,14 @@ defmodule Preme.Oracle.StepExecutor do
   defp require_priority(%{priority_player_id: nil}), do: {:fail, "no player holds priority"}
   defp require_priority(%{priority_player_id: pid}), do: {:ok, pid}
 
+  # --- Engine transition bookkeeping ---
+
   defp update_ctx(ctx, new_state, events) do
     after_omni = Projection.omniscient(new_state)
     all_players_set = MapSet.new(after_omni.turn_order)
 
-    # SCENARIOS.md (2026-12-08): A card that entered a public zone face up and left it
-    # for a hidden zone, both since the previous expect, counts as shown to every player.
+    # CR 400.2: A card that entered a public zone face up and later moved to a hidden
+    # zone since the previous `expect` counts as shown to every player.
     {shown_to, entered_public_face_up} =
       fold_shown_to_events(
         events,
@@ -6778,14 +6832,16 @@ defmodule Preme.Oracle.StepExecutor do
           acc
       end)
 
-    # CR 616.1: interchangeable effects the engine ordered itself, by affected player and
-    # the set of their sources (evidence that the question existed in this step).
+    # Track players whose optional actions the engine auto-declined without prompting
+    # so an explicit `may: false` or `illegal.may: true` can be settled at step end.
     auto_declined_mays =
       Enum.reduce(events, Map.get(ctx, :auto_declined_mays, MapSet.new()), fn
         %Events.OptionalActionDeclined{player_id: pid}, acc -> MapSet.put(acc, pid)
         _, acc -> acc
       end)
 
+    # CR 616.1: Record interchangeable replacement batches the engine ordered itself,
+    # keyed by affected player and source entity set, to settle explicit `replacement_order`.
     self_ordered =
       ctx.self_ordered ++
         for %Events.ReplacementsOrdered{player_id: pid, candidates: cands} <- events do

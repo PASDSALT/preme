@@ -1,13 +1,47 @@
 defmodule Preme.Playtest.Session do
   @moduledoc """
-  Private, immutable driver state. Thread through every policy and automatic
-  attempt. The synchronous sink receives :started before execution and a
-  second record with the same index after execution. Persist both in order.
+  Immutable per-game driver session threaded across every policy and automatic
+  attempt (`Preme.Playtest.Attempt.run/4`).
+
+  ## Responsibilities
+
+    * **Sequential numbering** — assigns 1-based `:attempt_index` values and
+      advances `:step` only on completed transitions (`:ok` or
+      `{:cancelled, _}`), leaving `:step` unchanged on errors and crashes.
+    * **Two-phase attempt sink** — invokes the optional `:on_attempt` callback
+      synchronously with `outcome: :started` before execution and again with
+      the completed `t:Preme.Playtest.Attempt.t/0` (same `:attempt_index`)
+      after execution. Callers persisting the stream should write both records
+      in order so crashes remain attributable even if the process terminates.
+    * **Error recovery linkage** — automatically sets `:recovery_of` to the
+      previous `:attempt_index` when retrying right after an `{:error, _}`
+      attempt.
+    * **CR 734.1 rollback attribution** — tracks open announcement and
+      mana-ability frames via `Preme.Prompt.StackContext` so
+      `Preme.Events.ActionCancelled` events map to
+      `{:cancelled, %{root_attempt: ..., rolled_back_attempts: [...]}}`,
+      including only manual mana activations reported as reversed by the engine.
+    * **Loop suppression** — remembers recently cancelled root actions in
+      `:cancelled` so drivers skip immediately re-announcing a failed action in
+      the same priority window.
   """
   alias Preme.{Events, GameState, Player}
   alias Preme.Playtest.Attempt
   alias Preme.Prompt.StackContext
 
+  @typedoc """
+  Driver session state threaded across `run/5` calls.
+
+    * `:index` — latest assigned `attempt_index` (`0` before the first attempt).
+    * `:step` — number of completed transitions so far.
+    * `:frames` — internal stack of open announcement and mana-ability frames
+      used for CR 734.1 cancellation attribution.
+    * `:cancelled` — `MapSet` of recently cancelled root actions suppressed
+      until priority advances cleanly.
+    * `:sink` — optional synchronous observer `(Attempt.t() -> term())` set via
+      `new/1` option `:on_attempt`.
+    * `:last` — most recent completed `t:Preme.Playtest.Attempt.t/0`, or `nil`.
+  """
   @type t :: %__MODULE__{
           index: non_neg_integer(),
           step: non_neg_integer(),
@@ -19,9 +53,36 @@ defmodule Preme.Playtest.Session do
 
   defstruct index: 0, step: 0, frames: [], cancelled: MapSet.new(), sink: nil, last: nil
 
+  @doc """
+  Creates a fresh playtest session.
+
+  ## Options
+
+    * `:on_attempt` — optional 1-arity callback invoked synchronously before
+      each attempt (`outcome: :started`) and immediately after completion.
+  """
   @spec new(keyword()) :: t()
   def new(opts \\ []), do: %__MODULE__{sink: opts[:on_attempt]}
 
+  @doc """
+  Executes `action` for `pid` on `state` through `Preme.Playtest.Attempt.run/4`,
+  emitting `:started` and completed attempt records to `session.sink` and
+  updating frame tracking and cancellation state.
+
+  Returns `{raw_result, attempt_record, updated_session}`.
+
+  ## Options
+
+    * `:source` — origin tag stored on the attempt record (defaults to
+      `:policy`).
+    * `:decision_ref` — optional caller-defined correlation token.
+    * `:recovery_of` — overrides automatic linkage to a prior failed attempt.
+    * `:confirmed_legal?` — records whether `Preme.Playtest.Attempt.confirmed?/3`
+      verified the action as legal.
+    * `:manland_exclude_oid` — recorded on the attempt and forwarded to
+      `Preme.Playtest.Attempt.run/4`.
+    * Remaining options are forwarded to `Preme.Playtest.Attempt.run/4`.
+  """
   @spec run(t(), GameState.t(), Player.id(), term(), keyword()) ::
           {term(), Attempt.t(), t()}
   def run(session, state, pid, action, opts \\ []) do
@@ -92,8 +153,9 @@ defmodule Preme.Playtest.Session do
   defp complete(frames, r, result, _),
     do: {%{r | outcome: Attempt.outcome(result)}, frames, []}
 
-  # Keep completed mana sub-actions separate until the enclosing payment
-  # is committed. Only the reversals reported by the engine belong to its undo.
+  # Keep completed mana sub-actions separate in parent.children until the
+  # enclosing payment commits; only reversals reported by the engine belong to
+  # its undo set. Concessions (CR 104.3a) bypass open announcement frames.
   defp track(frames, %{action: :concede}, _, _), do: frames
 
   defp track(frames, r, prompt, serial) do
@@ -139,7 +201,8 @@ defmodule Preme.Playtest.Session do
   end
 
   # Assumes an announcement keeps a stable `action_id` across its own steps
-  # (e.g., `:choose_play_permission` is land-play-only and never transitions to `{:spell, id}`).
+  # (for example, `:choose_play_permission` is land-play-only and never
+  # transitions into `{:spell, id}`).
   defp opens_nested_announcement?([top | _] = frames, after_action_id) do
     not is_nil(after_action_id) and after_action_id != :none and not is_nil(top.action_id) and
       not Enum.any?(frames, &(&1.action_id == after_action_id))
@@ -172,9 +235,10 @@ defmodule Preme.Playtest.Session do
 
   defp close_completed_frames(frames, _prompt, _after_action_id), do: frames
 
-  # A committed non-mana announcement (e.g., a spell cast inside a mana ability's
-  # resolution) and its mana children were consumed into the parent's atomic undo
-  # diff rather than propagated separately in `mana_abilities_activated`.
+  # A committed non-mana announcement (such as a spell cast inside a mana
+  # ability's resolution) and its mana children were consumed into the parent's
+  # atomic undo diff rather than propagated separately in
+  # `mana_abilities_activated`.
   defp fold_into_parent(%{mana: nil} = f, outer),
     do: %{outer | ids: all_frame_ids(f) ++ outer.ids}
 
@@ -229,8 +293,8 @@ defmodule Preme.Playtest.Session do
   end
 
   defp unwind_frame(f, rest, r, event) do
-    # Automatic payments belong to the enclosing attempt. Only manual
-    # activations have independent attempts to add to the cancellation.
+    # Automatic payments belong to the enclosing attempt; only manual mana
+    # activations have independent child attempt IDs to roll back or keep.
     keys = Enum.map(event.reversed_mana_abilities, & &1.activation_id)
     {undone, kept} = Map.split(f.children, keys)
     ids = f.ids ++ List.flatten(Map.values(undone))

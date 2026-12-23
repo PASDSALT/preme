@@ -1,14 +1,22 @@
 defmodule Preme.Oracle.ChoicePool do
   @moduledoc """
-  Strict per-step choice tracker for the oracle adapter (`oracle/docs/SCENARIOS.md`).
+  Strict per-step choice tracker for `Preme.Oracle.StepExecutor` and its prompt
+  helpers.
 
-  Every legal and `illegal` choice provided in a step's `choices` must be
-  consumed unless the step is an `illegal` action refused before prompting.
-  Any unanswered required question or unused answer fails the scenario.
+  Holds both legal and `illegal` choices declared for a scenario step, tracks
+  which entries have been consumed, and stores multi-prompt continuations
+  (`replacement_rest`, `trigger_target_rest`, `trigger_divide`, and
+  `mulligan_state`). Every provided legal and `illegal` choice must be consumed
+  by the end of a legal step (`check_all_used/1`), and any unanswered required
+  prompt or unused entry fails the scenario.
   """
 
   @player_map %{"alice" => :alice, "bob" => :bob}
 
+  @typedoc """
+  Per-step choice pool tracking remaining legal/illegal choices, consumed keys,
+  and in-progress multi-prompt continuations.
+  """
   @type t :: %__MODULE__{
           legal: %{optional({atom(), String.t()}) => term()},
           illegal: %{optional({atom(), String.t()}) => term()},
@@ -20,43 +28,48 @@ defmodule Preme.Oracle.ChoicePool do
           mulligan_state: %{optional(atom()) => {non_neg_integer(), non_neg_integer()}}
         }
 
+  @typedoc "Remaining target labels or per-mode target queues for an in-progress triggered ability."
   @type trigger_target_rest_val :: [term()] | {:mode_queues, [map()]}
+
+  @typedoc "Label-to-amount division map bound to an in-progress trigger instance."
   @type trigger_divide_val :: %{optional(String.t()) => integer()}
 
   defstruct legal: %{},
             illegal: %{},
             used_legal: MapSet.new(),
             used_illegal: MapSet.new(),
-            # SCENARIOS.md `replacement_order`: the labels still to use after the first
-            # `:choose_replacement` prompt of the step, per player.
+            # Continuation labels still to apply after the first `:choose_replacement`
+            # prompt of the step, keyed by player ID.
             replacement_rest: %{},
-            # Multi-slot `trigger_targets`: remaining target labels after slot 1 of a
-            # multi-slot triggered ability, per player.
+            # Remaining target labels (or modal queues) after slot 1 of a multi-slot
+            # triggered ability, keyed by `{pid, trigger_id}`.
             trigger_target_rest: %{},
-            # SCENARIOS.md `trigger_targets.divide`: the division still to answer for one
-            # in-progress trigger instance, bound to `{pid, trigger_id}` (CR 601.2d, 603.3d).
+            # Division map still to answer for one in-progress trigger instance,
+            # bound to `{pid, trigger_id}` (CR 601.2d, CR 603.3d).
             trigger_divide: %{},
-            # SCENARIOS.md `mulligans`: per-player `{remaining_mulligans, original_k}`
-            # tracker across rounds.
+            # Per-player `{remaining_mulligans, original_k}` tracker across pregame rounds.
             mulligan_state: %{}
 
   @doc "Returns the active replacement-order continuation for `pid`, or `nil` before the first prompt."
   @spec replacement_rest(t(), atom()) :: map() | nil
   def replacement_rest(%__MODULE__{replacement_rest: rest}, pid), do: Map.get(rest, pid)
 
+  @doc "Stores the remaining replacement-order continuation `entry` for `pid`."
   @spec put_replacement_rest(t(), atom(), map()) :: t()
   def put_replacement_rest(%__MODULE__{replacement_rest: rest} = pool, pid, entry),
     do: %{pool | replacement_rest: Map.put(rest, pid, entry)}
 
+  @doc "Clears any replacement-order continuation stored for `pid`."
   @spec delete_replacement_rest(t(), atom()) :: t()
   def delete_replacement_rest(%__MODULE__{replacement_rest: rest} = pool, pid),
     do: %{pool | replacement_rest: Map.delete(rest, pid)}
 
-  @doc "Returns remaining target labels for an in-progress multi-slot trigger `{pid, trigger_id}`, or `nil`."
+  @doc "Returns remaining target labels or mode queues for an in-progress multi-slot trigger `{pid, trigger_id}`, or `nil`."
   @spec trigger_target_rest(t(), atom(), term()) :: trigger_target_rest_val() | nil
   def trigger_target_rest(%__MODULE__{trigger_target_rest: rest}, pid, trigger_id),
     do: Map.get(rest, {pid, trigger_id})
 
+  @doc "Stores remaining target labels or mode queues for an in-progress trigger `{pid, trigger_id}`."
   @spec put_trigger_target_rest(t(), atom(), term(), trigger_target_rest_val()) :: t()
   def put_trigger_target_rest(
         %__MODULE__{trigger_target_rest: rest} = pool,
@@ -66,6 +79,7 @@ defmodule Preme.Oracle.ChoicePool do
       ),
       do: %{pool | trigger_target_rest: Map.put(rest, {pid, trigger_id}, targets)}
 
+  @doc "Deletes any remaining target continuation stored for `{pid, trigger_id}`."
   @spec delete_trigger_target_rest(t(), atom(), term()) :: t()
   def delete_trigger_target_rest(%__MODULE__{trigger_target_rest: rest} = pool, pid, trigger_id),
     do: %{pool | trigger_target_rest: Map.delete(rest, {pid, trigger_id})}
@@ -84,12 +98,12 @@ defmodule Preme.Oracle.ChoicePool do
   defp non_empty_trigger_rest?(_), do: false
 
   @doc """
-  Binds a SCENARIOS.md `trigger_targets.divide` map to the in-progress trigger instance
-  `{pid, trigger_id}` (CR 601.2d, 603.3d).
+  Binds a `trigger_targets.divide` map to the in-progress trigger instance
+  `{pid, trigger_id}` (CR 601.2d, CR 603.3d).
 
-  There is deliberately no clause for a `nil` `trigger_id` or a non-map division: dropping
-  an answer the rules require to be used would let a scenario pass silently. Callers reject
-  those cases loudly before binding (`Preme.Oracle.StepExecutor.require_trigger_id/2`).
+  Deliberately accepts only an integer `trigger_id` and a map `divide_map` so
+  a required division can never be silently dropped; callers validate these
+  preconditions before binding via `Preme.Oracle.TargetDivision.bind/6`.
   """
   @spec put_trigger_divide(t(), atom(), pos_integer(), trigger_divide_val()) :: t()
   def put_trigger_divide(
@@ -153,6 +167,11 @@ defmodule Preme.Oracle.ChoicePool do
     for {{pid, k}, v} <- ill, k == key, not MapSet.member?(used, {pid, k}), do: {pid, v}
   end
 
+  @doc """
+  Builds a choice pool from a step's `choices` map (or returns an empty pool
+  for `nil`), separating each player's `"illegal"` submap from their legal
+  choices.
+  """
   @spec new(map() | nil) :: t()
   def new(nil), do: %__MODULE__{}
 
@@ -180,6 +199,7 @@ defmodule Preme.Oracle.ChoicePool do
     Map.put(acc, field, updated)
   end
 
+  @doc "Pops an unused illegal choice `{pid, key}` and marks it consumed, or returns `:none`."
   @spec pop_illegal(t(), atom(), String.t()) :: {:ok, term(), t()} | :none
   def pop_illegal(%__MODULE__{illegal: ill, used_illegal: used} = pool, pid, key) do
     k = {pid, key}
@@ -191,6 +211,7 @@ defmodule Preme.Oracle.ChoicePool do
     end
   end
 
+  @doc "Returns `{:ok, value}` for an unused legal choice `{pid, key}` without consuming it, or `:none`."
   @spec peek_legal(t(), atom(), String.t()) :: {:ok, term()} | :none
   def peek_legal(%__MODULE__{legal: leg, used_legal: used}, pid, key) do
     k = {pid, key}
@@ -202,6 +223,7 @@ defmodule Preme.Oracle.ChoicePool do
     end
   end
 
+  @doc "Pops an unused legal choice `{pid, key}` and marks it consumed, or returns `:none`."
   @spec pop_legal(t(), atom(), String.t()) :: {:ok, term(), t()} | :none
   def pop_legal(%__MODULE__{legal: leg, used_legal: used} = pool, pid, key) do
     k = {pid, key}
@@ -214,8 +236,11 @@ defmodule Preme.Oracle.ChoicePool do
   end
 
   @doc """
-  SCENARIOS.md `choose`: pops one choose-list answer for `pid`, supporting both a
-  single list (`choose: [a]`) and a FIFO queue (`choose: { each: [[a], [b]] }`).
+  Pops one `"choose"` answer list for `pid`, supporting both a single list
+  (`choose: [a]`) and a FIFO queue (`choose: { each: [[a], [b]] }`).
+
+  Returns `{:ok, list, next_pool}`, `:none` if `"choose"` was omitted, or
+  `:exhausted` if all provided entries were already consumed.
   """
   @spec pop_legal_choose(t(), atom()) :: {:ok, list(), t()} | :none | :exhausted
   def pop_legal_choose(%__MODULE__{legal: leg, used_legal: used} = pool, pid) do
@@ -246,8 +271,10 @@ defmodule Preme.Oracle.ChoicePool do
   end
 
   @doc """
-  SCENARIOS.md `may`: pops one boolean answer for `pid`, supporting both a single
-  boolean (`may: true`) and a FIFO list (`may: [false, true]`).
+  Pops one `"may"` boolean answer for `pid`, supporting both a single boolean
+  (`may: true`) and a FIFO list (`may: [false, true]`).
+
+  Returns `{:ok, boolean, next_pool}`, `:none`, or `:exhausted`.
   """
   @spec pop_legal_may(t(), atom()) :: {:ok, boolean(), t()} | :none | :exhausted
   def pop_legal_may(%__MODULE__{legal: leg, used_legal: used} = pool, pid) do
@@ -276,15 +303,21 @@ defmodule Preme.Oracle.ChoicePool do
   end
 
   @doc """
-  SCENARIOS.md `library_order`: pops the list for `side` (`"top"` or `"bottom"`).
+  Pops the legal `"library_order"` label list for `side` (`"top"` or `"bottom"`).
+
   Supports both a flat label list (`library_order: [a, b]`) and a split map
-  (`library_order: %{ "top" => [...], "bottom" => [...] }`).
+  (`library_order: %{"top" => [...], "bottom" => [...]}`), marking the key used
+  once all sides have been consumed.
   """
   @spec pop_legal_library_order(t(), atom(), String.t()) :: {:ok, list(), t()} | :none
   def pop_legal_library_order(%__MODULE__{legal: leg, used_legal: used} = pool, pid, side) do
     pop_library_order_from(pool, :legal, :used_legal, leg, used, {pid, "library_order"}, side)
   end
 
+  @doc """
+  Pops the illegal `"library_order"` label list for `side` (`"top"` or `"bottom"`),
+  supporting both flat lists and split maps.
+  """
   @spec pop_illegal_library_order(t(), atom(), String.t()) :: {:ok, list(), t()} | :none
   def pop_illegal_library_order(%__MODULE__{illegal: ill, used_illegal: used} = pool, pid, side) do
     pop_library_order_from(pool, :illegal, :used_illegal, ill, used, {pid, "library_order"}, side)
@@ -322,8 +355,8 @@ defmodule Preme.Oracle.ChoicePool do
   end
 
   @doc """
-  SCENARIOS.md `new_targets`: pops one retargeting answer for `pid`, supporting
-  `"keep"`, a target list, or `%{"each" => [...]}` (FIFO per copy).
+  Pops one `"new_targets"` retargeting answer for `pid`, supporting `"keep"`, a
+  target list, or `%{"each" => [...]}` (FIFO per copy).
   """
   @spec pop_legal_new_targets(t(), atom()) :: {:ok, term(), t()} | :none | :exhausted
   def pop_legal_new_targets(%__MODULE__{legal: leg, used_legal: used} = pool, pid) do
@@ -354,18 +387,17 @@ defmodule Preme.Oracle.ChoicePool do
   end
 
   @doc """
-  SCENARIOS.md `scry`: pops one scry answer for `pid`, supporting both a single
-  answer (`scry: { top: [...], bottom: [...] }`) and a FIFO queue
-  (`scry: { each: [answer, ...] }`), one answer per scry in the order they happen
-  (SCENARIOS.md 2026-12-10, where one resolution scries more than once).
+  Pops one `"scry"` answer for `pid`, supporting both a single answer
+  (`%{"top" => [...], "bottom" => [...]}`) and a FIFO queue
+  (`%{"each" => [answer, ...]}`), one answer per scry in resolution order.
   """
   @spec pop_legal_scry(t(), atom()) :: {:ok, term(), t()} | :none | :exhausted
   def pop_legal_scry(%__MODULE__{} = pool, pid), do: pop_legal_each(pool, pid, "scry")
 
   @doc """
-  SCENARIOS.md `surveil`: pops one surveil answer for `pid`, supporting both a single
-  answer and a FIFO queue (`surveil: { each: [answer, ...] }`), one answer per surveil
-  in the order they happen (SCENARIOS.md 2026-12-10).
+  Pops one `"surveil"` answer for `pid`, supporting both a single answer and a
+  FIFO queue (`%{"each" => [answer, ...]}`), one answer per surveil in
+  resolution order.
   """
   @spec pop_legal_surveil(t(), atom()) :: {:ok, term(), t()} | :none | :exhausted
   def pop_legal_surveil(%__MODULE__{} = pool, pid), do: pop_legal_each(pool, pid, "surveil")
@@ -405,7 +437,7 @@ defmodule Preme.Oracle.ChoicePool do
   end
 
   @doc """
-  SCENARIOS.md `mulligans`: pops one `:mulligan` or `:keep` declaration for `pid`.
+  Pops one `:mulligan` or `:keep` declaration for `pid` from `"mulligans"`.
 
   Marks `{pid, "mulligans"}` used once the player keeps (`k < 7`) or takes their
   7th mulligan (`k == 7`). Any further question after that returns `:none` so the
@@ -461,10 +493,11 @@ defmodule Preme.Oracle.ChoicePool do
   end
 
   @doc """
-  SCENARIOS.md `bottom`: pops the next mulligan round's legal bottom list for `pid`.
+  Pops the next mulligan round's legal `"bottom"` list for `pid`.
 
-  Distinguishes `:none` (no `bottom` key was provided, so interchangeable auto-answer
-  may apply) from `:exhausted` (`bottom` was provided with fewer rounds than mulligans).
+  Distinguishes `:none` (no `"bottom"` key was provided, so interchangeable
+  auto-answer may apply) from `:exhausted` (`"bottom"` was provided with fewer
+  rounds than mulligans).
   """
   @spec pop_legal_bottom(t(), atom()) :: {:ok, list(), t()} | :none | :exhausted
   def pop_legal_bottom(%__MODULE__{legal: leg, used_legal: used} = pool, pid) do
@@ -490,8 +523,8 @@ defmodule Preme.Oracle.ChoicePool do
   end
 
   @doc """
-  SCENARIOS.md `illegal.bottom`: pops the next mulligan round's illegal bottom entry
-  (`nil` or a list to offer and reject) for `pid`.
+  Pops the next mulligan round's `illegal.bottom` entry (`nil` or a list to
+  offer and expect rejection) for `pid`.
   """
   @spec pop_illegal_bottom(t(), atom()) :: {:ok, nil | list(), t()} | :none | :exhausted
   def pop_illegal_bottom(%__MODULE__{illegal: ill, used_illegal: used} = pool, pid) do
@@ -605,8 +638,8 @@ defmodule Preme.Oracle.ChoicePool do
 
   @doc """
   Pops the last (bottom-most) matching legal `trigger_targets` entry for
-  `{pid, source_entity_id, line}` (SCENARIOS.md lists multiple instances
-  top-of-stack first while the engine stacks bottom-to-top).
+  `{pid, source_eid, line}` (scenarios list multiple instances top-of-stack
+  first while the engine stacks them bottom-to-top).
   """
   @spec pop_trigger_target(t(), atom(), pos_integer() | nil, pos_integer(), map(), keyword()) ::
           {:ok, map(), t()} | :none
@@ -662,12 +695,14 @@ defmodule Preme.Oracle.ChoicePool do
     end
   end
 
+  @doc "Returns `true` if `pid` has an unconsumed legal choice under `key`."
   @spec has_unused_legal_choice?(t(), atom(), String.t()) :: boolean()
   def has_unused_legal_choice?(%__MODULE__{legal: leg, used_legal: used_leg}, pid, key) do
     k = {pid, key}
     Map.has_key?(leg, k) and not MapSet.member?(used_leg, k)
   end
 
+  @doc "Returns `true` if `pid` has an unconsumed legal or illegal choice under `key`."
   @spec has_unused_choice?(t(), atom(), String.t()) :: boolean()
   def has_unused_choice?(
         %__MODULE__{
@@ -685,6 +720,13 @@ defmodule Preme.Oracle.ChoicePool do
       (Map.has_key?(ill, k) and not MapSet.member?(used_ill, k))
   end
 
+  @doc """
+  Verifies that every legal choice, illegal choice, multi-slot trigger target
+  continuation, and bound trigger division in the pool was consumed during the
+  step.
+
+  Returns `:ok` or `{:error, message}` listing all unconsumed entries.
+  """
   @spec check_all_used(t()) :: :ok | {:error, String.t()}
   def check_all_used(%__MODULE__{
         legal: legal,
@@ -755,9 +797,9 @@ defmodule Preme.Oracle.ChoicePool do
     end
   end
 
-  # SCENARIOS.md 2026-12-10: among entries matching `{source_eid, line}` origin (and the
-  # prompt trigger's `for_entity_id`), prefer the last entry that explicitly carries a
-  # `"for"` resolving to that `for_entity_id` over one that omits `"for"`, so an explicit
+  # Among entries matching `{source_eid, line}` origin (and the prompt trigger's
+  # `for_entity_id`), prefer the last entry that explicitly carries a `"for"` resolving
+  # to that `for_entity_id` over one that omits `"for"`, so an explicit
   # `{ trigger: src, for: lbl, ... }` entry always matches that exact instance even in a
   # mixed list. `extra?` additionally requires a key (e.g. `"mode"`).
   defp pick_entry_index(entries, source_eid, line, labels, opts, extra?) do
@@ -791,9 +833,9 @@ defmodule Preme.Oracle.ChoicePool do
 
   defp trigger_entry_matches?(_, _, _, _, _), do: false
 
-  # SCENARIOS.md 2026-12-10: `"for"` on an entry matches only the trigger instance whose
-  # trigger event names the object `for` labels; an entry carrying `"for"` never matches a
-  # trigger with no event object (`for_entity_id` nil), and an unknown label never matches.
+  # `"for"` on an entry matches only the trigger instance whose trigger event names the
+  # object `for` labels; an entry carrying `"for"` never matches a trigger with no event
+  # object (`for_entity_id` nil), and an unknown label never matches.
   defp trigger_for_matches?(entry, labels, opts) do
     case Map.fetch(entry, "for") do
       {:ok, for_lbl} when is_binary(for_lbl) ->

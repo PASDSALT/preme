@@ -1,17 +1,41 @@
 defmodule Mix.Tasks.Preme.DryRun do
-  @shortdoc "Dry-run proposed YAML template additions without writing templates/"
+  @shortdoc "Dry-run proposed YAML template additions without modifying templates/"
   @moduledoc """
-  Loads proposed template additions from a YAML file kept outside `templates/`,
-  runs D18/D19 template checks (including pool-wide card-name and zero-ambiguity
-  checks), compiles the target pool in parallel, reports newly matched abilities
-  with their IR for human sampling, and fails if any Foundations card/token/emblem
-  changes.
+  Evaluates proposed template additions from a YAML file kept strictly outside
+  `templates/` without writing to the template directory.
+
+  Delegates to `Preme.Templates.DryRun.run/3`, which merges the proposed file in
+  memory with the base template library, runs template validation checks against
+  Foundations (`data/derived/fdn.json`) plus pool-wide card-name and
+  zero-ambiguity checks against the target pool, compiles the pool in parallel
+  to diff base vs. merged abilities and cards, reports newly matched abilities
+  with compiled IR for review alongside advisory CR 607.2a/607.2b linked-exile
+  warnings, and enforces Foundations invariance across all cards, tokens, and
+  emblems.
 
   ## Usage
 
       HEX_OFFLINE=1 mix preme.dry_run /tmp/proposed.yaml
       HEX_OFFLINE=1 mix preme.dry_run /tmp/proposed.yaml --pool foundations
       HEX_OFFLINE=1 mix preme.dry_run /tmp/proposed.yaml --out /tmp/dry_run.jsonl --sample 8
+
+  ## Options
+
+    * `--pool NAME` — target card pool: `vintage` (default) or `foundations`.
+    * `--out PATH` — optional path to write machine-readable dry-run JSONL
+      output.
+    * `--sample N` — number of sample newly matched abilities to print per
+      template group (default `5`).
+    * `--ungrouped` — list newly matched abilities individually rather than
+      grouped by template (default `false`).
+    * `--dir DIR` — base template library directory (default `templates/`).
+
+  ## Exit behavior
+
+  Raises non-zero on invalid options, missing or extra positional arguments,
+  unknown pool names, a proposed file inside `--dir`, load errors, or a failing
+  dry run (decode errors, check failures, pool ambiguity, card compilation
+  regressions, or any Foundations change).
   """
 
   use Mix.Task

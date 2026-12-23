@@ -1,16 +1,19 @@
 defmodule Preme.Oracle.FileChecks do
   @moduledoc """
-  Adapter-side checks for post-Foundations oracle YAML files (Batch K, D5,
-  `docs/CORE.md` §25.2):
+  Adapter-side structural, provenance, compilation, and IR-fingerprint checks
+  for template scenario files and tiered card files, invoked by
+  `Preme.Oracle.Runner`.
 
-    * Template files (`scenarios/templates/*.yaml`): schema validation,
-      `templates:` header coverage, and per-scenario template provenance
-      (`cites.card` in `setup`, full compilation, in-range `cites.lines`, and
-      use of `template` as own, subject, or nested template ID).
-    * Tiered card files (`scenarios/cards/*.yaml` with `tier: 1 | 2`):
-      Foundations exclusion, `oracle_id` + `name` verification, Tier 1 `lines:`
-      freshness, full compilation diagnostics, and `baselines/pool_coverage.tsv`
-      IR fingerprint verification.
+    * Template files (`scenarios/templates/*.yaml`): validates file schema and
+      `templates:` header coverage, runs each scenario, and verifies per-scenario
+      template provenance (`cites.card` present in `setup`, full card
+      compilation, in-range `cites.lines`, and actual use of `template` on the
+      cited lines).
+    * Tiered card files (`scenarios/cards/*.yaml` with `tier: 1 | 2`): enforces
+      that Foundations cards do not declare a `tier:`, verifies `oracle_id` and
+      `name` parity, checks Tier 1 / Tier 2 ruling rules and Tier 1 `lines:`
+      freshness, checks full compilation, verifies `baselines/pool_coverage.tsv`
+      IR fingerprint parity, and runs Tier 2 scenarios.
   """
 
   alias Preme.CardDefinition
@@ -26,8 +29,10 @@ defmodule Preme.Oracle.FileChecks do
   @reserved_labels ~w(alice bob card token_of)
   @setup_zones ~w(battlefield hand library graveyard exile)
 
+  @typedoc "Category of an oracle file or scenario check result."
   @type result_kind :: :scenario | :template_scenario | :tier1 | :tier2 | :deck
 
+  @typedoc "Outcome map produced for each file-level check or executed scenario."
   @type scenario_result :: %{
           required(:file) => String.t(),
           required(:id) => String.t(),
@@ -36,12 +41,19 @@ defmodule Preme.Oracle.FileChecks do
           required(:reason) => String.t() | nil
         }
 
+  @typedoc "Result of loading `baselines/pool_coverage.tsv` passed from `Preme.Oracle.Runner`."
   @type baseline_result :: {:ok, Baseline.baseline_doc()} | {:error, term()}
+
+  @typedoc "Callback executing a single scenario map against the card store and token index."
   @type run_scenario_fn :: (map(), String.t(), CardStore.t(), TokenIndex.t() -> scenario_result())
 
   @doc """
-  Runs a template scenario file (`family:`), validating file schema, header
-  coverage, scenario execution, and per-scenario template provenance.
+  Validates and runs a template scenario file (`family:`), checking schema,
+  `templates:` header coverage, scenario execution via `run_fn`, and
+  per-scenario template provenance.
+
+  Returns a list of `:template_scenario` results in declaration order (preceded
+  by any header-coverage failure).
   """
   @spec run_template_file(
           map(),
@@ -70,9 +82,14 @@ defmodule Preme.Oracle.FileChecks do
   end
 
   @doc """
-  Runs a tiered card file (`tier: 1` or `tier: 2`), checking full compilation
-  and `baselines/pool_coverage.tsv` IR fingerprint parity, plus any Tier 2
-  scenarios.
+  Validates and runs a tiered card file (`tier: 1` or `tier: 2`).
+
+  Verifies non-Foundations membership, `oracle_id`/`name` consistency, ruling
+  dispositions, full card compilation, Tier 1 `lines:` freshness, and
+  `baselines/pool_coverage.tsv` IR fingerprint parity. For Tier 2 files,
+  appends the scenario results executed via `run_fn` (keeping their `:scenario`
+  kind so pending-scenario rules apply only to scenarios, never to the card
+  check itself).
   """
   @spec run_tiered_card_file(
           map(),
@@ -112,7 +129,7 @@ defmodule Preme.Oracle.FileChecks do
     end
   end
 
-  # --- Template File Helpers ---
+  # --- Template file helpers ---
 
   defp validate_template_file_schema(doc, rel) do
     with :ok <- validate_template_family(doc["family"], Path.basename(rel, ".yaml")),
@@ -379,7 +396,7 @@ defmodule Preme.Oracle.FileChecks do
     end
   end
 
-  # --- Tiered Card File Helpers ---
+  # --- Tiered card file helpers ---
 
   defp run_tier1_file(doc, rel, store, token_index, library, baseline_result) do
     if doc["scenarios"] in [nil, []] do
@@ -642,7 +659,7 @@ defmodule Preme.Oracle.FileChecks do
     end
   end
 
-  # --- Shared Ability Matching Helpers ---
+  # --- Shared ability matching helpers ---
 
   defp match_all_abilities(%CardDefinition{faces: [_ | _] = faces}, library) do
     {matched, unmatched} =

@@ -1,12 +1,36 @@
 defmodule Mix.Tasks.Preme.Mutations do
   @shortdoc "Validate Vintage mutation plans or run one against its ExUnit witnesses"
   @moduledoc """
-      mix preme.mutations --check-plans
-      mix preme.mutations OUT [--plan scripts/vintage_blocker_faults.json]
+  Validates JSON mutation plans under `scripts/vintage_*.json` or executes a
+  trusted plan in isolated Elixir VMs against its ExUnit witness suite.
 
-  Run trusted plans only. Each edit is compiled in a separate VM after a clean
-  baseline. An edit may override the plan source when a decision moves.
-  Only completed suites with assertion failures count as detections.
+  ## Usage
+
+      mix preme.mutations --check-plans
+      MIX_ENV=test mix preme.mutations OUT [--plan scripts/vintage_blocker_faults.json]
+
+  ## Modes and options
+
+    * `--check-plans` — verifies every `scripts/vintage_*.json` plan for schema
+      validity, unique labels, at least one matching test file for `plan.test`,
+      exactly one match per `"find"` fragment in its target source file, and
+      non-identical replacements. Cannot be combined with `OUT` or `--plan`.
+    * `OUT` — output directory for mutated `.exs` sources, witness `.txt`
+      markers, and combined `.log` files. Runs an unmodified `"baseline"`
+      witness before testing each edit in a fresh `elixir` VM under a
+      180-second `timeout`.
+    * `--plan FILE` — JSON mutation plan to execute (default
+      `scripts/vintage_blocker_faults.json`). Individual edit entries may
+      override the plan-level `"source"` path.
+
+  ## Detection rules and exit behavior
+
+  Only completed ExUnit suites (`COMPLETE` marker and no `ERROR` marker) that
+  exit with code `2` and record an `ExUnit.AssertionError` (`ASSERTION ...`)
+  count as detections; crashes, timeouts (exit `124`), skipped tests, and empty
+  suites do not. Raises non-zero on invalid options, running outside
+  `MIX_ENV=test`, plan validation errors, a non-passing baseline, or any edit
+  not classified as `"detected ..."`.
   """
   use Mix.Task
 
@@ -142,6 +166,8 @@ defmodule Mix.Tasks.Preme.Mutations do
     classify(code, File.read!(report) |> String.split("\n"))
   end
 
+  # Exposed for unit tests; requires a COMPLETE witness with no ERRORs and an
+  # assertion failure (exit 2) for a mutant to count as detected.
   @doc false
   def classify(code, lines) do
     assertion = Enum.find(lines, &String.starts_with?(&1, "ASSERTION "))

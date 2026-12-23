@@ -1,9 +1,11 @@
 defmodule Mix.Tasks.Preme.Manifest do
   @shortdoc "Emit the code-generated template compiler manifest, mechanical gaps, and ratchet check"
   @moduledoc """
-  Generates the template compiler manifest directly from `Loader`, `Slots`, and
-  `Matcher`, computes mechanical gaps against `IR.Validator` and runtime modules,
-  and checks or updates `baselines/compiler_manifest.json`.
+  Generates the template compiler manifest directly from live compiler tables
+  and compile-time recorded clauses via `Preme.Templates.Manifest`, computes
+  mechanical gaps against `Preme.IR.Validator` and runtime modules via
+  `Preme.Templates.ManifestGaps`, and verifies or updates the committed ratchet
+  snapshot (`baselines/compiler_manifest.json`).
 
   ## Usage
 
@@ -13,6 +15,27 @@ defmodule Mix.Tasks.Preme.Manifest do
       HEX_OFFLINE=1 mix preme.manifest --gaps-only
       HEX_OFFLINE=1 mix preme.manifest --check
       HEX_OFFLINE=1 mix preme.manifest --write-snapshot
+
+  ## Options
+
+    * `--format FORMAT` — output format when rendering: `text` (default) or
+      `json`.
+    * `--out PATH` — write rendered output to `PATH` (creating parent
+      directories) instead of printing to stdout.
+    * `--gaps` — append mechanical gap analysis to the rendered manifest.
+    * `--gaps-only` — render only mechanical gap analysis (takes precedence
+      over `--gaps`).
+    * `--check` — compare the live manifest against the committed snapshot and
+      fail on drift.
+    * `--write-snapshot` — overwrite the snapshot JSON file with the live
+      manifest (takes precedence over `--check` and rendering).
+    * `--snapshot PATH` — override the snapshot file path (default
+      `baselines/compiler_manifest.json`).
+
+  ## Exit behavior
+
+  Raises non-zero on invalid options, unexpected positional arguments, unknown
+  `--format` values, snapshot read errors, or manifest drift under `--check`.
   """
 
   use Mix.Task

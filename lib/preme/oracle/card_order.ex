@@ -1,11 +1,12 @@
 defmodule Preme.Oracle.CardOrder do
   @moduledoc """
-  Selects an answer to a graveyard or library ordering prompt.
+  Answers graveyard (`:order_graveyard_cards`, CR 404.3) and library
+  (`:order_library_cards`) ordering prompts for `Preme.Oracle.StepExecutor`.
 
-  Probe the scenario's illegal answer first, without advancing the live state.
-  Only the caller submits the selected answer and resumes its action loop.
-  An unanswered library order returns the pool after the probe so the caller
-  can apply the scenario's illegal-action policy.
+  Any matching `illegal` ordering choice in the step's `ChoicePool` is probed
+  against the current state first without advancing the live state, requiring
+  `Preme.Engine.handle_action/3` to reject it. Only the caller submits the
+  selected legal answer and resumes its action loop.
   """
 
   alias Preme.Engine
@@ -14,6 +15,22 @@ defmodule Preme.Oracle.CardOrder do
   alias Preme.Projection
   alias Preme.Prompt
 
+  @doc """
+  Resolves a graveyard or library ordering prompt for `pid` from `pool`.
+
+  Probes any illegal `"graveyard_order"` or `"library_order"` choice first,
+  then pops the corresponding legal choice and translates its labels via
+  `Preme.Oracle.LiveLabels`. When no explicit legal choice is present:
+
+    * graveyard ordering defaults to the engine's presented order (CR 404.3);
+    * library ordering defaults to the presented order only when all cards in
+      the batch are interchangeable (unlabeled, face-up, same name and owner),
+      otherwise returning `{:unanswered, pool}` so the caller can enforce
+      strictness or apply its illegal-action policy.
+
+  Returns `{:ok, next_pool, ordered_object_ids}`, `{:unanswered, next_pool}`,
+  or `{:fail, reason}`.
+  """
   def answer(%{state: state, labels: labels}, pid, prompt, pool) do
     view = Projection.omniscient(state)
     cards = Map.get(prompt.options, :cards, [])
@@ -77,7 +94,7 @@ defmodule Preme.Oracle.CardOrder do
   defp translate({:ok, other, _pool}, _view, _labels, pid, key),
     do: {:fail, "invalid #{key} choice for #{pid}: #{inspect(other)}"}
 
-  # SCENARIOS.md permits the presented order for every graveyard batch (CR 404.3).
+  # Any graveyard ordering batch may default to the engine's presented order (CR 404.3).
   defp default(:graveyard, _view, _labels, cards, pool), do: {:ok, pool, cards}
 
   defp default(_side, view, labels, cards, pool) do

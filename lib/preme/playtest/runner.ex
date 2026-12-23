@@ -1,8 +1,15 @@
 defmodule Preme.Playtest.Runner do
   @moduledoc """
-  Drives full 2-player Magic games on `Preme.Engine` with pluggable policies,
-  `AutoPass` + `PaymentPlanner` pruning, per-step invariant checking, replay
-  capture, and optional Gemini Decision 2 silent-rules-bug screening.
+  Top-level playtest game driver for complete 2+ player games on `Preme.Engine`.
+
+  Coordinates pluggable per-player `Preme.Playtest.Policy` modules, automatic
+  passing and mana payment (`Preme.Playtest.Auto`, `Preme.Playtest.Session`),
+  per-step and periodic invariant/rollback/shadow probing
+  (`Preme.Playtest.Invariants`), optional mid-game concession injection in 3+
+  player games (CR 800.4a/800.4d/800.4i), deterministic replay capture
+  (`action_log` and structured `attempts`), live turn logging, and optional
+  turn-boundary anomaly screening via
+  `Preme.Playtest.Policy.GeminiDecision.audit_turn/4`.
   """
 
   alias Preme.CardStore
@@ -23,6 +30,16 @@ defmodule Preme.Playtest.Runner do
   @default_max_steps 900
   @default_max_turns 30
 
+  @typedoc """
+  Summary map returned by `play_game/3` containing game termination metadata,
+  step/policy counters, coverage lists (`cards_cast` includes played lands,
+  `prompt_kinds_seen`), `findings`, `audit_flags`, `transcript`, `action_log`,
+  `attempts`, aggregated `policy_stats`, `wall_ms`, and `deck_meta`.
+
+  At runtime `finalize/4` also populates `:concessions_injected`,
+  `:max_engine_call_ms`, `:slow_steps`, `:turn_order`, `:audit_stats`, and
+  `:player_stats`.
+  """
   @type game_result :: %{
           seed: integer(),
           status: :finished | :step_limit | :turn_limit | :crashed | :stalled,
@@ -46,6 +63,47 @@ defmodule Preme.Playtest.Runner do
           deck_meta: map()
         }
 
+  @doc """
+  Plays one full game from `deck_ctx` (a map providing `:store`) and
+  `decks_by_player` (`%{player_id => [Preme.CardDefinition.t()]}`), returning a
+  `t:game_result/0` summary map.
+
+  ## Options
+
+    * `:seed` — game RNG seed passed to `Preme.Playtest.Attempt.new_game/4`
+      (default `1`).
+    * `:max_steps` — completed-step cap before stopping with `:step_limit`
+      (default `900`).
+    * `:max_turns` — turn cap before stopping with `:turn_limit` (default `30`).
+    * `:turn_order` — list of player IDs defining seat order (defaults to
+      sorted keys of `decks_by_player`).
+    * `:policy_mod` / `:policy_ctx` — default `{module, ctx}` applied to every
+      player when `:policies` is not provided (default
+      `Preme.Playtest.Policy.Heuristic` / `%{}`).
+    * `:policies` — explicit `%{player_id => {policy_mod, policy_ctx}}` map.
+    * `:check_invariants?` — run `Preme.Playtest.Invariants` checks during the
+      game (default `true`).
+    * `:rollback_probe_every` — run CR 734.1 rollback probes every Nth
+      cancellable prompt; `0` disables periodic rollback probing (default `5`).
+    * `:shadow_legal_every` — run `Invariants.check_shadow_legal_actions/6`
+      every Nth priority step; `0` disables it (default `12`).
+    * `:concede_prob` / `:concede_min_turn` — per-decision probability
+      (default `0.0`) and minimum turn (default `4`) for injecting live
+      `:concede` actions in 3+ live-player games.
+    * `:smart_pass?` — enable empty-stack dead-window passing via
+      `Preme.Playtest.Auto.pass_source/4` (default `false`).
+    * `:auto_pay?` — automatically pay `:pay_mana` prompts (default `true`).
+    * `:live_turns?` — print one-line turn summaries to stdout (default `false`).
+    * `:audit_turns?` / `:audit_ctx` — enable turn-boundary screening via
+      `Preme.Playtest.Policy.GeminiDecision.audit_turn/4` (default `false`).
+    * `:record_transcript?` — retain non-pass action descriptions in
+      `:transcript` (default `false`).
+    * `:deck_meta` — arbitrary metadata echoed in the result map (default `%{}`).
+    * `:on_attempt` — synchronous attempt sink forwarded to
+      `Preme.Playtest.Session.new/1`.
+    * `:manland_exclude_oid` — optional permanent ID excluded from automatic
+      mana payment.
+  """
   @spec play_game(map(), map(), keyword()) :: game_result()
   def play_game(deck_ctx, decks_by_player, opts \\ []) do
     t0 = System.monotonic_time(:millisecond)
@@ -306,7 +364,7 @@ defmodule Preme.Playtest.Runner do
     end
   end
 
-  # --- Payment & Prompt Handling ---
+  # --- Payment and prompt handling ---
 
   defp handle_pay_mana(state, %Prompt{player_id: pid}, acc) do
     opts = Keyword.put(acc.engine_opts, :decision_ref, acc.policy_decisions)
@@ -349,7 +407,8 @@ defmodule Preme.Playtest.Runner do
         policy_decisions: acc.policy_decisions + 1
     }
 
-    # Special case: :pay_optional_cost with true -> try PaymentPlanner.auto_pay if mana cost > 0
+    # When the policy answers `true` to `:pay_optional_cost`, try
+    # `PaymentPlanner.auto_pay/3` first in case the optional cost requires mana.
     if prompt.kind == :pay_optional_cost and answer == true do
       {result, acc} = attempt(acc, state, pid, :auto_pay_optional)
 
@@ -372,8 +431,9 @@ defmodule Preme.Playtest.Runner do
     end
   end
 
-  # The heuristic estimates spare mana from the public board. Check its
-  # chosen count against actual colors before recording a game action.
+  # `Heuristic` estimates spare mana from the public board; verify its chosen
+  # squad count or offspring selection against actual colored mana reachability
+  # before recording an attempt.
   @doc false
   def affordable_entry_answer(state, %Prompt{kind: :choose_squad, player_id: pid}, n)
       when is_integer(n) and n > 0 do
@@ -503,7 +563,7 @@ defmodule Preme.Playtest.Runner do
 
   defp build_all_block_first_fallback(_), do: %{}
 
-  # --- Helpers ---
+  # --- Transition, logging, and finalization helpers ---
 
   defp submit_step(state, pid, action, acc, opts \\ []) do
     auto_pass? = Keyword.get(opts, :auto_pass?, false)
@@ -802,9 +862,10 @@ defmodule Preme.Playtest.Runner do
     end) || hd(state.turn_order)
   end
 
-  # In N>=3 live-player games, occasionally inject a real mid-game `:concede`
-  # once boards/stacks have developed (turn >= 4) so the engine actually plays
-  # many turns AFTER a non-game-ending player departure (CR 800.4a/800.4d/800.4i).
+  # In games with 3+ live players, occasionally inject a mid-game `:concede`
+  # once boards and stacks have developed (turn >= `:concede_min_turn`) so the
+  # engine exercises many turns after a non-game-ending departure
+  # (CR 800.4a, CR 800.4d, CR 800.4i).
   defp maybe_inject_live_concession(
          %GameState{status: :in_progress, turn_number: turn} = state,
          %{concede_prob: prob, concede_min_turn: min_turn} = acc

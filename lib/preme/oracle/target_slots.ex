@@ -1,11 +1,25 @@
 defmodule Preme.Oracle.TargetSlots do
-  @moduledoc "Partitions flat and nested choices into face, mode and trigger target slots."
+  @moduledoc """
+  Partitions flat and nested scenario target lists into per-slot target label
+  slices for modal spells and triggers, fused split spells, and multi-slot
+  abilities.
+
+  Called by `Preme.Oracle.StepExecutor`, `Preme.Oracle.TriggerModes`, and
+  `Preme.Oracle.TriggerAnswers`. When a slot carries a `divide` map (CR 601.2d),
+  a matching prefix of remaining targets determines the slot boundary before
+  falling back to static slot count bounds.
+  """
 
   alias Preme.TargetSpec
 
-  # Pairs each entry in `mode_list` with its corresponding target list, orders pairs
-  # stably into printed mode order (CR 700.2d, ruling 5c7a47ca), rejects non-empty
-  # target lists on targetless modes, and returns per-mode target queues.
+  @doc """
+  Pairs each chosen mode in `mode_list` with its corresponding target sublist in
+  `targets_list`, reorders pairs stably into printed mode order (CR 700.2d),
+  rejects non-empty target lists on targetless modes, and returns per-mode
+  target queues for modes that require targets.
+
+  Returns `{:ok, queues}` or `{:error, {tag, reason}}`.
+  """
   def mode_queues(mode_specs, mode_list, targets_list)
       when is_list(mode_specs) and is_list(mode_list) and is_list(targets_list) and
              length(mode_list) == length(targets_list) do
@@ -58,6 +72,13 @@ defmodule Preme.Oracle.TargetSlots do
     end
   end
 
+  @doc """
+  Pairs each fused split-spell half in `face_slots` with its corresponding
+  target sublist in `raw_targets`, rejecting non-empty target lists for
+  targetless halves.
+
+  Returns `{:ok, queues}` or `{:fail, reason}`.
+  """
   def face_queues(face_slots, raw_targets, where) do
     if valid_nested_target_list?(raw_targets, face_slots) do
       collect_face_target_queues(face_slots, raw_targets, where)
@@ -93,6 +114,13 @@ defmodule Preme.Oracle.TargetSlots do
     {:cont, {:ok, [%{remaining_slots: length(sids), targets: half_targets} | acc]}}
   end
 
+  @doc """
+  Pops the next target slot's labels from the head of a modal or fused
+  `queues` list, partitioning within the head entry when a mode or half has
+  multiple target slots remaining.
+
+  Returns `{:ok, slot_labels, remaining_queues}` or `{:fail, reason}`.
+  """
   def pop_mode_slot(queues, max, opts, where, divide_map)
 
   def pop_mode_slot([], _max, opts, where, _divide_map) do
@@ -124,6 +152,13 @@ defmodule Preme.Oracle.TargetSlots do
     end
   end
 
+  @doc """
+  Slices the next target slot's labels from a flat `act.spec["targets"]` list
+  starting at `act.target_cursor`, taking all remaining targets on the final
+  slot.
+
+  Returns `{:ok, slot_labels}` or `{:fail, reason}`.
+  """
   def partition(act, opts, _max) do
     rem_targets = Enum.drop(act.spec["targets"], act.target_cursor)
     slot_idx = Map.get(opts, :slot_index, 1)
@@ -147,12 +182,12 @@ defmodule Preme.Oracle.TargetSlots do
     end
   end
 
-  # CR 601.2d / SCENARIOS.md: a `divide` map on a divided slot lists *every* target of that
-  # slot, so when the map is present and its keys are a prefix of the remaining targets it is
-  # the cut. The slots after it are then checked against their own bounds by the engine, and a
-  # `divide` that leaves a trailing slot short makes the action illegal -- which is exactly
-  # what an `illegal` entry is for. Only when no usable `divide` is present do the slot's own
-  # declared count and the fixed counts of the trailing slots decide the cut.
+  # CR 601.2d: a `divide` map on a divided slot names every target of that slot, so when
+  # the map is present and its keys match a prefix of the remaining targets (unless fixed
+  # slot counts already determine the exact cut), its size decides the slot boundary. Any
+  # subsequent slot shortage is then checked by the engine (which is expected under
+  # `illegal` probes). Otherwise, the current slot's declared bounds and any fixed trailing
+  # slot counts decide the cut.
   defp partition_targets_for_slot(rem_targets, spec, rest_bounds, divide_map, where) do
     {cur_min, cur_max} = TargetSpec.count_bounds(spec)
 
@@ -231,6 +266,12 @@ defmodule Preme.Oracle.TargetSlots do
 
   defp divide_slot_size(_rem_targets, _spec, _divide_map), do: nil
 
+  @doc """
+  Pops the current slot's target labels for a legal `trigger_targets` entry
+  from either `{:mode_queues, queues}` or a flat remaining targets list.
+
+  Returns `{:ok, slot_labels, next_rest}` or `{:fail, reason}`.
+  """
   def trigger_slot(
         {:mode_queues, queues},
         _slot_idx,
@@ -261,6 +302,12 @@ defmodule Preme.Oracle.TargetSlots do
     end
   end
 
+  @doc """
+  Pops the current slot's target labels for an `illegal.trigger_targets` probe
+  from either `{:mode_queues, queues}` or a flat remaining targets list.
+
+  Returns `{:ok, slot_labels, next_rest}` or `{:fail, reason}`.
+  """
   def illegal_trigger_slot(
         {:mode_queues, queues},
         _slot_idx,

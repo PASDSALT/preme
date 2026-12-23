@@ -1,11 +1,27 @@
 defmodule Preme.Playtest.StateFormatter do
   @moduledoc """
-  Serializes `Preme.Projection.for_player/2` and legal actions into compact,
-  token-efficient text for decision models and human-readable game logs.
+  Serializes `Preme.Projection.for_player/2` views, projected objects, legal
+  actions, and recent events into compact, token-efficient plain text for
+  decision-model policies (`Preme.Playtest.Policy.GeminiDecision`,
+  `Preme.Playtest.Policy.LocalQwen`) and game transcripts
+  (`Preme.Playtest.Runner`).
+
+  Also provides lightweight projection query helpers
+  (`count_untapped_mana_sources/2`, `index_objects/1`, `find_object/2`) shared
+  across playtest policies.
   """
 
   alias Preme.ManaCost
 
+  @doc """
+  Renders a redacted player projection `proj` and optional `recent_events`
+  (showing up to the last 4) into a multi-section plain-text board summary.
+
+  Includes game header, player summaries, stack (top first), active combat,
+  battlefield (with plain basic lands grouped compactly), viewer's hand,
+  graveyards (up to 8 cards per player), and recent events, omitting empty
+  sections.
+  """
   @spec format_view(map(), [map()]) :: String.t()
   def format_view(proj, recent_events \\ []) do
     me = proj.viewer_id
@@ -167,6 +183,12 @@ defmodule Preme.Playtest.StateFormatter do
     "BATTLEFIELD:\n" <> Enum.join(sections, "\n")
   end
 
+  @doc """
+  Estimates the total mana immediately accessible to `player_id` from public
+  projection data by summing untapped lands, untapped nonland permanents with a
+  `:mana` ability (or `"Add {"` / `"Add one mana"` ability text), and unspent
+  mana in `player_id`'s mana pool.
+  """
   @spec count_untapped_mana_sources(map(), term()) :: non_neg_integer()
   def count_untapped_mana_sources(proj, player_id) do
     bf_sources =
@@ -194,7 +216,8 @@ defmodule Preme.Playtest.StateFormatter do
   defp summarize_lands([]), do: ""
 
   defp summarize_lands(lands) do
-    # Group plain basic/untapped/tapped lands compactly to save tokens
+    # Group plain basic lands by `{name, tapped?}` to save prompt tokens while
+    # preserving full lines for nonbasic, countered, or enchanted lands.
     {simple, special} =
       Enum.split_with(lands, fn l ->
         :basic in l.supertypes and map_size(l.counters) == 0 and is_nil(l.attached_to)
@@ -279,6 +302,13 @@ defmodule Preme.Playtest.StateFormatter do
 
   defp summarize_event(ev), do: inspect(ev, limit: 8)
 
+  @doc """
+  Formats a single projected object map as
+  `[#<object_id>] <name> <cost> (<types> <stats>) [<flags>] — <abilities>`.
+
+  When `on_bf?` is `true`, includes battlefield-only status flags (`TAPPED`,
+  `sick`, `dmg=<n>`) in addition to counters and attachment targets.
+  """
   @spec format_object(map(), boolean()) :: String.t()
   def format_object(obj, on_bf?) do
     name = obj.name || "Face-down"
@@ -290,6 +320,10 @@ defmodule Preme.Playtest.StateFormatter do
     "[##{obj.object_id}] #{name}#{cost} (#{types}#{pt})#{flags}#{suffix_text(text)}"
   end
 
+  @doc """
+  Formats a short `[#<object_id>] <name> <stats> [<keywords>]` label for an
+  object map, or `"#<oid>"` when `obj` is `nil`.
+  """
   @spec short_obj_label(map() | nil, integer()) :: String.t()
   def short_obj_label(nil, oid), do: "##{oid}"
 
@@ -299,6 +333,10 @@ defmodule Preme.Playtest.StateFormatter do
     "[##{oid}] #{obj.name || "Card"}#{pt}#{kw}"
   end
 
+  @doc """
+  Converts a `Preme.Engine.legal_action()` term into a readable description
+  enriched with object names, mana costs, and ability text looked up in `proj`.
+  """
   @spec describe_legal_action(term(), map()) :: String.t()
   def describe_legal_action(:pass_priority, _proj), do: "Pass priority"
   def describe_legal_action(:concede, _proj), do: "Concede the game"
@@ -357,6 +395,11 @@ defmodule Preme.Playtest.StateFormatter do
 
   def describe_legal_action(other, _proj), do: inspect(other)
 
+  @doc """
+  Builds an `%{object_id => object_map}` index of every visible object in `proj`
+  across the battlefield, stack, exile, command, entering-battlefield buffer,
+  visible hands, and graveyards.
+  """
   @spec index_objects(map()) :: %{optional(integer()) => map()}
   def index_objects(proj) do
     hand_objs =
@@ -381,6 +424,10 @@ defmodule Preme.Playtest.StateFormatter do
     Map.new(all, &{&1.object_id, &1})
   end
 
+  @doc """
+  Looks up a visible object by `oid` in `proj` via `index_objects/1`, returning
+  the projected object map or `nil`.
+  """
   @spec find_object(map(), integer()) :: map() | nil
   def find_object(proj, oid), do: Map.get(index_objects(proj), oid)
 

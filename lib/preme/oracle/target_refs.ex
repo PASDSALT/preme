@@ -1,10 +1,33 @@
 defmodule Preme.Oracle.TargetRefs do
-  @moduledoc "Translates scenario labels and stack references, preserving missing-stack outcomes."
+  @moduledoc """
+  Translates scenario target references into engine target refs
+  (`{:player, pid}` or `{:object, object_id}`).
+
+  Supports player names (`"alice"`, `"bob"`), live object labels, spell stack
+  references (`%{"spell" => label}`), activated ability stack references
+  (`%{"ability" => label, "line" => n}` with optional `"from"`), and triggered
+  ability stack references (`%{"trigger" => label}` with optional `"line"` and
+  `"from"`). Used by `Preme.Oracle.StepExecutor`, `Preme.Oracle.NewTargets`,
+  `Preme.Oracle.TargetDivision`, and `Preme.Oracle.TriggerAnswers`.
+  """
 
   import Preme.Oracle.LiveLabels, only: [resolve_label: 3]
 
   @player_map %{"alice" => :alice, "bob" => :bob}
 
+  @doc """
+  Translates a list of scenario target references in order against `view` and
+  `labels`.
+
+  ## Options
+
+    * `:allow_missing_stack?` — when `true` (default `false`), an activated or
+      triggered ability reference not currently on the stack returns
+      `{:not_on_stack, reason}` instead of `{:fail, reason}`, allowing callers
+      to handle missing-stack illegal-action probes distinctly.
+
+  Returns `{:ok, refs}`, `{:not_on_stack, reason}`, or `{:fail, reason}`.
+  """
   def list(view, labels, list, opts \\ []) when is_list(list) do
     allow_missing_stack? = Keyword.get(opts, :allow_missing_stack?, false)
 
@@ -31,6 +54,12 @@ defmodule Preme.Oracle.TargetRefs do
     end
   end
 
+  @doc """
+  Translates a single scenario target reference into `{:player, pid}` or
+  `{:object, object_id}`.
+
+  Missing stack targets are returned as `{:fail, reason}`.
+  """
   def one(view, labels, item) do
     case do_translate_target_ref(view, labels, item) do
       {:not_on_stack, msg} -> {:fail, msg}
@@ -127,6 +156,9 @@ defmodule Preme.Oracle.TargetRefs do
     end
   end
 
+  # A granted stack ability matches by grantor (`from_entity_id`) and grantor line.
+  # An ungranted ability with an explicit line rejects granted entries, while a bare
+  # `%{trigger: lbl}` with neither `from` nor `line` matches any trigger from that source.
   defp stack_data_origin_matches?(sd, from_eid, expected_line) when not is_nil(from_eid) do
     Map.get(sd, :from_entity_id) == from_eid and
       (is_nil(expected_line) or Map.get(sd, :from_line) == expected_line)

@@ -1,7 +1,30 @@
 defmodule Preme.Oracle.Expectations do
   @moduledoc """
-  Strict checker for oracle `expect` blocks using `Preme.Projection` only
-  (preserving the opaque engine state boundary).
+  Strict checker for scenario `expect` blocks using `Preme.Projection` only,
+  preserving the opaque game state boundary.
+
+  Called by `Preme.Oracle.StepExecutor` to verify post-step and final assertions
+  and to filter unlabeled candidate objects during match-based prompts.
+
+  ## Supported expectation keys
+
+  - `"bind"` / `"bind_any"` — binds object labels via `Preme.Oracle.Bind.apply_binds/6`.
+  - `"priority"` / `"winner"` — checks priority holder (`"alice"`, `"bob"`, or `nil`)
+    and game outcome (`"alice"`, `"bob"`, `"draw"`, or `nil`).
+  - `"stack"` — matches stack entries strictly by position (spells, activated
+    abilities, and triggered abilities with optional `from`, `line`, and `for`
+    qualifiers), while allowing any order within contiguous auto-ordered
+    interchangeable trigger batches.
+  - `"alice"` / `"bob"` — checks player life, counters, mana pool, emblems, and
+    zone expectations (`"hand"`, `"library"`, `"graveyard"`, `"exile"`,
+    `"battlefield"`) supporting `"count"`, `"includes"`, `"excludes"`, `"top"`,
+    `"bottom"`, and `"tokens"`.
+  - Labeled object entries — checks object zone, owner, controller, tapped state,
+    counters, power/toughness, marked damage, keywords (`"has"` / `"lacks"`),
+    attachment, types/supertypes/subtypes, colors, token and face-down flags,
+    name(s), mana value, `"visible_to"` (cross-checked against both
+    `Preme.Projection.visible_to/2` and `Preme.Projection.for_player/2`), and
+    `"shown_to"`.
   """
 
   alias Preme.Oracle.Bind
@@ -54,7 +77,14 @@ defmodule Preme.Oracle.Expectations do
     "C" => :C
   }
 
-  @doc "SCENARIOS.md `choose: [{ match }]`: unlabeled objects among `oids` matching `matcher`."
+  @doc """
+  Returns the subset of `oids` whose `entity_id` is not bound in `labels` and
+  whose projected properties satisfy every key in `matcher`.
+
+  Used when resolving match-based object choices during scenario execution;
+  delegates to `Preme.Oracle.Bind.matching_unlabeled/7` with this module's
+  object-property checker.
+  """
   @spec matching_unlabeled(term(), map(), map(), [term()], map()) :: [term()]
   def matching_unlabeled(state, matcher, labels, oids, shown_to \\ %{}) do
     Bind.matching_unlabeled(
@@ -68,6 +98,16 @@ defmodule Preme.Oracle.Expectations do
     )
   end
 
+  @doc """
+  Evaluates an `expect` map against the omniscient projection of `state`.
+
+  Applies any `"bind"` and `"bind_any"` clauses first to compute `next_labels`,
+  then checks all remaining top-level expectation keys against `labels`,
+  `shown_to`, and `auto_ordered_batches`.
+
+  Returns `{:ok, next_labels}` if every expectation passes, or `{:fail, reason}`
+  on the first mismatch.
+  """
   @spec check(term(), map(), map(), map(), [MapSet.t(pos_integer())]) ::
           {:ok, map()} | {:fail, String.t()}
   def check(state, expect, labels, shown_to, auto_ordered_batches \\ []) do
@@ -181,10 +221,10 @@ defmodule Preme.Oracle.Expectations do
     end)
   end
 
-  # SCENARIOS.md 2026-12-10: exact key sets and types on every clause, so an entry with
-  # an extra key (e.g. `"for"` on a `"spell"` or `"ability"` entry, which the format
-  # allows only on `"trigger"` entries) falls through to the catch-all `{:fail, ...}`
-  # instead of silently matching by Elixir's subset map pattern.
+  # Require exact key sets and value types on every clause so an entry with an
+  # unexpected extra key (for example `"for"` on a `"spell"` or `"ability"` entry,
+  # which is valid only on `"trigger"` entries) falls through to `{:fail, ...}`
+  # instead of silently matching Elixir's subset map pattern.
   defp normalize_expected_stack_item(%{"spell" => lbl} = item, labels)
        when is_binary(lbl) and map_size(item) == 1 do
     with {:ok, eid} <- fetch_stack_label(labels, lbl), do: {:ok, {:spell, eid}}
@@ -233,10 +273,10 @@ defmodule Preme.Oracle.Expectations do
   defp optional_stack_line?(item, key),
     do: not Map.has_key?(item, key) or (is_integer(item[key]) and item[key] >= 1)
 
-  # Preserves the historical `line` / `from` / `from_line` normalization of the four
-  # former `"trigger"` clauses: a `line` on a granted trigger (`from` present) is the
-  # granter's line; a `line` without `from` pins the trigger's own line and requires an
-  # ungranted trigger; a bare entry matches any grant. `"for"` adds the event object.
+  # Normalizes a `"trigger"` stack expectation: a `line` with `from` pins the
+  # granter's line; a `line` without `from` pins the trigger's own line and requires
+  # an ungranted trigger; a bare entry matches any grant; `"for"` pins the triggering
+  # event object.
   defp normalize_trigger_stack_item(labels, item, lbl, from_lbl, line, for_lbl) do
     with {:ok, eid} <- fetch_stack_label(labels, lbl),
          {:ok, from_eid} <- fetch_optional_stack_label(labels, from_lbl, item),
@@ -399,6 +439,8 @@ defmodule Preme.Oracle.Expectations do
     end)
   end
 
+  # `"top"` and `"bottom"` match bound labels only (unlike `"includes"` / `"excludes"`,
+  # which accept either bound labels or card names).
   defp check_zone_key(path, objs, "top", expected_list, labels) do
     actual_prefix = Enum.take(objs, length(expected_list))
 
@@ -770,9 +812,10 @@ defmodule Preme.Oracle.Expectations do
 
   defp projected_object_face_visible?(_obj, _projected, _viewer_id), do: true
 
-  # CR 602.2a / CR 701.20a: A hidden-zone card whose activated ability is on the stack is
-  # revealed to all players via that stack entry's `stack_info.source` (while keeping its
-  # hidden-zone `object_id` redacted to `nil` for non-owners).
+  # CR 602.2a / CR 701.20a: A hidden-zone card whose activated ability is on the stack,
+  # or that was revealed from a hidden zone as part of a cost, is revealed to all
+  # players via that stack entry's `stack_info.source` or `revealed_cost_cards` (while
+  # keeping its hidden-zone `object_id` redacted to `nil` for non-owners).
   defp revealed_by_stack_ability_in_projection?(view, proj, obj) do
     oid = obj.object_id
     name = obj.name
@@ -848,8 +891,8 @@ defmodule Preme.Oracle.Expectations do
     kw |> Atom.to_string() |> String.replace("_", " ")
   end
 
-  # SCENARIOS.md: Compare stack strictly by position, except contiguous entries
-  # belonging to an adapter-ordered interchangeable trigger batch may match in any order.
+  # Compare stack entries strictly by position, except contiguous entries belonging
+  # to an auto-ordered interchangeable trigger batch may match in any order.
   defp stack_matches?(actual, expected, _batches) when length(actual) != length(expected),
     do: false
 
@@ -886,8 +929,8 @@ defmodule Preme.Oracle.Expectations do
     line_ok? and from_ok? and from_line_ok?
   end
 
-  # SCENARIOS.md 2026-12-10: `for` on a `"trigger"` entry names the object the trigger
-  # event names; it matches only that exact instance, and only when the instance has one.
+  # `for` on a `"trigger"` entry pins the object named by the triggering event; it
+  # matches only that exact instance and only when the stack entry carries one.
   defp stack_entry_matches?(
          {:trigger, eid, line, from_eid, from_line, for_eid},
          {:trigger, eid, exp_line, exp_from_eid, exp_from_line, exp_for}

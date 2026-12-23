@@ -1,7 +1,13 @@
 defmodule Preme.Oracle.Runner do
   @moduledoc """
-  Loads and executes oracle scenario YAML files against `Preme.Engine`,
-  reporting every scenario as `:pass`, `{:fail, reason}`, or `{:blocked, reason}`.
+  Top-level runner for oracle scenario YAML files and deck validation cases.
+
+  Discovers standard scenario files, template scenario files, Tier 1 / Tier 2
+  card files, and deck legality cases under the resolved oracle directory
+  (`Preme.Oracle.Source`), executes them in parallel against `Preme.Engine` and
+  `Preme.Deck`, applies pending-scenario checks (`Preme.Oracle.Pending`), and
+  reports each item as a `t:scenario_result/0` map with `:status` in
+  `[:pass, :fail, :pending, :blocked]`.
   """
 
   alias Preme.CardLoader
@@ -27,8 +33,10 @@ defmodule Preme.Oracle.Runner do
     "not_in_scope" => :not_in_scope
   }
 
+  @typedoc "Category of an executed oracle item."
   @type result_kind :: :scenario | :template_scenario | :tier1 | :tier2 | :deck
 
+  @typedoc "Result map reported for each scenario, card-tier check, or deck case."
   @type scenario_result :: %{
           required(:file) => String.t(),
           required(:id) => String.t(),
@@ -38,6 +46,32 @@ defmodule Preme.Oracle.Runner do
           optional(:pending_reason) => String.t()
         }
 
+  @doc """
+  Runs oracle scenario and deck files against the engine and returns
+  `{:ok, results}` or `{:error, reason}` if required inputs fail to load.
+
+  When `paths` is empty, discovers every YAML file under
+  `scenarios/{cards,core,interactions,templates}` and `decks/` in sorted order
+  and enables stale pending-entry detection by default. When `paths` is
+  non-empty, resolves each file, directory, or glob via `Preme.Oracle.Source`.
+
+  ## Options
+
+    * `:root` — workspace root directory (defaults to `File.cwd!/0`).
+    * `:card_store` — preloaded `Preme.CardStore` (otherwise loads default).
+    * `:token_index` — preloaded `Preme.Oracle.TokenIndex` map.
+    * `:library` — preloaded `Preme.Templates.Loader.Library`.
+    * `:deck_pool` — preloaded `Preme.Deck.Pool` (defaults to the Vintage pool
+      from `token_index.pool_oracle_ids`).
+    * `:baseline` / `:baseline_path` — preloaded pool-coverage baseline doc or
+      custom TSV path.
+    * `:pending` / `:pending_path` — `:none`, preloaded pending map, or custom
+      pending TSV path.
+    * `:check_stale_pending?` — whether to fail on unmatched pending entries
+      (defaults to `paths == []`).
+    * `:max_concurrency` — maximum parallel file workers (defaults to
+      `System.schedulers_online/0`).
+  """
   @spec run([Path.t()], keyword()) :: {:ok, [scenario_result()]} | {:error, term()}
   def run(paths \\ [], opts \\ []) do
     root = Keyword.get(opts, :root, File.cwd!())
@@ -93,6 +127,14 @@ defmodule Preme.Oracle.Runner do
     end
   end
 
+  @doc """
+  Executes a single parsed scenario map against `store` and `token_index`.
+
+  Runs `Preme.Oracle.Preflight.check/3`, `Preme.Oracle.Setup.build/3`, and
+  `Preme.Oracle.StepExecutor.run_steps/4`, rescuing raised exceptions into a
+  `:fail` result so one broken scenario never aborts the batch. Non-map entries
+  also return a `:fail` result with id `"<format>"`.
+  """
   @spec run_scenario(term(), String.t(), CardStore.t(), TokenIndex.t() | nil) :: scenario_result()
   def run_scenario(scenario, rel_path, store, token_index \\ nil)
 
@@ -154,8 +196,12 @@ defmodule Preme.Oracle.Runner do
   end
 
   @doc """
-  Validates a single oracle deck case YAML map against `deck_pool`, reporting
-  `:pass` or `:fail` in the same `scenario_result()` shape as scenarios (D14).
+  Validates a single oracle deck case YAML map against `deck_pool` via
+  `Preme.Deck.validate/2`, reporting `:pass` or `:fail` in the same
+  `t:scenario_result/0` shape as scenarios (`kind: :deck`).
+
+  Illegal deck cases must match the expected single violation reason
+  (`"too_few_cards"`, `"too_many_copies"`, or `"not_in_scope"`).
   """
   @spec run_deck_case(map(), String.t(), Pool.t()) :: scenario_result()
   def run_deck_case(deck_case, rel_path, %Pool{} = deck_pool) when is_map(deck_case) do
@@ -298,7 +344,7 @@ defmodule Preme.Oracle.Runner do
       %Pool{} = pool ->
         pool
 
-      # D14 (2026-12-10): deck scope is membership in the Vintage pool, not Foundations.
+      # Deck scope is membership in the full Vintage pool, not only Foundations.
       nil ->
         ids = Map.get(token_index, :pool_oracle_ids) || Map.get(token_index, :card_oracle_ids, [])
         Pool.from_oracle_ids(store, ids)

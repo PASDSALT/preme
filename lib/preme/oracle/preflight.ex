@@ -1,10 +1,12 @@
 defmodule Preme.Oracle.Preflight do
   @moduledoc """
-  Recursive pre-execution AST validator for oracle scenarios.
+  Recursive pre-execution AST validator for oracle scenarios, invoked by
+  `Preme.Oracle.Runner` before `Preme.Oracle.Setup.build/3`.
 
-  Returns `:ok` if every card and every format construct in the scenario
-  (including inside `illegal` steps, `choices`, `choices.illegal`, and `expect`)
-  is supported in the current engine batch, or `{:blocked, reason}` otherwise.
+  Walks `seed`, `setup`, and every step (including `illegal` actions,
+  `choices`, `choices.illegal`, and `expect`) to verify that all referenced
+  cards and tokens compile and every scenario construct is supported by the
+  oracle adapter.
   """
 
   alias Preme.CardStore
@@ -40,6 +42,18 @@ defmodule Preme.Oracle.Preflight do
                                    has lacks attached_to types supertypes subtypes colors token
                                    name mana_value visible_to shown_to face_down)
 
+  @doc """
+  Validates a parsed `scenario` map against `store` and optional `token_index`.
+
+  Returns:
+
+    * `:ok` — all setup cards/tokens compile and all scenario constructs are
+      supported;
+    * `{:fail, reason}` — a referenced card, token, or basic land filler is
+      unknown, invalid, resolves to a non-token layout, or fails to compile;
+    * `{:blocked, reason}` — an unsupported or malformed scenario schema key
+      or value is encountered.
+  """
   @spec check(map(), CardStore.t(), TokenIndex.t() | nil) ::
           :ok | {:fail, String.t()} | {:blocked, String.t()}
   def check(scenario, %CardStore{} = store, token_index \\ nil) when is_map(scenario) do
@@ -871,12 +885,10 @@ defmodule Preme.Oracle.Preflight do
   defp check_single_choice_value("new_targets", other, _illegal?),
     do: {:blocked, "unsupported new_targets choice value: #{inspect(other)}"}
 
-  # SCENARIOS.md 2026-12-10: `scry` and `surveil` hold one answer, or `{ each: [..] }`
-  # with one answer per scry or surveil, in the order they happen, where one resolution
-  # looks more than once (such as a resolution that scries or surveils multiple times
-  # in sequence). The oracle checker (oracle/scripts/check_scenarios.exs,
-  # `look_problems/4`) requires two or more `each` entries; Preflight matches it, so a
-  # zero- or one-entry `each` never reaches the adapter as a legal answer.
+  # `scry` and `surveil` hold either one answer or `%{"each" => [...]}` with at
+  # least two entries (one per scry/surveil in resolution order, reserved for
+  # resolutions that look more than once), rejecting zero- or one-entry `each`
+  # lists and disallowing `each` inside `choices.illegal`.
   defp check_single_choice_value("scry", val, illegal?),
     do: check_look_choice(val, ["top", "bottom"], "scry", illegal?)
 
@@ -909,8 +921,8 @@ defmodule Preme.Oracle.Preflight do
     end)
   end
 
-  # SCENARIOS.md 2026-12-10: an entry may carry `for` (the object the trigger event names)
-  # beside `trigger`, `from` and `line`; any other key is a typo in the scenario.
+  # A `trigger_order` map entry may carry `trigger`, `from`, `line`, and `for`
+  # (the object named by the trigger event); any other key is rejected.
   @trigger_order_entry_keys ["trigger", "from", "line", "for"]
 
   defp check_trigger_order_entry(entry) do
@@ -1043,10 +1055,9 @@ defmodule Preme.Oracle.Preflight do
   defp check_single_choice_value("option", other),
     do: {:blocked, "unsupported option choice value: #{inspect(other)}"}
 
-  # SCENARIOS.md 2026-12-10: `graveyard_order` is a flat list of labels, top first (CR 404.3),
-  # matching `oracle/scripts/check_scenarios.exs`'s `refs_list(c["graveyard_order"], labels)`.
-  # An empty or one-entry list is accepted here so that the omitted-card and one-card strictness
-  # cases reach the engine (and the adapter) and fail loudly rather than blocking.
+  # `graveyard_order` is a flat list of labels, top first (CR 404.3). Empty or
+  # single-entry lists are accepted here so strictness checks fail loudly in
+  # execution rather than blocking at preflight.
   defp check_single_choice_value("graveyard_order", list) when is_list(list) do
     if Enum.all?(list, &is_binary/1),
       do: :ok,
@@ -1603,11 +1614,9 @@ defmodule Preme.Oracle.Preflight do
   defp check_choose_list(other),
     do: {:blocked, "unsupported choose choice value: #{inspect(other)}"}
 
-  # SCENARIOS.md 2026-12-10: `scry` / `surveil` answers. One answer, or
-  # `{ each: [..] }` with one answer per scry or surveil in the order they happen
-  # (two or more entries only: the format reserves `each` for a resolution that looks
-  # more than once, and `oracle/scripts/check_scenarios.exs` enforces that count).
-  # `illegal` holds at most one answer of each kind, so an `each` there is unsupported.
+  # `scry` / `surveil` answers accept one map or `%{"each" => [...]}` with two or
+  # more entries (one per look in resolution order). `choices.illegal` holds at
+  # most one answer of each kind, so `each` is rejected when `illegal?` is true.
   defp check_look_choice(%{"each" => _} = val, _allowed_keys, kind, true),
     do: {:blocked, "unsupported illegal #{kind} choice value: #{inspect(val)}"}
 

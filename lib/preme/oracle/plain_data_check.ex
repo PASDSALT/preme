@@ -1,13 +1,26 @@
 defmodule Preme.Oracle.PlainDataCheck do
   @moduledoc """
-  Oracle-wide Check 5 (CORE.md §24.8.3): verifies that everything returned to a
-  driver by `Preme.Projection.for_player/2` (including `pending_prompt` and all
-  projected objects/abilities/keywords), `Preme.Projection.filter_events/4`, and
-  `Preme.Engine.legal_actions/2` consists solely of plain data (zero engine
-  structs, zero `Preme.*` module atoms, zero functions/PIDs/ports/refs, zero
-  forbidden internal or compiled ability/predicate/cost/IR keys or AST tuples,
-  zero raw `{SELF}`/`{GRANTOR}` placeholders, and exact plain schemas for
-  projected abilities, keywords, and target specs).
+  Plain-data and projection schema verifier called by `Preme.Oracle.Checks` on
+  every scenario transition and action check.
+
+  Verifies that every term returned to a driver by `Preme.Projection.for_player/2`
+  (including `pending_prompt` and all projected objects, abilities, keywords, and
+  target specs), `Preme.Projection.filter_events/4`, and
+  `Preme.Engine.legal_actions/2` consists solely of plain data:
+
+  - Zero structs, `Elixir.*` module atoms, functions, PIDs, ports, references, or
+    improper lists.
+  - Zero forbidden internal or compiled ability, predicate, cost, or IR map keys
+    or unallowlisted tuples.
+  - Zero raw `{SELF}` or `{GRANTOR}` template placeholders in strings.
+  - Exact plain map schemas for projected `:abilities`, `:modes`, `:keywords`,
+    target `:spec`s, and mana cost maps.
+  - Bijective agreement between projected object `:keywords` and
+    `from_keyword?: true` entries in `:abilities`, with redundant keywords
+    deduplicated.
+  - Clean prompt messages free of internal slot IDs or Elixir inspect syntax.
+  - Target-slot phrase-vs-bounds consistency and retarget prompt slot invariants
+    (CR 115.7d, CR 115.7f, CR 601.2d).
   """
 
   @forbidden_keys MapSet.new([
@@ -196,10 +209,15 @@ defmodule Preme.Oracle.PlainDataCheck do
   }
 
   @doc """
-  Checks a full `Projection.for_player/2` view for `viewer` in one recursive pass
-  (covering plain data, exact schemas, allowlisted tuples, zero raw
-  `{SELF}`/`{GRANTOR}` placeholders, object `:keywords`/`:abilities` agreement,
-  clean prompt messages, and target-slot phrase-vs-bounds & retarget invariants).
+  Validates a full `Preme.Projection.for_player/2` view for `viewer`.
+
+  Performs a recursive plain-data and schema pass (forbidding structs, internal
+  keys, unallowlisted tuples, and raw `{SELF}`/`{GRANTOR}` placeholders while
+  checking `:abilities`, `:modes`, `:keywords`, target `:spec`, mana cost maps,
+  and object `:keywords`/`:abilities` agreement), followed by prompt message
+  hygiene, `:choose_targets` bounds agreement, and retarget slot invariants.
+
+  Returns `:ok` or `{:fail, reason}`.
   """
   @spec check_projection(map(), atom()) :: :ok | {:fail, String.t()}
   def check_projection(proj, viewer) do
@@ -216,7 +234,11 @@ defmodule Preme.Oracle.PlainDataCheck do
   end
 
   @doc """
-  Checks a `Projection.filter_events/4` list for `viewer`.
+  Validates a `Preme.Projection.filter_events/4` list for `viewer`.
+
+  Recursively enforces plain-data constraints, forbidden-key exclusion, allowlisted
+  tuple shapes, and absence of raw `{SELF}`/`{GRANTOR}` placeholders in `:events`
+  context. Returns `:ok` or `{:fail, reason}`.
   """
   @spec check_filtered_events([map()], atom()) :: :ok | {:fail, String.t()}
   def check_filtered_events(filtered, viewer) do
@@ -227,7 +249,13 @@ defmodule Preme.Oracle.PlainDataCheck do
   end
 
   @doc """
-  Checks a `Preme.Engine.legal_actions/2` result list for `pid`.
+  Validates a `Preme.Engine.legal_actions/2` result list for `pid`.
+
+  Verifies that `actions` is a proper list containing only canonical plain action
+  tuples/atoms (`:pass_priority`, `:concede`, `:play_land`, `:cast_spell`,
+  `:special_action`, `:activate_ability`, `:activate_mana_ability`, and
+  `:respond_prompt`) with plain option maps and ability IDs. Returns `:ok` or
+  `{:fail, reason}`.
   """
   @spec check_legal_actions([term()], atom()) :: :ok | {:fail, String.t()}
   def check_legal_actions(actions, pid) when is_list(actions) do
@@ -736,7 +764,7 @@ defmodule Preme.Oracle.PlainDataCheck do
 
   defp check_list_each(improper, _fun), do: "improper list tail #{inspect(improper)}"
 
-  # --- Batch F: Object Keyword/Ability Agreement & Prompt Message Hygiene ---
+  # --- Object Keyword/Ability Agreement & Prompt Message Hygiene ---
 
   defp maybe_check_object_keyword_agreement(%{abilities: abs, keywords: kws}, ctx)
        when ctx != :events and is_list(abs) and is_list(kws) do
@@ -1158,8 +1186,10 @@ defmodule Preme.Oracle.PlainDataCheck do
     end)
   end
 
-  # --- Batch G: Target Slot Phrase-vs-Bounds & Retarget Slot Invariants ---
+  # --- Target Slot Phrase-vs-Bounds & Retarget Slot Invariants ---
 
+  # Parses the leading target-count phrase of a projected target spec description
+  # into implied `{min, max}` bounds; exposed for direct unit testing.
   @doc false
   @spec parse_target_phrase_bounds(String.t(), pos_integer() | nil) ::
           {:ok, {non_neg_integer(), non_neg_integer() | :infinity}} | :error
@@ -1315,6 +1345,10 @@ defmodule Preme.Oracle.PlainDataCheck do
     end
   end
 
+  # CR 601.2d: When a divided effect says "any number of targets" and the divided
+  # amount allows zero targets (e.g. a clamped or optional distribution), `min: 0`
+  # is permitted even though `"any number of ..."` with a fixed positive `divide`
+  # ordinarily parses with `phrase_min == 1`.
   defp any_number_zero_divided?(%{divide: d, min: 0, description: desc}, 1)
        when is_integer(d) and is_binary(desc),
        do: String.starts_with?(desc, "any number of ")

@@ -1,21 +1,53 @@
 defmodule Mix.Tasks.Preme.Candidates do
-  @shortdoc "Rank unmatched Vintage ability families by potential coverage"
+  @shortdoc "Rank unmatched Vintage ability families and template candidates by coverage impact"
   @moduledoc """
-  Rank a JSONL report produced by `mix preme.coverage --pool vintage --jsonl FILE`.
+  Ranks unmatched abilities from a coverage JSONL report or confirms newly
+  compiling Vintage cards for a proposed template YAML file.
+
+  ## Usage
 
       mix preme.candidates FILE [--top 25]
-
       mix preme.candidates FILE --structural [--kind KIND] [--json] [--top 25]
       mix preme.candidates --proposed PATH.yaml [--json] [--top 25]
 
-  Structural mode probes a fresh coverage export with the local templates.
-  Filter with --kind trigger, condition, cost, restriction, effect, subject or wording.
-  Proposed mode runs a new Vintage dry run and reports actual newly compiling
-  cards, grouped by the set of new templates they used. With either mode,
-  --json prints one JSON object per row with Oracle IDs and template evidence.
+  ## Modes
 
-  Use `--top 0` for all families. A card contributes at most once per family.
-  Potential cards need just that family and have no other blockers.
+    * **Family mode** (default, `FILE` without `--structural`): reads a JSONL
+      export produced by `mix preme.coverage --pool vintage --jsonl FILE` without
+      starting the application. Groups unmatched normalized ability lines by
+      collapsing trailing positive integers to `N`, and prints tab-separated
+      `potential_cards`, `affected_cards`, and `unmatched_family` columns.
+      A card counts toward `potential_cards` only when it has no compilation
+      blockers and is missing solely that family.
+    * **Structural mode** (`FILE --structural`): loads the local template
+      library and probes unmatched abilities via `Preme.Templates.Candidates.rank/2`,
+      ranking recurring unmatched fragments by how many blocker-free cards would
+      match uniquely under a diagnostic stand-in.
+    * **Proposed mode** (`--proposed PATH.yaml`): runs a Vintage dry run via
+      `Preme.Templates.DryRun.run/2` and groups confirmed newly compiling cards
+      by the combination of proposed template IDs they require.
+
+  ## Options
+
+    * `--top N` — maximum rows to display (default `25`; `0` prints all rows;
+      must be non-negative).
+    * `--structural` — enable structural fragment probing against the local
+      template library.
+    * `--kind KIND` — filter `--structural` output to one fragment kind:
+      `trigger`, `condition`, `cost`, `restriction`, `effect`, `subject`, or
+      `wording`.
+    * `--proposed PATH` — evaluate a proposed template additions YAML file
+      outside `templates/` against the Vintage pool.
+    * `--json` — print one JSON object per row (including `oracle_id` lists,
+      template evidence, and `"mode"` set to `"estimated"` or `"confirmed"`).
+      Requires `--structural` or `--proposed`.
+
+  ## Exit behavior
+
+  Raises non-zero on invalid options, negative `--top`, unsupported mode
+  combinations, `--json` in family mode, `--kind` outside `--structural` or
+  with an unknown kind, pool/dry-run errors, or a proposal that fails dry-run
+  checks or alters existing card or ability IR.
   """
   use Mix.Task
   alias Preme.Templates.{Candidates, DryRun}
@@ -116,6 +148,8 @@ defmodule Mix.Tasks.Preme.Candidates do
     end
   end
 
+  # Exposed for unit tests; folds trailing positive integers into "N" and counts
+  # blocker-free cards whose sole missing ability family is that group.
   @doc false
   def rank(records) do
     {cards, missing} =

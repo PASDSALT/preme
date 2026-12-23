@@ -1,17 +1,45 @@
 defmodule Mix.Tasks.Preme.Mutate do
-  @shortdoc "Check or run planted bugs against the oracle"
+  @shortdoc "Validate or run planted-bug mutation campaigns against the oracle suite"
   @moduledoc """
+  Validates planted-bug definitions in `scripts/oracle_mutations.json` or runs
+  those trusted edits against the oracle scenario and deck suite in parallel
+  isolated worker VMs (`Mix.Tasks.Preme.Mutate.Worker`).
+
+  ## Usage
+
       mix preme.mutate --check
       mix preme.mutate OUT [--workers N] [--hints FILE ...] [--only NAME ...]
 
-  Run trusted edits from scripts/oracle_mutations.json in isolated VMs.
-  Each worker loads the card store once and verifies its baseline. Only cases
-  that passed before the edit can catch it. Previously failing files from
-  hint reports run first, followed by the full oracle if necessary.
+  ## Modes and options
 
-  OUT.live shows progress. OUT lists results in catalog order. A survivor
-  can indicate a missing assertion, an equivalent edit or a lenient adapter.
-  Avoid other builds in this checkout until all workers have finished.
+    * `--check` — verifies every entry in `scripts/oracle_mutations.json`
+      against the committed target manifest (`docs/architecture/t07-mutations.txt`),
+      checking exact match counts and availability status.
+    * `OUT` — report file path for a mutation campaign. Results are written to
+      `OUT` in catalog order, while live progress streams to stdout and
+      `OUT.live`.
+    * `--workers N` — positive number of isolated worker VMs to spawn (default
+      `4`). Avoid concurrent builds in the same checkout until all workers
+      finish, since workers restore original `.beam` files from `_build` after
+      each edit.
+    * `--hints FILE ...` — one or more previous report files parsed for failing
+      `oracle/scenarios/...` and `oracle/decks/...` paths per mutation name;
+      each worker runs hinted files first before falling back to the full suite.
+    * `--only NAME ...` — restrict the campaign to the named catalog entries.
+
+  ## Worker isolation and results
+
+  Each worker loads the card store once and verifies an identical clean
+  baseline over the full oracle suite before accepting edits. Only cases that
+  passed on the baseline can catch a planted edit. A survivor can indicate a
+  missing assertion, an equivalent edit, or a lenient runner check.
+
+  ## Exit behavior
+
+  Raises non-zero on malformed catalog entries, duplicate mutation names,
+  invalid options or unknown `--only` names, `--check` mismatches, failing or
+  inconsistent worker baselines, worker protocol errors, or any mutation ending
+  in `"error"` or `"died"`.
   """
   use Mix.Task
   alias Mix.Tasks.Preme.Mutate.Worker
@@ -89,7 +117,7 @@ defmodule Mix.Tasks.Preme.Mutate do
         Map.put(acc, name, {String.to_integer(hits), status})
       end)
 
-    # The combined tap and choice mutation now targets one shared part.
+    # The combined tap and choice mutation targets one shared decision site.
     expected = Map.replace!(expected, "enters-tapped-and-choose-untapped", {1, "ready"})
 
     for %{"name" => name, "file" => file, "old" => old, "all" => all} <- bugs do
@@ -105,8 +133,8 @@ defmodule Mix.Tasks.Preme.Mutate do
             do: Mix.raise("#{name} now matches, review before extending the comparison")
 
         {original, "ready"} ->
-          # Keep the t07 manifest frozen while checking the exact number
-          # of shared decision sites after extraction.
+          # Keep the committed target manifest frozen while checking the current
+          # count of shared decision sites after refactoring.
           wanted = Map.get(%{"cost-objects-may-repeat" => 2, "trample-off" => 1}, name, original)
 
           if not available or hits != wanted,
@@ -123,6 +151,8 @@ defmodule Mix.Tasks.Preme.Mutate do
     )
   end
 
+  # Exposed for unit tests; extracts unique failing oracle scenario/deck paths
+  # per mutation name from prior report files.
   @doc false
   def read_hints(files) do
     Enum.reduce(files, %{}, fn file, hints ->
@@ -167,6 +197,8 @@ defmodule Mix.Tasks.Preme.Mutate do
 
   defp run_workers(out, bugs, count, dir, live) do
     start = System.monotonic_time(:second)
+    # False sorts before true, scheduling unhinted (slower full-suite) mutations
+    # ahead of hinted ones to reduce tail latency across the worker pool.
     sorted = Enum.sort_by(bugs, &(&1["hints"] != []))
     {:ok, queue} = Agent.start_link(fn -> sorted end)
     owner = self()
@@ -266,6 +298,7 @@ defmodule Mix.Tasks.Preme.Mutate do
 
   defp seconds(n), do: :erlang.float_to_binary(n / 1, decimals: 1)
 
+  # Exposed for unit tests; fails the campaign if any mutation ended in "error" or "died".
   @doc false
   def validate_results!(results) do
     errors =
@@ -274,6 +307,7 @@ defmodule Mix.Tasks.Preme.Mutate do
     if errors != [], do: Mix.raise("Mutation errors: #{Enum.join(Enum.sort(errors), ", ")}")
   end
 
+  # Exposed for unit tests; formats one worker result map into report lines.
   @doc false
   def format_result(%{"name" => name, "status" => status} = r) do
     phase = r["phase"] || ""
@@ -303,9 +337,17 @@ defmodule Mix.Tasks.Preme.Mutate do
 end
 
 defmodule Mix.Tasks.Preme.Mutate.Worker do
-  @moduledoc false
+  @moduledoc """
+  Manages isolated BEAM worker ports (`scripts/mutate_worker.exs`) for
+  `Mix.Tasks.Preme.Mutate`.
 
-  # Use separate VMs because each worker replaces loaded engine modules.
+  Each worker runs in a separate OS process because planted edits recompile
+  engine modules in memory and reload original `.beam` files from `_build`
+  between runs. Requests and replies travel over stdio as newline-delimited
+  tagged JSON (`READY` and `RESULT`).
+  """
+
+  @doc "Spawns a worker VM with scratch directory `dir` and waits for its `READY` baseline report."
   def start(dir) do
     File.mkdir_p!(dir)
     args = ["run", "--no-compile", "--no-deps-check", "scripts/mutate_worker.exs", dir, "120000"]
@@ -325,6 +367,7 @@ defmodule Mix.Tasks.Preme.Mutate.Worker do
     end
   end
 
+  @doc "Verifies that `ready` reports a clean baseline matching `first`."
   def validate!(ready, first) do
     unless ready["mismatch"] == 0 and ready["baseline_other"] == 0 and
              is_integer(ready["baseline_pass"]) and
@@ -333,6 +376,7 @@ defmodule Mix.Tasks.Preme.Mutate.Worker do
     end
   end
 
+  @doc "Sends `bug` to `port` and returns `{port, result}`, restarting the worker on exit."
   def ask(port, ready, bug) do
     Port.command(port, [JSON.encode!(bug), "\n"])
 

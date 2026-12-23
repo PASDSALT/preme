@@ -3,25 +3,40 @@ defmodule Preme.Oracle.Checks do
   Oracle-wide verification checks executed on every scenario by
   `Preme.Oracle.StepExecutor`:
 
-    1. Legal-step inclusion: every normal `play_land`, `cast`, and `activate`
-       step must be listed by `Preme.Engine.legal_actions/2` for the acting
-       player immediately before it is executed (with exact `play_land` opts
-       and exact `:activate_ability` vs `:activate_mana_ability` tags).
-    2. Bare-illegal-step exclusion: every `illegal: { play_land | cast | activate }`
-       step with no `choices` and no extra keys beyond the action itself must NOT
-       be listed by `Preme.Engine.legal_actions/2`.
-    3. Mechanical per-viewer event leak check: for each of `:alice`, `:bob`, and
-       `:spectator`, `Preme.Projection.filter_events/4` on every engine call must
-       satisfy L1 (no structs / internal IDs), L2 (no unauthorized `object_id`s
-       anywhere in maps, lists, or tuples), L3 (exact event count/type alignment
-       and no hidden-event card identities across all event kinds), and L4 (no
-       unauthorized card names anywhere, enforced chronologically per event).
-    4. Lands-only auto-payment verification: for omitted-`pay` steps answered via
-       `{:auto_pay, :lands_only}` / `{:auto_pay_x, _, :lands_only}`, only `:land`
-       permanents may be tapped for mana.
+    1. Legal-step inclusion (`assert_legal_listed/4`, `assert_legal_listed_in/5`):
+       every normal `play_land`, `cast`, `activate`, and `special` step must be
+       listed by `Preme.Engine.legal_actions/2` for the acting player immediately
+       before execution (with exact `play_land` / `cast` / `special` opts and
+       exact `:activate_ability` vs `:activate_mana_ability` tags).
+    2. Bare-illegal-step exclusion (`assert_bare_illegal_unlisted/6`,
+       `bare_illegal_step?/3`): every `illegal` `play_land`, `cast`, `activate`,
+       or `special` step with no `choices` and no extra keys beyond the action
+       itself must NOT be listed by `Preme.Engine.legal_actions/2`.
+    3. Lands-only auto-payment verification (`verify_lands_only_payment_events/3`):
+       for omitted-`pay` steps answered via `{:auto_pay, :lands_only}` or
+       `{:auto_pay_x, _, :lands_only}`, only `:land` permanents may be tapped for
+       mana before spending, with no non-land taps, zone moves, destruction,
+       discards, counter removals, life changes, or damage.
+    4. State and transition invariants (`check_transition/4`,
+       `check_state_invariants/2`): per-viewer projection visibility and redaction
+       (CR 400.6 `entering_battlefield`, CR 401.2 `library.top`, stack abilities,
+       combat, and non-acting prompts), prompt `cancellable?` behavioral soundness,
+       `:choose_targets` behavioral bounds soundness, retarget `kept_division`
+       cross-checks (CR 115.7f, CR 601.2d), and plain-data validation via
+       `Preme.Oracle.PlainDataCheck`.
+    5. Mechanical per-viewer event leak checks (`check_events_no_leak/4`,
+       `check_filtered_events_no_leak/5`): for every player in `turn_order` plus
+       `:spectator`, `Preme.Projection.filter_events/4` must satisfy L1 (no
+       structs or forbidden internal keys), L2/L2b (only authorized `object_id`s,
+       with role-specific before/after visibility for `previous_object_id` and
+       `new_object_id`), L3 (exact event count/type alignment, hidden-identity
+       redaction, and exact `stack_object_id` on `:activate_ability`,
+       `:trigger_stacked`, `:resolve_ability`, and `:counter_stack_object`),
+       L4 (chronological per-event card/object name authorization), L5 (complete
+       `:move_zone` links), and plain-data validation.
 
-  Visibility rules are implemented directly from CR 400.2, 401.2, 402.3, 406.3,
-  and 701.20 without reusing `Preme.Projection.Events`.
+  Visibility rules are implemented directly from CR 400.2, 400.6, 401.2, 402.3,
+  406.3, 602.2a, 603.3, and 701.20 without reusing `Preme.Projection.Events`.
   """
 
   alias Preme.Characteristics
@@ -119,11 +134,12 @@ defmodule Preme.Oracle.Checks do
   ]
   @hidden_library_leak_keys [:card, :cards, :object_id, :object_ids]
 
-  # --- Check 1 & 2: Legal Actions Agreement ---
+  # --- Legal Actions Agreement ---
 
   @doc """
-  Asserts that a normal `play_land`, `cast`, or `activate` step is listed by
-  `Engine.legal_actions/2` for `pid` on `state`.
+  Asserts that a normal `play_land`, `cast`, `activate`, or `special` step is
+  listed by `Preme.Engine.legal_actions/2` for `pid` on `state` and that the
+  returned action list passes `Preme.Oracle.PlainDataCheck.check_legal_actions/2`.
   """
   @spec assert_legal_listed(term(), atom(), String.t(), map()) :: :ok | {:fail, String.t()}
   def assert_legal_listed(state, pid, kind, match_info) do
@@ -136,7 +152,10 @@ defmodule Preme.Oracle.Checks do
 
   @doc """
   Asserts that `kind`/`match_info` is strictly listed inside `actions` for `pid`
-  on `state`. Exposed for direct unit testing of Check 1 matching rules.
+  on `state`.
+
+  Exposed so callers and unit tests can validate strict legal-action matching
+  against a precomputed action list.
   """
   @spec assert_legal_listed_in([term()], term(), atom(), String.t(), map()) ::
           :ok | {:fail, String.t()}
@@ -152,9 +171,12 @@ defmodule Preme.Oracle.Checks do
   end
 
   @doc """
-  Asserts that a bare `illegal` `play_land`, `cast`, or `activate` step (no
-  `choices`, no extra step keys beyond the action itself) is NOT listed by
-  `Engine.legal_actions/2` for `pid` on `state`.
+  Asserts that a bare `illegal` `play_land`, `cast`, `activate`, or `special`
+  step (no `choices` and no extra keys beyond the action itself) is NOT listed
+  by `Preme.Engine.legal_actions/2` for `pid` on `state`.
+
+  Non-bare illegal steps (which may fail only because of choices, targets, or
+  payment options) return `:ok` without failing on legal-action listing.
   """
   @spec assert_bare_illegal_unlisted(term(), atom(), String.t(), map(), term(), map() | nil) ::
           :ok | {:fail, String.t()}
@@ -180,8 +202,9 @@ defmodule Preme.Oracle.Checks do
   end
 
   @doc """
-  Returns `true` if the given `illegal` step names nothing beyond the action
-  itself (no `choices` and no extra keys).
+  Returns `true` if the given `illegal` step (`"play_land"`, `"cast"`,
+  `"activate"`, or `"special"`) names nothing beyond the action itself (no
+  `choices` and no extra option/cost keys).
   """
   @spec bare_illegal_step?(String.t(), term(), map() | nil) :: boolean()
   def bare_illegal_step?(kind, raw_spec, step_choices) do
@@ -235,6 +258,8 @@ defmodule Preme.Oracle.Checks do
     end)
   end
 
+  # When a special-action step omits `:using`, require a single unambiguous match so
+  # multi-method special actions on the same object must specify `:using` explicitly.
   defp action_listed_strict?(
          actions,
          _state,
@@ -463,13 +488,14 @@ defmodule Preme.Oracle.Checks do
     end)
   end
 
-  # --- Check 4: Lands-Only Auto-Payment Event Verification (F4) ---
+  # --- Lands-Only Auto-Payment Event Verification ---
 
   @doc """
   Verifies that an engine response to `{:auto_pay, :lands_only}` or
-  `{:auto_pay_x, _, :lands_only}` tapped ONLY `:land` permanents for mana and
-  did not tap non-lands, sacrifice/move permanents, remove counters, pay life,
-  or deal damage before spending mana.
+  `{:auto_pay_x, _, :lands_only}` tapped only `:land` permanents for mana and
+  did not activate non-mana abilities, tap non-lands, move/sacrifice/destroy
+  objects, discard cards, remove counters, change life, or deal damage before
+  spending mana.
   """
   @spec verify_lands_only_payment_events(term(), atom(), term()) :: :ok | {:fail, String.t()}
   def verify_lands_only_payment_events(before_state, pid, {:ok, _next_state, evs})
@@ -497,8 +523,9 @@ defmodule Preme.Oracle.Checks do
     validate_payment_prefix_events(before_view, payment_evs)
   end
 
-  # Filter activations can spend first (CR 602.2b). If the next prompt
-  # defers payment and mana followed that spend, the whole window is open.
+  # Mana-filtering abilities can spend mana before producing it (CR 602.2b). If the
+  # next prompt defers payment and mana events followed that spend, inspect the full
+  # event window.
   defp payment_events(events, pid, deferred?, prompt) do
     {after_spend, through_spend} =
       events
@@ -605,16 +632,23 @@ defmodule Preme.Oracle.Checks do
 
   defp land_object?(_view, _oid), do: false
 
-  # --- Batch D Oracle-Wide Checks (CORE.md §24.7) ---
+  # --- State and Transition Invariants ---
 
   @non_acting_prompt_keys [:kind, :source, :waiting_for]
 
   @doc """
   Runs all transition-level oracle checks on `before_state -> after_state`:
-    1. Projection visibility, internal-key, non-acting prompt, and placeholder invariants.
-    2. Prompt `cancellable?` soundness via `Engine.handle_action/3`.
-    3. `:choose_targets` behavioral bounds soundness via `Engine.handle_action/3`.
-    4. Mechanical per-viewer event leak check (L1–L4) + filtered stack-event `stack_object_id`.
+
+  - State invariants on `after_state` (per-viewer projection visibility and
+    redaction, prompt `cancellable?` soundness, `:choose_targets` behavioral
+    bounds, retarget `kept_division` cross-checks, and plain-data validation of
+    projections and legal actions).
+  - Mechanical per-viewer event leak checks (L1, L2/L2b, L3, L4, L5, exact
+    `stack_object_id` on stack events, and plain-data validation) whenever
+    `raw_events` is non-empty.
+
+  Accepts an optional precomputed omniscient projection `after_omni` to avoid
+  recomputing it. Returns `:ok` or `{:fail, reason}`.
   """
   @spec check_transition(term(), term(), [Events.event()], map() | nil) ::
           :ok | {:fail, String.t()}
@@ -633,9 +667,21 @@ defmodule Preme.Oracle.Checks do
   end
 
   @doc """
-  Runs Checks 1 (projection visibility/keys/non-acting prompt/placeholders),
-  2 (prompt `cancellable?` soundness), and 3 (`:choose_targets` behavioral bounds)
-  on a single `state`.
+  Runs all single-state oracle invariants on `state`:
+
+  - Per-viewer projection visibility and redaction (including CR 400.6
+    `entering_battlefield`, CR 401.2 `library.top`, stack abilities, combat, and
+    non-acting prompt redaction).
+  - Prompt `cancellable?` behavioral soundness via `Preme.Engine.handle_action/3`.
+  - `:choose_targets` raw/projected bounds agreement and behavioral acceptance
+    and rejection probes via `Preme.Engine.handle_action/3`.
+  - Plain-data validation of every viewer's projection and every player's
+    `Preme.Engine.legal_actions/2` via `Preme.Oracle.PlainDataCheck`.
+  - Retarget prompt `kept_division` cross-check against `stack_data`
+    (CR 115.7f, CR 601.2d).
+
+  Accepts an optional precomputed omniscient projection `omni`. Returns `:ok` or
+  `{:fail, reason}`.
   """
   @spec check_state_invariants(term(), map() | nil) :: :ok | {:fail, String.t()}
   def check_state_invariants(state, omni \\ nil) do
@@ -660,7 +706,7 @@ defmodule Preme.Oracle.Checks do
   defp viewers_for(%{turn_order: [_ | _] = players}), do: players ++ [:spectator]
   defp viewers_for(_omni), do: @viewers
 
-  # --- Check 1: Projection Visibility, Internal Keys, Non-Acting Prompt & Placeholders ---
+  # --- Projection Visibility, Redaction & Retarget Cross-Checks ---
 
   defp check_projection_invariants(omni, projs, rules, viewers) do
     Enum.reduce_while(viewers, :ok, fn viewer, :ok ->
@@ -684,8 +730,8 @@ defmodule Preme.Oracle.Checks do
     end)
   end
 
-  # Batch G: Independently cross-check projected retarget slots and `kept_division`
-  # against the copy's or target stack object's `stack_data.target_specs`, `targets`,
+  # Independently cross-check projected retarget slots and `kept_division` against
+  # the copy's or target stack object's `stack_data.target_specs`, `targets`,
   # `divisions`, and resolved `divide` totals (CR 601.2d / CR 115.7f).
   defp check_retarget_kept_divisions(
          state,
@@ -846,6 +892,8 @@ defmodule Preme.Oracle.Checks do
     end)
   end
 
+  # Runs projection visibility checks and plain-data validation for a single viewer;
+  # exposed for direct unit testing.
   @doc false
   @spec check_viewer_projection(map(), map(), atom(), RuleEffects.t() | nil) ::
           :ok | {:fail, String.t()}
@@ -1551,7 +1599,7 @@ defmodule Preme.Oracle.Checks do
     end
   end
 
-  # --- Check 2: Prompt `cancellable?` Soundness ---
+  # --- Prompt `cancellable?` Soundness ---
 
   defp check_prompt_cancellable(_state, %{pending_prompt: nil}, _projs), do: :ok
 
@@ -1568,7 +1616,7 @@ defmodule Preme.Oracle.Checks do
     end
   end
 
-  # --- Check 3: `:choose_targets` Behavioral Bounds Soundness ---
+  # --- `:choose_targets` Behavioral Bounds Soundness ---
 
   defp check_choose_targets_bounds(
          state,
@@ -1759,12 +1807,15 @@ defmodule Preme.Oracle.Checks do
     with_h ++ k_subsets(t, k, rem_limit)
   end
 
-  # --- Check 4 & Mechanical Per-Viewer Event Leak Check (L1–L4) ---
+  # --- Mechanical Per-Viewer Event Leak Check (L1–L5) ---
 
   @doc """
-  Checks `Projection.filter_events(raw_events, before_state, after_state, viewer)`
-  for `:alice`, `:bob`, and `:spectator` against mechanical leak rules L1–L4 and
-  Check 4 (`stack_object_id` exactness on `:activate_ability` / `:trigger_stacked`).
+  Checks `Preme.Projection.filter_events(raw_events, before_state, after_state, viewer)`
+  for every player in `turn_order` plus `:spectator` against leak rules L1, L2/L2b,
+  L3 (including exact `stack_object_id` on `:activate_ability`, `:trigger_stacked`,
+  `:resolve_ability`, and `:counter_stack_object`), L4, L5, and plain-data rules.
+
+  Returns `:ok` immediately when `raw_events` is empty.
   """
   @spec check_events_no_leak(term(), term(), [Events.event()], map() | nil) ::
           :ok | {:fail, String.t()}
@@ -1815,8 +1866,9 @@ defmodule Preme.Oracle.Checks do
   end
 
   @doc """
-  Checks a precomputed `filtered` event list for `viewer` against L1–L4 leak rules
-  for the transition `before_state` -> `after_state` with `raw_events`.
+  Checks a precomputed `filtered` event list for `viewer` against leak rules
+  L1–L5, stack-event `stack_object_id` exactness, and plain-data validation for
+  the transition `before_state -> after_state` with `raw_events`.
   """
   @spec check_filtered_events_no_leak(
           term(),
@@ -1917,7 +1969,7 @@ defmodule Preme.Oracle.Checks do
   # Only admit live OIDs from prompt option fields that `Projection.for_player/2` actually
   # projects as cards to the acting player (`pid == viewer`), never unredacted metadata keys
   # such as `:source_object_id`, `:from_object_id`, `:triggers`, `:choose_replacement`
-  # `:candidates`, `:plans`, or `:permissions` (CR 400.2, 401.2, 402.3, D13).
+  # `:candidates`, `:plans`, or `:permissions` (CR 400.2, 401.2, 402.3).
   defp collect_prompt_visible_oids(
          %{player_id: pid, kind: kind, options: %{cards: card_ids} = opts},
          omni,
@@ -3337,7 +3389,7 @@ defmodule Preme.Oracle.Checks do
 
   defp find_l1_violation(_other), do: nil
 
-  # --- Aligned Per-Event Checks (L2 + L3 + L4) ---
+  # --- Aligned Per-Event Checks (L2, L2b, L3, L4, L5) ---
 
   defp check_aligned_events(filtered, specs, all_known_names, viewer) do
     if length(filtered) != length(specs) do
@@ -3545,7 +3597,9 @@ defmodule Preme.Oracle.Checks do
 
   defp check_l3_event(_fev, _spec, _viewer), do: :ok
 
-  # Check 4: Exact stack_object_id on filtered :activate_ability and :trigger_stacked events.
+  # Verifies exact `stack_object_id` presence and value on filtered stack-ability
+  # and stack-counter events (`:activate_ability`, `:trigger_stacked`,
+  # `:resolve_ability`, and `:counter_stack_object`).
   defp check_stack_event_oid(
          %{type: :activate_ability} = fev,
          %{expected_stack_object_id: expected},

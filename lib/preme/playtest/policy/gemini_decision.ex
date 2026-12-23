@@ -1,17 +1,23 @@
 defmodule Preme.Playtest.Policy.GeminiDecision do
   @moduledoc """
-  Direct pure-Elixir policy backed by Google's Gemini Decisions API
-  (`POST https://generativelanguage.googleapis.com/v1beta/decisions`,
-  model `gemini-decision-2`).
+  Pure-Elixir `Preme.Playtest.Policy` backed by Google's decisions API
+  (`:gemini`, default model `"gemini-decision-2"`) or Typesafe's JEV endpoint
+  (`:jev`, default model `"jev-latest"`).
 
-  Features:
-    * Zero extra dependencies (`:httpc` + `:ssl` + built-in `JSON`).
-    * Maps priority actions and all 6 Magic prompt families onto batched
-      `noul` / `choice` / `score` questions in a single forward pass per decision.
-    * Uses neutral shuffled option keys (`o00`, `o01`, ...) to eliminate
+  ## Design highlights
+
+    * Zero external HTTP or JSON dependencies (`:httpc`, `:ssl`, built-in `JSON`).
+    * Maps priority decisions and 6 prompt families onto batched `noul`,
+      `choice`, and `score` questions in a single forward pass per decision.
+    * Assigns shuffled neutral option keys (`o000`, `o001`, ...) to prevent
       alphabetical tie-breaking bias.
-    * Supports temperature sampling over calibrated probabilities for fuzzing diversity.
-    * Also provides `audit_turn/4` to screen turn transitions for silent rules bugs.
+    * Samples over calibrated choice probabilities with power-temperature
+      scaling (`p_i^(1/T)`) for fuzzing diversity, with optional shared
+      sliding-window TPM pacing (`start_pacer/1`) and automatic fallback to
+      `Preme.Playtest.Policy.Heuristic` on API failures or unsupported prompt
+      kinds.
+    * Provides `audit_turn/4` to screen turn transitions for silent rules
+      anomalies.
   """
 
   @behaviour Preme.Playtest.Policy
@@ -28,6 +34,33 @@ defmodule Preme.Playtest.Policy.GeminiDecision do
   @cost_per_million_input_jev 0.042
   @max_choice_options 255
 
+  @doc """
+  Initializes HTTP/SSL applications and builds a policy context map for
+  `choose_action/4`, `answer_prompt/4`, and `audit_turn/4`.
+
+  Raises if no API key is provided via `:api_key` or the backend's environment
+  variable (`GEMINI_API_KEY` for `:gemini`; `JEV_KEY` or `TYPESAFE_API_KEY` for
+  `:jev`).
+
+  ## Options
+
+    * `:backend` — `:gemini` (default) or `:jev`.
+    * `:api_key` — explicit API key overriding environment lookup.
+    * `:model` — model name (defaults to `"gemini-decision-2"` for `:gemini` or
+      `"jev-latest"` for `:jev`).
+    * `:temperature` — choice sampling temperature (default `0.35`; values
+      `<= 0.05` pick greedily).
+    * `:tpm_limit` — nominal tokens-per-minute budget stored in context
+      (default `45_000` for `:gemini`, `0` for `:jev`); pass `:pacer_pid` from
+      `start_pacer/1` to enforce active rate pacing.
+    * `:pacer_pid` — shared pacer `Agent` pid from `start_pacer/1`, or `nil`.
+    * `:seed` — integer seed for `:exsss` option shuffling and temperature
+      sampling (default `1`).
+    * `:card_store` — optional `Preme.CardStore` passed through to heuristic
+      fallback.
+    * `:deck_card_names` — candidate card names included for `:choose_card_name`
+      prompts (default `[]`).
+  """
   @spec new_ctx(keyword()) :: map()
   def new_ctx(opts \\ []) do
     Application.ensure_all_started(:inets)
@@ -84,8 +117,11 @@ defmodule Preme.Playtest.Policy.GeminiDecision do
   end
 
   @doc """
-  Starts a shared sliding-window TPM pacer Agent (pass `pacer_pid` to `new_ctx/1`).
-  Pass `0` or `nil` for unlimited throughput.
+  Starts a shared sliding-window (~60.5 s) tokens-per-minute pacer `Agent` to
+  coordinate rate limits across concurrent games.
+
+  Pass the returned pid as `:pacer_pid` to `new_ctx/1`. Pass `0` or `nil` for
+  unlimited throughput (`nil`).
   """
   @spec start_pacer(non_neg_integer() | nil) :: pid() | nil
   def start_pacer(nil), do: nil
@@ -96,6 +132,11 @@ defmodule Preme.Playtest.Policy.GeminiDecision do
     pid
   end
 
+  @doc """
+  Aggregates call counts, input tokens, average/p50/p95 latencies, HTTP error
+  and retry counts, fallback count, and estimated USD input-token cost from
+  `ctx.stats`.
+  """
   @spec summarize_stats(map()) :: map()
   def summarize_stats(%{stats: s} = ctx) do
     sorted = Enum.sort(s.latencies_ms)
@@ -128,8 +169,17 @@ defmodule Preme.Playtest.Policy.GeminiDecision do
     }
   end
 
-  # --- Priority Actions ---
+  # --- Priority actions ---
 
+  @doc """
+  Chooses a legal priority action via a single `choice` question over
+  `Preme.Playtest.StateFormatter.format_view/2` (filtering out `:concede` and
+  mana abilities, capped at 255 options).
+
+  Short-circuits without an API call when zero or one actionable choice exists,
+  and falls back to `Preme.Playtest.Policy.Heuristic.choose_action/4` on API
+  failure.
+  """
   @impl true
   def choose_action(proj, legal_actions, recent_events, ctx) do
     actionable =
@@ -167,8 +217,17 @@ defmodule Preme.Playtest.Policy.GeminiDecision do
     end
   end
 
-  # --- Prompts (6 Structural Families) ---
+  # --- Prompt handling (6 structural families) ---
 
+  @doc """
+  Answers `prompt` by mapping its kind onto one of six structural API patterns
+  (binary `noul`, single-select `choice`, target selection, parallel combat or
+  partition classification, score-based subset selection, or score-based
+  ordering).
+
+  Unsupported prompt kinds and API failures fall back to
+  `Preme.Playtest.Policy.Heuristic.answer_prompt/4`.
+  """
   @impl true
   def answer_prompt(proj, %{kind: kind, options: opts} = prompt, recent_events, ctx) do
     input =
@@ -665,7 +724,7 @@ defmodule Preme.Playtest.Policy.GeminiDecision do
     end
   end
 
-  # --- Specialized Prompt Helpers ---
+  # --- Specialized prompt helpers ---
 
   defp answer_choose_targets(input, proj, opts, ctx, fallback) do
     legal = Map.get(opts, :legal_targets, [])
@@ -983,12 +1042,17 @@ defmodule Preme.Playtest.Policy.GeminiDecision do
     end
   end
 
-  # --- Turn-Level Silent Rules-Bug Screener ---
+  # --- Turn-level rules-anomaly screener ---
 
   @doc """
-  Uses `gemini-decision-2`'s multi-question batching to screen a turn transition
-  for suspicious silent rules anomalies (missed triggers, stat/life contradictions,
-  illegal targeting, or garbled prompts).
+  Screens a turn transition in one batched `noul` request for three silent
+  rules-anomaly signals: `:missed_trigger`, `:stat_or_life_anomaly`, and
+  `:illegal_effect_or_target`.
+
+  `before_text`, `after_text`, and `events_text` are interpolated into the
+  request payload (callers pass formatted text for `events_text`). Returns
+  `{:ok, scores_map, next_ctx}` with probabilities in `0.0..1.0` or
+  `{:error, next_ctx}` on API failure.
   """
   @spec audit_turn(String.t(), String.t(), [map()], map()) ::
           {:ok, map(), map()} | {:error, map()}
@@ -1031,7 +1095,7 @@ defmodule Preme.Playtest.Policy.GeminiDecision do
     end
   end
 
-  # --- Core Decisions API Primitives ---
+  # --- Core decisions API primitives ---
 
   defp ask_noul(input, qkey, instructions, ctx, fallback) do
     questions = %{qkey => %{"type" => "noul", "instructions" => instructions}}
@@ -1051,7 +1115,8 @@ defmodule Preme.Playtest.Policy.GeminiDecision do
   defp ask_choice(_input, _qkey, _instructions, [], ctx, fallback), do: fallback.(ctx)
 
   defp ask_choice(input, qkey, instructions, items, ctx, fallback) do
-    # Shuffle key assignment so alphabetical tie-breaking cannot create systematic option bias
+    # Shuffle neutral key assignment (`o000`, `o001`, ...) so alphabetical
+    # tie-breaking cannot introduce systematic positional bias.
     {shuffled_items, rng} = shuffle(items, ctx.rng)
     ctx = %{ctx | rng: rng}
 

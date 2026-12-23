@@ -1,7 +1,14 @@
 defmodule Preme.Oracle.Setup do
   @moduledoc """
-  Translates a scenario YAML `setup` block into an opaque engine state via
-  `Preme.Engine.from_setup/1` and returns the `%{label => entity_id}` registry.
+  Translates a scenario YAML `setup` block into an opaque engine state and
+  initial `%{label => entity_id}` registry.
+
+  Uses `Preme.Engine.new_game/1` for `step: "start"` scenarios (extracting
+  library labels from the resulting omniscient projection) and
+  `Preme.Engine.from_setup/1` for `"pregame"` and mid-game step setups.
+  Enforces setup invariants including label uniqueness, zone-legal object types
+  and attributes, printed loyalty/defense counter initialization (CR 306.5b,
+  CR 310.4b), and basic land library filler.
   """
 
   alias Preme.CardStore
@@ -30,6 +37,20 @@ defmodule Preme.Oracle.Setup do
     "bob" => :bob
   }
 
+  @doc """
+  Builds the initial opaque engine state and `%{label => entity_id}` map for a
+  parsed `scenario` map using `store` and optional `token_index`.
+
+  Defaults to `step: "precombat_main"`, `active: "alice"`, `life: 20`,
+  `seed: 0`, and `20` basic Plains filler cards at the bottom of each library
+  unless overridden. Rejects unreachable setup states (tokens outside the
+  battlefield, instants or sorceries on the battlefield, battlefield-only
+  attributes in other zones, counters outside battlefield/exile, unattachable
+  permanents with `attached_to`, duplicate or reserved labels, and invalid
+  start/pregame configurations).
+
+  Returns `{:ok, state, labels}` or `{:error, reason}`.
+  """
   @spec build(map(), CardStore.t(), TokenIndex.t() | nil) ::
           {:ok, term(), %{optional(String.t()) => pos_integer()}}
           | {:error, term()}
@@ -361,7 +382,7 @@ defmodule Preme.Oracle.Setup do
 
   @attachable_subtypes ["Aura", "Equipment", "Fortification"]
 
-  # SCENARIOS.md / CR 111.7 / CR 114 / CR 122.1 / CR 304.4 / CR 307.4 / CR 701.3b: Reject unreachable setup states.
+  # CR 111.7 / CR 114 / CR 122.1 / CR 304.4 / CR 307.4 / CR 701.3b: Reject unreachable setup states.
   defp validate_entry_constraints(defn, label, obj, kind, zone_kind) do
     with :ok <- validate_token_layout(defn, kind),
          :ok <- validate_supported_defn(defn),
@@ -441,8 +462,8 @@ defmodule Preme.Oracle.Setup do
   end
 
   defp build_object_entry(defn, label, obj, kind, zone_kind) do
-    # CR 306.5b / CR 310.4b / SCENARIOS.md: Battlefield planeswalkers and battles start with
-    # their printed loyalty/defense counters unless `counters` overrides them, with 0 too.
+    # CR 306.5b / CR 310.4b: Battlefield planeswalkers and battles start with
+    # their printed loyalty/defense counters unless `counters` overrides them (including 0).
     printed =
       for {type, kind, number} <- [
             {:planeswalker, "loyalty", defn.loyalty},

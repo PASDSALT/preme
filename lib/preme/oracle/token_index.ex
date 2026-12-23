@@ -1,22 +1,30 @@
 defmodule Preme.Oracle.TokenIndex do
   @moduledoc """
   Adapter-side lookup resolving scenario `token_of` (and optional `token_name`)
-  references via `makes_tokens` in `data/derived/pool.json` (falling back to
-  `data/derived/fdn.json` when `pool.json` is absent) to Scryfall token
-  `oracle_id`s in `%Preme.CardStore{}` (D1, D5, `SCENARIOS.md`).
+  references via `makes_tokens` metadata in `data/derived/pool.json` (falling
+  back to `data/derived/fdn.json` when explicitly permitted) to Scryfall token
+  `oracle_id`s in `Preme.CardStore`.
 
-  Two `oracle_id` lists live here, for two different scopes:
+  Maintains three oracle-ID sets for distinct oracle-validation scopes:
 
-    * `card_oracle_ids` holds the 517 Foundations card `oracle_id`s, so
-      `Preme.Oracle.FileChecks` keeps rejecting `tier:` on a Foundations card file (D5);
-    * `pool_oracle_ids` holds every `oracle_id` of the loaded scope — the whole Vintage
-      pool from `data/derived/pool.json` — which is what D14 deck cases judge scope against
-      (2026-12-10).
+    * `card_oracle_ids` — the 517 Foundations card `oracle_id`s, used by
+      `Preme.Oracle.FileChecks` to reject `tier:` declarations on Foundations
+      card files;
+    * `pool_oracle_ids` — every card `oracle_id` in the loaded pool scope
+      (`data/derived/pool.json`), used by `Preme.Oracle.Runner` to judge deck
+      legality scope;
+    * `own_ruling_oracle_ids` — cards carrying at least one Scryfall ruling
+      shared by fewer than 3 cards (`cards_sharing < 3`), used by
+      `Preme.Oracle.FileChecks` to enforce Tier 1 and Tier 2 ruling rules.
   """
 
   alias Preme.CardDefinition
   alias Preme.CardStore
 
+  @typedoc """
+  Indexed token-maker lookup and oracle-ID scope metadata loaded from derived
+  card pool JSON.
+  """
   @type t :: %{
           required(:by_maker) => %{optional(String.t()) => [String.t()]},
           required(:token_meta) => %{
@@ -93,6 +101,13 @@ defmodule Preme.Oracle.TokenIndex do
     |> Enum.filter(&is_binary/1)
   end
 
+  @doc """
+  Builds a token index from a decoded `data/derived/fdn.json` map when running
+  against the Foundations dataset alone.
+
+  Both `card_oracle_ids` and `pool_oracle_ids` are populated from the cards in
+  `fdn`.
+  """
   @spec from_fdn(map()) :: t()
   def from_fdn(fdn) when is_map(fdn) do
     card_oracle_ids =
@@ -158,7 +173,13 @@ defmodule Preme.Oracle.TokenIndex do
   end
 
   @doc """
-  Resolves `{maker_name, token_name}` to the compiled `%CardDefinition{}` in `store`.
+  Resolves `{maker, token_name}` through `index` to the compiled
+  `Preme.CardDefinition` in `store`.
+
+  When `token_name` is `nil`, succeeds only if `maker` makes a single token;
+  otherwise disambiguates by matching either the Scryfall token metadata name
+  or the compiled definition name. Returns `{:ok, card_def}` or
+  `{:error, reason}`.
   """
   @spec resolve(t(), CardStore.t(), term(), term()) ::
           {:ok, CardDefinition.t()} | {:error, term()}

@@ -1,8 +1,29 @@
 defmodule Preme.Oracle.NewTargets do
-  @moduledoc "Translates copied and retargeted spell choices using the original mode and face order."
+  @moduledoc """
+  Translates `new_targets` choices for copied or retargeted spells and abilities
+  (CR 115.7, CR 707.10c) for `Preme.Oracle.StepExecutor`.
+
+  Handles `"keep"`, flat target lists, modal nested target lists (reordered from
+  the original cast/trigger mode order back into ascending printed `mode_id`
+  order), and fused split-spell nested target lists (one sublist per half).
+  """
 
   alias Preme.Oracle.TargetRefs
 
+  @doc """
+  Translates a `new_targets` answer (`"keep"`, flat label list, or nested
+  per-mode / per-half label lists) into engine target refs for `prompt`.
+
+  For modal and fused stack objects, per-mode or per-half target count
+  mismatches whose flattened total differs from the current total are forwarded
+  to the engine so the engine itself rejects invalid total target counts
+  (CR 115.7d, CR 707.10c); mismatches whose flattened total still matches return
+  `{:invalid_choice, reason}` so the scenario fails loudly instead of silently
+  reassigning targets across modes or halves.
+
+  Returns `{:ok, :keep}`, `{:ok, refs}`, `{:invalid_choice, reason}`, or
+  `{:fail, reason}`.
+  """
   def translate(_ctx, _view, _prompt, "keep"), do: {:ok, :keep}
 
   def translate(ctx, view, prompt, list) when is_list(list) do
@@ -118,11 +139,14 @@ defmodule Preme.Oracle.NewTargets do
     end
   end
 
+  # When the flattened total count is wrong, let the engine itself reject it
+  # (CR 115.7d / CR 707.10c). When the total happens to match despite a per-mode
+  # or per-half count mismatch, reject at the adapter boundary instead of
+  # silently shifting targets across modes or halves.
   defp submit_or_reject_modal_new_targets(view, labels, nested_list, expected_total, msg) do
     flat = List.flatten(nested_list)
 
     if length(flat) != expected_total do
-      # Let the engine itself reject wrong total target count (CR 115.7d / CR 707.10c).
       TargetRefs.list(view, labels, flat)
     else
       {:invalid_choice, msg}

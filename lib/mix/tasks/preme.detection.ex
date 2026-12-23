@@ -1,10 +1,40 @@
 defmodule Mix.Tasks.Preme.Detection do
-  @shortdoc "Summarize observed Vintage defects at the first candidate of each batch"
+  @shortdoc "Validate and summarize the prospective Vintage defect-detection register"
   @moduledoc """
+  Validates a JSON defect-detection register recording observed first-candidate
+  defects per batch and prints separate summaries for completed and provisional
+  follow-up windows.
+
+  ## Usage
+
       mix preme.detection [PATH]
 
-  Validate the prospective register and separate completed five-cycle
-  follow-up from provisional observations. See docs/vintage-detection.md.
+  Defaults to `docs/vintage-detection.json` when no path is given.
+
+  ## Register validation
+
+  Expects a JSON object with integer `through_cycle` (>= 25) and a `batches`
+  list satisfying:
+
+    * Every integer cycle from `26` through `through_cycle` is covered, with
+      batches allowed up to `through_cycle + 1` for a newly frozen entry.
+    * Each batch provides non-empty `batch` and `evidence` strings, a 7–40
+      lowercase hex `frozen` commit SHA, and a `defects` list.
+    * Batch names and defect `id` values are globally unique across the file.
+    * Each defect provides non-empty `id` and `evidence`, `first` in
+      `suite | review | game | later | other`, `result` in
+      `caught | missed | unknown`, and integer `seen` within the five-cycle
+      observation window (`cycle..min(cycle + 5, max(through_cycle, cycle))`).
+    * Any defect with `first == "suite"` must be observed at its freeze cycle
+      (`seen == cycle`) and cannot have `result == "missed"`.
+
+  ## Output and exit behavior
+
+  Partitions batches into `Completed` (`cycle + 5 <= through_cycle`) and
+  `Provisional` (`cycle + 5 > through_cycle`), reporting batch counts, known
+  defects, suite-first ratio, frozen-suite catch ratio (excluding `unknown`),
+  unknown count, and catch-rate bounds when unknowns exist. Raises non-zero on
+  extra arguments or any validation failure.
   """
   use Mix.Task
 
@@ -17,6 +47,8 @@ defmodule Mix.Tasks.Preme.Detection do
 
   def run(_), do: Mix.raise("Expected at most one register path")
 
+  # Exposed for unit tests; validates the decoded register and returns iodata
+  # split into closed (cycle + 5 <= through) and provisional follow-up windows.
   @doc false
   def report(%{"through_cycle" => through, "batches" => batches})
       when is_integer(through) and through >= 25 and is_list(batches) do
@@ -36,6 +68,9 @@ defmodule Mix.Tasks.Preme.Detection do
 
   def report(_), do: Mix.raise("Expected through_cycle and batches")
 
+  # Allow cycle == through + 1 so a newly frozen batch can be recorded before
+  # through_cycle advances; seen <= max(through, cycle) keeps its freeze-cycle
+  # observations valid while capping older batches at through and cycle + 5.
   defp validate_batch!(
          %{"cycle" => cycle, "defects" => defects, "frozen" => sha} = batch,
          through
@@ -46,6 +81,9 @@ defmodule Mix.Tasks.Preme.Detection do
     Enum.each(defects, &validate_defect!(&1, cycle, through))
   end
 
+  # Allow cycle == through + 1 so a newly frozen batch can be recorded before
+  # through_cycle advances; seen <= max(through, cycle) keeps its freeze-cycle
+  # observations valid while capping older batches at through and cycle + 5.
   defp validate_batch!(_, _), do: Mix.raise("Invalid batch or cycle")
 
   defp validate_defect!(

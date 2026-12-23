@@ -1,10 +1,14 @@
 defmodule Preme.Playtest.Policy.LocalQwen do
   @moduledoc """
-  Direct pure-Elixir policy for local Qwen models served on Splash/oMLX via
-  the Anthropic Messages wire (`POST $PEA_OMLX_BASE_URL/v1/messages`).
+  Pure-Elixir `Preme.Playtest.Policy` for local LLMs served over an
+  Anthropic-compatible Messages API (`POST <base_url>/v1/messages`, default
+  model `"Qwen4-35B-A3B"`).
 
-  Uses the exact same `StateFormatter` view and option sets as `GeminiDecision`
-  so head-to-head matches are apples-to-apples.
+  Uses the same `Preme.Playtest.StateFormatter` board views and legal-action
+  descriptions as `Preme.Playtest.Policy.GeminiDecision` for head-to-head
+  comparisons, requests compact JSON answers, tracks latency/token/retry/fallback
+  statistics, and falls back to `Preme.Playtest.Policy.Heuristic` on unsupported
+  prompt shapes, invalid JSON/values, or HTTP errors.
   """
 
   @behaviour Preme.Playtest.Policy
@@ -16,6 +20,29 @@ defmodule Preme.Playtest.Policy.LocalQwen do
 
   @default_model "Qwen4-35B-A3B"
 
+  @doc """
+  Starts `:inets` and `:ssl` and builds a policy context map for local Messages
+  API calls.
+
+  Raises if neither `:base_url` nor `PEA_OMLX_BASE_URL` is set, or if no API
+  key is found in `:api_key`, `OMLX_KEY`, `OMLX_API_KEY`, or
+  `PEA_OMLX_API_KEY`.
+
+  ## Options
+
+    * `:base_url` — endpoint base URL without `/v1/messages` (falls back to
+      `PEA_OMLX_BASE_URL`).
+    * `:api_key` — API key sent in `x-api-key` header.
+    * `:model` — model identifier (falls back to `OMLX_MODEL`, then
+      `"Qwen4-35B-A3B"`).
+    * `:thinking_budget` — positive integer enables Anthropic extended thinking
+      with that token budget; `0` (default) omits thinking.
+    * `:max_tokens` — maximum output tokens per completion (default `512`).
+    * `:card_store` — optional `Preme.CardStore` forwarded to heuristic
+      fallback.
+    * `:deck_card_names` — optional card-name list stored on context
+      (default `[]`).
+  """
   @spec new_ctx(keyword()) :: map()
   def new_ctx(opts \\ []) do
     Application.ensure_all_started(:inets)
@@ -58,6 +85,11 @@ defmodule Preme.Playtest.Policy.LocalQwen do
     }
   end
 
+  @doc """
+  Aggregates call counts, input/output tokens, average/p50/p95 latencies, HTTP
+  error and retry counts, fallback count, and `est_cost_usd: 0.0` from
+  `ctx.stats`.
+  """
   @spec summarize_stats(map()) :: map()
   def summarize_stats(%{stats: s}) do
     sorted = Enum.sort(s.latencies_ms)
@@ -81,6 +113,14 @@ defmodule Preme.Playtest.Policy.LocalQwen do
     }
   end
 
+  @doc """
+  Chooses a legal priority action by sending non-concede, non-mana-ability
+  options as a numbered JSON choice prompt to the Messages API.
+
+  Short-circuits without an API call when zero or one actionable option exists,
+  and falls back to `Preme.Playtest.Policy.Heuristic.choose_action/4` on HTTP
+  or JSON parse errors.
+  """
   @impl true
   def choose_action(proj, legal_actions, recent_events, ctx) do
     actionable =
@@ -116,6 +156,15 @@ defmodule Preme.Playtest.Policy.LocalQwen do
     end
   end
 
+  @doc """
+  Answers binary, single-select, single-target, single-discard, single-search,
+  single-mode, and attacker/blocker prompts via compact JSON requests to the
+  Messages API.
+
+  Multi-selection, ordering, partition, rare prompt kinds, and invalid or
+  failed API responses fall back to
+  `Preme.Playtest.Policy.Heuristic.answer_prompt/4`.
+  """
   @impl true
   def answer_prompt(proj, %{kind: kind, options: opts} = prompt, recent_events, ctx) do
     board =

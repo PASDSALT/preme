@@ -1,15 +1,35 @@
 defmodule Mix.Tasks.Preme.Templates do
-  @shortdoc "Check the template library (D5/D18) and print Foundations coverage"
+  @shortdoc "Validate the template library and scenario gate, then print Foundations coverage"
   @moduledoc """
-  Runs all D18/D19 template checks and the D5 main-line template scenario gate
-  against `templates/`, `data/derived/fdn.json`, `oracle/scenarios/templates/`,
-  and `baselines/template_scenario_exceptions.txt`, failing non-zero if any
-  check fails, and prints the Foundations coverage report.
+  Validates the template library against the Foundations corpus
+  (`data/derived/fdn.json`) via `Preme.Templates.check/2`, enforces template
+  scenario coverage and reference integrity via
+  `Preme.Templates.ScenarioGate.check/5`, and prints the Foundations coverage
+  report via `Preme.Templates.Coverage.format/1`.
 
   ## Usage
 
       HEX_OFFLINE=1 mix preme.templates
       HEX_OFFLINE=1 mix preme.templates --top 15
+
+  ## Options
+
+    * `--top N` — number of top unmatched abilities to include in the
+      Foundations coverage summary (default `20`).
+    * `--dir DIR` — template library directory (default `templates/`).
+    * `--scenarios-dir DIR` — directory containing template scenario YAML files
+      (default `<oracle_dir>/scenarios/templates`).
+    * `--exceptions PATH` — shrinking template-scenario exception list (default
+      `baselines/template_scenario_exceptions.txt`).
+    * `--pending PATH` — pending-scenarios TSV used to exempt unknown template
+      IDs referenced only by pending uncompiled-card scenarios (default
+      `baselines/oracle_pending.tsv`, optional when absent).
+
+  ## Exit behavior
+
+  Raises non-zero on invalid options, a missing `data/derived/fdn.json` corpus,
+  library/exception/pending load errors, any template check error, or any
+  template scenario gate failure.
   """
 
   use Mix.Task

@@ -1,7 +1,13 @@
 defmodule Preme.Playtest.Policy.Heuristic do
   @moduledoc """
-  Fast, deterministic $0 local policy for PREME playtesting and baseline
-  comparison, plus valid-answer fallback for all `Preme.Prompt` kinds.
+  Fast, deterministic, zero-API `Preme.Playtest.Policy` baseline for playtesting
+  and universal valid-answer fallback (`default_prompt_answer/3`) covering all
+  `Preme.Prompt` kinds.
+
+  During priority windows, plays lands first, then casts the highest-scoring
+  spell (weighting mana value plus a creature bonus), takes special actions,
+  activates non-mana abilities while under a per-turn step threshold, and
+  otherwise passes priority.
   """
 
   @behaviour Preme.Playtest.Policy
@@ -10,6 +16,14 @@ defmodule Preme.Playtest.Policy.Heuristic do
   alias Preme.Playtest.StateFormatter
   alias Preme.Templates.CreatureTypes
 
+  @doc """
+  Deterministically selects a priority action from `legal_actions`.
+
+  Ignores `:concede` and mana abilities, preferring land plays, then spells
+  (maximizing `mana_value + 2` for creatures), then special actions, then
+  non-mana activated abilities (suppressed once `ctx[:steps_this_turn] > 20` to
+  avoid activation loops), and otherwise `:pass_priority`.
+  """
   @impl true
   def choose_action(proj, legal_actions, _recent_events, ctx) do
     actionable =
@@ -28,8 +42,8 @@ defmodule Preme.Playtest.Policy.Heuristic do
     abilities = Enum.filter(actionable, &match?({:activate_ability, _, _}, &1))
     specials = Enum.filter(actionable, &match?({:special_action, _, _, _}, &1))
 
-    # Simple MTG heuristic: play lands first, cast spells (prefer higher MV on own main),
-    # activate abilities occasionally, otherwise pass priority.
+    # Deterministic priority preference: lands -> spells -> special actions ->
+    # bounded non-mana activations -> pass priority.
     chosen =
       cond do
         lands != [] ->
@@ -63,7 +77,7 @@ defmodule Preme.Playtest.Policy.Heuristic do
       mv = Map.get(obj, :mana_value, 0)
       creature_bonus = if :creature in Map.get(obj, :types, []), do: 2, else: 0
 
-      # Slightly prefer casting creatures on main phase over casting random instants on empty stack
+      # Prefer casting creatures over similarly costed non-creatures.
       mv + creature_bonus
     end)
   end
@@ -73,6 +87,10 @@ defmodule Preme.Playtest.Policy.Heuristic do
 
   defp repeated_too_often?(_abilities, _ctx), do: false
 
+  @doc """
+  Delegates to `default_prompt_answer/3` to return a valid deterministic answer
+  for `prompt`.
+  """
   @impl true
   def answer_prompt(proj, prompt, _recent_events, ctx) do
     {answer, next_ctx} = default_prompt_answer(proj, prompt, ctx)
@@ -80,7 +98,13 @@ defmodule Preme.Playtest.Policy.Heuristic do
   end
 
   @doc """
-  Computes a valid heuristic answer for any `Preme.Prompt` kind.
+  Computes a deterministic valid heuristic answer for any projected
+  `Preme.Prompt` kind (including squad, proliferate, mulligans, modal/target,
+  cost, mana, replacement, exile, library, counter, naming, combat declaration,
+  and combat damage assignment prompts).
+
+  Unknown prompt kinds return `:cancel` when `prompt[:cancellable?]` is `true`
+  or `[]` otherwise.
   """
   @spec default_prompt_answer(map(), map(), map()) :: {term(), map()}
   def default_prompt_answer(proj, %{kind: :choose_squad, options: opts}, ctx) do
@@ -342,7 +366,8 @@ defmodule Preme.Playtest.Policy.Heuristic do
     max_t = Map.get(opts, :max_targets) || get_in(opts, [:spec, :max]) || min_t
     want = min(max(min_t, min(1, max_t)), length(legal))
 
-    # Prefer opponent objects/player for damage/removal-like prompts; otherwise first legal
+    # Prefer opponent players and permanents for targeting prompts; otherwise
+    # fall back to the first legal target.
     by_id = StateFormatter.index_objects(proj)
     me = proj.viewer_id
 
@@ -510,7 +535,8 @@ defmodule Preme.Playtest.Policy.Heuristic do
         -(Map.get(Map.get(by_id, aid, %{}), :power) || 0)
       end)
 
-    # Greedily match blockers that can survive or trade with high-power attackers
+    # Greedily match blockers that survive or trade with the highest-power
+    # incoming attackers while respecting flying/reach.
     {blocks, _used} =
       Enum.reduce(sorted_attackers, {%{}, MapSet.new()}, fn aid, {acc, used} ->
         atk = Map.get(by_id, aid, %{})
@@ -578,7 +604,8 @@ defmodule Preme.Playtest.Policy.Heuristic do
             base = Map.new(blockers, &{&1, 0})
 
             if trample? and not is_nil(attack_target) do
-              # Put all damage on first blocker (valid; trample overflow requires lethal checks)
+              # Assign all damage to the first blocker (always legal without
+              # needing to compute lethal damage under prevention/deathtouch).
               base |> Map.put(first, power) |> Map.put(attack_target, 0)
             else
               _ = rest

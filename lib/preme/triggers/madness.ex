@@ -1,13 +1,27 @@
 defmodule Preme.Triggers.Madness do
-  @moduledoc "CR 702.35a. Queue the trigger for a card exiled by the discard replacement."
+  @moduledoc """
+  Exile-zone madness trigger collection (CR 702.35a).
+
+  Invoked by `Preme.Triggers.Collection` after scanning standard and delayed
+  triggers. When a card is discarded into exile by the madness replacement
+  effect (`Preme.Events.MoveZone` with `to: :exile` and
+  `reason: :madness_exile`), queues a `%Preme.PendingTrigger{}` for the card's
+  owner carrying the madness cost and keyword provenance from the move's
+  metadata.
+  """
   alias Preme.Events
   alias Preme.GameObject
   alias Preme.GameState
   alias Preme.PendingTrigger
   import Preme.Triggers.Queue, only: [player_lost?: 2]
 
-  # CR 702.35a: When a card is exiled via the madness discard replacement, queue its
-  # exile-zone madness trigger for its owner.
+  @doc """
+  Scans `executed_events` for madness exile moves (`reason: :madness_exile`) and
+  queues an exile-zone madness trigger for each exiled card whose owner is still
+  in the game (CR 702.35a, CR 800.4a).
+
+  Returns `{updated_state, trigger_queued_events}`.
+  """
   def collect_madness_triggers(state, executed_events) do
     Enum.reduce(executed_events, {state, []}, fn
       %Events.MoveZone{
@@ -36,6 +50,7 @@ defmodule Preme.Triggers.Madness do
   defp maybe_queue_madness_trigger(state, acc_evs, ev, old_hand_oid, exiled_oid, move_meta) do
     case Map.get(state.objects, exiled_oid) do
       %GameObject{owner_id: owner_id} = obj ->
+        # CR 800.4a: A player who has left the game does not queue madness triggers.
         if player_lost?(state, owner_id) do
           {state, acc_evs}
         else

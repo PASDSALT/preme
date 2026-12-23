@@ -1,17 +1,22 @@
 defmodule Preme.PendingTrigger do
   @moduledoc """
-  A triggered ability instance that has triggered and is waiting to be put onto
-  `:stack` in APNAP order at the next CR 117.5 check (CR 603.2, CR 603.3).
+  A triggered ability instance that has triggered and is queued in
+  `state.pending_triggers`, waiting to be placed onto `:stack` in APNAP order
+  at the next CR 117.5 check (CR 603.2, CR 603.3).
 
-  Ported and slimmed from `Pie.PendingTrigger` (D16): pure `:safe`-serializable
-  data carrying `source_entity_id`, `line`, and full normalized ability identity
-  (`text`, `event`, `filter`, `condition`, `targets`, `effect`) with zero closures.
+  Built by `Preme.Triggers.Queue` and drained by `Preme.Triggers.flush_pending/3`.
+  All fields hold pure, `:safe`-serializable data with zero closures: source and
+  grantor provenance (`source_*`, `from_*`), normalized ability identity (`ability_id`,
+  `line`, `text`, `event`, `filter`, `condition`, `targets`, `effect`, and modal
+  metadata), and trigger-time snapshots (`triggering_*`, `event_object`, `source_lki`,
+  `x_value`, `tracked_object_ids`).
 
-  CR 603.2 / CR 400.7: `event_object` records the object the trigger event names ("that
-  creature"), captured when the trigger is queued so it survives the object leaving its
-  zone, together with the ability's `entity_id` and whether the ability's IR refers to that
-  object (the 2026-12-10 interchangeable-triggers rule). The three travel in one map so the
-  trigger stays under Elixir's 32-struct-field limit.
+  CR 603.2 / CR 400.7: `event_object` captures the object named by the trigger event
+  ("that creature") at queue time so its identity survives zone changes, together with
+  whether the full unchosen ability's IR refers to that object (used by
+  `Preme.Triggers.for_entity_id/1` to distinguish non-interchangeable triggers).
+  `event_object` and `unique_modes` are each grouped into a map so the struct remains
+  within BEAM's 32-key small-map layout (31 fields plus `:__struct__`).
   """
 
   alias Preme.GameObject
@@ -22,10 +27,14 @@ defmodule Preme.PendingTrigger do
   alias Preme.Zones
 
   @typedoc """
-  The object a trigger event names ("that creature", CR 603.2), captured when the trigger is
-  queued so it survives the object leaving its zone (CR 400.7), with the ability's `entity_id`
-  for the oracle adapter's `for` key and `refers?` recording whether the ability's IR refers to
-  that object (the 2026-12-10 interchangeable-triggers rule).
+  Snapshot of the object named by the trigger event ("that creature", CR 603.2),
+  captured at queue time so its physical `entity_id` survives zone changes (CR 400.7).
+
+  * `:object_id` — object ID of the referenced event object, or `nil` when the event
+    names no object.
+  * `:entity_id` — physical `entity_id` resolved from live objects or `state.lki`,
+    used by `Preme.Triggers.for_entity_id/1`.
+  * `:refers?` — whether the full unchosen ability's IR refers to that event object.
   """
   @type event_object :: %{
           object_id: GameObject.object_id() | nil,
@@ -33,6 +42,17 @@ defmodule Preme.PendingTrigger do
           refers?: boolean()
         }
 
+  @typedoc """
+  Queued triggered ability instance awaiting APNAP stacking via
+  `Preme.Triggers.flush_pending/3`.
+
+  Carries unique trigger `id`, effective `controller_id` (CR 603.3a), source and
+  ability-grantor provenance (`source_*`, `from_*`), normalized ability fields and
+  modal-choice state (`modes`, `mode_count`, `allow_repeat_modes?`, `unique_modes`,
+  `chosen_modes`, `mode_labels`, `mode_slots`), optional CR 603.4 intervening-`if`
+  `condition`, trigger-time event/subject/player/LKI/X snapshots, and
+  `tracked_object_ids` forwarded from delayed triggers.
+  """
   @type t :: %__MODULE__{
           id: pos_integer(),
           controller_id: Player.id(),

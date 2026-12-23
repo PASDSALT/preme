@@ -1,11 +1,49 @@
 defmodule Preme.EventPipeline do
   @moduledoc """
-  3-stage structured mutation pipeline (D16):
+  Three-stage structured mutation pipeline for `%Preme.GameState{}`:
 
-      apply_replacements (CR 614) -> execute -> collect_triggers (CR 603)
+      Stage 1: replacements & prevention (CR 614–616)
+        -> Stage 2: pre-batch snapshot & event execution
+        -> derived sub-batches -> Stage 3: reconciliation & trigger collection (CR 603)
 
-  Provides `apply_all_and_continue/4` for simultaneous batches (pre-batch LKI
-  captured before any mutation, CR 704.8; avoiding PIE findings #6, #7, #18).
+  Every game-state mutation flows through this coordinator so simultaneous
+  events share a single pre-batch snapshot of last-known information (CR 704.8)
+  and rule effects (CR 104.3f), emit events once on the transition that commits
+  them, and trigger abilities once over the completed batch:
+
+    * **Stage 1 (CR 614–616):** `Preme.Replacements.plan_batch/2` applies
+      self-replacement, replacement, and prevention effects. Single-card draws
+      first offer CR 702.52 dredge via `Preme.EventPipeline.Dredge`.
+    * **Stage 2 (execution):** Captures pre-batch LKI before mutating state,
+      runs `PlayerLost` ahead of `PlayerWon` within the same batch (CR 104.3f),
+      stamps a shared `batch_id` onto simultaneous zone moves, tokens, and
+      face-up changes, adjusts combat deathtouch excess (CR 120.10, CR 702.2c),
+      and ends the game immediately if losses leave one or zero active players
+      (CR 104.2a, CR 104.4a).
+    * **Derived sub-batches & Stage 3:** Advances deferred draw moves, damage
+      counters (wither/infect/toxic), and aggregated lifelink life gain
+      (CR 120.3f, CR 702.15b) through Stage 1 replacements via
+      `Preme.EventPipeline.Batch`, reconciles layer-2 control changes
+      (`Preme.Layers.ControlReconciler`, CR 613.1b) and combat membership
+      (CR 506.4), and collects triggered abilities once via
+      `Preme.Triggers.Collection.collect/3`.
+    * **Post-batch tail (pausable path):** Prompts for CR 404.3 simultaneous
+      graveyard ordering (`Preme.EventPipeline.GraveyardOrder`), then
+      immediately returns any CR 610.3 exiled cards linked to permanents that
+      just left `:battlefield` before invoking the caller's continuation.
+
+  ## Entry points
+
+    * `apply_all_and_continue/5` and `apply_all_with_batch_events/4` are the
+      standard pausable entry points for any batch that may require player
+      input (CR 616.1 choices, CR 614.12a entry choices, dredge, CR 404.3
+      graveyard ordering, or CR 610.3 exile-link returns).
+    * `apply_event/2` and `apply_all/2` execute synchronously for batches
+      guaranteed not to pause for CR 616.1 choices or CR 610.3 returns
+      (raising `ArgumentError` if either occurs).
+    * Helper modules owned by this coordinator: `Preme.EventPipeline.Batch`,
+      `Preme.EventPipeline.CompoundMove`, `Preme.EventPipeline.Dredge`,
+      `Preme.EventPipeline.Entry`, and `Preme.EventPipeline.GraveyardOrder`.
   """
 
   alias Preme.CardDefinition
@@ -37,7 +75,11 @@ defmodule Preme.EventPipeline do
   require Preme.ZoneEntry, as: ZoneEntry
 
   @doc """
-  Applies a single event through all three stages.
+  Applies a single event synchronously through all three pipeline stages
+  (equivalent to `apply_all(state, [event])`).
+
+  Raises `ArgumentError` if Stage 1 or a derived sub-event requires a CR 616.1
+  choice or if the batch triggers CR 610.3 exile-link returns.
   """
   @spec apply_event(GameState.t(), Events.event()) :: {GameState.t(), [Events.event()]}
   def apply_event(%GameState{} = state, event) do
@@ -45,11 +87,13 @@ defmodule Preme.EventPipeline do
   end
 
   @doc """
-  CR 601.2a–b / CR 611.2a / CR 702.51a: Claims any matching floating one-shot
-  `unclaimed_next_spell_filter` effects onto `stack_oid` once its stack
-  characteristics are established (before CR 601.2f–h cost payment, so granted
-  convoke/improvise/delve functions during payment; rolled back via
-  `pre_action_state` if the cast is cancelled).
+  Claims any matching floating one-shot `unclaimed_next_spell_filter` continuous
+  effects controlled by `player_id` onto `stack_oid` once its stack
+  characteristics are established (CR 601.2a–b, CR 611.2a, CR 702.51a).
+
+  Called before CR 601.2f–h cost payment so granted payment keywords (such as
+  convoke, improvise, or delve) function during payment; cancelled casts roll
+  the claim back automatically via `pre_action_state`.
   """
   @spec claim_next_spell_effects_for_stack_object(
           GameState.t(),
@@ -64,11 +108,18 @@ defmodule Preme.EventPipeline do
   end
 
   @doc """
-  Applies a simultaneous batch of events:
-    1. Replacement stage for each event.
-    2. Pre-batch LKI snapshot for any object leaving its zone in the batch.
-    3. Execute each mutation.
-    4. Trigger collection across the entire batch.
+  Applies a simultaneous batch of events synchronously through all three stages:
+
+    1. Plans Stage 1 replacements (`Preme.Replacements.plan_batch/2`, CR 614–616).
+    2. Captures pre-batch last-known information (CR 704.8) and rule effects
+       before executing mutations, derived damage counters, and aggregated
+       lifelink life gain.
+    3. Reconciles layer-2 control changes and combat membership, then runs a
+       single Stage 3 trigger-collection pass across the batch.
+
+  Raises `ArgumentError` if Stage 1 or a derived sub-event hits a CR 616.1
+  choice or if the batch triggers CR 610.3 exile-link returns; callers that may
+  encounter either must use `apply_all_and_continue/5`.
   """
   @spec apply_all(GameState.t(), [Events.event()]) :: {GameState.t(), [Events.event()]}
   def apply_all(%GameState{} = state, []), do: {state, []}
@@ -111,7 +162,7 @@ defmodule Preme.EventPipeline do
 
   defp track_deferred(_, ctx), do: ctx
 
-  # Stages 2 and 3 for a batch whose replacements are final.
+  # Stages 2 and 3 for a synchronous batch whose Stage 1 replacements are final.
   defp execute_and_collect(before_state, []), do: {before_state, []}
 
   defp execute_and_collect(%GameState{} = before_state, replaced_events) do
@@ -418,8 +469,24 @@ defmodule Preme.EventPipeline do
   end
 
   @doc """
-  Applies a simultaneous batch of events and invokes the serializable
-  continuation `{mod, fun, ctx}` with `(state, ctx, prior_events ++ new_events)`.
+  Applies a simultaneous batch of events through the pausable pipeline and
+  invokes the serializable continuation `{mod, fun, ctx}` with
+  `(state, ctx, prior_events ++ new_events)` (or four arguments when
+  `with_batch?: true`).
+
+  Handles CR 702.52 dredge offers on single-card draws, Stage 1 replacement and
+  entry prompts (CR 616.1, CR 614.12a), pausable derived sub-batches
+  (`Preme.EventPipeline.Batch`), CR 404.3 simultaneous graveyard ordering, and
+  CR 610.3 exile-link returns.
+
+  ## Options
+
+    * `:with_batch?` - when `true`, invokes `k` with four arguments
+      `(state, ctx, caller_events, batch_events)`. Defaults to `false`.
+    * `:on_illegal_filtered_discard` - optional `{mod, fun, ctx}` abort
+      callback invoked under CR 701.9c / CR 734.1 if a replacement moves a
+      characteristic-filtered discard cost to a hidden zone without revealing
+      it.
   """
   @spec apply_all_and_continue(
           GameState.t(),
@@ -474,14 +541,14 @@ defmodule Preme.EventPipeline do
   end
 
   @doc """
-  Same as `apply_all_and_continue/4`, except `k` receives 4 arguments:
-  `(state, ctx, caller_events, batch_events)` where `batch_events` contains ONLY
-  the events produced by this batch (isolated from `prior_events` even across
-  `:choose_replacement` pauses, for lexical `:let` bindings).
+  Same as `apply_all_and_continue/5` with `with_batch?: true`, invoking `k`
+  with four arguments `(state, ctx, caller_events, batch_events)`.
 
-  Forward only `caller_events` to the next continuation. It already includes
-  this action's batch. After a pause, `batch_events` can also contain events
-  delivered by the action that opened the prompt.
+  `batch_events` contains only the events produced by this batch (isolated from
+  `prior_events` even across prompt pauses, for lexical `:let` bindings).
+  Forward only `caller_events` to the next continuation; it already includes
+  this action's events, whereas after a pause `batch_events` can also contain
+  events delivered by the transition that opened the prompt.
   """
   @spec apply_all_with_batch_events(
           GameState.t(),
@@ -498,11 +565,12 @@ defmodule Preme.EventPipeline do
     apply_all_and_continue(state, events, k, prior_events, with_batch?: true)
   end
 
-  @doc """
-  Continuation for the CR 616.1 `:choose_replacement` and CR 614.12a
-  `:choose_creature_type` prompts raised while Stage 1 plans a batch. An answer the
-  plan rejects leaves the prompt pending.
-  """
+  # Serialized prompt continuation for CR 702.52 dredge choices, CR 616.1
+  # replacement/prevention ordering, and CR 614.12a "as enters" choices.
+  # `:valid_card_names` is injected transiently by the engine for `:choose_card_name`
+  # and popped here so it is never persisted inside `%GameState{}`. An answer
+  # rejected by the plan returns `{:error, _}` and leaves the prompt pending.
+  @doc false
   @spec handle_replacement_choice(GameState.t(), Prompt.t(), term(), map()) :: term()
   def handle_replacement_choice(state, prompt, answer, %{draw: draw} = ctx) do
     cleared = %{state | pending_prompt: nil}
@@ -535,6 +603,9 @@ defmodule Preme.EventPipeline do
     end
   end
 
+  # Prompt-owner departure hook invoked via `Preme.Prompt.owner_departed/3` when
+  # the player answering a dredge, replacement, or graveyard-order prompt leaves
+  # the game (CR 800.4a).
   @doc false
   def handle_player_departed(state, _prompt, :handle_replacement_choice, %{draw: _} = ctx, events) do
     Dredge.resume(state, ctx, events, [])
@@ -605,7 +676,8 @@ defmodule Preme.EventPipeline do
     )
   end
 
-  # Backward compatibility for saved v10 checkpoints paused mid-sub-batch before Batch struct.
+  # Legacy checkpoint compatibility: upgrades plain `%{sub_batch: ...}` contexts saved
+  # before `Preme.EventPipeline.Batch` existed.
   defp resume_planned_events(
          state,
          replaced,
@@ -880,6 +952,7 @@ defmodule Preme.EventPipeline do
     end)
   end
 
+  # Serialized continuation invoked after a CR 610.3 exile-link return batch finishes.
   @doc false
   def after_exile_returns(
         %GameState{} = state,
@@ -906,38 +979,37 @@ defmodule Preme.EventPipeline do
     {:ok, state, prior_events ++ new_events}
   end
 
-  # CR 404.3: A batch that put two or more cards into one graveyard at the same time is
-  # paused for the owner's arrangement (CORE.md §39.2) before the batch tail runs, so the
-  # cards are already in their public zone (D13) and every replacement effect has been
-  # applied (CR 614.6).
+  # CR 404.3: A batch that put two or more cards into one graveyard simultaneously pauses
+  # for the owner's arrangement before the batch tail runs, after the cards are already in
+  # their public zone and every replacement effect has been applied (CR 614.6).
   defp finish_batch_and_continue(state, new_events, k, prior_events, with_batch?) do
     case GraveyardOrder.plans(state, new_events) do
       [] ->
         batch_tail(state, new_events, k, prior_events ++ new_events, with_batch?)
 
       plans ->
-        # D16: one call, one transition, and the events out with the state they describe. The
-        # batch's moves are already in `state` here, so the first pause hands the driver
-        # `prior_events ++ new_events` — the whole list, exactly as the unpaused batch tail
-        # would — and the transitions that follow (an answer, a concession) hand out only what
-        # they themselves produced.
+        # Single-delivery invariant: the batch's moves are already committed in `state`, so
+        # the first pause hands the driver `prior_events ++ new_events` once, and subsequent
+        # transitions (an answer or concession) emit only the events they themselves produce.
         cont = %{k: k, with_batch?: with_batch?, batch_events: new_events}
 
         gather_graveyard_order_choices(state, plans, cont, prior_events ++ new_events)
     end
   end
 
-  # --- CR 404.3: simultaneous graveyard order (CORE.md §39.2) ---
+  # --- Simultaneous graveyard ordering (CR 404.3) ---
 
-  @doc """
-  CR 404.3: Answer to an `:order_graveyard_cards` prompt. Expects an exact permutation of
-  `prompt.options.cards`, listed top first; any other answer leaves the prompt pending.
-  """
+  # Serialized prompt continuation for `:order_graveyard_cards` (CR 404.3): expects an
+  # exact permutation of `prompt.options.cards` listed top first; any other answer
+  # returns `{:error, :invalid_graveyard_order}` and leaves the prompt pending.
+  @doc false
   @spec handle_graveyard_order(GameState.t(), Prompt.t(), term(), map()) :: term()
   def handle_graveyard_order(state, prompt, answer, ctx) do
     GraveyardOrder.answer(state, prompt, answer, ctx) |> finish_graveyard_order()
   end
 
+  # Other-player departure hook invoked when a non-owner leaves the game while a
+  # graveyard-order or replacement prompt is open (CR 800.4a).
   @doc false
   def handle_other_player_departed(
         %GameState{} = state,
@@ -1063,10 +1135,10 @@ defmodule Preme.EventPipeline do
      emit_events}
   end
 
-  # Runs the batch tail (`extract_exile_link_returns/2` then `k`) once the graveyard
-  # arrangement is settled. D16: the batch's events went out on the pause that raised the
-  # question, so this transition hands out only the events it produced itself — nothing on a
-  # plain answer, the concession's events when a player left (CORE.md §39.2).
+  # Runs the batch tail (`extract_exile_link_returns/2`, then `k`) once graveyard ordering
+  # is settled. Because the batch's events were already delivered on the pause that raised
+  # the prompt, this transition emits only the events it produced itself (empty on a plain
+  # answer, or the departure events when a player left).
   defp finish_graveyard_order({:resume, state, cont, emit_events}) do
     batch_tail(state, cont.batch_events, cont.k, emit_events, cont.with_batch?)
   end
@@ -1256,7 +1328,7 @@ defmodule Preme.EventPipeline do
     end
   end
 
-  # --- Stage 2: Execute ---
+  # --- Stage 2: Event execution ---
 
   defp execute(
          state,
@@ -1504,7 +1576,7 @@ defmodule Preme.EventPipeline do
     {next_state, [ev]}
   end
 
-  # CR 602.2a: Place an activated ability object onto :stack via EventPipeline (D16).
+  # CR 602.2a: Place an activated ability object onto :stack.
   defp execute(state, %Events.PutAbilityOnStack{stack_data: sd} = ev, _pre_lki) when is_map(sd) do
     {stack_oid, state} = GameState.allocate_object_id(state)
     {ts, state} = GameState.allocate_timestamp(state)
@@ -2194,7 +2266,7 @@ defmodule Preme.EventPipeline do
 
   defp execute(state, %Events.TriggerQueued{} = ev, _pre_lki), do: {state, [ev]}
 
-  # CR 603.3b: Place a triggered ability object onto :stack via EventPipeline (D16).
+  # CR 603.3b: Place a triggered ability object onto :stack.
   defp execute(state, %Events.TriggerStacked{stack_data: sd} = ev, _pre_lki) when is_map(sd) do
     {stack_oid, state} = GameState.allocate_object_id(state)
     {ts, state} = GameState.allocate_timestamp(state)
@@ -3095,14 +3167,21 @@ defmodule Preme.EventPipeline do
   defp update_object_counters(counters, c_ts, kind, remaining),
     do: {Map.put(counters, kind, remaining), c_ts}
 
-  @doc false
+  @doc """
+  Returns `true` if permanent `oid` (an Equipment or Aura) can legally attach
+  to permanent `target_id` under current characteristics (CR 301.5c, CR 303.4d,
+  CR 303.4j, CR 310.10, CR 702.5c, CR 702.16c).
+  """
   @spec legal_attachment?(GameState.t(), GameObject.object_id(), GameObject.object_id()) ::
           boolean()
   def legal_attachment?(%GameState{} = state, oid, target_id) do
     legal_attachment?(state, oid, target_id, Characteristics.all(state))
   end
 
-  @doc false
+  @doc """
+  Same as `legal_attachment?/3`, reusing a pre-computed `chars_map` from
+  `Preme.Characteristics.all/1`.
+  """
   def legal_attachment?(%GameState{} = state, oid, target_id, chars_map) do
     src_chars = Map.fetch!(chars_map, oid)
     target_chars = Map.fetch!(chars_map, target_id)
@@ -4125,6 +4204,11 @@ defmodule Preme.EventPipeline do
 
   defp affected_object_live?(_, _), do: true
 
+  # --- Determinization ---
+
+  # Continuation-owner hook called by `Preme.Determinize.sample/4` to verify that
+  # a pending graveyard-order, dredge, or replacement prompt carries no multi-seat
+  # batched private state and references no resampled hidden object IDs.
   @doc false
   @spec determinize_prompt(GameState.t(), Prompt.t(), map()) ::
           {:ok, Prompt.t()} | {:error, :batched_private_choices | :incompatible_checkpoint}

@@ -1,5 +1,15 @@
 defmodule Preme.Triggers.Delayed do
-  @moduledoc "Match and consume delayed registrations against executed events."
+  @moduledoc """
+  Delayed triggered ability matching and consumption (CR 603.7, CR 106.6a,
+  CR 400.7e).
+
+  Invoked by `Preme.Triggers.Collection` after scanning object-resident
+  triggers. Matches `%Preme.DelayedTrigger{}` registrations in
+  `state.delayed_triggers` against executed events (spell casts, tagged mana
+  spends, step boundaries, and battlefield-to-graveyard deaths), consumes
+  one-shot registrations (`once?: true`), skips departed controllers
+  (CR 800.4a), and queues matching triggers through `Preme.Triggers.Queue`.
+  """
   alias Preme.Characteristics
   alias Preme.DelayedTrigger
   alias Preme.Events
@@ -8,16 +18,21 @@ defmodule Preme.Triggers.Delayed do
   alias Preme.Predicate
   import Preme.Triggers.Queue, only: [player_lost?: 2, maybe_queue_trigger: 4]
 
-  # --- CR 603.7: Delayed triggered abilities ---
+  @doc """
+  Matches `events` in order against `state.delayed_triggers`, removing consumed
+  one-shot registrations and queuing triggered instances onto
+  `state.pending_triggers`.
 
+  Returns `{updated_state, trigger_queued_events}`.
+  """
   def collect_delayed(%GameState{delayed_triggers: []} = state, _events), do: {state, []}
 
   def collect_delayed(%GameState{} = state, events) do
     Enum.reduce(events, {state, []}, fn ev, {acc, evs} -> match_delayed(acc, ev, evs) end)
   end
 
-  # "When you next cast an instant or sorcery spell this turn" (CR 603.7b: once). A copy is
-  # not cast (CR 707.10), so it never matches.
+  # CR 603.7b: "When you next cast an instant or sorcery spell this turn".
+  # Spell copies are not cast (CR 707.10), so they never emit CastSpell.
   defp match_delayed(state, %Events.CastSpell{player_id: caster, object_id: spell_oid} = ev, evs) do
     {fired, kept} =
       Enum.split_with(state.delayed_triggers, fn
@@ -32,8 +47,8 @@ defmodule Preme.Triggers.Delayed do
     queue_delayed(%{state | delayed_triggers: retained}, fired, ev, {:object, spell_oid}, evs)
   end
 
-  # CR 106.6a: "When that mana is spent to cast a red instant or sorcery spell". A tagged unit
-  # spent on anything else can never trigger again, so its delayed trigger is removed.
+  # CR 106.6a: "When that mana is spent to cast ...". Any spend consumes the
+  # tagged registration because that unit of mana can never be spent again.
   defp match_delayed(state, %Events.SpendMana{tags: [_ | _] = tags, spent_on: on} = ev, evs) do
     {spent, kept} =
       Enum.split_with(state.delayed_triggers, fn
@@ -53,9 +68,9 @@ defmodule Preme.Triggers.Delayed do
     queue_delayed(%{state | delayed_triggers: retained}, fired, ev, subj, evs)
   end
 
-  # CR 603.7b: Step-based delayed triggers ("at the beginning of the next turn's upkeep",
-  # "at the beginning of your next upkeep", "at end of combat", "at the beginning of the
-  # next end step", "at the beginning of the next cleanup step").
+  # CR 603.7b: Step-based delayed triggers ("at the beginning of the next
+  # upkeep", "at end of combat", "at the beginning of the next end step",
+  # "at the beginning of the next cleanup step").
   defp match_delayed(state, %Events.StepChanged{step: step} = ev, evs)
        when step in [:upkeep, :end_of_combat, :end_step, :cleanup] do
     active_pid = state.active_player_id
@@ -87,8 +102,8 @@ defmodule Preme.Triggers.Delayed do
     )
   end
 
-  # CR 603.7 / CR 400.7e: "When that creature dies this turn" (tracked one-shot) and
-  # "Whenever a creature dies this turn" (repeatable filtered) delayed triggers.
+  # CR 603.7 / CR 400.7e: Tracked one-shot ("when that creature dies this turn")
+  # and repeatable filtered ("whenever a creature dies this turn") delayed triggers.
   defp match_delayed(
          state,
          %Events.MoveZone{
@@ -113,6 +128,8 @@ defmodule Preme.Triggers.Delayed do
       end)
 
     retained = kept ++ Enum.filter(fired, &(&1.once? == false))
+    # CR 400.7e: Expose the new graveyard object ID when present so return-from-graveyard
+    # effects find the card in its destination zone.
     subj = if is_integer(new_oid), do: {:object, new_oid}, else: {:object, old_oid}
     queue_delayed(%{state | delayed_triggers: retained}, fired, ev, subj, evs)
   end
@@ -141,7 +158,13 @@ defmodule Preme.Triggers.Delayed do
   defp delayed_step_filter_matches?({:player, pid}, active_pid, _ctrl), do: active_pid == pid
   defp delayed_step_filter_matches?(_filter, _active_pid, _ctrl), do: false
 
-  @doc "Tags whose delayed mana-spent triggers would fire for this spell (CR 106.6a)."
+  @doc """
+  Returns the mana tags in `state.delayed_triggers` whose `{:mana_spent, tag}`
+  delayed trigger would fire if spent on `spell_id` (CR 106.6a).
+
+  Used during mana payment to identify tagged mana units whose spend trigger
+  matches the spell currently on `:stack`.
+  """
   def matching_mana_tags(state, spell_id) when is_integer(spell_id) do
     for %DelayedTrigger{event: {:mana_spent, tag}} = trigger <- state.delayed_triggers,
         spell_matches?(state, spell_id, trigger),
@@ -185,6 +208,7 @@ defmodule Preme.Triggers.Delayed do
 
       src_zone = object_zone(acc, dt.source_object_id)
 
+      # CR 603.7d: Fall back to recorded LKI when the creating source has already left its zone.
       src_lki =
         if is_nil(src_zone) and is_integer(dt.source_object_id) do
           Map.get(acc.lki, dt.source_object_id)

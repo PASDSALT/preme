@@ -1,11 +1,39 @@
 defmodule Preme.Replacements.PreventionSplit do
   @moduledoc """
-  CR 615.7. A finite shield over simultaneous damage. Identical single
-  points with no competing replacement admit a trivial permutation.
-  Even identical larger hits can leave different numbers of hits intact.
+  Allocation analysis and answer validation for a finite prevention shield
+  covering simultaneous damage events (CR 615.7), used by `Preme.Replacements`.
+
+  When a finite shield has less capacity than the combined simultaneous damage
+  it applies to, the affected player normally chooses how to divide the
+  prevented points across those hits. Two provably outcome-equivalent cases are
+  automated without prompting:
+
+  - Identical 1-point hits with no other competing replacement effects (any
+    permutation leaves the same remaining hits; note that larger identical hits
+    still require a choice because different splits leave different numbers of
+    hits intact).
+  - Exactly 1 unprevented point remaining across plain noncombat player hits
+    with indistinguishable public sources and no active observers.
+  """
+
+  @typedoc """
+  One simultaneous damage hit matched by a finite prevention shield:
+  `{item_idx, sub, remaining_candidates}` where `item_idx` is its index in the
+  plan, `sub` carries the `DealDamage` event, and `remaining_candidates` lists
+  any other applicable replacement or prevention effects on that hit.
   """
   @type item :: {non_neg_integer(), %{event: %{amount: pos_integer()}}, [term()]}
 
+  @doc """
+  Decides whether a finite shield with `remaining` points covering `items`
+  needs a player split choice (`:choose`), can be assigned deterministically in
+  hit order (`:automatic`), or does not require splitting (`:skip`, when fewer
+  than two hits match or total damage is at most `remaining`).
+
+  When provided, `plain_sources` maps object IDs to public characteristic tuples
+  only if no hidden cards or active observers can distinguish which source dealt
+  the single unprevented point.
+  """
   @spec decision([item()], pos_integer(), map() | nil) :: :skip | :automatic | :choose
   def decision(items, remaining, plain_sources \\ nil) do
     damage = Enum.sum_by(items, fn {_, sub, _} -> sub.event.amount end)
@@ -27,9 +55,9 @@ defmodule Preme.Replacements.PreventionSplit do
 
   defp interchangeable?(_), do: false
 
-  # Player history records the source of combat damage. Object history
-  # records every source. Only plain noncombat player damage can lose
-  # source identity, and only with no observer and one point left.
+  # Player damage history records combat damage sources, and object damage
+  # history records every source. Only plain noncombat damage to a player can
+  # discard source identity, and only when no observer exists and 1 point remains.
   defp plain_point?(_, nil), do: false
 
   defp plain_point?(items, sources) do
@@ -51,6 +79,16 @@ defmodule Preme.Replacements.PreventionSplit do
     length(keys) == length(items) and length(Enum.uniq(keys)) == 1
   end
 
+  @doc """
+  Validates a `:choose_prevention_split` answer map (`%{entry_index => amount}`)
+  against `meta` (`:eff_id`, `:total_to_prevent`, `:entries`).
+
+  Verifies that every key is a valid entry index, every allocation is a
+  non-negative integer bounded by its hit's damage, and all allocations sum to
+  the shield's required prevention total. Returns
+  `{:ok, %{{eff_id, item_idx} => prevented_amount}}` or
+  `{:error, {:invalid_prevention_split, answer}}`.
+  """
   @spec validate(map(), term()) :: {:ok, map()} | {:error, {:invalid_prevention_split, term()}}
   def validate(
         %{eff_id: eff_id, total_to_prevent: expected_total, entries: entries},

@@ -1,5 +1,16 @@
 defmodule Preme.Triggers.Queue do
-  @moduledoc "Check live limits, evaluate conditions on the observed board and build pending triggers."
+  @moduledoc """
+  Shared trigger-queueing stage used by `Preme.Triggers.Collection`,
+  `Preme.Triggers.Delayed`, `Preme.Triggers.Deferred`, and
+  `Preme.Triggers.StateTriggers`.
+
+  Enforces per-turn trigger limits against live `state.turn_history`, evaluates
+  trigger-time and CR 603.4 intervening-`if` conditions against the observed
+  board snapshot (`scan_state` for CR 603.10a look-back triggers), captures the
+  triggering player and CR 400.7 event-object `entity_id`, allocates a trigger
+  ID, appends `%Preme.PendingTrigger{}` to `state.pending_triggers`, and emits
+  `%Preme.Events.TriggerQueued{}`.
+  """
   alias Preme.Events
   alias Preme.GameObject
   alias Preme.GameState
@@ -11,16 +22,22 @@ defmodule Preme.Triggers.Queue do
   alias Preme.TurnHistory
 
   @doc """
-  Evaluates a CR 603.4 / CR 608.2a intervening-`if` condition against `state` and `ctx`.
+  Evaluates a CR 603.4 / CR 608.2a intervening-`if` condition against `state`
+  and `ctx`. Returns `true` when `cond_expr` is `nil`.
   """
   @spec evaluate_condition(GameState.t(), term(), map()) :: boolean()
   def evaluate_condition(_state, nil, _ctx), do: true
   def evaluate_condition(state, cond_expr, ctx), do: Eval.eval_bool(state, cond_expr, ctx, %{})
 
+  @doc "Returns `true` if `player_id` has left the game in `state` (CR 800.4a)."
   def player_lost?(state, player_id) do
     Player.lost?(state.players, player_id)
   end
 
+  @doc """
+  Returns `true` if `ab` on `source_object_id` has already reached its
+  `:max_triggers_per_turn` cap in `state.turn_history`.
+  """
   def over_turn_trigger_limit?(state, ab, source_object_id) do
     case Map.get(ab, :max_triggers_per_turn) do
       max_per_turn when is_integer(max_per_turn) ->
@@ -32,6 +49,11 @@ defmodule Preme.Triggers.Queue do
     end
   end
 
+  @doc """
+  Returns `true` if both `ab.trigger_condition` (checked only at trigger time)
+  and `ab.condition` (CR 603.4 intervening-`if`, re-checked at resolution) hold
+  against `state` and `meta`.
+  """
   def trigger_conditions_met?(state, ab, meta) do
     cond_ctx =
       Map.take(meta, [
@@ -48,11 +70,21 @@ defmodule Preme.Triggers.Queue do
       evaluate_condition(state, Map.get(ab, :condition), cond_ctx)
   end
 
+  @doc """
+  Shorthand for `maybe_queue_trigger/5` when the observed board is `state` itself.
+  """
   def maybe_queue_trigger(state, acc_events, ab, meta),
     do: maybe_queue_trigger(state, acc_events, ab, state, meta)
 
-  # CR 603.10a: use the same snapshot for matching and conditions. Limits
-  # and queue writes still belong to the evolving post-event state.
+  @doc """
+  Queues `ab` onto `state.pending_triggers` if it is under its per-turn trigger
+  limit and its conditions hold on `scan_state`.
+
+  CR 603.10a: `scan_state` is the observation snapshot (`before_state` for
+  look-back triggers, live `state` otherwise) used for condition evaluation,
+  while per-turn limits, post-event LKI lookup for `triggering_player_id`, and
+  queue writes apply to the evolving live `state`.
+  """
   def maybe_queue_trigger(state, acc_events, ab, scan_state, meta) do
     if over_turn_trigger_limit?(state, ab, meta.source_object_id) do
       {state, acc_events}
@@ -62,7 +94,7 @@ defmodule Preme.Triggers.Queue do
 
       meta = Map.put(meta, :triggering_player_id, triggering_player_id)
 
-      # Only the intervening condition is rechecked at resolution.
+      # Only `ab.condition` (not `ab.trigger_condition`) is rechecked at resolution (CR 603.4).
       if trigger_conditions_met?(scan_state, ab, meta) do
         queue_trigger(state, acc_events, ab, meta)
       else
@@ -71,6 +103,11 @@ defmodule Preme.Triggers.Queue do
     end
   end
 
+  @doc """
+  Allocates a trigger ID, updates per-turn trigger history when `ab` is capped,
+  appends a `%Preme.PendingTrigger{}` to `state.pending_triggers`, and appends
+  `%Preme.Events.TriggerQueued{}` to `acc_events`.
+  """
   def queue_trigger(state, acc_events, ab, meta) do
     {tid, next_state} = GameState.allocate_trigger_id(state)
     line = Map.get(ab, :line, 1)
@@ -174,7 +211,10 @@ defmodule Preme.Triggers.Queue do
     end
   end
 
-  # CR 603.3d / CR 608.2b: Derive the triggering player using the shared `IR.Eval` helper.
+  @doc """
+  Derives the triggering player ID ("that player") from `subj` and `ev` via
+  `Preme.IR.Eval.resolve_triggering_player_id/3` (CR 603.3d, CR 608.2b).
+  """
   def resolve_triggering_player_id(state, subj, ev) do
     Eval.resolve_triggering_player_id(state, subj, ev)
   end

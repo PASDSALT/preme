@@ -1,5 +1,12 @@
 defmodule Preme.EventPipeline.Dredge do
-  @moduledoc false
+  @moduledoc """
+  Dredge draw-replacement flow (CR 702.52) for `Preme.EventPipeline`.
+
+  Enumerates eligible dredge cards in the drawing player's graveyard, replaces
+  a single draw by milling `n` cards through `Preme.EventPipeline` before
+  returning the dredged card to hand, and resumes the caller's continuation
+  with the combined replacement events.
+  """
 
   alias Preme.Characteristics
   alias Preme.Effects.LibraryActions
@@ -7,8 +14,13 @@ defmodule Preme.EventPipeline.Dredge do
   alias Preme.Events
   alias Preme.Zones
 
-  # CR 702.52: only the affected player's current graveyard and library
-  # count matter. Two copies with the same name are distinct options.
+  @doc """
+  Lists `{:dredge, object_id, n}` options for every card in `pid`'s graveyard
+  that currently has `{:dredge, n}` when `pid`'s library holds at least `n`
+  cards (CR 702.52a).
+
+  Two copies with the same name produce distinct options keyed by object ID.
+  """
   def options(state, pid) do
     count = length(Zones.card_ids(state, {:library, pid}))
 
@@ -19,6 +31,10 @@ defmodule Preme.EventPipeline.Dredge do
     end
   end
 
+  @doc """
+  Replaces `pid`'s draw with the chosen `{:dredge, oid, n}` option by milling
+  `n` cards first and queuing the return to hand in `after_mill/4` (CR 702.52a).
+  """
   def replace_draw(state, pid, {:dredge, oid, n}, ctx) do
     mill = LibraryActions.mill_events_for_player(state, pid, n)
 
@@ -36,8 +52,9 @@ defmodule Preme.EventPipeline.Dredge do
     )
   end
 
-  # Finish the mill (including replacements and CR 404.3 ordering) before
-  # the return. A concession while ordering can remove the source.
+  # Serialized continuation after milling: finishes mill replacements and
+  # CR 404.3 graveyard ordering before returning the dredged card. A player
+  # departure or replacement during the mill can already have removed it.
   @doc false
   def after_mill(state, %{return: move} = ctx, events, batch) do
     if move.object_id in Zones.card_ids(state, {:graveyard, move.controller_id}) do
@@ -52,13 +69,20 @@ defmodule Preme.EventPipeline.Dredge do
     end
   end
 
+  # Serialized continuation after the hand-return batch finishes: combines mill
+  # and return events before resuming the outer caller.
   @doc false
   def after_return(state, ctx, events, batch) do
     resume(state, ctx, events, ctx.mill ++ batch)
   end
 
-  # The VM needs the whole replacement for bindings, even if the driver
-  # already received the mill events when graveyard ordering paused.
+  @doc """
+  Invokes the caller's continuation in `ctx.k`, passing `batch` as the fourth
+  argument when `ctx.with_batch?` is `true`.
+
+  Carries the full replacement batch for lexical bindings even when an earlier
+  graveyard-ordering pause already delivered the mill events to the driver.
+  """
   def resume(state, %{k: {mod, fun, kctx}, with_batch?: true}, events, batch),
     do: apply(mod, fun, [state, kctx, events, batch])
 

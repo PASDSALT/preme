@@ -1,14 +1,28 @@
 defmodule Preme.EventPipeline.GraveyardOrder do
-  @moduledoc "Plans simultaneous arrivals in APNAP order and resolves each surviving owner’s choices."
+  @moduledoc """
+  Simultaneous graveyard ordering planner and prompt resolver (CR 404.3) for
+  `Preme.EventPipeline`.
+
+  After a simultaneous batch finishes Stage 2 execution and Stage 3 trigger
+  collection, groups cards newly put into each surviving owner's graveyard in
+  APNAP order (CR 101.4), prompts each owner with two or more cards (excluding
+  tokens per CR 111.6) to order them top first, applies the chosen order above
+  existing graveyard cards (CR 404.1–404.2), and refreshes or advances pending
+  plans when another player departs mid-prompt (CR 800.4a).
+  """
   alias Preme.Events
   alias Preme.GameObject
   alias Preme.GameState
   alias Preme.Player
   alias Preme.Prompt
   alias Preme.Zones
-  # Groups the cards a batch put into each player's graveyard at the same time, in APNAP
-  # order (CR 101.4), keeping only owners with two or more of them (CR 404.3: "two or more
-  # cards"; CR 111.6: a token is not a card).
+
+  @doc """
+  Computes ordered graveyard-arrangement plans (`%{player_id: pid, cards: [oid]}`)
+  in APNAP order (CR 101.4) for every active player who had two or more `:card`
+  objects simultaneously enter their graveyard in `new_events` (CR 404.3,
+  CR 111.6).
+  """
   def plans(%GameState{} = state, new_events) do
     moved = moved_to_graveyards(new_events)
 
@@ -50,8 +64,16 @@ defmodule Preme.EventPipeline.GraveyardOrder do
     end)
   end
 
-  # `emit_events` is what *this* transition hands to the driver; a pause hands out the list it
-  # was given and the next one is given `[]`, so nothing is delivered twice.
+  @doc """
+  Steps through pending owner plans, re-validating player liveness and
+  surviving graveyard cards.
+
+  Returns `{:pause, state, pid, live_cards, rest_plans, cont, emit_events}` for
+  the next owner with at least two surviving cards, or
+  `{:resume, state, cont, emit_events}` when no prompts remain. `emit_events`
+  is handed out only on the transition that produces them so subsequent pauses
+  pass `[]` and never double-deliver events.
+  """
   def advance(state, [], cont, emit_events) do
     {:resume, state, cont, emit_events}
   end
@@ -85,6 +107,14 @@ defmodule Preme.EventPipeline.GraveyardOrder do
     end)
   end
 
+  @doc """
+  Validates `ordered_ids` as an exact proper-list permutation of
+  `prompt.options.cards` (top first), places those cards on top of the owner's
+  graveyard above all previously present cards (CR 404.1–404.3), and advances
+  to remaining plans.
+
+  Returns `{:error, :invalid_graveyard_order}` on any invalid answer.
+  """
   def answer(
         %GameState{} = state,
         %Prompt{player_id: pid, options: %{cards: expected}},
@@ -131,6 +161,15 @@ defmodule Preme.EventPipeline.GraveyardOrder do
     %{state | zones: Map.put(state.zones, zone, ordered_ids ++ remaining)}
   end
 
+  @doc """
+  Updates an in-flight `:order_graveyard_cards` prompt when another player
+  departs the game (CR 800.4a).
+
+  Prunes departed players from `pending_plans` and re-checks the prompt owner's
+  surviving cards: clears the prompt and advances if fewer than two remain, or
+  returns `{:refresh, state, prompt, live_cards, ctx, rest_plans, events}` so
+  `Preme.EventPipeline` rewrites the prompt and continuation in lockstep.
+  """
   def handle_departure(
         %GameState{} = state,
         %Prompt{player_id: pid, options: %{cards: cards}} = prompt,

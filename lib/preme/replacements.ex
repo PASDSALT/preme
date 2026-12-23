@@ -1,25 +1,52 @@
 defmodule Preme.Replacements do
   @moduledoc """
-  Stage 1 of `Preme.EventPipeline`: replacement and prevention effects (CR 614,
-  615, 616), from `Pie.Replacements.next_step/4` and `applicable_candidates/4`
-  (D16), with closed data patterns and modifications (no `{:mfa, _}`).
+  Stage 1 of `Preme.EventPipeline`: replacement and prevention effects
+  (CR 614, CR 615, CR 616).
 
-  For each event of a batch, against the state before the batch (CR 614.4, 615.4):
-    1. *Lowering.* Events that move a card (`PlayLand`, `DestroyPermanent`,
-       `DiscardCard`, `CounterStackObject`) get their zone move decided here, so
-       every choice can be asked before anything executes. Destroying an
-       indestructible permanent can't happen (CR 702.12b), and an event that can't
-       happen takes no replacement but a self-replacement (CR 614.17c).
-    2. *Loop* (CR 616.1). Each effect applies once to an event (CR 614.5). Outer
-       events come first (CR 616.1g): a token creation's count, then each token's
-       entering. With one applicable effect it applies; with several sharing one
-       text and modification they are interchangeable, the earliest applies and a
-       `ReplacementsOrdered` event names them; otherwise the affected player chooses. Then what is now applicable is
-       taken again (CR 616.1f, 616.2). Self-replacements (CR 614.15) are compiled
-       into the effect's own values, so they apply first by construction (616.1a).
-  Choices are gathered for the whole batch, player by player in APNAP order,
-  before any event executes (CR 101.4; avoiding PIE finding #7). The plan is plain
-  data and rides in the prompt's continuation.
+  All patterns, modifications, and paused batch plans are closed data terms
+  (never function callbacks or MFA tuples), so in-progress plans remain pure
+  and serializable inside prompt continuations.
+
+  ## Stage 1 pipeline
+
+  Each batch is planned against the pre-batch game state (CR 614.4, CR 615.4)
+  before Stage 2 executes any event:
+
+  1. **Lowering (`lower/3`).** Events that can't happen take no non-self
+     replacement effects and are dropped upfront (CR 614.17c): destroying an
+     indestructible permanent (CR 702.12b), countering an uncounterable spell
+     (CR 101.2), moving a departed token (CR 111.8), life gain for a lost
+     player or a player who can't gain life (CR 119.7), damage to a lost
+     player, creating a token copy of an instant or sorcery (CR 111.5), and
+     impossible counter moves (CR 122.5). Compound move events (`PlayLand`,
+     `DiscardCard`, `CounterStackObject`, `SurveilCompleted`, two-phase
+     `DestroyPermanent`, and `MoveCounter`) are lowered into their underlying
+     replacement-bearing sub-events and reassembled on finalization.
+  2. **APNAP batch ordering (`processing_order/3`).** Lowered items are
+     processed in APNAP order of the player each event affects (CR 101.4,
+     CR 616.1), preserving batch order within each player. Cross-item shield
+     consumption, optional life payments, and leaving-battlefield reservations
+     are tracked in `Preme.Replacements.Plan` so choices are gathered for the
+     whole batch before anything mutates game state.
+  3. **Multi-hit prevention rounds (`damage_round/5`).** When a finite damage
+     prevention shield applies to multiple simultaneous hits for the same
+     affected player (CR 615.7), competing damage effects are ordered together
+     and `Preme.Replacements.PreventionSplit` decides whether a
+     `:choose_prevention_split` allocation prompt is required.
+  4. **Per-event CR 616.1 loop (`loop/3`).** Each event is repeatedly
+     classified and matched against its own rules/keyword candidates plus
+     global static abilities (battlefield/command) and floating
+     `Preme.ReplacementEffect` records. Each effect applies at most once per
+     event (CR 614.5). Among entering replacements, copy-as-entering effects
+     apply first (CR 616.1c), followed by non-spell Aura attachment
+     (CR 303.4f–g); self turn-face-up replacements precede external counter
+     modifiers (CR 616.1a, CR 614.15). Outer events finish before expanding
+     into inner events (CR 616.1g: token counts before individual token entry,
+     and unreplaced destruction before graveyard zone moves). Proven-commuting
+     entry orders (`Preme.Replacements.EntryOrder`), equivalent two-way entry
+     orders, and interchangeable effects (same text and modification) apply
+     automatically and emit `Preme.Events.ReplacementsOrdered`; otherwise Stage
+     1 pauses with a player prompt.
   """
 
   alias Preme.CardDefinition
@@ -50,7 +77,23 @@ defmodule Preme.Replacements do
 
   @valid_colors Preme.ManaTypes.colors()
 
+  @typedoc """
+  Plain, serializable Stage 1 batch state managed by `Preme.Replacements.Plan`,
+  holding lowered items, APNAP order, cross-item shield/payment reservations,
+  and an optional `:pending` cursor while paused for player input.
+  """
   @type plan :: map()
+
+  @typedoc """
+  Outcome of Stage 1 planning (`plan_batch/2`, `resume/4`, or
+  `handle_player_departed/3`):
+
+  - `{:done, events}` — all replacement and prevention choices for the batch
+    are complete and `events` are ready for Stage 2 execution.
+  - `{:choose, player_id, prompt_kind, options, plan}` — planning paused for
+    `player_id` to answer `prompt_kind` with `options`; pass `plan` back to
+    `resume/4` with the player's answer.
+  """
   @type result ::
           {:done, [Events.event()]}
           | {:choose, term(), atom(), map(), plan()}
@@ -58,8 +101,12 @@ defmodule Preme.Replacements do
   # --- Public API ---
 
   @doc """
-  Runs Stage 1 for a batch. Returns `{:done, events}` or
-  `{:choose, player_id, prompt_kind, options, plan}`.
+  Runs Stage 1 replacement and prevention planning for a simultaneous `events`
+  batch against the pre-batch `state` (CR 614.4, CR 615.4, CR 616.1).
+
+  Returns `{:done, planned_events}` when all replacements resolve without
+  player input, or `{:choose, player_id, prompt_kind, options, plan}` when a
+  decision is required.
   """
   @spec plan_batch(GameState.t(), [Events.event()]) :: result()
   def plan_batch(%GameState{} = state, events) when is_list(events) do
@@ -76,9 +123,33 @@ defmodule Preme.Replacements do
   end
 
   @doc """
-  Resumes a paused plan with the affected player's answer: a candidate id for
-  `:choose_replacement`, a creature type for `:choose_creature_type`, or an
-  allocation map `%{entry_index => prevented_amount}` for `:choose_prevention_split`.
+  Resumes a paused Stage 1 `plan` with the affected player's `answer`.
+
+  Accepted answer shapes depend on the active prompt kind:
+
+  - `:choose_replacement` — a candidate key from `options.candidates` (both
+    single-event ordering and multi-hit damage ordering).
+  - `:choose_prevention_split` — a map `%{entry_index => prevented_amount}`
+    validated by `Preme.Replacements.PreventionSplit.validate/2`.
+  - `:choose_creature_type` — a valid creature type string (CR 205.3m).
+  - `:choose_color` — one of the five color atoms (`:W`, `:U`, `:B`, `:R`, `:G`).
+  - `:choose_card_name` — a card name string present in the `:valid_card_names`
+    `MapSet` passed in `opts` (omitting `:valid_card_names` returns
+    `{:error, :missing_valid_card_names}`).
+  - `:choose_player` — a live opponent ID from the offered players.
+  - `:choose_attach` — an object ID, `{:object, oid}`, or `{:player, pid}`
+    from `options.legal_targets` (CR 303.4f).
+  - `:confirm_may` — a boolean for optional entry choices such as riot or
+    unleash.
+  - `:pay_optional_cost` — `false`/`:decline` to decline or an accepted
+    payment answer to pay an optional entry life cost.
+  - `:choose_objects` — a list of object IDs for devour sacrifices, optional
+    reveal/return entry costs, or enter-as-copy selection (`[]` or `[oid]`).
+  - `:choose_option` — a chosen attack destination for mobilize or myriad
+    tokens.
+
+  Returns `t:result/0` on a valid answer, or `{:error, reason}` when the answer
+  is invalid or required validation options are missing.
   """
   @spec resume(GameState.t(), plan(), term(), keyword()) :: result() | {:error, term()}
   def resume(state, plan, answer, opts \\ [])
@@ -142,10 +213,13 @@ defmodule Preme.Replacements do
   end
 
   @doc """
-  CR 800.4a / CR 101.4: Updates a paused Stage 1 replacement `plan` after `departed_pid`
-  leaves the game. Preserves surviving players' finished items, drops any pending sub-event
-  whose affected object/player departed, and re-evaluates remaining items against the
-  updated `state`.
+  Updates a paused Stage 1 replacement `plan` after `departed_pid` leaves the
+  game (CR 800.4a, CR 101.4).
+
+  Preserves surviving players' already-finished items, strips any uncommitted
+  pause state from the active item, drops pending sub-events whose affected
+  object or player is no longer in the game (including invalid counter moves),
+  and re-evaluates remaining items against the updated `state`.
   """
   @spec handle_player_departed(GameState.t(), plan(), term()) :: result()
   def handle_player_departed(
@@ -207,6 +281,9 @@ defmodule Preme.Replacements do
 
   defp clear_active_pending_sub(item), do: item
 
+  # Called by `Preme.EventPipeline` when another player leaves the game during an
+  # active Stage 1 prompt that does not require a refresh: drops waiting items
+  # and sub-events belonging to the departed player without disturbing `pending`.
   @doc false
   def prune_departed_non_active(%GameState{} = state, %{items: items} = plan, departed_pid) do
     active_idx = Map.get(plan, :pending)
@@ -226,6 +303,9 @@ defmodule Preme.Replacements do
 
   def prune_departed_non_active(_state, plan, _departed_pid), do: plan
 
+  # Called by `Preme.EventPipeline` on player departure to check whether the
+  # currently paused sub-event's subject or staged payment objects left the game,
+  # forcing a prompt refresh via `handle_player_departed/3`.
   @doc false
   def active_sub_object_departed?(%GameState{} = state, %{pending: idx, items: items})
       when is_integer(idx) do
@@ -696,9 +776,12 @@ defmodule Preme.Replacements do
     continue_item(state, sctx, %{item | side_subs: s_rest}, :side, loop(state, sctx, s_sub))
   end
 
-  # CR 702.89a. Plan the Aura's destruction as a fresh event. The host's
-  # damage still clears if the Aura cannot be destroyed. Keep both changes
-  # pending until the whole batch has finished choosing replacements.
+  # CR 702.89a / CR 614.5: Replace the host's destruction with clearing damage
+  # from the host and destroying the aura instead. Carry `sub.applied` onto the
+  # aura's destruction sub-event so already-applied replacements cannot apply
+  # twice, and keep the host damage clear in `side_done` so it still happens
+  # even if the aura is indestructible. Both changes remain pending until the
+  # batch finishes choosing replacements.
   defp continue_item(state, sctx, item, :primary, {:destroy_instead, clear, destroy, sub}) do
     {subs, lower} = lower(state, sctx, destroy)
     subs = Enum.map(subs, &%{&1 | applied: sub.applied})
@@ -1157,8 +1240,8 @@ defmodule Preme.Replacements do
     end
   end
 
-  # CR 508.4, 702.181. Choose each Warrior's defender independently,
-  # including those created by a token multiplier.
+  # CR 508.4, CR 702.181: Choose each attacking token's defender independently,
+  # including additional tokens created by a token multiplier.
   defp finish_sub(
          state,
          %{event: %Events.CreateToken{enters_attacking: :mobilize} = ev} = sub,
@@ -1269,8 +1352,8 @@ defmodule Preme.Replacements do
     end
   end
 
-  # CR 614.12a / CR 201.4a: Choose any traditional Magic card name in the Oracle
-  # reference. Callers must pass `valid_card_names:` (or `card_store:`) to
+  # CR 614.12a / CR 201.4a: Choose any valid traditional Magic card name.
+  # Callers must pass `valid_card_names:` (or `card_store:`) to
   # `Engine.handle_action/4`; omitting it fails explicitly instead of silently
   # narrowing CR 201.4a to cards currently in `state.objects`.
   defp answer_pending(
@@ -1291,7 +1374,8 @@ defmodule Preme.Replacements do
     {:error, :missing_valid_card_names}
   end
 
-  # D17 multiplayer opponent selection before looking at hand and choosing a card name.
+  # Multiplayer opponent selection before looking at that opponent's hand and
+  # choosing a card name.
   defp answer_pending(
          state,
          _sctx,
@@ -1514,8 +1598,9 @@ defmodule Preme.Replacements do
   defp accept_optional_life_payment?(answer),
     do: match?({:ok, _}, Preme.Stack.PaymentAnswer.auto_policy(answer, true))
 
-  # Bind the grant to the new object at entry. It is neither copiable
-  # nor tied to control of the permanent or continued presence of Riot.
+  # Bind the haste grant to the entering object as a permanent Layer 6 effect.
+  # It is neither copiable nor tied to control of the permanent or continued
+  # presence of riot.
   defp grant_haste(ev) do
     haste = %ContinuousEffect{
       id: nil,
@@ -1679,8 +1764,9 @@ defmodule Preme.Replacements do
     end
   end
 
-  # CR 122.6: Classify all positive AddCounter events so both effect-only (`{:put_counters, _}`)
-  # and any-source (`{:put_counters_by, _, _, _}`, e.g. Vorinclex) replacements can evaluate them.
+  # CR 122.6: Classify all positive AddCounter events so both effect-only
+  # (`{:put_counters, _}`) and any-source (`{:put_counters_by, _, _, _}`)
+  # counter replacements can evaluate them.
   defp classify(_state, %Events.AddCounter{amount: amt}, _phase)
        when is_integer(amt) and amt > 0,
        do: :counters
@@ -1819,8 +1905,8 @@ defmodule Preme.Replacements do
       |> Enum.filter(&matches?(state, sctx, &1, kind, sub.event))
       |> prepare_entry_choices(state, sctx, kind, sub)
 
-    # CR 616.1c: Copy effects (e.g. Clone) apply first among entering replacements,
-    # before CR 303.4f–g Aura attachment and other ETB replacements.
+    # CR 616.1c: Copy-as-entering replacement effects apply first among entering
+    # replacements, before CR 303.4f–g Aura attachment and other ETB replacements.
     # CR 303.4f–g: Non-spell Aura attachment is decided next (if no legal host exists,
     # the Aura stays in its prior zone or, if on the stack, moves to owner's graveyard).
     # CR 616.1a / CR 614.15: Self-replacements on turning face up apply before external
@@ -2027,9 +2113,10 @@ defmodule Preme.Replacements do
     end
   end
 
-  # CR 702.34a (Flashback), CR 702.88a (Rebound), CR 702.84a (Unearth), CR 716.3d (Adventure),
-  # CR 702.27a (Buyback), CR 702.35a (Madness) & CR 614.1a / CR 113.6b (moving object's own
-  # `:zone_move` replacements, read from Characteristics so ability removal suppresses them).
+  # CR 702.34a (flashback), CR 702.88a (rebound), CR 702.84a (unearth),
+  # CR 716.3d (adventure), CR 702.27a (buyback), CR 702.35a (madness), and
+  # CR 614.1a / CR 113.6b (the moving object's own `:zone_move` replacements,
+  # read from `Characteristics` so ability removal suppresses them).
   defp own_candidates(state, :zone_move, %Events.MoveZone{object_id: oid, to: to_zone} = ev) do
     with %GameObject{} = obj <- Map.get(state.objects, oid),
          {:ok, %{abilities: abilities} = chars} <- Characteristics.get(state, oid) do
@@ -2047,7 +2134,7 @@ defmodule Preme.Replacements do
 
   defp own_candidates(_state, _kind, _ev), do: []
 
-  # Flashback depends on the cost paid and Jump-start on the permission used.
+  # Flashback depends on the cost paid and jump-start on the permission used.
   # Aftermath depends on the chosen half and cast zone regardless of permission.
   defp stack_exile_candidates(%{zone: :stack, kind: :card} = obj, chars, oid, to_zone)
        when to_zone != :exile do
@@ -2081,10 +2168,10 @@ defmodule Preme.Replacements do
 
   defp stack_exile_candidates(_obj, _chars, _oid, _to_zone), do: []
 
-  # CR 702.88a / CR 702.88c: Rebound self-replacement applies ONLY when a card spell
-  # cast from its controller's hand resolves normally (`reason: :resolve_spell`, never
-  # countered, fizzled, copy, or recast from exile/graveyard). Multiple instances are
-  # redundant via `MapSet.member?(chars.keywords, :rebound)`.
+  # CR 702.88a / CR 702.88c: Rebound self-replacement applies only when a card
+  # spell cast from its controller's hand resolves normally
+  # (`reason: :resolve_spell`, never countered, fizzled, a copy, or recast from
+  # exile/graveyard). Multiple instances are deduplicated via `chars.keywords`.
   defp rebound_zone_move_candidates(obj, chars, oid, to_zone, ev) do
     if match?({:graveyard, _}, to_zone) and ev.reason == :resolve_spell and obj.zone == :stack and
          obj.kind == :card and Map.get(obj.stack_data || %{}, :cast_from_own_hand?, false) and
@@ -2133,8 +2220,9 @@ defmodule Preme.Replacements do
     end
   end
 
-  # CR 716.3d: Resolving Adventure spell exiles itself (allowing its controller to play
-  # the main card from exile) instead of going to owner's graveyard.
+  # CR 716.3d: A resolving adventure spell exiles itself (allowing its
+  # controller to cast the main card from exile) instead of going to its
+  # owner's graveyard.
   defp adventure_zone_move_candidates(obj, chars, oid, to_zone, ev) do
     if match?({:graveyard, _}, to_zone) and ev.reason == :resolve_spell and obj.zone == :stack and
          obj.kind == :card and obj.active_face == 2 and CardDefinition.has_adventure?(obj.base) do
@@ -2185,9 +2273,9 @@ defmodule Preme.Replacements do
     end
   end
 
-  # CR 702.35a / CR 702.35c: Discarding a card with madness from hand exiles it instead of
-  # putting it into its owner's graveyard (preserving `discard?: true` so discard triggers/history
-  # still fire). Multiple madness instances produce distinct replacement effects.
+  # CR 702.35a / CR 702.35c: Discarding a card with madness from hand exiles it
+  # instead of putting it into its owner's graveyard (keeping `discard?: true`
+  # on the move). Multiple madness instances produce distinct replacement effects.
   defp madness_zone_move_candidates(obj, chars, oid, to_zone, ev) do
     if ev.discard? and match?({:graveyard, _}, to_zone) and match?({:hand, _}, obj.zone) and
          obj.kind == :card do
@@ -2310,6 +2398,8 @@ defmodule Preme.Replacements do
   end
 
   defp entering_ability_candidates(state, ev, info) do
+    # Include `copy_gen` in candidate keys after entering as a copy so newly
+    # copied entry abilities do not collide with earlier keys in `sub.applied`.
     copy_gen =
       case ev do
         %Events.MoveZone{} -> Events.MoveZone.meta(ev, :copy_generation, 0)
@@ -2404,9 +2494,11 @@ defmodule Preme.Replacements do
   defp entry_counter_kind(kind, _info), do: kind
 
   @doc """
-  CR 614.12: Returns `true` when `ability` is a self-entering battlefield replacement
-  ability (`applies_to: :self`), which bypasses `Characteristics.functions_in_zone?/3`
-  and applies as the object enters the battlefield from any zone.
+  Returns `true` when `ability` is a self-entering battlefield replacement
+  ability (`applies_to: :self`, CR 614.12).
+
+  Self-entering replacements bypass `Characteristics.functions_in_zone?/3` and
+  apply as the object enters the battlefield from any zone.
   """
   @spec self_entering_replacement?(map()) :: boolean()
   def self_entering_replacement?(%{
@@ -2419,7 +2511,8 @@ defmodule Preme.Replacements do
   def self_entering_replacement?(_), do: false
 
   @doc """
-  Effective runtime options for `{:redirect, :owner_library, opts}` replacement modifications.
+  Normalizes runtime options for `{:redirect, :owner_library, opts}`
+  replacement modifications into `%{reveal?: boolean(), shuffle_after?: boolean()}`.
   """
   @spec effective_owner_library_redirect_opts(map()) :: %{
           reveal?: boolean(),
@@ -2543,9 +2636,9 @@ defmodule Preme.Replacements do
   defp entering_info(state, %Events.MoveZone{object_id: oid} = ev) do
     obj = Map.fetch!(state.objects, oid)
     {chars, template} = prospective(state, ev)
-    # CR 306.5b / CR 310.4b / CR 707.5: Read starting loyalty/defense from the prospective
-    # (possibly copied) template so a Clone copying a planeswalker or battle enters with its
-    # copied starting counters.
+    # CR 306.5b / CR 310.4b / CR 707.5: Read starting loyalty/defense from the
+    # prospective (possibly copied) template so an entering copy of a
+    # planeswalker or battle enters with its copied starting counters.
     copiable = Layers.copiable_values(state, template)
     loyalty = if :planeswalker in chars.types and copiable, do: copiable.loyalty, else: nil
     defense = if :battle in chars.types and copiable, do: copiable.defense, else: nil
@@ -3026,6 +3119,9 @@ defmodule Preme.Replacements do
   defp prospective_kind(:copy, :resolve_spell), do: :token
   defp prospective_kind(kind, _reason), do: kind
 
+  # `Layers.prospective/2` assigns `state.counters.next_object_id` to the
+  # prospective permanent, so simultaneous entering effects are bound to that
+  # object ID for the duration of the probe.
   defp prospective_probe_state(state, [_ | _] = effs) do
     prospective_oid = state.counters.next_object_id
 

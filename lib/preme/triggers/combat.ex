@@ -1,9 +1,27 @@
 defmodule Preme.Triggers.Combat do
-  @moduledoc "CR 508 and 509. A declaration can name individual combatants or ordered pairs."
+  @moduledoc """
+  Combat declaration trigger domain (CR 508, CR 509).
+
+  Registered in `Preme.Triggers.Definition` and invoked by
+  `Preme.Triggers.Occurrences.select/3` to extract `{subject_ref, event}` pairs
+  from `Preme.Events.DeclareAttackers` and `Preme.Events.DeclareBlockers`. A
+  declaration can yield individual combatants, an attacking player for
+  count-based triggers, or ordered `{:combat_pair, actor_id, other_id}` pairs
+  for block-specific triggers.
+  """
   use Preme.Templates.ClauseRecorder, functions: [:extract_subjects]
   alias Preme.Events
 
-  # CR 508.3a: Declared as an attacker (narrowed per attacker).
+  @doc """
+  Extracts combat trigger occurrences for `matcher` from `event`.
+
+  Supports `:attacks`, `:attacks_alone`, `{:attacks_with_count, n}`, `:blocks`,
+  `:becomes_blocked`, `:blocks_creature`, and `:becomes_blocked_by`. Object
+  subjects are emitted in ascending object-ID order; `:attacks` and
+  `:attacks_alone` narrow `event.attackers` to the single matched attacker so
+  downstream evaluators can inspect that attacker's defender.
+  """
+  # CR 508.3a: Declared as an attacker (event narrowed to the single attacker).
   def extract_subjects(
         :attacks,
         %Events.DeclareAttackers{attackers: attackers} = event,
@@ -85,7 +103,7 @@ defmodule Preme.Triggers.Combat do
     |> Enum.map(fn {aid, bid} -> {{:combat_pair, aid, bid}, event} end)
   end
 
-  # CR 508.3a: "Whenever you attack with N or more creatures" (fires once per combat).
+  # CR 508.3a: "Whenever you attack with N or more creatures" (once per declaration).
   def extract_subjects(
         {:attacks_with_count, n},
         %Events.DeclareAttackers{player_id: pid, attackers: attackers} = event,

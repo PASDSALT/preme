@@ -1,9 +1,24 @@
 defmodule Preme.Triggers.Departure do
-  @moduledoc "CR 603.10a. Observe a departing permanent or one group per sacrificer."
+  @moduledoc """
+  Leaves-the-battlefield look-back trigger domain (CR 603.10a, CR 603.6c,
+  CR 603.2c).
+
+  Registered in `Preme.Triggers.Definition` and orchestrated by
+  `Preme.Triggers.Collection` on the pre-event board state. Indexes individual
+  departures alongside simultaneous per-sacrificer sacrifice batches, schedules
+  matched triggers back into the collection work stream (keeping individual
+  departures in place and appending grouped sacrifice matches last), and
+  extracts subjects for `:dies`, `:sacrificed`, `:sacrificed_batch`, and
+  `:leaves_battlefield`.
+  """
   use Preme.Templates.ClauseRecorder, functions: [:extract_subjects]
   alias Preme.Events
 
-  # CR 603.10a / CR 603.6c: Leaves-the-battlefield triggers look back in time.
+  @doc """
+  Returns `true` if `event` represents a permanent leaving `:battlefield`
+  (CR 603.6c, CR 603.10a) — either a `Preme.Events.MoveZone` off `:battlefield`
+  or a `Preme.Events.CeaseToExist` whose last-known zone was `:battlefield`.
+  """
   def move?(%Events.MoveZone{from: :battlefield, to: to, object_id: oid})
       when to != :battlefield and not is_nil(oid),
       do: true
@@ -17,7 +32,13 @@ defmodule Preme.Triggers.Departure do
 
   def move?(_), do: false
 
-  @doc "Index original moves and select their effective pre-departure controllers."
+  @doc """
+  Indexes all departure events in `work` and groups simultaneous sacrifices by
+  their effective pre-departure controller (`chars`, falling back to `before`).
+
+  Returns `%{moves: [{index, event}], groups: [{{:group, pid}, batch_map}]}`
+  with `groups` ordered by first appearance of each sacrificer.
+  """
   def index(work, before, chars) do
     moves = for {event, i} <- Enum.with_index(work), move?(event), do: {i, event}
 
@@ -46,11 +67,21 @@ defmodule Preme.Triggers.Departure do
     %{moves: moves, groups: groups}
   end
 
+  @doc """
+  Returns the indexed `{slot_key, payload}` entries in `batch` corresponding to
+  the requested observation `units` (`:object` for individual departures,
+  `:sacrificer` for simultaneous sacrifice groups).
+  """
   def candidates(batch, units) do
     individual = if :object in units, do: batch.moves, else: []
     if :sacrificer in units, do: individual ++ batch.groups, else: individual
   end
 
+  @doc """
+  Replaces each departure event in `work` with `{:matches, slot_matches}` at its
+  original position and appends `{:matches, group_matches}` entries for each
+  sacrificer group in `batch.groups`.
+  """
   def schedule(batch, work, matches) do
     slots = Enum.group_by(matches, &elem(&1, 0), &elem(&1, 1))
 
@@ -75,6 +106,13 @@ defmodule Preme.Triggers.Departure do
     end
   end
 
+  @doc """
+  Extracts look-back departure trigger occurrences for `matcher` from `event`.
+
+  Supports `:dies`, `:sacrificed` (regardless of post-replacement destination
+  zone per CR 614.6), `:sacrificed_batch`, and `:leaves_battlefield` (including
+  permanents ceasing to exist when their owner leaves the game).
+  """
   # CR 700.4 / CR 603.6c / CR 603.10a: Dies (battlefield -> graveyard).
   def extract_subjects(
         :dies,

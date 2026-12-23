@@ -1,5 +1,25 @@
 defmodule Preme.Triggers.Subjects do
-  @moduledoc "Apply ability filters and resolve the subject exposed to the effect."
+  @moduledoc """
+  Trigger ability filtering and resolved-subject projection (CR 603.2,
+  CR 603.10, CR 702.29, CR 702.78, CR 702.153, CR 702.154).
+
+  Called by `Preme.Triggers.Collection` and `Preme.Triggers.Deferred` via
+  `matching_subjects/7`. Bridges raw occurrence extraction in
+  `Preme.Triggers.Occurrences` with ability-level filtering and payload
+  rewriting:
+
+    * Handles keyword abilities gated on per-instance optional cost payments
+      (`entry_copy_cost` for squad/offspring, `copy_cost` for conspire/casualty,
+      and `:enlist`).
+    * Expands multi-arm matchers for the active observation pass (`look_back?`)
+      and enforces `first_time_each_turn?`, `:during`, `:caster`,
+      `:source_controller`, `:sacrificer`, `:counter_kind`, `:other_card?`,
+      `:other_filter`, and general object/player filters.
+    * Resolves the triggering subject exposed to `Preme.Triggers.Queue` and
+      effect evaluation (for example, remapping `:becomes_targeted` to the
+      targeting stack object, `:combat_pair` to the secondary combatant or
+      damaged creature, and `%CounterBatch{}` to the selected counter placement).
+  """
   alias Preme.Characteristics
   alias Preme.CombatState
   alias Preme.Events
@@ -10,7 +30,17 @@ defmodule Preme.Triggers.Subjects do
   alias Preme.TurnHistory
   import Preme.Triggers.Observation, only: [expand_matchers_for_pass: 2]
 
-  # A token or a new entry after a zone change has no payment record.
+  @doc """
+  Matches triggered ability `ab` on observer `source_oid` (controlled by `ctrl`)
+  against `event` on the `scan_state` / `chars_map` board for the current pass
+  (`look_back?`).
+
+  Returns a list of `{triggering_subject_ref, triggering_payload}` tuples — one
+  per surviving trigger occurrence — ready for condition evaluation and
+  queueing in `Preme.Triggers.Queue`.
+  """
+  # CR 702.157a / CR 702.175a: Paid entry-copy triggers (squad, offspring).
+  # Tokens and later zone changes carry no entry_copy_payments record.
   def matching_subjects(
         %{entry_copy_cost: _, id: id},
         %Events.MoveZone{to: :battlefield, new_object_id: oid} = event,
@@ -24,10 +54,13 @@ defmodule Preme.Triggers.Subjects do
     if Map.get(payments, id, 0) > 0, do: [{{:object, oid}, event}], else: []
   end
 
+  # Catch-all prevents unpaid or non-MoveZone entries (such as token copies)
+  # from falling through to the generic `:enters_battlefield` matcher.
   def matching_subjects(%{entry_copy_cost: _}, _, _, _, _, _, _), do: []
 
-  # CR 702.78b / 702.153b. A different instance on the same spell
-  # might have been paid, so test the trigger ID as well as the source.
+  # CR 702.78b / CR 702.153b: Paid cast-copy triggers (conspire, casualty).
+  # Another instance on the same spell may have been paid, so verify both
+  # the spell object ID and this specific trigger ID.
   def matching_subjects(
         %{copy_cost: _, id: id},
         %Events.CastSpell{object_id: oid} = event,
@@ -41,8 +74,8 @@ defmodule Preme.Triggers.Subjects do
     if id in paid, do: [{{:object, oid}, event}], else: []
   end
 
-  # CR 702.154d. The cost belongs to one keyword instance. Its helper
-  # supplies the power even if another instance on this attacker was paid.
+  # CR 702.154d: Enlist cost belongs to a specific keyword instance; expose the
+  # enlisted helper creature paid for `{source_oid, id}` as the triggering subject.
   def matching_subjects(
         %{event: :enlist, id: id},
         %Events.DeclareAttackers{enlisted: paid} = event,
@@ -77,6 +110,8 @@ defmodule Preme.Triggers.Subjects do
       chars_map: chars_map
     }
 
+    # `Damage.extract_subjects/3` reads `ctrl` from `ctx` to check `:opponent` hits;
+    # all other domains expect `scan_state`.
     matcher
     |> expand_matchers_for_pass(look_back?)
     |> Occurrences.select(
@@ -90,6 +125,9 @@ defmodule Preme.Triggers.Subjects do
     end)
   end
 
+  # --- Event-specific filtering and subject projection ---
+
+  # Expose the targeting spell or ability on `:stack` as the triggering subject.
   defp match_extracted_subject(
          {subject_ref,
           %Events.BecomesTargeted{stack_object_id: stack_oid, controller_id: src_ctrl} = sub_ev},
@@ -103,6 +141,7 @@ defmodule Preme.Triggers.Subjects do
     end
   end
 
+  # Filter on the discarding player, then expose the discarded card's destination OID when known.
   defp match_extracted_subject(
          {subject_ref, %Events.DiscardCard{new_object_id: new_oid, entity_id: eid} = sub_ev},
          %{ab: ab, source_oid: source_oid, scan_state: scan_state} = ctx
@@ -116,6 +155,8 @@ defmodule Preme.Triggers.Subjects do
     end
   end
 
+  # CR 702.29a: "When you cycle this card" — check `entity_id` in addition to
+  # `new_object_id` so replacement effects moving the cycled card still match.
   defp match_extracted_subject(
          {{:player, pid}, %Events.CardCycled{new_object_id: new_oid, entity_id: eid} = sub_ev},
          %{ab: ab, filter: :self, source_oid: source_oid, ctrl: ctrl, scan_state: scan_state}
@@ -157,6 +198,7 @@ defmodule Preme.Triggers.Subjects do
     end
   end
 
+  # Replace the simultaneous `%CounterBatch{}` with the selected matching placement.
   defp match_extracted_subject(
          {subject_ref, %CounterBatch{} = batch},
          %{ab: ab, ctrl: ctrl, chars_map: chars_map} = ctx
@@ -169,6 +211,8 @@ defmodule Preme.Triggers.Subjects do
     end
   end
 
+  # Two-object pairs (`:blocks_creature`, `:becomes_blocked_by`, and damage to a creature):
+  # match `actor_oid` against `filter`, `other_oid` against `other_filter`, and expose `other_oid`.
   defp match_extracted_subject(
          {{:combat_pair, actor_oid, other_oid}, sub_ev},
          %{
@@ -181,8 +225,8 @@ defmodule Preme.Triggers.Subjects do
            ctx
        ) do
     creature = {:and, [:permanent, {:type, :creature}]}
-    # Damage to a creature still requires a creature when a further
-    # restriction (for example, another permanent you control) is present.
+    # Damage-to-creature triggers still require a creature even when an extra
+    # restriction (such as another permanent you control) is specified.
     other_filter =
       case {sub_ev, Map.fetch(ab, :other_filter)} do
         {%Events.DealDamage{}, {:ok, pred}} -> {:and, [creature, pred]}
@@ -224,6 +268,7 @@ defmodule Preme.Triggers.Subjects do
     end
   end
 
+  # CR 603.2c: Fire once per sacrificer batch if at least one sacrificed permanent matches.
   defp match_extracted_subject(
          {{:sacrificed_batch, sac_pid, oids}, %{events: [first_ev | _]}},
          %{ab: ab, ctrl: ctrl} = ctx
@@ -267,6 +312,8 @@ defmodule Preme.Triggers.Subjects do
       []
     end
   end
+
+  # --- Common qualifier and predicate checks ---
 
   defp subject_matches_common?(subject_ref, ctx) do
     during_matches?(Map.get(ctx.ab, :during), ctx.scan_state.active_player_id, ctx.ctrl) and
@@ -351,6 +398,8 @@ defmodule Preme.Triggers.Subjects do
   defp matches_filter?(:opponent, {:player, pid}, ctx), do: pid != ctx.ctrl
   defp matches_filter?(:any, _, _), do: true
 
+  # "Whenever a source you control deals damage to an opponent" encodes
+  # `filter: :controller` on an object subject (the damage source).
   defp matches_filter?(:controller, {:object, _} = source, %{event: %Events.DealDamage{}} = ctx),
     do: matches_filter?({:predicate, {:controller, :you}}, source, ctx)
 
@@ -367,8 +416,9 @@ defmodule Preme.Triggers.Subjects do
 
   defp matches_filter?(_, _, _), do: false
 
-  # CR 113.7a, 608.2h, 701.44b–c. A damage source or exploring permanent
-  # can leave before the ability resolves. Prefer its current characteristics.
+  # CR 113.7a / CR 608.2h / CR 701.44b–c: A damage source or exploring permanent
+  # can leave its zone before triggers are collected; prefer live characteristics
+  # and fall back to LKI when the object is no longer on the board.
   defp subject_object(id, %{scan_state: state, chars_map: chars, event: event}) do
     case Map.fetch(state.objects, id) do
       {:ok, obj} ->

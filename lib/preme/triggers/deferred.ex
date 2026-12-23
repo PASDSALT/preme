@@ -1,5 +1,20 @@
 defmodule Preme.Triggers.Deferred do
-  @moduledoc "CR 601.2c. Snapshot targeting before payment and enqueue after commitment."
+  @moduledoc """
+  Deferred becomes-targeted trigger collection (CR 601.2c, CR 601.2i,
+  CR 603.2c).
+
+  Targets are chosen at CR 601.2c before costs are paid at CR 601.2g–h, so a
+  targeted permanent can leave the battlefield (for example, as a sacrifice
+  cost) or change abilities before the spell or ability finishes being cast or
+  activated. Delegated through `Preme.Triggers.Collection` and `Preme.Triggers`:
+
+    * `collect_becomes_targeted/4` snapshots matching triggers and their
+      source last-known information at target-selection time without mutating
+      `state.pending_triggers`.
+    * `enqueue_deferred/2` commits those snapshots onto `state.pending_triggers`
+      at CR 601.2i; if the cast or activation is cancelled (CR 734.1), the
+      caller simply discards the deferred list.
+  """
   alias Preme.Characteristics
   alias Preme.Events
   alias Preme.GameState
@@ -19,10 +34,15 @@ defmodule Preme.Triggers.Deferred do
     ]
 
   @doc """
-  CR 601.2c / CR 603.2c (avoiding PIE finding #13): Snapshots become-targeted
-  triggers (e.g. Ward) at target-selection time BEFORE CR 601.2g–h cost payment,
-  returning deferred trigger templates to be enqueued at CR 601.2i (or discarded
-  on CR 734.1 `:cancel`). Emits once per distinct targeted object.
+  Snapshots becomes-targeted triggers (such as ward) at CR 601.2c target
+  selection, before CR 601.2g–h cost payment.
+
+  Considers only distinct `{:object, oid}` entries in `target_refs` so a spell
+  or ability that targets the same permanent multiple times triggers at most
+  once per object (CR 603.2c). Returns deferred `{ability, meta}` tuples with
+  captured source LKI and evaluated trigger conditions, ready to be passed to
+  `enqueue_deferred/2` at CR 601.2i or discarded on CR 734.1 cancellation.
+  Returns `[]` when the game is `:finished` or no object targets were chosen.
   """
   @spec collect_becomes_targeted(
           GameState.t(),
@@ -65,9 +85,13 @@ defmodule Preme.Triggers.Deferred do
   end
 
   @doc """
-  CR 601.2i: Enqueues deferred CR 601.2c become-targeted triggers onto
-  `state.pending_triggers` once the spell or activated ability finishes being
-  cast/activated, skipping any whose controller has left the game.
+  Enqueues deferred CR 601.2c becomes-targeted triggers onto
+  `state.pending_triggers` once the spell or activated ability commits at
+  CR 601.2i.
+
+  Skips any trigger whose source has already reached its per-turn trigger limit
+  or whose controller has left the game (CR 800.4a). Returns
+  `{updated_state, trigger_queued_events}`.
   """
   @spec enqueue_deferred(GameState.t(), [map()]) :: {GameState.t(), [Events.event()]}
   def enqueue_deferred(%GameState{} = state, []), do: {state, []}
@@ -77,6 +101,8 @@ defmodule Preme.Triggers.Deferred do
   end
 
   defp enqueue_single_deferred({ab, meta}, {acc_state, acc_evs}) do
+    # Per-turn limits are checked and recorded at commitment time so cancelled
+    # casts never consume a trigger limit.
     if over_turn_trigger_limit?(acc_state, ab, meta.source_object_id) or
          player_lost?(acc_state, meta.controller_id) do
       {acc_state, acc_evs}

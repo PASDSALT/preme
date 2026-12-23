@@ -1,7 +1,31 @@
 defmodule Preme.Triggers.Collection do
   @moduledoc """
-  Collects pending triggers from event batches, state checks and deferred targets.
-  This stage never executes events or places triggers on the stack.
+  Stage 3 of `Preme.EventPipeline`: collects pending triggered abilities from
+  executed events, delayed triggers, madness, and state checks without executing
+  effects or placing triggers on `:stack` (CR 603.2, CR 603.6–603.10, CR 702.35).
+
+  ## Collection pipeline (`collect/3`)
+
+    1. Groups simultaneous `AddCounter` events via `Preme.Triggers.CounterBatch`
+       (preserving per-permanent batches and splitting multi-counter time removals).
+    2. Indexes positive `DealDamage` hits via `Preme.Triggers.DamageBatch` and
+       evaluates damage triggers once on `after_state`, keeping per-hit matches
+       at their original stream positions and appending aggregated totals last.
+    3. Indexes leaves-the-battlefield departures via `Preme.Triggers.Departure`
+       and runs a CR 603.10a look-back pass on `before_state` (using pre-departure
+       characteristics while still checking controller departure on live
+       `after_state`), appending grouped sacrifice batches last.
+    4. Walks the resulting work stream: queues pre-matched damage/departure
+       triggers and scans remaining post-triggerable events on `after_state`,
+       computing `Characteristics.all(after_state)` at most once.
+    5. Collects delayed triggers (`Preme.Triggers.Delayed`, CR 603.7), madness
+       triggers (`Preme.Triggers.Madness`, CR 702.35), and state-triggered
+       abilities (`Preme.Triggers.StateTriggers`, CR 603.8).
+
+  To avoid scanning hidden library cards on every event, `candidate_trigger_oids/1`
+  queries `Preme.Layers.ObjectCache` and skips `{:library, _}` unless an off-board
+  filter or dynamic floating continuous effect could grant a library trigger,
+  while still visiting explicitly tracked library/off-board trigger objects.
   """
 
   alias Preme.Characteristics
@@ -29,15 +53,32 @@ defmodule Preme.Triggers.Collection do
   import Preme.Triggers.Source
   import Preme.Triggers.Queue, only: [maybe_queue_trigger: 5]
 
+  @doc "Delegates CR 603.8 state-triggered ability collection to `Preme.Triggers.StateTriggers`."
   defdelegate collect_state_triggers(state), to: StateTriggers
+
+  @doc "Delegates CR 601.2c pre-payment target trigger snapshotting to `Preme.Triggers.Deferred`."
   defdelegate collect_becomes_targeted(state, refs, stack_oid, controller_id), to: Deferred
+
+  @doc "Delegates CR 601.2i deferred trigger enqueuing to `Preme.Triggers.Deferred`."
   defdelegate enqueue_deferred(state, triggers), to: Deferred
+
+  @doc "Delegates CR 800.4a departed-player checks to `Preme.Triggers.Queue`."
   defdelegate player_lost?(state, pid), to: Queue
+
+  @doc "Delegates CR 603.2 event-object IR inspection to `Preme.Triggers.EventObject`."
   defdelegate refers_to_event_object?(ab), to: EventObject
+
+  @doc "Delegates event-object `entity_id` disambiguation to `Preme.Triggers.EventObject`."
   defdelegate for_entity_id(trigger), to: EventObject
+
+  @doc "Delegates CR 603.4 / CR 608.2a condition evaluation to `Preme.Triggers.Queue`."
   defdelegate evaluate_condition(state, expr, ctx), to: Queue
+
+  @doc "Delegates CR 106.6a mana-tag lookup for spell casting to `Preme.Triggers.Delayed`."
   defdelegate matching_mana_tags(state, id), to: Delayed
 
+  # Aggregates `extract_subjects/3` heads across every registered trigger domain
+  # plus `Observation` look-back heads for template coverage checks.
   @doc false
   def __manifest_clauses__ do
     heads =
@@ -48,13 +89,17 @@ defmodule Preme.Triggers.Collection do
     Map.put(Preme.Triggers.Observation.__manifest_clauses__(), "extract_subjects/3", heads)
   end
 
-  # --- Stage 3: Trigger Collection (CR 603.2, 603.6, 603.10) ---
+  # --- Stage 3: trigger collection (CR 603.2, 603.6, 603.10) ---
 
   @doc """
   Collects all triggered abilities caused by `executed_events` using
   `before_state` (for CR 603.10a look-back triggers) and `after_state` (for
-  standard triggers), queuing `%Preme.PendingTrigger{}` entries onto
-  `after_state.pending_triggers`.
+  standard triggers, delayed triggers, madness, and state triggers), queuing
+  `%Preme.PendingTrigger{}` entries onto `after_state.pending_triggers` and
+  returning `{next_state, trigger_queued_events}`.
+
+  Returns `{after_state, []}` immediately if the game is `:finished` or
+  `executed_events` is empty.
   """
   @spec collect(GameState.t(), [Events.event()], GameState.t()) ::
           {GameState.t(), [Events.event()]}
@@ -86,10 +131,11 @@ defmodule Preme.Triggers.Collection do
      Enum.reverse(rev_events) ++ delayed_events ++ madness_events ++ st_events}
   end
 
-  # --- Collection Internals ---
+  # --- Batching, observer pruning, and queueing helpers ---
 
-  # Query departures on the pre-event board once. The queue still checks
-  # controllers on the live board and emits grouped sacrifices last.
+  # CR 603.10a: Query leaves-the-battlefield departures on `before` once using
+  # pre-departure characteristics; controller departure is still checked on `live`,
+  # and grouped sacrifice batches are appended after the event stream.
   defp prepare_departures(work, before, live) do
     if Enum.any?(work, &Departure.move?/1) do
       chars = Characteristics.all(before)
@@ -113,8 +159,9 @@ defmodule Preme.Triggers.Collection do
     end
   end
 
-  # Only matching abilities enter the queue. Keep the original position
-  # of each hit relative to unrelated events. Total matches come last.
+  # Only matching abilities enter the queue. Keep each per-hit match at its
+  # original stream position relative to unrelated events; aggregated source and
+  # recipient totals are appended after the stream.
   defp prepare_damage(events, state) do
     hits = for {%Events.DealDamage{} = hit, i} <- Enum.with_index(events), do: {i, hit}
 
@@ -283,6 +330,8 @@ defmodule Preme.Triggers.Collection do
     end)
   end
 
+  # Skip `{:library, _}` unless an off-board static filter or dynamic floating
+  # continuous effect could grant a library-active triggered ability.
   defp candidate_trigger_oids(%GameState{} = scan_state) do
     summary = ObjectCache.sync(scan_state.objects)
 
@@ -331,6 +380,8 @@ defmodule Preme.Triggers.Collection do
     end
   end
 
+  # Dynamic (un-locked) floating effects touching layers 1, 4, or 6 could alter
+  # characteristics or grant triggers on library cards, so fall back to a full scan.
   defp ce_may_grant_library_trigger?(%ContinuousEffect{
          affected_object_ids: oids,
          modifications: mods

@@ -1,9 +1,18 @@
 defmodule Preme.Triggers.Definition do
   @moduledoc """
-  CR 603.2c and 700.1. Each matcher is a predicate in a domain.
-  The second component identifies what counts as one occurrence within
-  an observation. State triggers and paid keyword instances have their
-  own collection paths.
+  Registry mapping each trigger event matcher to its `{domain, unit}` pair
+  (CR 603.2c, CR 700.1).
+
+  Each matcher is handled by a trigger domain module (`extract_subjects/3`),
+  paired with an occurrence unit atom that defines what counts as a single
+  occurrence within one observation. Used by `Preme.Triggers.Collection` to
+  query damage and departure batches, by `Preme.Triggers.Occurrences` to
+  deduplicate `{:any_of, arms}` matches, and by `Preme.IR.Validator` via
+  `validate/1` to reject ambiguous disjunctions.
+
+  State-triggered abilities (`Preme.Triggers.StateTriggers`) and paid keyword
+  instances (`entry_copy_cost`, `copy_cost`, `:enlist` in
+  `Preme.Triggers.Subjects`) use dedicated collection paths outside this table.
   """
   alias Preme.Triggers.{
     Damage,
@@ -53,16 +62,28 @@ defmodule Preme.Triggers.Definition do
     becomes_targeted: {Spells, :target}
   }
 
+  @doc "Returns all registered trigger matcher tags."
   def matchers, do: Map.keys(@definitions)
 
+  @doc "Returns the sorted list of unique trigger domain modules."
   def domains,
     do: @definitions |> Map.values() |> Enum.map(&elem(&1, 0)) |> Enum.uniq() |> Enum.sort()
 
+  @doc """
+  Resolves a trigger matcher (atom or tagged tuple) to `{domain_module, unit}`,
+  or `nil` if unregistered.
+
+  Damage matchers (`{:damage, spec}`) compute their unit dynamically via
+  `Preme.IR.DamageTrigger.unit/1` (`:hit`, `:recipient`, or `:source`).
+  """
   def lookup({:damage, _} = event), do: {Damage, Preme.IR.DamageTrigger.unit(event)}
   def lookup({tag, _}), do: lookup(tag)
   def lookup(matcher), do: Map.get(@definitions, matcher)
 
-  @doc "Which units must this domain observe for the ability?"
+  @doc """
+  Returns the unique occurrence units that `domain` must observe for the given
+  single matcher or `{:any_of, arms}` disjunction.
+  """
   @spec units(term(), module()) :: [atom()]
   def units({:any_of, arms}, domain) when is_list(arms) do
     for arm <- arms, {^domain, unit} <- [lookup(arm)], uniq: true, do: unit
@@ -75,14 +96,21 @@ defmodule Preme.Triggers.Definition do
     end
   end
 
-  # Cycling ruling, 2017-04-18. The discard is the occurrence even
-  # when its cycling cost also produced a CardCycled notification.
+  @doc """
+  Normalizes `{:any_of, arms}` matchers before subject extraction.
+
+  CR 702.29a (cycling ruling): cycling a card emits both `DiscardCard` and
+  `CardCycled`, which are separate stream events. When `:discards_card` is
+  present, `:cycled` is dropped so the single discard acts as the sole
+  triggering occurrence.
+  """
   def predicates(arms) do
     if :discards_card in arms, do: Enum.reject(arms, &(&1 == :cycled)), else: arms
   end
 
-  # A single alternative cannot give the same fact incompatible units
-  # or payloads. Opposite directions of a combat pair are independent.
+  # A single `{:any_of, arms}` disjunction cannot assign incompatible occurrence
+  # units or payload shapes to the same event. Opposite directions of a combat
+  # pair (`:block_pair` vs `:blocked_pair`) are independent and do not conflict.
   @conflicts [
     {Departure, :object, :sacrificer},
     {Combat, :blocker, :block_pair},
@@ -90,6 +118,11 @@ defmodule Preme.Triggers.Definition do
     {Combat, :attacker, :declaration}
   ]
 
+  @doc """
+  Validates an `{:any_of, arms}` matcher list, returning `:ok` or
+  `{:error, {:ambiguous_trigger_grouping, arms}}` when arms combine multiple
+  distinct damage units or any conflicting domain unit pair.
+  """
   def validate(arms) do
     units = Enum.map(arms, &lookup/1)
 

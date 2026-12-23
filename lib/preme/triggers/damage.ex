@@ -1,12 +1,31 @@
 defmodule Preme.Triggers.Damage do
-  @moduledoc "CR 120 and 510. Source totals, object totals and individual hits."
+  @moduledoc """
+  Damage trigger domain (CR 120, CR 510).
+
+  Registered in `Preme.Triggers.Definition` and paired with
+  `Preme.Triggers.DamageBatch` and `Preme.IR.DamageTrigger`. Materializes
+  trigger payloads for recipient totals, source totals, and individual hits
+  during `Preme.Triggers.Collection`, then extracts `{subject_ref, payload}`
+  occurrences via `Preme.Triggers.Occurrences.select/3`.
+  """
   use Preme.Templates.ClauseRecorder, functions: [:extract_subjects]
   alias Preme.Events
   alias Preme.IR.DamageTrigger
   alias Preme.Triggers.DamageBatch
 
-  # These are the historical trigger payloads used by IR.Eval and saved
-  # continuations. They never go back through the event scan.
+  @doc """
+  Materializes the trigger event payload for `query` from `batch`.
+
+  Produces the payload shapes consumed by `extract_subjects/3`,
+  `Preme.IR.Eval`, and serialized prompt continuations:
+    * `{:hit, index}` — the single `Preme.Events.DealDamage` hit struct.
+    * `{:received, oid}` — `%{damage_received_by: oid, amount: total}`.
+    * `{:dealt, src_oid, combat?}` —
+      `%{damage_batch: true, source_id: src_oid, combat?: combat?, amount: total}`.
+
+  These synthetic total payloads are created only for trigger matching and
+  resolution; they are never fed back into the event pipeline.
+  """
   def payload(batch, {:hit, _} = key), do: hd(DamageBatch.hits(batch, key))
 
   def payload(batch, {:received, id} = key),
@@ -20,6 +39,17 @@ defmodule Preme.Triggers.Damage do
       amount: DamageBatch.amount(batch, key)
     }
 
+  @doc """
+  Extracts damage trigger occurrences for a `{:damage, {status, recipient}}`
+  matcher from a materialized `payload`.
+
+  Handles recipient totals (`{:either, :self}`), combat-partitioned source
+  totals (`{status, :any}`), and positive individual `Preme.Events.DealDamage`
+  hits (`:creature`, `:player`, and `:opponent`). For `%Events.DealDamage{}`,
+  the third argument is the `Preme.Triggers.Subjects` context map containing
+  `:ctrl` so `:opponent` can compare the damaged player against the observer's
+  controller.
+  """
   def extract_subjects({:damage, {:either, :self}}, %{damage_received_by: id} = event, _state),
     do: [{{:object, id}, event}]
 
@@ -44,7 +74,7 @@ defmodule Preme.Triggers.Damage do
 
   def extract_subjects(_, _, _), do: []
 
-  # Subjects checks creature characteristics and other_filter on the pair.
+  # `Preme.Triggers.Subjects` enforces creature characteristics and any `other_filter` on the pair.
   defp subject(:creature, {:object, id}, src, hit, _) when is_integer(id),
     do: [{{:combat_pair, src, id}, hit}]
 

@@ -1,22 +1,41 @@
 defmodule Preme.Triggers do
   @moduledoc """
-  CR 603 Triggered Abilities collection and APNAP stacking (`Preme.EventPipeline`
-  Stage 3 and `Preme.SBA` CR 117.5 fixed-point hook).
+  Coordinator for CR 603 triggered-ability collection (`Preme.EventPipeline`
+  Stage 3) and APNAP stacking (`Preme.SBA` CR 117.5 fixed-point hook).
 
-  Ported and adapted from `Pie.Triggers` and `Pie.Triggers.Stacker` (D16):
-    * `collect/3` runs a two-pass scan over each executed event: a CR 603.10a
-      look-back-in-time pass on `before_state` for leaves-the-battlefield
-      events (preserving pre-departure characteristics, effective controller per
-      CR 603.3a, and Stage 2 LKI), and a post-event pass on `after_state` for
-      standard triggers (CR 603.10 / CR 603.6a–b).
-    * Enforces CR 603.4 intervening-`if` conditions, skips lost controllers
-      (avoiding PIE finding #15), and never trusts a `mana_ability?` flag on
-      triggers (avoiding PIE finding #9).
-    * `flush_pending/3` places waiting `%Preme.PendingTrigger{}` entries onto
-      `:stack` in APNAP order (CR 603.3b, D17), pre-removing triggers whose
-      non-stack targets are already unsatisfiable (CR 603.3d) before prompting
-      `:order_triggers`, and routing both single and ordered triggers through
-      per-trigger target selection (`:choose_targets`, CR 603.3d).
+  ## Collection (`Preme.Triggers.Collection`)
+
+    * `collect/3` batches simultaneous counter and damage events, runs a
+      CR 603.10a look-back-in-time pass on `before_state` for leaves-the-battlefield
+      events (preserving pre-departure characteristics, CR 603.3a effective
+      controllers, and Stage 2 LKI), scans remaining post-triggerable events on
+      `after_state`, and collects delayed (CR 603.7), madness (CR 702.35), and
+      state-triggered (CR 603.8) abilities.
+    * Enforces CR 603.4 intervening-`if` conditions and skips triggers whose
+      controller has left the game (CR 800.4a). All collected triggered abilities
+      are queued as `%Preme.PendingTrigger{}` entries rather than bypassing the
+      stack.
+    * Exposes CR 601.2c pre-payment `BecomesTargeted` snapshotting
+      (`collect_becomes_targeted/4`, `enqueue_deferred/2`) and CR 603.2
+      event-object identity helpers (`refers_to_event_object?/1`,
+      `for_entity_id/1`).
+
+  ## APNAP stacking (`flush_pending/3`)
+
+    * Drains `state.pending_triggers` onto `:stack` in APNAP order (CR 603.3b),
+      skipping departed players (CR 800.4a) and tracking active state triggers in
+      `state.in_flight_state_triggers` so they cannot re-trigger mid-flush
+      (CR 603.8).
+    * Pre-removes triggers whose non-stack modes or targets are already
+      unsatisfiable (CR 603.3c–d) before deciding whether to emit
+      `:order_triggers`, then steps every surviving trigger (single or ordered)
+      through `:choose_modes` (CR 603.3c, CR 700.2), `:choose_targets`
+      (CR 603.3d), `:divide_among_targets` (CR 601.2d, CR 603.3d), backup-ability
+      snapshotting (CR 702.165), `:stack` placement, and post-stacking
+      `BecomesTargeted` emission (CR 603.2c).
+    * Provides multiplayer departure recovery (`handle_player_departed/5`,
+      `handle_other_player_departed/5`) and checkpoint determinization
+      (`determinize_prompt/3`) for mid-flush prompts.
   """
 
   alias Preme.Characteristics
@@ -34,6 +53,12 @@ defmodule Preme.Triggers do
   alias Preme.TargetSpec
   alias Preme.Triggers.Collection
 
+  @typedoc """
+  Outcome of advancing trigger stacking or handling a stacking prompt:
+  completes with `{:ok, state, events}`, pauses for player input with
+  `{:awaiting_input, player_id, prompt, state, events}`, or rejects invalid
+  input with `{:error, reason}`.
+  """
   @type step_result ::
           {:ok, GameState.t(), [Events.event()]}
           | {:awaiting_input, Player.id(), Prompt.t(), GameState.t(), [Events.event()]}
@@ -42,32 +67,36 @@ defmodule Preme.Triggers do
   @doc """
   Collects all triggered abilities caused by `executed_events` using
   `before_state` (for CR 603.10a look-back triggers) and `after_state` (for
-  standard triggers), queuing `%Preme.PendingTrigger{}` entries onto
-  `after_state.pending_triggers`.
+  standard triggers, delayed triggers, madness, and state triggers), queuing
+  `%Preme.PendingTrigger{}` entries onto `after_state.pending_triggers`.
   """
   @spec collect(GameState.t(), [Events.event()], GameState.t()) ::
           {GameState.t(), [Events.event()]}
   defdelegate collect(before_state, executed_events, after_state), to: Collection
 
   @doc """
-  CR 603.8: Checks all live objects for state-triggered abilities (`event: :state_trigger`)
-  whose `trigger_condition` currently holds and that do not already have an instance
-  waiting in `pending_triggers` or on `:stack`.
+  Checks all live objects for CR 603.8 state-triggered abilities
+  (`event: :state_trigger`) whose conditions currently hold and that do not
+  already have an instance in `state.pending_triggers`,
+  `state.in_flight_state_triggers`, or `:stack`.
   """
   @spec collect_state_triggers(GameState.t()) :: {GameState.t(), [Events.event()]}
   defdelegate collect_state_triggers(state), to: Collection
 
   @doc """
-  Evaluates a CR 603.4 / CR 608.2a intervening-`if` condition against `state` and `ctx`.
+  Evaluates a CR 603.4 / CR 608.2a intervening-`if` condition against `state`
+  and `ctx`. Returns `true` when `condition` is `nil`.
   """
   @spec evaluate_condition(GameState.t(), term(), map()) :: boolean()
   defdelegate evaluate_condition(state, condition, ctx), to: Collection
 
   @doc """
-  CR 601.2c / CR 603.2c (avoiding PIE finding #13): Snapshots become-targeted
-  triggers (e.g. Ward) at target-selection time BEFORE CR 601.2g–h cost payment,
-  returning deferred trigger templates to be enqueued at CR 601.2i (or discarded
-  on CR 734.1 `:cancel`). Emits once per distinct targeted object.
+  Snapshots "becomes the target of" triggers (such as ward) at CR 601.2c
+  target-selection time before CR 601.2g–h costs are paid, returning deferred
+  trigger entries to enqueue at CR 601.2i (or discard on CR 734.1 `:cancel`).
+
+  CR 603.2c: deduplicates `refs` so each ability triggers at most once per
+  distinct targeted object even if chosen for multiple target slots.
   """
   @spec collect_becomes_targeted(
           GameState.t(),
@@ -78,54 +107,62 @@ defmodule Preme.Triggers do
   defdelegate collect_becomes_targeted(state, refs, stack_oid, controller_id), to: Collection
 
   @doc """
-  CR 601.2i: Enqueues deferred CR 601.2c become-targeted triggers onto
+  Enqueues deferred CR 601.2c `BecomesTargeted` triggers onto
   `state.pending_triggers` once the spell or activated ability finishes being
-  cast/activated, skipping any whose controller has left the game.
+  cast or activated (CR 601.2i), skipping any whose per-turn trigger limit is
+  exhausted or whose controller has left the game (CR 800.4a).
   """
   @spec enqueue_deferred(GameState.t(), [map()]) :: {GameState.t(), [Events.event()]}
   defdelegate enqueue_deferred(state, deferred_list), to: Collection
 
   @doc """
-  CR 603.2: whether a triggered ability's IR refers to the object its trigger event
-  names (`:triggering_object`, a delayed trigger tracking the triggering move, or a
-  target restriction such as `{:same_name_as, :triggering_object}`), inspected over the
-  full unchosen ability: effect, condition, target specs and mode specs.
+  Returns `true` if a triggered ability's IR refers to the object its trigger
+  event names (`:triggering_object`, a delayed trigger tracking the triggering
+  move, or a target restriction such as `{:same_name_as, :triggering_object}`),
+  inspected across the full unchosen ability: `effect`, `condition`, `targets`,
+  and `modes` (CR 603.2).
 
-  `trigger_condition` is not inspected (it is checked at trigger time only and never
-  re-checked at resolution), and neither are `filter` / `other_filter` (trigger-matching
-  predicates). Nested ability scopes (granted abilities, custom specs, reflexive
-  triggers, ...) are never falsely attributed to the outer trigger.
+  `trigger_condition` is excluded (checked only at trigger time, never at
+  resolution), as are `filter` and `other_filter` (trigger-matching predicates).
+  Nested ability scopes (granted abilities, custom specs, reflexive triggers)
+  are not attributed to the outer trigger.
   """
   @spec refers_to_event_object?(map()) :: boolean()
   defdelegate refers_to_event_object?(trigger), to: Collection
 
   @doc """
-  The oracle adapter's `for` key (SCENARIOS.md, 2026-12-10): the `entity_id` of the
-  object an instance's trigger event names, iff the ability's text refers to that object
-  and the trigger event is not a self-only `:self` event (Persist, Undying, Cascade,
-  Storm, whose IR uses `:triggering_object` as a synonym for `:self`). `nil` otherwise.
+  Returns the `entity_id` of the object named by a trigger's event when needed
+  to disambiguate otherwise-identical trigger instances, or `nil` otherwise.
 
-  A map that already carries the computed `for_entity_id` — a prompt summary or a
-  `stack_data` — returns it as it stands: those carry `:event` and `:filter` no more once
-  the trigger is on the stack, so recomputing `self_only_event_trigger?/2` over them would
-  read `nil` for both and hand a self-only trigger (Persist, Undying, Cascade, Storm) an
-  identity it does not have.
+  Returns a non-`nil` `entity_id` iff the ability's IR refers to the event
+  object and the trigger is not a self-only `:self` event (`persist`, `undying`,
+  `cascade`, `storm`, whose IR uses `:triggering_object` as a synonym for
+  `:self`).
 
-  CR 603.3 / CR 603.3c: the ability on the stack has the text of the ability that created
-  it, so a trigger judged by the cached field it carries — `%PendingTrigger.event_object.refers?`
-  or a prompt summary's `refers_to_event_object?` — is never recomputed over narrowed IR:
-  `handle_trigger_choose_modes/4` clears `modes` and replaces them with the chosen mode's
-  IR, so a modal trigger whose *other* mode refers to the event object would otherwise lose
-  its `for` identity at `:choose_targets` and on `:stack`.
+  A map that already carries a precomputed `:for_entity_id` (such as a prompt
+  summary or `stack_data`) returns it directly, since stacked triggers no longer
+  carry `:event` or `:filter` and recomputing would misclassify self-only
+  triggers.
+
+  CR 603.3 / CR 603.3c: relies on the cached `refers?` flag captured before
+  modal narrowing (`%PendingTrigger{event_object: %{refers?: _}}` or a summary's
+  `:refers_to_event_object?`) so narrowing `modes` during
+  `handle_trigger_choose_modes/4` does not drop the event-object identity when
+  another unchosen mode referenced that object.
   """
   @spec for_entity_id(map()) :: GameObject.entity_id() | nil
   defdelegate for_entity_id(trigger_or_summary), to: Collection
 
+  # Exposes the combined trigger-matcher clause manifest for template coverage checks.
   @doc false
   defdelegate __manifest_clauses__(), to: Collection
 
-  # --- CR 603.3b & CR 603.3d: APNAP Stacking, :order_triggers & :choose_targets ---
+  # --- Multiplayer departure recovery during trigger stacking (CR 800.4a) ---
 
+  # Prompt departure hook invoked when the player currently prompted for trigger
+  # ordering, modes, targets, or division leaves the game (CR 800.4a): drops their
+  # remaining triggers, prunes any of their in-flight state triggers, and resumes
+  # APNAP stacking for surviving players.
   @doc false
   def handle_player_departed(
         %GameState{} = state,
@@ -164,6 +201,10 @@ defmodule Preme.Triggers do
 
   def handle_player_departed(_state, _prompt, _fun, _ctx, _events), do: :fallback
 
+  # Prompt departure hook invoked when a different player leaves the game while
+  # a stacking prompt is open (CR 800.4a): prunes the departed player's queued
+  # triggers and refreshes or removes the active prompt if their departure
+  # invalidated legal targets or modes.
   @doc false
   def handle_other_player_departed(
         %GameState{} = state,
@@ -360,8 +401,15 @@ defmodule Preme.Triggers do
   defp departed_triggers_from_ctx(_ctx), do: []
 
   @doc """
-  Flushes all `state.pending_triggers` onto `:stack` in APNAP order (CR 603.3b),
-  then invokes `apply(mod, fun, [state, ctx, events])`.
+  Flushes all queued `state.pending_triggers` onto `:stack` in APNAP order
+  (CR 603.3b), then invokes `apply(mod, fun, [state, ctx, events])`.
+
+  Skips triggers controlled by players who have left the game (CR 800.4a) and
+  records in-flight state triggers in `state.in_flight_state_triggers` until
+  each is stacked or the flush completes so they cannot re-fire mid-flush
+  (CR 603.8). Pauses with `{:awaiting_input, ...}` whenever a player must order
+  multiple triggers, choose modes, choose targets, or divide an amount among
+  targets.
   """
   @spec flush_pending(GameState.t(), [Events.event()], {module(), atom(), map()}) :: step_result()
   def flush_pending(%GameState{pending_triggers: []} = state, prior_events, {mod, fun, ctx}) do
@@ -387,13 +435,10 @@ defmodule Preme.Triggers do
     process_apnap_players(cleared, apnap, live_triggers, prior_events, on_complete)
   end
 
-  @doc """
-  Serializable continuation callback for `:order_triggers` prompts (CR 603.3b).
-
-  Expects `chosen_order` as a permutation of `prompt.options.trigger_ids` in
-  bottom-to-top stacking order (pushed sequentially onto `:stack` so the last
-  element becomes topmost and resolves first).
-  """
+  # Serializable continuation for `:order_triggers` prompts (CR 603.3b).
+  # Expects `chosen_order` as a permutation of `prompt.options.trigger_ids` in
+  # bottom-to-top stacking order (the last element becomes topmost and resolves first).
+  @doc false
   @spec handle_order_triggers(GameState.t(), Prompt.t(), term(), map()) :: step_result()
   def handle_order_triggers(
         %GameState{} = state,
@@ -429,10 +474,10 @@ defmodule Preme.Triggers do
 
   def handle_order_triggers(_state, _prompt, _answer, _ctx), do: {:error, :invalid_trigger_order}
 
-  @doc """
-  Serializable continuation callback for triggered-ability `:choose_modes`
-  prompts (CR 603.3c / CR 700.2). Mandatory triggers cannot be cancelled.
-  """
+  # Serializable continuation for triggered-ability `:choose_modes` prompts
+  # (CR 603.3c, CR 700.2). Mandatory triggers cannot be cancelled; chosen modes
+  # are compiled into the trigger and propagated to remaining unique-mode copies.
+  @doc false
   @spec handle_trigger_choose_modes(GameState.t(), Prompt.t(), term(), map()) :: step_result()
   def handle_trigger_choose_modes(
         %GameState{} = state,
@@ -492,10 +537,9 @@ defmodule Preme.Triggers do
     end
   end
 
-  @doc """
-  Serializable continuation callback for triggered-ability `:choose_targets`
-  prompts (CR 603.3d). Mandatory triggers cannot be cancelled.
-  """
+  # Serializable continuation for triggered-ability `:choose_targets` prompts
+  # (CR 603.3d). Mandatory triggers cannot be cancelled.
+  @doc false
   @spec handle_trigger_choose_targets(GameState.t(), Prompt.t(), term(), map()) :: step_result()
   def handle_trigger_choose_targets(
         %GameState{} = state,
@@ -535,9 +579,9 @@ defmodule Preme.Triggers do
     end
   end
 
-  @doc """
-  Continuation callback for trigger `:divide_among_targets` prompts (CR 601.2d / CR 603.3d).
-  """
+  # Serializable continuation for triggered-ability `:divide_among_targets` prompts
+  # (CR 601.2d, CR 603.3d).
+  @doc false
   @spec handle_trigger_divide_among_targets(GameState.t(), Prompt.t(), term(), map()) ::
           step_result()
   def handle_trigger_divide_among_targets(
@@ -581,7 +625,7 @@ defmodule Preme.Triggers do
     end
   end
 
-  # --- Stacking Internals (CR 603.3b & CR 603.3d) ---
+  # --- APNAP stacking, modal/target announcement, and stack placement (CR 603.3b–d) ---
 
   defp process_apnap_players(state, [], _remaining_triggers, acc_events, {mod, fun, ctx}) do
     cleaned = %{state | in_flight_state_triggers: MapSet.new()}
@@ -1062,6 +1106,9 @@ defmodule Preme.Triggers do
     }
   end
 
+  # CR 700.2d: For "choose one that hasn't been chosen" triggers scoped to an
+  # object, exclude modes recorded on the live object, its LKI, or prior copies
+  # stacked earlier in the same flush.
   defp available_modes(
          state,
          %PendingTrigger{modes: modes, unique_modes: %{per_object?: true}} = t
@@ -1319,7 +1366,7 @@ defmodule Preme.Triggers do
         _ -> nil
       end
 
-    # CR 603.2c / CR 603.3d: Emit BecomesTargeted once per distinct targeted object (e.g. Ward).
+    # CR 603.2c / CR 603.3d: Emit BecomesTargeted once per distinct targeted object (e.g. ward).
     target_events =
       if stack_oid != nil do
         chosen_targets
@@ -1407,6 +1454,8 @@ defmodule Preme.Triggers do
     :handle_trigger_divide_among_targets
   ]
 
+  # Stacking prompts expose only public trigger metadata, so checkpoint
+  # determinization returns them unchanged without rebinding hidden cards.
   @doc false
   @spec determinize_prompt(GameState.t(), Prompt.t(), map()) ::
           {:ok, Prompt.t()} | {:error, :incompatible_checkpoint}

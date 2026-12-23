@@ -1,5 +1,16 @@
 defmodule Preme.Triggers.StateTriggers do
-  @moduledoc "CR 603.8. Queue state triggers and suppress duplicates until resolution."
+  @moduledoc """
+  Evaluates and queues CR 603.8 state-triggered abilities (`event: :state_trigger`),
+  invoked by `Preme.Triggers.Collection` (both at the end of `collect/3` and via
+  `Preme.Triggers.collect_state_triggers/1`).
+
+  Fast-paths out via `Preme.Layers.ObjectCache` (`state_trigger_count`) and
+  floating continuous-effect inspection (`Preme.Layers.CardMeta.mods_have_state_trigger?/1`)
+  when no object or effect can carry a state trigger. Suppresses re-triggering
+  for `{source_object_id, ability_id}` while an instance is already waiting in
+  `state.pending_triggers`, in flight during `Preme.Triggers.flush_pending/3`
+  (`state.in_flight_state_triggers`), or on `:stack` (CR 603.8).
+  """
   alias Preme.Characteristics
   alias Preme.ContinuousEffect
   alias Preme.Events
@@ -13,9 +24,14 @@ defmodule Preme.Triggers.StateTriggers do
   import Preme.Triggers.Queue, only: [player_lost?: 2, maybe_queue_trigger: 4]
 
   @doc """
-  CR 603.8: Checks all live objects for state-triggered abilities (`event: :state_trigger`)
-  whose `trigger_condition` currently holds and that do not already have an instance
-  waiting in `pending_triggers` or on `:stack`.
+  Checks all live objects for CR 603.8 state-triggered abilities
+  (`event: :state_trigger`) whose conditions currently hold and that do not
+  already have an instance in `state.pending_triggers`,
+  `state.in_flight_state_triggers`, or `:stack`.
+
+  Returns `{state, []}` immediately if the game is `:finished` or no object or
+  floating continuous effect can provide a state trigger. Skips abilities
+  controlled by players who have left the game (CR 800.4a).
   """
   @spec collect_state_triggers(GameState.t()) :: {GameState.t(), [Events.event()]}
   def collect_state_triggers(%GameState{status: :finished} = state) do

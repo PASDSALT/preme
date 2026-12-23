@@ -238,6 +238,13 @@ defmodule Preme.Determinize do
           acc
       end)
 
+    objects =
+      Enum.reduce(Zones.ids(state, :stack), objects, fn oid, acc ->
+        Map.update!(acc, oid, fn obj ->
+          %{obj | stack_data: sample_trigger(obj.stack_data, moves, objects)}
+        end)
+      end)
+
     frozen = Map.new(state.frozen_library_tops, fn {pid, id} -> {pid, Map.get(moves, id, id)} end)
 
     %{
@@ -245,10 +252,44 @@ defmodule Preme.Determinize do
       | zones: zones,
         objects: objects,
         frozen_library_tops: frozen,
+        pending_triggers: Enum.map(state.pending_triggers, &sample_trigger(&1, moves, objects)),
         seed: seed,
         rng: GameState.init_rng(seed),
         pending_prompt: rewrite(state.pending_prompt, moves, seed)
     }
+  end
+
+  # Trigger payloads refer to slots in the sampled world. Never rewrite
+  # unrelated integers such as draw counts, amounts, turns or player ids.
+  defp sample_trigger(%{triggering_event: event} = data, moves, objects) when is_map(event) do
+    %{data | triggering_event: sample_event(event, moves, objects)}
+  end
+
+  defp sample_trigger(data, _, _), do: data
+
+  defp sample_event(event, moves, objects) do
+    sampled =
+      Enum.reduce(Map.to_list(event), event, fn
+        {k, id}, acc when k in [:object_id, :new_object_id, :revealed_card_id, :source_id] ->
+          Map.put(acc, k, Map.get(moves, id, id))
+
+        {k, ids}, acc when k in [:top, :bottom, :graveyard, :object_ids] and is_list(ids) ->
+          Map.put(acc, k, Enum.map(ids, &Map.get(moves, &1, &1)))
+
+        {k, %_{} = child}, acc when k in [:move, :event] ->
+          Map.put(acc, k, sample_event(child, moves, objects))
+
+        _, acc ->
+          acc
+      end)
+
+    id = Map.get(sampled, :new_object_id) || Map.get(sampled, :object_id)
+
+    if Map.has_key?(sampled, :entity_id) and Map.has_key?(moves, id) do
+      %{sampled | entity_id: Map.fetch!(objects, id).entity_id}
+    else
+      sampled
+    end
   end
 
   # Walk nested prompt continuations to re-apply `apply_moves/3` to every embedded

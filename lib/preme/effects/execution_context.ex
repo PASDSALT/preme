@@ -14,11 +14,7 @@ defmodule Preme.Effects.ExecutionContext do
   alias Preme.Player
   alias Preme.Predicate
 
-  @doc """
-  Records `batch_events` into any active `:let` capture stack in `env` and tracks public-zone
-  object ID transitions in `:"$moved_objects"` (CR 400.7j).
-  """
-  def record_batch_events(env, batch_events) when is_list(batch_events) do
+  defp record_batch_events(env, batch_events) when is_list(batch_events) do
     env
     |> Bindings.record(batch_events)
     |> record_public_zone_moves(batch_events)

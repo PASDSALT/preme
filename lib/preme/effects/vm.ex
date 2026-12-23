@@ -7925,11 +7925,6 @@ defmodule Preme.Effects.VM do
     )
   end
 
-  # Internal helper recording batch events into active `:let` captures for
-  # `Preme.Effects.LibraryActions` and VM continuations.
-  @doc false
-  defdelegate record_batch_events(env, events), to: Preme.Effects.ExecutionContext
-
   # Pipeline continuation after phase 1 (exile from graveyards) of `:living_swap`
   # (CR 608.2c): sacrifices matching battlefield permanents before phase 3 return.
   @doc false
@@ -8565,14 +8560,7 @@ defmodule Preme.Effects.VM do
         %{state | exile_links: (state.exile_links || []) ++ new_links}
       end
 
-    next_env = record_batch_events(env, batch_events)
-
-    next_ctx =
-      if non_reversible_vm_events?(batch_events) do
-        Map.put(ctx, :effect_non_reversible?, true)
-      else
-        ctx
-      end
+    {next_ctx, next_env} = ExecutionContext.after_batch(ctx, env, caller_events, batch_events)
 
     step(next_state, rest, next_ctx, next_env, caller_events, on_complete)
   end
@@ -9165,7 +9153,7 @@ defmodule Preme.Effects.VM do
         caller_events,
         batch_events
       ) do
-    next_env = record_batch_events(env, batch_events)
+    {ctx, next_env} = ExecutionContext.after_batch(ctx, env, caller_events, batch_events)
 
     eff_count =
       case Enum.find(batch_events, &match?(%Events.Explore{}, &1)) do

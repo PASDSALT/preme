@@ -62,6 +62,7 @@ defmodule Preme.Effects.LibraryActions do
   """
 
   alias Preme.Characteristics
+  alias Preme.Effects.ExecutionContext
   alias Preme.Effects.LibraryChoice
   alias Preme.Effects.VM
   alias Preme.EventPipeline
@@ -1246,7 +1247,7 @@ defmodule Preme.Effects.LibraryActions do
     # CR 701.24b: "reveal it, then shuffle and put that card on top."
     shuffle_events = Enum.map(shuffle_pids, &%Events.ShuffleLibrary{player_id: &1})
     {s2, shuf_emitted} = EventPipeline.apply_all(state, shuffle_events)
-    next_env = VM.record_batch_events(env, shuf_emitted)
+    {ctx, next_env} = ExecutionContext.after_batch(ctx, env, events, shuf_emitted)
 
     top_events =
       Enum.flat_map(live_searches, fn
@@ -1359,12 +1360,7 @@ defmodule Preme.Effects.LibraryActions do
 
     {next_state, shuf_emitted} = EventPipeline.apply_all(state, shuffle_events)
     all_batch = batch_events ++ shuf_emitted
-    next_env = VM.record_batch_events(k.env, all_batch)
-
-    next_ctx =
-      if Events.non_reversible?(all_batch),
-        do: Map.put(k.ctx, :effect_non_reversible?, true),
-        else: k.ctx
+    {next_ctx, next_env} = ExecutionContext.after_batch(k.ctx, k.env, events, all_batch)
 
     VM.resume(next_state, k.frames, next_ctx, next_env, events ++ shuf_emitted, k.on_complete)
   end
@@ -1770,7 +1766,7 @@ defmodule Preme.Effects.LibraryActions do
         events,
         batch_events
       ) do
-    next_env = VM.record_batch_events(env, batch_events)
+    {ctx, next_env} = ExecutionContext.after_batch(ctx, env, events, batch_events)
     dest = Map.get(k, :dest)
 
     # CR 701.20e / CR 800.4a: When `dest == :library_top`, keep chosen card(s) at the head
@@ -2968,12 +2964,7 @@ defmodule Preme.Effects.LibraryActions do
         events,
         batch_events
       ) do
-    next_env = VM.record_batch_events(env, batch_events)
-
-    next_ctx =
-      if Events.non_reversible?(batch_events),
-        do: Map.put(ctx, :effect_non_reversible?, true),
-        else: ctx
+    {next_ctx, next_env} = ExecutionContext.after_batch(ctx, env, events, batch_events)
 
     VM.resume(state, rest, next_ctx, next_env, events, on_complete)
   end

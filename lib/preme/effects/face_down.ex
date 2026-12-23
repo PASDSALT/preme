@@ -168,7 +168,7 @@ defmodule Preme.Effects.FaceDown do
         caller_events,
         batch_events
       ) do
-    next_env = ExecutionContext.record_batch_events(env, batch_events)
+    {ctx, next_env} = ExecutionContext.after_batch(ctx, env, caller_events, batch_events)
     next_meta = %{meta | ctx: ctx, env: next_env}
     run_manifest_or_cloak_library_loop(state, next_meta, caller_events)
   end
@@ -307,7 +307,7 @@ defmodule Preme.Effects.FaceDown do
         caller_events,
         batch_events
       ) do
-    next_env = ExecutionContext.record_batch_events(env, batch_events)
+    {ctx, next_env} = ExecutionContext.after_batch(ctx, env, caller_events, batch_events)
 
     vm = %{
       frames: rest,
@@ -528,7 +528,7 @@ defmodule Preme.Effects.FaceDown do
         caller_events,
         batch_events
       ) do
-    next_env = ExecutionContext.record_batch_events(env, batch_events)
+    {ctx, next_env} = ExecutionContext.after_batch(ctx, env, caller_events, batch_events)
     src_oid = Map.get(ctx, :source_object_id)
 
     attach_evs =
@@ -585,7 +585,7 @@ defmodule Preme.Effects.FaceDown do
         caller_events,
         batch_events
       ) do
-    next_env = ExecutionContext.record_batch_events(env, batch_events)
+    {ctx, next_env} = ExecutionContext.after_batch(ctx, env, caller_events, batch_events)
 
     run_manifest_dread_players(
       state,

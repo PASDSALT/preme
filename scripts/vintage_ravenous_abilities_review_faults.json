@@ -20,9 +20,9 @@
       }
     },
     {
-      "find": "replace_with: {:enters_with_counters, \"+1/+1\", :x},\n      text: \"Ravenous\"",
+      "find": "replace_with: [{:counters, \"+1/+1\", :x}],\n      text: \"Ravenous\"",
       "replace": {
-        "charge_counters": "replace_with: {:enters_with_counters, \"charge\", :x},\n      text: \"Ravenous\""
+        "charge_counters": "replace_with: [{:counters, \"charge\", :x}],\n      text: \"Ravenous\""
       }
     },
     {

@@ -3,15 +3,15 @@
   "test": "test/preme/vintage_converge*_test.exs",
   "edits": [
     {
-      "find": "defp entry_modification(mod, ev, info) when mod in [:sunburst, :plus_one_per_color_spent] do",
+      "find": "count -> [{:counters, entry_counter_kind(kind, info), count}]",
       "replace": {
-        "skip_converge": "defp entry_modification(:plus_one_per_color_spent, _ev, _info), do: nil\n  defp entry_modification(:sunburst = mod, ev, info) do"
+        "skip_converge": "count -> if kind == :sunburst, do: [{:counters, entry_counter_kind(kind, info), count}], else: []"
       }
     },
     {
-      "find": "defp entry_counter_kind(:plus_one_per_color_spent, _info), do: \"+1/+1\"",
+      "find": "defp entry_counter_kind(kind, _info), do: kind",
       "replace": {
-        "charge_not_growth": "defp entry_counter_kind(:plus_one_per_color_spent, _info), do: \"charge\""
+        "charge_not_growth": "defp entry_counter_kind(_kind, _info), do: \"charge\""
       }
     },
     {

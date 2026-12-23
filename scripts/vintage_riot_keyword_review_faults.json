@@ -3,9 +3,9 @@
   "test": "test/preme/vintage_riot*_test.exs",
   "edits": [
     {
-      "find": "replace_with: :riot_optional_counter,",
+      "find": "replace_with: {:optional, :riot, [{:counters, \"+1/+1\", 1}], [{:grant, :haste}]},",
       "replace": {
-        "mandatory_counter": "replace_with: {:enters_with_counters, \"+1/+1\", 1},"
+        "mandatory_counter": "replace_with: [{:counters, \"+1/+1\", 1}],"
       }
     }
   ]

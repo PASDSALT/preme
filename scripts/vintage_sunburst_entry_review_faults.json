@@ -5,8 +5,8 @@
     {
       "find": "info.abilities\n    |> Enum.filter(&matching_entering_ability?(state, ev, info, &1))",
       "replace": {
-        "omit_sunburst": "info.abilities\n    |> Enum.filter(&matching_entering_ability?(state, ev, info, &1))\n    |> Enum.reject(&(&1.replace_with == :sunburst))",
-        "copied_keyword_lost": "info.abilities\n    |> Enum.filter(&matching_entering_ability?(state, ev, info, &1))\n    |> Enum.reject(&(copy_gen > 0 and &1.replace_with == :sunburst))",
+        "omit_sunburst": "info.abilities\n    |> Enum.filter(&matching_entering_ability?(state, ev, info, &1))\n    |> Enum.reject(&(&1.replace_with == [{:counters, :sunburst, :colors_spent}]))",
+        "copied_keyword_lost": "info.abilities\n    |> Enum.filter(&matching_entering_ability?(state, ev, info, &1))\n    |> Enum.reject(&(copy_gen > 0 and &1.replace_with == [{:counters, :sunburst, :colors_spent}]))",
         "collapse_instances": "info.abilities\n    |> Enum.filter(&matching_entering_ability?(state, ev, info, &1))\n    |> Enum.uniq_by(& &1.replace_with)"
       }
     },
@@ -26,18 +26,18 @@
       }
     },
     {
-      "find": "count -> {:enters_with_counters, entry_counter_kind(mod, info), count}",
+      "find": "count -> [{:counters, entry_counter_kind(kind, info), count}]",
       "replace": {
-        "four_color_ceiling": "count -> {:enters_with_counters, entry_counter_kind(mod, info), min(count, 4)}",
-        "count_cost": "count -> {:enters_with_counters, entry_counter_kind(mod, info), if(mod == :sunburst, do: info.chars.mana_value, else: count)}"
+        "four_color_ceiling": "count -> [{:counters, entry_counter_kind(kind, info), min(count, 4)}]",
+        "count_cost": "count -> [{:counters, entry_counter_kind(kind, info), if(kind == :sunburst, do: info.chars.mana_value, else: count)}]"
       }
     },
     {
-      "find": "case colors_spent_to_cast(ev) do\n      0 -> nil",
+      "find": "case colors_spent_to_cast(ev) do\n          0 -> []",
       "replace": {
-        "zero_still_orders": "case colors_spent_to_cast(ev) do\n      0 -> {:enters_with_counters, \"charge\", 0}",
-        "colorless_color": "case colors_spent_to_cast(ev) do\n      0 -> if(is_struct(ev, Events.MoveZone) and :C in Events.MoveZone.meta(ev, :mana_types_spent, []), do: {:enters_with_counters, entry_counter_kind(mod, info), 1})",
-        "uncast_copy": "case colors_spent_to_cast(ev) do\n      0 -> if(match?(%Events.MoveZone{reason: :resolve_spell, cast?: false}, ev), do: {:enters_with_counters, entry_counter_kind(mod, info), 1})"
+        "zero_still_orders": "case colors_spent_to_cast(ev) do\n          0 -> [{:counters, \"charge\", 0}]",
+        "colorless_color": "case colors_spent_to_cast(ev) do\n          0 -> if(is_struct(ev, Events.MoveZone) and :C in Events.MoveZone.meta(ev, :mana_types_spent, []), do: [{:counters, entry_counter_kind(kind, info), 1}], else: [])",
+        "uncast_copy": "case colors_spent_to_cast(ev) do\n          0 -> if(match?(%Events.MoveZone{reason: :resolve_spell, cast?: false}, ev), do: [{:counters, entry_counter_kind(kind, info), 1}], else: [])"
       }
     },
     {

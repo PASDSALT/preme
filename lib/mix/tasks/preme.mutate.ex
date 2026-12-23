@@ -89,6 +89,9 @@ defmodule Mix.Tasks.Preme.Mutate do
         Map.put(acc, name, {String.to_integer(hits), status})
       end)
 
+    # The combined tap and choice mutation now targets one shared part.
+    expected = Map.replace!(expected, "enters-tapped-and-choose-untapped", {1, "ready"})
+
     for %{"name" => name, "file" => file, "old" => old, "all" => all} <- bugs do
       hits = length(:binary.matches(File.read!(file), old))
       available = hits == 1 or (hits > 1 and all)

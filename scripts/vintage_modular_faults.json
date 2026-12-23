@@ -3,10 +3,10 @@
   "test": "test/preme/vintage_modular_test.exs",
   "edits": [
     {
-      "find": "replace_with: {:enters_with_counters, \"+1/+1\", n},\n      text: \"Modular #{n}\"",
+      "find": "replace_with: [{:counters, \"+1/+1\", n}],\n      text: \"Modular #{n}\"",
       "replace": {
-        "one_on_entry": "replace_with: {:enters_with_counters, \"+1/+1\", 1},\n      text: \"Modular #{n}\"",
-        "cap_at_three": "replace_with: {:enters_with_counters, \"+1/+1\", min(n, 3)},\n      text: \"Modular #{n}\""
+        "one_on_entry": "replace_with: [{:counters, \"+1/+1\", 1}],\n      text: \"Modular #{n}\"",
+        "cap_at_three": "replace_with: [{:counters, \"+1/+1\", min(n, 3)}],\n      text: \"Modular #{n}\""
       }
     },
     {

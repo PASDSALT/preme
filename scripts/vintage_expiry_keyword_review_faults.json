@@ -3,11 +3,11 @@
   "test": "test/preme/vintage_expiry*_test.exs",
   "edits": [
     {
-      "find": "replace_with: {:enters_with_counters, counter, n},",
+      "find": "replace_with: [{:counters, counter, n}],",
       "replace": {
-        "cap_high_fading": "replace_with: {:enters_with_counters, counter, if(kw == :fading, do: min(n, 5), else: n)},",
-        "cap_high_vanishing": "replace_with: {:enters_with_counters, counter, if(kw == :vanishing, do: min(n, 4), else: n)},",
-        "always_time": "replace_with: {:enters_with_counters, \"time\", n},"
+        "cap_high_fading": "replace_with: [{:counters, counter, if(kw == :fading, do: min(n, 5), else: n)}],",
+        "cap_high_vanishing": "replace_with: [{:counters, counter, if(kw == :vanishing, do: min(n, 4), else: n)}],",
+        "always_time": "replace_with: [{:counters, \"time\", n}],"
       }
     },
     {

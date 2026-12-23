@@ -3,10 +3,10 @@
   "test": "test/preme/vintage_graft*_test.exs",
   "edits": [
     {
-      "find": "replace_with: {:enters_with_counters, \"+1/+1\", n},\n      text: \"Graft #{n}\"",
+      "find": "replace_with: [{:counters, \"+1/+1\", n}],\n      text: \"Graft #{n}\"",
       "replace": {
-        "cap_printed_count": "replace_with: {:enters_with_counters, \"+1/+1\", min(n, 5)},\n      text: \"Graft #{n}\"",
-        "wrong_entry_counter": "replace_with: {:enters_with_counters, \"charge\", n},\n      text: \"Graft #{n}\""
+        "cap_printed_count": "replace_with: [{:counters, \"+1/+1\", min(n, 5)}],\n      text: \"Graft #{n}\"",
+        "wrong_entry_counter": "replace_with: [{:counters, \"charge\", n}],\n      text: \"Graft #{n}\""
       }
     },
     {

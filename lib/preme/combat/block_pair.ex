@@ -1,17 +1,47 @@
 defmodule Preme.Combat.BlockPair do
-  @moduledoc "Pair restrictions shared by prompts, replies and mandatory block search."
+  @moduledoc """
+  Single-pair (`{blocker_id, attacker_id}`) CR 509.1b blocking legality checks,
+  shared by `Preme.Combat.Blocks` for prompt options, compulsory-pair hints,
+  offer construction, declaration validation, and mandatory-block search.
+
+  Evaluates protection, keyword evasion (`Preme.Combat.Evasion`), continuous
+  attacker- and blocker-side `Preme.RuleEffects` restrictions, and landwalk
+  (CR 702.14c) without checking whole-declaration constraints such as menace,
+  blocker caps, or CR 506.5 solo-block restrictions.
+  """
   alias Preme.{Characteristics, CombatState, GameState, Predicate, RuleEffects, Zones}
   alias Preme.Combat.Evasion
+
+  @doc """
+  Returns `true` if blocker `bid` can legally block attacker `aid` under
+  pair-level blocking restrictions (`validate/5 == :ok`).
+  """
   @spec legal?(integer(), integer(), map(), GameState.t(), RuleEffects.t()) :: boolean()
   def legal?(bid, aid, chars_map, state, rules) do
     validate(bid, aid, chars_map, state, rules) == :ok
   end
 
+  @doc """
+  Validates whether blocker `bid` can legally block attacker `aid` under
+  pair-level CR 509.1b restrictions.
+
+  Checks, in order:
+
+    1. Protection (CR 702.16f) — `{:error, {:blocked_by_protection, bid, aid}}`.
+    2. Keyword evasion via `Preme.Combat.Evasion.check/3` (flying/reach
+       CR 702.9b / CR 702.17b, fear CR 702.36b, intimidate CR 702.13b, skulk
+       CR 702.118b, shadow CR 702.28b with rule-effect overrides, horsemanship
+       CR 702.31b) — `{:error, {reason, bid, aid}}`.
+    3. Attacker-side continuous restrictions (`RuleEffects.can_block_attacker?/6`)
+       — `{:error, {:cant_be_blocked_by, bid, aid}}`.
+    4. Blocker-side continuous restrictions
+       (`RuleEffects.blocker_can_block_attacker?/5`) —
+       `{:error, {:blocker_restricted, bid, aid}}`.
+    5. Landwalk (CR 702.14c) against lands controlled by the attacker's
+       defending player — `{:error, {:blocked_by_landwalk, bid, aid}}`.
+  """
   @spec validate(integer(), integer(), map(), GameState.t(), RuleEffects.t()) ::
           :ok | {:error, term()}
-
-  # CR 702.9b / CR 702.16f / CR 702.17b / CR 702.28b / CR 702.36b / CR 509.1b:
-  # Protection, flying, fear, shadow, landwalk, and continuous evasion/blocker restrictions.
   def validate(bid, aid, chars_map, state, rules) do
     blocker_chars = Map.fetch!(chars_map, bid)
     attacker_chars = Map.fetch!(chars_map, aid)

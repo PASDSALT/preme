@@ -1,7 +1,32 @@
 defmodule Preme.Combat.Evasion do
   @moduledoc """
-  Keyword restrictions for one attacker and one blocker. Evaluate current
-  characteristics after protection and before continuous blocking rules.
+  Single-pair keyword evasion checks for blocker declarations (CR 509.1b).
+
+  Called by `Preme.Combat.BlockPair` for each `{blocker, attacker}` pair using current
+  layer-evaluated characteristics, after protection checks and before continuous
+  rule-effect and landwalk restrictions.
+
+  Evaluates six keyword blocking restrictions in fixed precedence order:
+
+    * Flying / reach (CR 702.9b, CR 702.17b)
+    * Fear (CR 702.36b)
+    * Intimidate (CR 702.13b, CR 105.4)
+    * Skulk (CR 702.118b)
+    * Shadow with `"as though"` rule-effect overrides (CR 702.28b, CR 609.4)
+    * Horsemanship (CR 702.31b)
+  """
+
+  @doc """
+  Checks whether keyword evasion prevents `blocker_chars` from blocking `attacker_chars`.
+
+  `shadow` supplies rule-effect overrides for the candidate blocker:
+
+    * `:ignore?` — blocker may block shadow attackers as though they lacked shadow.
+    * `:as_shadow?` — blocker may block shadow attackers as though it had shadow.
+
+  Returns `:ok` if no keyword evasion forbids the block, or the first failing reason atom:
+  `:cannot_block_flying`, `:cannot_block_fear`, `:cannot_block_intimidate`,
+  `:cannot_block_skulk`, `:cannot_block_shadow`, or `:cannot_block_horsemanship`.
   """
   @spec check(map(), map(), %{ignore?: boolean(), as_shadow?: boolean()}) :: :ok | atom()
   def check(attacker_chars, blocker_chars, shadow) do
@@ -15,7 +40,8 @@ defmodule Preme.Combat.Evasion do
       intimidate_unblockable?(attacker_chars, blocker_chars) ->
         :cannot_block_intimidate
 
-      # CR 702.118b: compare current powers at declaration, including ties.
+      # CR 702.118b: Skulk forbids blockers whose current power strictly exceeds the
+      # attacker's power at declaration; equal power may still block.
       skulk_unblockable?(attacker_chars, blocker_chars) ->
         :cannot_block_skulk
 
@@ -33,6 +59,7 @@ defmodule Preme.Combat.Evasion do
   defp skulk_unblockable?(attacker_chars, blocker_chars),
     do: :skulk in attacker_chars.keywords and blocker_chars.power > attacker_chars.power
 
+  # CR 702.9b / CR 702.17b: Flying requires the blocker to have flying or reach.
   defp flying_unblockable?(attacker_chars, blocker_chars) do
     MapSet.member?(attacker_chars.keywords, :flying) and
       not MapSet.member?(blocker_chars.keywords, :flying) and
@@ -46,6 +73,7 @@ defmodule Preme.Combat.Evasion do
       not MapSet.member?(blocker_chars.keywords, :horsemanship)
   end
 
+  # CR 702.36b: Fear allows only artifact creatures and/or black creatures to block.
   defp fear_unblockable?(attacker_chars, blocker_chars) do
     MapSet.member?(attacker_chars.keywords, :fear) and
       :artifact not in blocker_chars.types and

@@ -1,8 +1,25 @@
 defmodule Preme.Combat.Attacks do
-  @moduledoc "Resolve the active player's attack restrictions against one live snapshot."
+  @moduledoc """
+  Snapshot-based CR 508.1 attacker eligibility and target resolution, called by
+  `Preme.Combat`, `Preme.Combat.Offer`, and (via `Preme.Combat.valid_attack_targets/3`)
+  `Preme.Replacements`.
+
+  Evaluates battlefield creatures, summoning sickness (CR 302.6), `:defender`
+  (CR 702.3b), and continuous `Preme.RuleEffects` restrictions/requirements
+  against one consistent snapshot and hands the normalized facts to
+  `Preme.Combat.AttackDeclaration.new/3`.
+  """
   alias Preme.{Characteristics, GameState, RuleEffects, Zones}
   alias Preme.Combat.AttackDeclaration
 
+  @doc """
+  Builds a `Preme.Combat.AttackDeclaration` plan for `active_pid` from `state`,
+  `chars_map`, and `rules`.
+
+  Includes untapped creatures on `:battlefield` controlled by `active_pid` that
+  are not summoning-sick, lack `:defender`, and pass `RuleEffects.can_attack?/2`,
+  paired with their legal attack targets and any must-attack obligations.
+  """
   @spec prepare(GameState.t(), term(), map(), RuleEffects.t()) :: AttackDeclaration.t()
   def prepare(state, active_pid, chars_map, rules) do
     targets = valid_attack_targets(state, active_pid, chars_map)
@@ -35,7 +52,11 @@ defmodule Preme.Combat.Attacks do
     |> Enum.sort()
   end
 
-  # CR 506.3 / CR 508.1b: Opponents and planeswalkers controlled by opponents.
+  @doc """
+  Returns all legal attack destinations for `active_pid` (CR 506.3, CR 508.1b):
+  `{:player, pid}` for each live opponent, followed by `{:object, oid}` (sorted
+  by object ID) for each opponent-controlled planeswalker on `:battlefield`.
+  """
   @spec valid_attack_targets(GameState.t(), term(), map()) :: list()
   def valid_attack_targets(state, active_pid, chars_map) do
     opponents =

@@ -1,6 +1,57 @@
 defmodule Preme.Turn do
   @moduledoc """
-  CR 500–514 Turn Structure and CR 117 Priority Loop.
+  Coordinator for turn structure (CR 500–514), the priority loop (CR 117),
+  opening-hand actions (CR 103.6, CR 103.8a), and immediate turn termination
+  (CR 725.1).
+
+  ## Opening-hand entry and turn progression
+
+    * `begin_game/1` and `begin_opening_hand_actions/2` prompt every live
+      player in APNAP order for CR 103.6 opening-hand battlefield actions, set
+      the CR 103.8a two-player Turn 1 draw skip on `%Preme.GameState.TurnSchedule{}`,
+      and start Turn 1 via `start_turn/4`.
+    * `start_turn/4` applies turn/phase/step transitions alongside untap
+      phasing (`Preme.Phasing.untap_events/2`), untaps eligible permanents
+      simultaneously through the pausable pipeline (CR 502.3, CR 616.1),
+      expires one-shot untap-prevention effects, and enters `:upkeep` without
+      granting priority in `:untap` (CR 502.4).
+    * `advance_step/2` empties all players' mana pools (CR 500.5) and advances
+      through `:beginning` (`:untap`, `:upkeep`, `:draw`), `:precombat_main`,
+      `:combat` (`:beginning_of_combat`, `:declare_attackers`,
+      `:declare_blockers`, `:combat_damage` with CR 510.4 first-strike/regular
+      split, `:end_of_combat`), `:postcombat_main`, and `:ending` (`:end_step`,
+      `:cleanup`).
+    * Phase boundaries drain LIFO extra phases anchored on
+      `state.turn_schedule.extra_phases_after` while preserving normal turn
+      progression in `pending_phase_queue` (CR 500.8). Cleanup steps repeat
+      when `extra_cleanup?` is set (CR 514.3a), and end-of-turn transitions
+      prune dead object-locked continuous effects and unreferenced last-known
+      information before starting the next player's turn.
+
+  ## Priority loop and timing
+
+    * `pass_priority/2` records priority passes, checks SBAs and triggers before
+      passing priority to the next player (CR 117.3d, CR 117.5), and resolves
+      the top of `:stack` (`Preme.Stack.resolve_top/2`) or advances the step
+      once all active players have passed (CR 117.4).
+    * `grant_priority_with_sba/3` and `grant_priority_preserving_passes/3` run
+      the `Preme.SBA` fixed point before awarding priority; used by
+      `Preme.Engine`, `Preme.Stack`, `Preme.Combat`, and `Preme.SpecialActions`.
+    * `sorcery_timing_check/2` delegates CR 307.1 / CR 305.1 sorcery-speed
+      precondition checks to `Preme.Turn.Timing`.
+
+  ## Ending the turn and prompt integration
+
+    * `end_turn_now/2` implements CR 725.1 immediate turn termination by
+      discarding prior waiting triggers, exiling all stack objects without
+      countering, checking SBAs without flushing triggers, emptying mana pools,
+      clearing combat and scheduled extra phases, and entering `:cleanup`.
+    * Exports serialized prompt continuations (`handle_opening_hand/4`,
+      `handle_cleanup_discard/4`), pipeline/SBA callbacks (`after_*`),
+      multiplayer departure hooks (`handle_player_departed/5`,
+      `handle_other_player_departed/5`), and checkpoint determinization
+      (`determinize_prompt/3`) for `Preme.Engine`, `Preme.EventPipeline`,
+      `Preme.SBA`, and `Preme.Determinize`.
   """
 
   alias Preme.Characteristics
@@ -16,10 +67,16 @@ defmodule Preme.Turn do
   alias Preme.Stack
   alias Preme.Zones
 
+  # --- Opening-hand actions (CR 103.6, CR 103.8a) ---
+
   @doc """
-  Starts Turn 1 from a `:pregame` state (CR 103.6 opening-hand actions in turn
-  order starting with the starting player, then CR 103.8a: in a 2-player game,
-  the starting player skips the draw step of their first turn).
+  Starts Turn 1 from a `:pregame` state by running CR 103.6 opening-hand
+  actions in APNAP order and entering the starting player's first turn
+  (applying the CR 103.8a draw-step skip in two-player games).
+
+  Returns `{:error, :prompt_pending}` if a prompt is already active,
+  `{:error, :not_in_pregame}` if `state.status` is not `:pregame`, or the
+  result of `begin_opening_hand_actions/2`.
   """
   @spec begin_game(GameState.t()) :: term()
   def begin_game(%GameState{status: :pregame, pending_prompt: %Prompt{}}),
@@ -32,8 +89,13 @@ defmodule Preme.Turn do
   def begin_game(%GameState{}), do: {:error, :not_in_pregame}
 
   @doc """
-  CR 103.6 / CR 103.8: Runs opening-hand actions in turn order starting with the
-  starting player, then starts Turn 1, preserving `prior_events`.
+  Runs CR 103.6 opening-hand actions in APNAP order starting with the starting
+  player, then starts Turn 1 (CR 103.8), preserving `prior_events`.
+
+  Called directly by `Preme.GameStart` after mulligans complete and by
+  `begin_game/1`. Returns `{:error, :no_active_players}` if no active players
+  remain, or `{:awaiting_input, player_id, prompt, state, events}` for the
+  first live player's opening-hand prompt.
   """
   @spec begin_opening_hand_actions(GameState.t(), [Events.event()]) :: term()
   def begin_opening_hand_actions(%GameState{status: :pregame} = state, prior_events) do
@@ -47,6 +109,9 @@ defmodule Preme.Turn do
     end
   end
 
+  # Prompt continuation for `:opening_hand` (CR 103.6): validates chosen candidate
+  # card IDs, moves them to `:battlefield` via the pausable pipeline, and advances
+  # to the remaining players.
   @doc false
   def handle_opening_hand(
         %GameState{} = state,
@@ -94,6 +159,8 @@ defmodule Preme.Turn do
   def handle_opening_hand(_state, _prompt, _answer, _meta),
     do: {:error, :invalid_opening_hand_choice}
 
+  # Multiplayer departure hook called by `Preme.Engine` when the prompted player
+  # leaves during `:opening_hand` or `:cleanup_discard` (CR 800.4h).
   @doc false
   def handle_player_departed(
         %GameState{} = state,
@@ -117,6 +184,9 @@ defmodule Preme.Turn do
 
   def handle_player_departed(_state, _prompt, _fun, _ctx, _events), do: :fallback
 
+  # Multiplayer departure hook called by `Preme.Engine` when another player
+  # leaves while a turn prompt is active; prunes departed seats from remaining
+  # opening-hand turns and leaves `:cleanup_discard` prompts unchanged.
   @doc false
   def handle_other_player_departed(
         %GameState{} = state,
@@ -142,6 +212,8 @@ defmodule Preme.Turn do
      %{state | priority_player_id: nil, pending_prompt: prompt}, events}
   end
 
+  # Pipeline continuation invoked after opening-hand battlefield moves resolve;
+  # resumes prompting any remaining players in APNAP order.
   @doc false
   def after_opening_hand_move(%GameState{status: :finished} = state, _ctx, events) do
     {:ok, state, events}
@@ -179,6 +251,8 @@ defmodule Preme.Turn do
     if Preme.Player.lost?(state.players, pid) do
       process_opening_hand_players(state, rest, events)
     else
+      # Prompt every live player even when `candidates` is empty so opponents
+      # cannot infer whether a player holds an opening-hand card.
       hand_oids = Zones.ids(state, {:hand, pid})
       candidates = opening_hand_candidates(state, hand_oids)
       player = Map.fetch!(state.players, pid)
@@ -221,14 +295,28 @@ defmodule Preme.Turn do
     end
   end
 
+  # --- Priority loop and timing (CR 117, CR 307.1) ---
+
   @doc """
-  CR 307.1 / CR 305.1: Sorcery-speed timing check.
+  Checks whether `player_id` currently satisfies sorcery-speed timing
+  preconditions (CR 307.1, CR 305.1): active player, main phase, empty stack.
+
+  Delegates to `Preme.Turn.Timing.sorcery_timing_check/2`. Returns `:ok` or an
+  error tuple naming the unmet precondition.
   """
   @spec sorcery_timing_check(GameState.t(), term()) :: :ok | {:error, atom()}
   defdelegate sorcery_timing_check(state, player_id), to: Preme.Turn.Timing
 
   @doc """
-  CR 117.3d / CR 117.4: Passes priority for `player_id`.
+  Passes priority for `player_id` (CR 117.3d, CR 117.4).
+
+  Returns `{:error, :not_priority_player}` if `player_id` does not currently
+  hold priority. When all active players have passed in succession, clears
+  `passed_priority` and either resolves the top object on `:stack`
+  (`Preme.Stack.resolve_top/2`) or transitions to the next step/phase
+  (`advance_step/2`). Otherwise runs SBAs and flushes pending triggers
+  (CR 117.5) before granting priority to the next player in turn order,
+  clearing `passed_priority` if any SBA or event occurred.
   """
   @spec pass_priority(GameState.t(), term()) :: term()
   def pass_priority(%GameState{priority_player_id: pid}, player_id)
@@ -262,6 +350,8 @@ defmodule Preme.Turn do
     end
   end
 
+  # SBA continuation for `pass_priority/2`: hands priority to the next live
+  # player and resets `passed_priority` if any SBA or event occurred.
   @doc false
   def after_pass_priority_sba(%GameState{status: :finished} = state, _ctx, events, _any_sba?) do
     {:ok, state, events}
@@ -280,7 +370,13 @@ defmodule Preme.Turn do
   end
 
   @doc """
-  Runs SBAs (CR 117.5) and grants priority to `player_id`, clearing `passed_priority`.
+  Runs the SBA and trigger-flushing fixed point (CR 117.5) and grants priority
+  to `player_id` (falling back to the next live player in turn order if
+  `player_id` has left the game), clearing `passed_priority`.
+
+  Preserves `prior_events` and may return `{:ok, state, events}` or
+  `{:awaiting_input, player_id, prompt, state, events}` if SBAs, replacements,
+  or trigger stacking require a player choice.
   """
   @spec grant_priority_with_sba(GameState.t(), term(), [Events.event()]) :: term()
   def grant_priority_with_sba(%GameState{} = state, player_id, prior_events \\ []) do
@@ -291,6 +387,7 @@ defmodule Preme.Turn do
     )
   end
 
+  # SBA continuation for `grant_priority_with_sba/3`.
   @doc false
   def after_priority_sba(%GameState{status: :finished} = state, _ctx, events, _any_sba?) do
     {:ok, state, events}
@@ -303,9 +400,13 @@ defmodule Preme.Turn do
   end
 
   @doc """
-  Runs SBAs (CR 117.5) and grants priority to `player_id`, preserving
-  `state.passed_priority` unless SBAs or triggers fire (CR 117.3d / CR 117.4 /
-  CR 800.4a). Removes the new priority holder from `passed_priority` if
+  Runs the SBA and trigger-flushing fixed point (CR 117.5) and grants priority
+  to `player_id` (or the next live player in turn order), preserving
+  `state.passed_priority` unless SBAs fire or new events are emitted beyond
+  `prior_events` (CR 117.3d, CR 117.4, CR 800.4a).
+
+  Used after multiplayer departures when priority passes without resetting the
+  pass round; deletes the new priority holder from `passed_priority` if
   priority wraps around to a player who had already passed.
   """
   @spec grant_priority_preserving_passes(GameState.t(), term(), [Events.event()]) :: term()
@@ -318,6 +419,7 @@ defmodule Preme.Turn do
     )
   end
 
+  # SBA continuation for `grant_priority_preserving_passes/3`.
   @doc false
   def after_preserved_priority_sba(%GameState{status: :finished} = state, _ctx, events, _any_sba?) do
     {:ok, state, events}
@@ -349,8 +451,17 @@ defmodule Preme.Turn do
     end
   end
 
+  # --- Turn, phase, and step progression (CR 500–513) ---
+
   @doc """
-  Starts a new turn for `active_pid`, running Untap (CR 502) and entering Upkeep.
+  Starts turn `turn_number` for `active_pid`, running the untap step (CR 502)
+  and advancing directly into `:upkeep`, preserving `prior_events`.
+
+  Executes untap phasing (`Preme.Phasing.untap_events/2`, CR 502.1), untaps all
+  eligible tapped permanents controlled by `active_pid` simultaneously through
+  the pausable pipeline (CR 502.3, CR 614.7, CR 616.1), expires one-shot
+  untap-prevention effects (CR 611.2a), and enters `:upkeep` without granting
+  priority during `:untap` (CR 502.4).
   """
   @spec start_turn(GameState.t(), pos_integer(), term(), [Events.event()]) :: term()
   def start_turn(%GameState{} = state, turn_number, active_pid, prior_events) do
@@ -384,6 +495,8 @@ defmodule Preme.Turn do
     )
   end
 
+  # Pipeline continuation invoked after untap-step untapping finishes; expires
+  # one-shot untap-prevention effects and advances directly to `:upkeep`.
   @doc false
   def after_untap(%GameState{status: :finished} = state, _ctx, events), do: {:ok, state, events}
 
@@ -403,8 +516,14 @@ defmodule Preme.Turn do
   end
 
   @doc """
-  Exits the current step/phase (emptying mana pools per CR 500.5) and transitions
-  to the next step/phase or next turn.
+  Exits the current step or phase, empties all players' mana pools (CR 500.5),
+  and transitions to the next step, phase, or turn while preserving
+  `prior_events`.
+
+  Handles Turn 1 draw skipping (CR 103.8a), empty-combat skipping (CR 508.8),
+  second combat damage steps (CR 510.4), combat cleanup (CR 511.3), repeating
+  cleanup steps (CR 514.3a), and LIFO extra phases anchored via
+  `state.turn_schedule` (CR 500.8).
   """
   @spec advance_step(GameState.t(), [Events.event()]) :: term()
   def advance_step(%GameState{} = state, prior_events) do
@@ -544,6 +663,7 @@ defmodule Preme.Turn do
   defp first_step_of_phase(:ending), do: :end_step
 
   defp enter_step(%GameState{} = state, phase, step, prior_events, opts \\ []) do
+    # Reset CR 733.4 mandatory-loop tracking across step/phase boundaries.
     state = %{state | mandatory_loop_tracker: nil}
     force_phase? = Keyword.get(opts, :force_phase_change?, false)
 
@@ -596,6 +716,8 @@ defmodule Preme.Turn do
   defp run_step_entry(_phase, _step, state, events),
     do: grant_priority_with_sba(state, state.active_player_id, events)
 
+  # Pipeline continuation after the draw-step turn-based draw (CR 504.1);
+  # grants priority to the active player.
   @doc false
   def after_draw_step_draw(%GameState{status: :finished} = state, _ctx, events),
     do: {:ok, state, events}
@@ -603,13 +725,16 @@ defmodule Preme.Turn do
   def after_draw_step_draw(%GameState{} = state, _ctx, events),
     do: grant_priority_with_sba(state, state.active_player_id, events)
 
-  # --- CR 725.1: Ending the Turn ---
+  # --- Immediate turn termination (CR 725.1) ---
 
   @doc """
-  CR 725.1a–f: Ends the current turn immediately. Discards waiting
-  triggers, exiles every object on `:stack` (without countering), runs SBAs without
-  priority or trigger stacking, clears combat/extra phases/mana pools, and enters a
-  fresh `:cleanup` step.
+  Ends the current turn immediately (CR 725.1a–f), preserving `prior_events`.
+
+  Discards waiting triggers queued prior to termination, exiles every object on
+  `:stack` without countering, runs SBAs without granting priority or flushing
+  newly queued triggers (leaving any triggers raised during termination for the
+  cleanup step per CR 725.2), empties mana pools, clears combat and scheduled
+  extra phases, and enters a fresh `:cleanup` step.
   """
   @spec end_turn_now(GameState.t(), [Events.event()]) :: term()
   def end_turn_now(%GameState{} = state, prior_events \\ []) do
@@ -637,6 +762,8 @@ defmodule Preme.Turn do
     )
   end
 
+  # Pipeline continuation for `end_turn_now/2` after stack objects are exiled;
+  # checks SBAs without flushing triggers (CR 725.1c).
   @doc false
   def after_end_turn_exile(%GameState{status: :finished} = state, _ctx, events),
     do: {:ok, state, events}
@@ -652,6 +779,8 @@ defmodule Preme.Turn do
     )
   end
 
+  # SBA continuation for `end_turn_now/2`: empties mana pools, clears combat and
+  # scheduled extra phases, and jumps directly into `:cleanup` (CR 725.1d–e).
   @doc false
   def after_end_turn_sba(%GameState{status: :finished} = state, _ctx, events, _any_sba?),
     do: {:ok, state, events}
@@ -676,7 +805,7 @@ defmodule Preme.Turn do
     )
   end
 
-  # --- CR 514: Cleanup Step ---
+  # --- Cleanup step (CR 514) ---
 
   defp enter_cleanup(%GameState{active_player_id: active_pid} = state, prior_events) do
     active_player = Map.fetch!(state.players, active_pid)
@@ -712,6 +841,8 @@ defmodule Preme.Turn do
     end
   end
 
+  # Prompt continuation for `:cleanup_discard` (CR 514.1): validates the chosen
+  # hand cards and applies simultaneous cleanup discards through the pipeline.
   @doc false
   def handle_cleanup_discard(
         %GameState{active_player_id: active_pid} = state,
@@ -762,6 +893,8 @@ defmodule Preme.Turn do
     end
   end
 
+  # Pipeline continuation after cleanup discards finish; proceeds to CR 514.2
+  # damage removal and effect expiration.
   @doc false
   def after_cleanup_discard(%GameState{status: :finished} = state, _ctx, events),
     do: {:ok, state, events}
@@ -784,6 +917,8 @@ defmodule Preme.Turn do
     )
   end
 
+  # Drop object-locked continuous effects whose targets have all left the game
+  # (retaining any that still reference a phased-out permanent, CR 702.26d).
   defp prune_dead_continuous_effects(%GameState{continuous_effects: []} = state), do: state
 
   defp prune_dead_continuous_effects(
@@ -801,6 +936,8 @@ defmodule Preme.Turn do
     %{state | continuous_effects: kept}
   end
 
+  # SBA continuation for cleanup (CR 514.3, CR 514.3a): grants priority and
+  # schedules an extra cleanup step if any SBA, trigger, or stack object occurred.
   @doc false
   def after_cleanup_sba(%GameState{status: :finished} = state, _ctx, events, _any_sba?) do
     {:ok, state, events}
@@ -823,8 +960,13 @@ defmodule Preme.Turn do
     end
   end
 
+  # --- Determinization hook ---
+
   @prompt_handlers [:handle_cleanup_discard, :handle_opening_hand]
 
+  # Checkpoint determinization hook called by `Preme.Determinize`. Both prompts
+  # reference only the prompted viewer's own visible hand, which determinization
+  # does not permute, so they pass through unchanged.
   @doc false
   @spec determinize_prompt(GameState.t(), Prompt.t(), map()) ::
           {:ok, Prompt.t()} | {:error, :incompatible_checkpoint}

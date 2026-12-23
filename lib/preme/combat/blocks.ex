@@ -1,13 +1,36 @@
 defmodule Preme.Combat.Blocks do
   @moduledoc """
-  CR 509.1. Rebuild the defending player's live candidates and attackers
-  for a prompt, a refresh or a reply. Pair eligibility is a hint until the
-  whole declaration has passed restrictions and the requirement search.
+  CR 509.1 blocker-declaration option builder, atomic validator, and constraint
+  exporter, called by `Preme.Combat` (for prompt creation, departure refresh,
+  and reply validation) and `Preme.Combat.Offer`.
+
+  Prompt `options/3` surfaces live candidates, attackers, and lightweight pair
+  hints, while `validate/4` enforces the complete whole-declaration contract:
+  per-blocker capacity and pair evasion (`Preme.Combat.BlockPair`), CR 506.5
+  solo-block bans (`Preme.Combat.Company`), single-blocker caps, CR 702.111b
+  menace minimums, and CR 509.1c blocking-requirement maximization
+  (`Preme.Combat.BlockRequirements`).
   """
   alias Preme.{CombatState, GameState, RuleEffects, Zones}
   alias Preme.Combat.{BlockPair, BlockRequirements, Company, Combatant}
   @typep snapshot :: %{chars: map(), rules: RuleEffects.t()}
 
+  @doc """
+  Builds the `:declare_blockers` prompt options map for defending player
+  `def_pid` from a live `Characteristics.snapshot/1`.
+
+  Always includes `:candidates` (sorted untapped legal blockers controlled by
+  `def_pid`) and `:attackers` (sorted live attackers defending `def_pid`).
+  Conditionally adds:
+
+    * `:eligible_blockers` — per-attacker legal blocker lists for attackers
+      with `:skulk` or `rules.cant_be_blocked_by` restrictions.
+    * `:needs_company` — candidates restricted by `cant_block_alone`
+      (`Preme.Combat.Company.options/2`).
+    * `:compulsory_pair` — when `:needs_company` is present and exactly one
+      required attacker has no single-blocker cap and at least two eligible
+      blockers, a legal two-blocker assignment `%{x => [aid], y => [aid]}`.
+  """
   @spec options(GameState.t(), term(), snapshot()) :: map()
   def options(state, def_pid, %{chars: chars, rules: rules}) do
     candidates = legal_blockers(state, def_pid, chars, rules)
@@ -30,9 +53,10 @@ defmodule Preme.Combat.Blocks do
     |> with_compulsory_pair(chars, state, rules)
   end
 
-  # A driver declining a solo block may still owe a compulsory block.
-  # Offer a legal pair for a single demand. Multiple demands still need
-  # the whole-declaration check.
+  # When `:needs_company` is present and there is a single mandatory attacker
+  # without a one-blocker cap, suggest a legal two-blocker pair so simple
+  # drivers that decline a solo block can still satisfy the demand. Multiple
+  # simultaneous demands require the full constraint offer.
   defp with_compulsory_pair(%{needs_company: _} = opts, chars, state, rules) do
     with [aid] <- Enum.filter(opts.attackers, &(RuleEffects.must_be_blocked_count(rules, &1) > 0)),
          false <- exceeds_blocker_limit?(rules, aid, 2),
@@ -77,6 +101,26 @@ defmodule Preme.Combat.Blocks do
     |> Enum.sort()
   end
 
+  @doc """
+  Validates defending player `def_pid`'s blocker declaration `answer`
+  (`%{blocker_id => attacker_id | [attacker_id]}`) atomically against CR 509.1.
+
+  Normalizes single-integer targets to one-element lists and checks, in order:
+
+    1. Blocker eligibility, non-empty deduplicated target shape within
+       `RuleEffects.max_blocks/2`, live attacker membership, and pairwise
+       legality via `Preme.Combat.BlockPair.validate/5` (`:illegal_blocker`,
+       `:illegal_block_assignment`, `:illegal_blocked_attacker`, or pair
+       evasion/restriction error tuples).
+    2. CR 506.5 solo-block restrictions (`{:error, {:cant_block_alone, id}}`).
+    3. Per-attacker single-blocker limits (`{:error, {:too_many_blockers, id}}`).
+    4. CR 702.111b menace minimums (`{:error, {:menace_requires_two_blockers, aid}}`).
+    5. CR 509.1c blocking-requirement maximization via
+       `Preme.Combat.BlockRequirements.satisfied?/4`
+       (`{:error, :must_be_blocked_requirement_unmet}`).
+
+  Returns `{:ok, normalized}` on success.
+  """
   @spec validate(GameState.t(), term(), snapshot(), map()) :: {:ok, map()} | {:error, term()}
   def validate(state, def_pid, %{chars: chars_map, rules: rules}, answer) do
     candidates = MapSet.new(legal_blockers(state, def_pid, chars_map, rules))
@@ -175,7 +219,8 @@ defmodule Preme.Combat.Blocks do
     end)
   end
 
-  # CR 509.1b counts creatures assigned to each attacker across the whole declaration.
+  # CR 509.1b: Enforce "can't be blocked by more than one creature" across the
+  # whole declaration.
   defp validate_blocker_limits(counts, rules) do
     case Enum.find(counts, fn {id, count} -> exceeds_blocker_limit?(rules, id, count) end) do
       nil -> :ok
@@ -200,8 +245,9 @@ defmodule Preme.Combat.Blocks do
     end
   end
 
-  # CR 509.1c: Declaration of blockers must maximize the total number of obeyed
-  # blocking requirements without violating any restrictions (including menace).
+  # CR 509.1c: Maximize the total number of obeyed blocking requirements
+  # without violating restrictions. When any candidate cannot block alone, pass
+  # all live attackers (including zero-weight ones) as potential companions.
   defp check_must_be_blocked_requirements(
          normalized,
          counts_by_attacker,
@@ -229,6 +275,9 @@ defmodule Preme.Combat.Blocks do
     end
   end
 
+  # Builds the serializable `:block` constraint set consumed by
+  # `Preme.Combat.Offer.new/4` for incremental legal-completion queries and
+  # partial-plan repair.
   @doc false
   def offer(state, pid, %{chars: chars, rules: rules}) do
     candidates = legal_blockers(state, pid, chars, rules)

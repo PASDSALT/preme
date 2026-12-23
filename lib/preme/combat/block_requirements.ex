@@ -1,18 +1,45 @@
 defmodule Preme.Combat.BlockRequirements do
   @moduledoc """
-  CR 509.1c. Can a different allocation satisfy more blocking requirements?
-  The caller supplies pairwise eligibility and capacities. When a blocker
-  cannot block alone, include zero-weight attackers as potential partners.
-  Each attacker needs one or two
-  distinct blockers. Extra blockers earn no additional weight.
+  CR 509.1c blocking-requirement maximization and CR 702.111b menace
+  minimum-blocker checks, called by `Preme.Combat.Blocks` and
+  `Preme.Combat.Offer`.
+
+  Given pairwise blocker eligibility and per-blocker capacities, `satisfied?/4`
+  uses branch-and-bound search with blocker-signature symmetry breaking to
+  decide whether any legal alternative blocking declaration could satisfy a
+  strictly higher total weight of "must be blocked" requirements. Each required
+  attacker needs one or two distinct blockers (`min_needed`), and extra
+  blockers beyond `min_needed` earn no additional weight. When any candidate
+  blocker cannot block alone (CR 506.5), callers include zero-weight attackers
+  in `groups` so the search can verify whether a solo restricted blocker has a
+  legal companion block.
   """
-  @doc "CR 702.111b. If blocked, how many distinct blockers are required?"
+
+  @doc """
+  Returns the minimum number of distinct blockers required to legally block an
+  attacker with `keywords` (CR 702.111b): `2` when `:menace` is present, `1`
+  otherwise.
+  """
   @spec minimum(Enumerable.t()) :: 1 | 2
   def minimum(keywords), do: if(:menace in keywords, do: 2, else: 1)
 
+  @doc """
+  Returns `true` if `count` blockers is a legal count for an attacker with
+  `keywords`: either `0` (unblocked) or at least `minimum(keywords)`.
+  """
   @spec valid_count?(Enumerable.t(), non_neg_integer()) :: boolean()
   def valid_count?(keywords, count), do: count == 0 or count >= minimum(keywords)
 
+  @typedoc """
+  Per-attacker blocking requirement input:
+
+    * `:aid` — attacking creature object ID.
+    * `:weight` — number of "must be blocked" requirements on the attacker (`0`
+      for non-required attackers included only as CR 506.5 company partners).
+    * `:min_needed` — minimum distinct blockers required (`1` or `2` for menace).
+    * `:eligible` — `MapSet` of blocker IDs legally able to block `:aid`.
+    * `:max_one?` — optional flag indicating at most one creature may block `:aid`.
+  """
   @type requirement :: %{
           optional(:max_one?) => boolean(),
           aid: integer(),
@@ -20,9 +47,24 @@ defmodule Preme.Combat.BlockRequirements do
           min_needed: 1 | 2,
           eligible: MapSet.t(integer())
         }
+
+  @typedoc "Remaining block capacity (`non_neg_integer() | :infinity`) per candidate blocker ID."
   @type capacities :: %{optional(integer()) => non_neg_integer() | :infinity}
 
+  @typedoc "Number of blockers assigned to each attacker ID in the candidate declaration."
   @type counts :: %{optional(integer()) => non_neg_integer()}
+
+  @doc """
+  Returns `true` if the candidate declaration represented by `counts` obeys
+  CR 509.1c — that is, no legal allocation obeying `capacities`, `min_needed`,
+  `max_one?`, and `restricted` ("can't block alone") satisfies strictly more
+  total requirement weight than `counts`.
+
+  Assumes `counts` has already passed pair, capacity, menace, blocker-limit,
+  and solo-block validation, and that every ID in each group's `:eligible` set
+  has an entry in `capacities`. Groups with both `min_needed == 2` and
+  `max_one?: true` are discarded as infeasible.
+  """
   @spec satisfied?([requirement()], capacities(), counts(), MapSet.t(integer())) :: boolean()
   @spec satisfied?([requirement()], capacities(), counts()) :: boolean()
   def satisfied?(groups, capacities, counts, restricted \\ MapSet.new()) do
@@ -47,8 +89,9 @@ defmodule Preme.Combat.BlockRequirements do
       )
   end
 
-  # Stop at the first better declaration. The remaining total bounds
-  # every branch, including those that skip the current attacker.
+  # Branch-and-bound DFS stopping at the first declaration strictly exceeding
+  # the candidate score (`score < 0` in residual form). `ceiling` bounds the
+  # remaining positive weight across all branches, including skipping `req`.
   defp beats?(_, caps, score, _, company) when score < 0, do: can_finish?(company, caps)
   defp beats?(_, _, score, ceiling, _) when score >= ceiling, do: false
 
@@ -56,8 +99,10 @@ defmodule Preme.Combat.BlockRequirements do
     remaining = ceiling - req.weight
     eligible = for {id, cap} <- caps, cap != 0 and id in req.eligible, do: id
 
-    # Until a second blocker joins, even otherwise equivalent blockers
-    # can differ in their ability to join a non-required block.
+    # While a solo-block restriction is still active (`company != :free`) and
+    # only one blocker is chosen here, skip symmetry breaking because otherwise
+    # equivalent blockers can differ in `restricted` membership or eligibility
+    # for zero-weight companion attackers.
     choices =
       if company != :free and req.min_needed == 1,
         do: Enum.map(eligible, &[&1]),
@@ -81,8 +126,9 @@ defmodule Preme.Combat.BlockRequirements do
   defp can_finish?(:free, _), do: true
 
   defp can_finish?({:alone, id, blocked, groups}, caps) do
-    # A legal extension either joins an existing block or opens another.
-    # Menace may require the original blocker to spend a remaining slot.
+    # A legal companion block either joins an attacker `id` already blocked
+    # (unless capped at one blocker) or opens a legal block on another attacker
+    # (which for menace may require `id` to spend a remaining block slot).
     Enum.any?(groups, fn group ->
       others = Enum.count(group.eligible, &(&1 != id and caps[&1] != 0))
 

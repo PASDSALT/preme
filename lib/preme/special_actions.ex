@@ -1,16 +1,55 @@
 defmodule Preme.SpecialActions do
   @moduledoc """
-  CR 116.2: Special actions that do not use the stack:
+  Coordinator for CR 116.2 special actions that do not use the stack
+  (dispatched from `Preme.Engine`; land plays under CR 116.2a live in
+  `Preme.Engine`).
 
-    * `:turn_face_up` — Morph / Megamorph / Disguise (CR 116.2b, 702.37e, 702.168d, 708.7–708.8)
-    * `:suspend` — Exiling a card with Suspend from hand with time counters (CR 116.2f, 702.62a)
-    * `:foretell` — Exiling a card with Foretell face down from hand for `{2}` (CR 116.2h, 702.143a)
-    * `:plot` — Exiling a card with Plot face up from hand at sorcery speed (CR 116.2k, 702.170a)
+  ## Supported special actions
 
-  Each special action requires priority, clears `passed_priority`, runs SBAs and
-  queues triggers via `Turn.grant_priority_with_sba/3`, and retains priority for
-  the acting player. Multi-step cost payments (`:choose_x`, `:pay_mana`,
-  `:pay_cost_objects`) support CR 734.1 `:cancel` rollback via `pre_action_state`.
+    * `:turn_face_up` — Turning a controlled face-down permanent on the
+      battlefield face up via morph, megamorph, disguise, or — for manifested
+      or cloaked creature cards — its printed mana cost (CR 116.2b,
+      CR 701.40b–d, CR 701.58b–d, CR 702.37e, CR 702.168d, CR 708.7–708.8,
+      CR 708.11, CR 712.12).
+    * `:suspend` — Exiling a nonland card with suspend from hand with time
+      counters whenever the player could begin to cast it (CR 116.2f,
+      CR 702.62a, CR 702.62c, CR 702.61a).
+    * `:foretell` — Exiling a card with foretell face down from hand during
+      the player's turn (or any turn when permitted by `Preme.RuleEffects`)
+      for `{2}` minus foretell cost reductions (CR 116.2h, CR 702.143a–b).
+    * `:plot` — Exiling a card with plot face up from hand at sorcery timing
+      by paying its plot cost (CR 116.2k, CR 702.170a–b).
+
+  ## Pipeline and invariants
+
+    * **Priority and retention:** Every action requires the acting player to
+      hold priority, clears `passed_priority` on commit (CR 117.4), runs events
+      through `Preme.EventPipeline`, checks SBAs and queues triggers via
+      `Preme.Turn.grant_priority_with_sba/3`, and retains priority for the
+      acting player.
+    * **Library-top freeze (CR 401.5):** `Preme.Stack.freeze_library_tops/1`
+      freezes top-of-library views before prompting or paying costs;
+      `frozen_library_tops` is restored from `pre_action_state` on commit,
+      rollback, or player departure.
+    * **Multi-step payment:** Actions advance sequentially through optional
+      `:choose_x` (`X >= 1` for suspend with `{X}` time counters; `X >= 0` for
+      morph/megamorph/disguise costs with `{X}`; manifested/cloaked `:mana_cost`
+      substitutes `0` for `{X}` per CR 107.3g–h without prompting), `:pay_mana`
+      (allowing mana abilities and spending under `spend_context: %{kind:
+      :optional_cost, chars: nil}` per CR 106.6), and non-mana turn-face-up
+      costs permitted by `Preme.TurnFaceUpCost` (`{:pay_life, amount}` and
+      `:pay_cost_objects`).
+    * **Revalidation and two-stage flip:** Object eligibility is rechecked
+      after mana payment and again immediately before commit. For
+      `:turn_face_up`, cost events run in a first `Preme.EventPipeline` pass
+      (with an `on_illegal_filtered_discard` rollback hook) and
+      `%Preme.Events.TurnedFaceUp{}` runs in a second pass only if the
+      permanent is still face down on the battlefield.
+    * **Rollback, departure, and determinization:** `:cancel` during any prompt
+      rolls back via `Preme.Stack.Cancellation.special/5` (CR 734.1).
+      `cancellable_continuation?/2`, `handle_player_departed/5`,
+      `rebuild_announcement/4`, and `determinize_prompt/3` integrate with
+      `Preme.Prompt`, `Preme.Prompt.Announcement`, and `Preme.Determinize`.
   """
 
   alias Preme.Characteristics
@@ -36,10 +75,52 @@ defmodule Preme.SpecialActions do
   require Preme.TurnFaceUpCost, as: TurnFaceUpCost
   alias Preme.Zones
 
+  @typedoc """
+  Kind of CR 116.2 special action dispatched through `perform/5`:
+
+    * `:turn_face_up` — turn a face-down permanent face up via morph,
+      megamorph, disguise, or its printed mana cost (manifest/cloak)
+    * `:suspend` — exile a card with suspend from hand with time counters
+    * `:foretell` — exile a card with foretell face down from hand
+    * `:plot` — exile a card with plot face up from hand at sorcery timing
+  """
   @type action_kind :: :turn_face_up | :suspend | :foretell | :plot
 
   @doc """
   Performs a CR 116.2 special action for `player_id` on `object_id`.
+
+  Validates that `player_id` holds priority and that the object, timing,
+  ability, and `opts` are legal for `action`, then either commits immediately
+  or pauses with an interactive payment prompt (`:choose_x`, `:pay_mana`, or
+  `:pay_cost_objects`).
+
+  ## Options (`opts` map)
+
+    * `:x` — value for `{X}` when suspending a card with `{X}` time counters
+      (integer `>= 1`, CR 107.3c) or turning a permanent face up with a morph,
+      megamorph, or disguise cost containing `{X}` (integer `>= 0`, CR 107.3d).
+      Omit to receive a `:choose_x` prompt; supplying `:x` on an action without
+      a choosable `X` returns `{:error, :unexpected_x}`.
+    * `:using` (`:turn_face_up` only) — explicit method atom (`:mana_cost`,
+      `:morph`, `:megamorph`, or `:disguise`). Optional when exactly one method
+      is available; required when multiple methods apply (otherwise returns
+      `{:error, :ambiguous_turn_face_up_method}`).
+
+  ## Return values
+
+    * `{:ok, state, events}` — action committed without further input.
+    * `{:awaiting_input, player_id, prompt, state, events}` — paused for a
+      payment prompt or a replacement/trigger choice during commit.
+    * `{:error, reason}` — rejected before mutating state (for example,
+      `:not_priority_player`, `{:unknown_special_action, action}`,
+      `:card_not_in_hand`, `:foretell_own_turn_only`,
+      `:sorcery_timing_required`, `:cannot_suspend_land`, `:invalid_suspend_x`,
+      `:invalid_x`, `:unexpected_x`, `:not_face_down_permanent`,
+      `:not_controller`, `:no_turn_face_up_ability`,
+      `:ambiguous_turn_face_up_method`,
+      `{:invalid_turn_face_up_method, value}`,
+      `{:turn_face_up_method_unavailable, method}`, `:unpayable_cost`, or
+      split-second / legendary-spell restrictions from `Preme.Stack`).
   """
   @spec perform(GameState.t(), Player.id(), GameObject.object_id(), action_kind(), map()) ::
           Preme.Engine.result()
@@ -69,6 +150,8 @@ defmodule Preme.SpecialActions do
     {:error, {:unknown_special_action, action}}
   end
 
+  # `Preme.Prompt` callback (CR 734.1): all three payment prompts are
+  # cancellable whenever a saved `pre_action_state` rollback checkpoint exists.
   @doc false
   @spec cancellable_continuation?(atom(), map()) :: boolean()
   def cancellable_continuation?(fun, %{pre_action_state: %GameState{}})
@@ -77,6 +160,9 @@ defmodule Preme.SpecialActions do
 
   def cancellable_continuation?(_fun, _ctx), do: false
 
+  # `Preme.Prompt` callback (CR 800.4a): invoked when the player performing a
+  # special action leaves the game mid-prompt; restores `frozen_library_tops`
+  # from `pre_action_state` and falls back to normal priority recovery.
   @doc false
   @spec handle_player_departed(GameState.t(), Prompt.t(), atom(), map(), [Events.event()]) ::
           {:fallback, GameState.t(), [Events.event()]}
@@ -84,7 +170,19 @@ defmodule Preme.SpecialActions do
     {:fallback, %{state | frozen_library_tops: before.frozen_library_tops}, events}
   end
 
-  @doc false
+  @doc """
+  Enumerates candidate `{:special_action, object_id, action_kind, opts}` tuples
+  for `player_id` from a pre-evaluated `Preme.Layers.snapshot/0`.
+
+  Scans `{:hand, player_id}` for `:foretell`, `:plot`, and `:suspend` abilities
+  satisfying timing and type/legendary checks, and scans `:battlefield` for
+  controlled face-down permanents with available turn-face-up methods (emitting
+  one tuple per method with `%{using: method}`).
+
+  Called by `Preme.LegalActions` before probing cost payment and completability;
+  split-second suppression for `:suspend` (CR 702.61a) is enforced when
+  `perform/5` executes.
+  """
   @spec candidate_special_actions(GameState.t(), Player.id(), Layers.snapshot()) :: [
           {:special_action, GameObject.object_id(), action_kind(), map()}
         ]
@@ -247,6 +345,10 @@ defmodule Preme.SpecialActions do
 
   # --- Suspend (CR 116.2f, CR 702.62a, CR 702.62c) ---
 
+  # CR 702.62a permits suspending a card only when the player could begin to cast
+  # it from hand, so split second (CR 702.61a) and legendary instant/sorcery
+  # restrictions (CR 205.4e) apply here even though they do not block foretell,
+  # plot, or turning a permanent face up.
   defp do_suspend(state, player_id, object_id, opts) do
     snapshot = Layers.evaluate_snapshot(state)
 
@@ -277,6 +379,10 @@ defmodule Preme.SpecialActions do
     end
   end
 
+  # CR 702.62a / CR 601.3b: Any timing permission that allows beginning to cast
+  # the card at instant speed (including optional flash surcharges or delayed
+  # flash-sacrifice abilities, whose cast-only penalties do not apply when
+  # suspending) satisfies suspend timing.
   defp suspend_timing_ok?(state, player_id, obj, chars, chars_map, rules, sorcery_ok?) do
     :instant in chars.types or MapSet.member?(chars.keywords, :flash) or sorcery_ok? or
       Characteristics.self_conditional_flash_met?(
@@ -291,6 +397,9 @@ defmodule Preme.SpecialActions do
       Enum.any?(chars.abilities, &(&1.kind == :conditional_flash_cost))
   end
 
+  # CR 107.3c / CR 702.62a: Suspend with {X} time counters requires X >= 1.
+  # When `:x` is omitted, freeze library tops (CR 401.5) before prompting while
+  # keeping the pre-freeze state in `pre_action_state` for rollback/restoration.
   defp start_suspend_x_or_pay(
          state,
          player_id,
@@ -380,6 +489,8 @@ defmodule Preme.SpecialActions do
     begin_payment_or_commit(state, action_ctx)
   end
 
+  # Serialized `:choose_x` prompt continuation for `:suspend` (`X >= 1`),
+  # `:turn_face_up` (`X >= 0`), and CR 734.1 `:cancel` rollback.
   @doc false
   def handle_choose_x(
         %GameState{} = state,
@@ -462,7 +573,7 @@ defmodule Preme.SpecialActions do
 
   def handle_choose_x(_state, _prompt, _answer, _ctx), do: {:error, :invalid_suspend_x}
 
-  # --- Turn Face Up (CR 116.2b, CR 702.37e, CR 702.168d, CR 708.7–708.8, CR 708.11) ---
+  # --- Turning a permanent face up (CR 116.2b, CR 702.37e, CR 702.168d, CR 708.7–708.8, CR 708.11) ---
 
   defp do_turn_face_up(state, player_id, object_id, opts) do
     snapshot = Layers.evaluate_snapshot(state)
@@ -490,8 +601,10 @@ defmodule Preme.SpecialActions do
   end
 
   defp start_turn_face_up_x_or_pay(state, player_id, req) do
-    # CR 107.3g / CR 107.3h: Paying a manifested/cloaked permanent's printed mana cost
-    # treats {X} as 0 (never prompts :choose_x); morph/megamorph/disguise allow choosing X (CR 107.3d).
+    # CR 107.3g–h: Paying a manifested/cloaked permanent's printed mana cost
+    # treats {X} as 0 (already substituted in `mana_cost_turn_face_up_method/1`
+    # and never prompts `:choose_x`); morph, megamorph, and disguise allow
+    # choosing X >= 0 (CR 107.3d).
     if req.method != :mana_cost and ManaCost.has_x?(req.mana_cost) do
       start_turn_face_up_with_x(state, player_id, req)
     else
@@ -645,10 +758,12 @@ defmodule Preme.SpecialActions do
   end
 
   # CR 701.40b–d / CR 701.58b–d / CR 702.37e / CR 702.168d / CR 712.12:
-  # - `:mana_cost` checks the underlying card's printed front face (ignoring Layer 4 type
-  #   changes and Layer 6 ability removal, with {X} substituted as 0 per CR 107.3g–h).
-  # - `:morph`, `:megamorph`, and `:disguise` evaluate face-up characteristics under
-  #   current continuous effects (so an effect that removes all abilities blocks them).
+  # - `:mana_cost` inspects the underlying card's printed front face (ignoring
+  #   Layer 4 type changes and Layer 6 ability removal, substituting 0 for {X}
+  #   per CR 107.3g–h).
+  # - `:morph`, `:megamorph`, and `:disguise` evaluate the permanent
+  #   hypothetically face up under live continuous effects, so ability-removing
+  #   effects block them while copy effects can grant them.
   defp available_turn_face_up_methods(state, oid, obj) do
     hyp_obj = %{obj | face_down?: false, meta: %{obj.meta | face_down_kind: nil}}
     hyp_state = %{state | objects: Map.put(state.objects, oid, hyp_obj)}
@@ -715,8 +830,9 @@ defmodule Preme.SpecialActions do
           {mana_acc, nm_acc ++ [other]}
       end)
 
-    # CR 702.37b / CR 702.37e: Morph cost increases from other permanents apply to morph
-    # and megamorph costs (even non-mana morph costs!), NEVER to disguise costs.
+    # CR 702.37b / CR 702.37e: Morph cost increases from other permanents apply
+    # to `:morph` and `:megamorph` costs (including non-mana morph costs), never
+    # to `:disguise` or `:mana_cost`.
     final_mana =
       if method in [:morph, :megamorph] do
         RuleEffects.apply_morph_cost_increases(rules, base_mana)
@@ -727,14 +843,16 @@ defmodule Preme.SpecialActions do
     {final_mana, non_mana}
   end
 
-  # --- Shared Payment & Cost-Object Pipeline ---
+  # --- Shared payment and cost-object pipeline ---
 
+  # CR 401.5 / CR 116.2b / CR 601.2f–h: Freeze top-of-library views before
+  # prompting or paying costs. When there is no mana cost, check non-mana
+  # feasibility immediately; otherwise `handle_pay_mana/4` checks live resources
+  # after the player finishes activating mana abilities.
   defp begin_payment_or_commit(state, %{mana_cost: mana_cost} = action_ctx) do
     state = Stack.freeze_library_tops(state)
 
     if map_size(mana_cost) == 0 do
-      # CR 116.2b, 702.37e, 601.2f-h. With no mana window this is the
-      # final resource check. Otherwise handle_pay_mana checks the live state.
       with :ok <-
              check_non_mana_costs(
                state,
@@ -758,6 +876,8 @@ defmodule Preme.SpecialActions do
   defp prompt_pay_mana(state, %{player_id: player_id, mana_cost: mana_cost} = action_ctx) do
     player = Map.fetch!(state.players, player_id)
     {prompt_id, state_alloc} = GameState.allocate_prompt_id(state)
+    # CR 106.6: Special actions are neither spells nor abilities, so mana
+    # restricted to casting spells or activating abilities cannot pay for them.
     spend_ctx = %{kind: :optional_cost, chars: nil}
 
     prompt = %Prompt{
@@ -799,6 +919,10 @@ defmodule Preme.SpecialActions do
   defp format_action_kind(:plot), do: "plotting"
   defp format_action_kind(:suspend), do: "suspending"
 
+  # Serialized `:pay_mana` prompt continuation handling `:cancel` rollback,
+  # explicit `%{pay: allocation}` answers (forwarding rollback metadata into
+  # `action_ctx` before checking live non-mana costs), and auto-pay policies
+  # delegated to `Preme.PaymentPlanner.auto_pay/3`.
   @doc false
   def handle_pay_mana(
         %GameState{} = state,
@@ -858,6 +982,9 @@ defmodule Preme.SpecialActions do
     {:error, :invalid_mana_payment_response}
   end
 
+  # `Preme.Prompt.Announcement` callback (CR 800.4a): revalidates the target
+  # object and rebuilds an in-progress special-action prompt after another
+  # player leaves the game.
   @doc false
   def rebuild_announcement(state, prompt, :handle_choose_x, action) do
     with :ok <- ensure_action_object_still_valid(state, prompt.player_id, action) do
@@ -875,6 +1002,8 @@ defmodule Preme.SpecialActions do
         action_ctx: action,
         remaining_non_mana: rest
       }) do
+    # `rest` is the exact suffix after the currently-prompted non-mana element,
+    # so taking the last `length(rest) + 1` elements restarts at that element.
     costs = Enum.take(action.non_mana_costs, -(length(rest) + 1))
     pid = prompt.player_id
 
@@ -904,6 +1033,8 @@ defmodule Preme.SpecialActions do
     if count == 0 do
       continue_non_mana_costs(state, player_id, rest, action_ctx)
     else
+      # Prompt labels and `CostEvents.special_action/5` use `:return`, whereas
+      # IR cost tuples and `TurnFaceUpCost.leaving/1` use `:return_to_hand`.
       prompt_cost_kind = if cost_kind == :return_to_hand, do: :return, else: cost_kind
 
       candidates =
@@ -961,6 +1092,9 @@ defmodule Preme.SpecialActions do
     {:error, {:unsupported_cost_element, other}}
   end
 
+  # Serialized `:pay_cost_objects` prompt continuation validating count,
+  # uniqueness, proper-list shape, and candidate membership before reserving
+  # the chosen objects/events and checking remaining non-mana costs.
   @doc false
   def handle_pay_cost_objects(
         %GameState{} = state,
@@ -1018,8 +1152,12 @@ defmodule Preme.SpecialActions do
 
   def handle_pay_cost_objects(_state, _prompt, _answer, _ctx), do: {:error, :invalid_cost_object}
 
-  # --- Commit ---
+  # --- Commit and event pipeline continuations ---
 
+  # Revalidate object eligibility immediately before committing (a mana ability
+  # activated during `:pay_mana` could have moved, lost control of, or flipped
+  # it), clear `passed_priority` (CR 117.4), and order in-place cost events
+  # ahead of zone-leaving cost events.
   defp commit_special_action(state, player_id, action_ctx) do
     with :ok <- ensure_action_object_still_valid(state, player_id, action_ctx) do
       state = %{state | pending_prompt: nil, passed_priority: MapSet.new()}
@@ -1136,6 +1274,10 @@ defmodule Preme.SpecialActions do
     )
   end
 
+  # Execute `:turn_face_up` cost events before `TurnedFaceUp` so an illegal
+  # filtered discard can roll back the action before flipping, and self-leaving
+  # costs (e.g., sacrificing or bouncing the permanent) prevent flipping an
+  # object no longer face down on the battlefield.
   defp commit_by_kind(state, _player_id, %{kind: :turn_face_up} = ctx, cost_events) do
     if cost_events == [] do
       execute_turn_face_up_batch(state, ctx, [])
@@ -1151,20 +1293,26 @@ defmodule Preme.SpecialActions do
     end
   end
 
+  # `Preme.EventPipeline` callback invoked if a replacement effect renders a
+  # filtered discard cost illegal during `:turn_face_up` cost execution.
   @doc false
   def rollback_illegal_special_discard(state, %{player_id: player_id, ctx: ctx}) do
     Cancellation.special(state, ctx.pre_action_state, player_id, ctx.entity_id, ctx)
   end
 
+  # `Preme.EventPipeline` continuation advancing from `:turn_face_up` cost
+  # payment to the `TurnedFaceUp` event batch.
   @doc false
   def after_turn_face_up_costs(%GameState{} = state, ctx, cost_events) do
     execute_turn_face_up_batch(state, ctx, cost_events)
   end
 
-  # CR 702.37b / CR 708.11: Submit TurnedFaceUp through EventPipeline so Stage 1
-  # replacements (megamorph +1/+1, "As {SELF} is turned face up" counters, and
-  # counter modifiers against face-up characteristics) apply
-  # atomically before Stage 2 flips the permanent and adds counters prior to SBAs.
+  # CR 702.37b / CR 708.11: Submit `TurnedFaceUp` through `Preme.EventPipeline`
+  # so Stage 1 replacements (megamorph +1/+1 counter, "As this permanent is
+  # turned face up" counters, and counter modifiers evaluated against face-up
+  # characteristics) apply atomically before Stage 2 flips the permanent and
+  # adds counters prior to SBAs. If paying costs already moved or flipped the
+  # permanent, unfreeze library tops and return priority with `prior_events`.
   defp execute_turn_face_up_batch(
          state,
          %{object_id: oid, player_id: player_id, method: method} = ctx,
@@ -1196,6 +1344,9 @@ defmodule Preme.SpecialActions do
     end
   end
 
+  # `Preme.EventPipeline` continuation completing every special action:
+  # restores `frozen_library_tops` (CR 401.5), runs SBAs, queues triggers, and
+  # returns priority to the acting player.
   @doc false
   def after_special_action(%GameState{} = state, %{player_id: player_id} = ctx, events) do
     prior = Map.get(ctx, :prior_events, [])
@@ -1203,7 +1354,7 @@ defmodule Preme.SpecialActions do
     Turn.grant_priority_with_sba(state, player_id, prior ++ events)
   end
 
-  # --- Helpers ---
+  # --- Helpers, feasibility, and determinization ---
 
   defp ensure_in_player_hand(%GameObject{zone: {:hand, pid}}, player_id) when pid == player_id,
     do: :ok
@@ -1221,7 +1372,21 @@ defmodule Preme.SpecialActions do
     end
   end
 
-  @doc false
+  @doc """
+  Checks whether all remaining non-mana `costs` for a special action are
+  jointly payable against `state` and any already-reserved life/objects in
+  `action_ctx`.
+
+  Evaluates cumulative `{:pay_life, n}` requirements via
+  `Preme.Stack.CostFeasibility` and joint hand/leaving object assignments via
+  `Preme.Stack.CostFeasibility.special_objects/5` (reusing `chars_map` when
+  provided). Used internally before prompting and by
+  `Preme.PaymentPlanner.Resources` to avoid mana plans that leave post-mana
+  costs unpayable.
+
+  Returns `:ok`, `{:error, :unpayable_cost}`, or
+  `{:error, {:unsupported_cost_element, element}}`.
+  """
   def check_non_mana_costs(_state, _player_id, _ctx, [], _chars_map), do: :ok
 
   def check_non_mana_costs(state, player_id, action_ctx, costs, chars_map) do
@@ -1240,6 +1405,8 @@ defmodule Preme.SpecialActions do
       else: {:error, :unpayable_cost}
   end
 
+  # Delegates payment-conflict discovery for post-mana special-action costs to
+  # `Preme.PaymentConstraints.special_action_conflicts/4`.
   @doc false
   @spec conflict_oids(GameState.t(), Player.id(), map(), Layers.snapshot()) :: map()
   defdelegate conflict_oids(state, player_id, ctx, snapshot),
@@ -1248,6 +1415,11 @@ defmodule Preme.SpecialActions do
 
   @prompt_handlers [:handle_choose_x, :handle_pay_mana, :handle_pay_cost_objects]
 
+  # `Preme.Determinize` callback: accepts the three known prompt handlers and
+  # fails closed for unknown shapes. Candidate and source IDs need no remapping
+  # because `Preme.Determinize` only permits sampling on prompts owned by
+  # `viewer` (whose own hand and public battlefield objects are never permuted)
+  # and remaps saved `%Preme.GameState{}` checkpoints automatically.
   @doc false
   @spec determinize_prompt(GameState.t(), Prompt.t(), map()) ::
           {:ok, Prompt.t()} | {:error, :incompatible_checkpoint}

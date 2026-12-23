@@ -1,12 +1,35 @@
 defmodule Preme.LegalActions do
   @moduledoc """
-  Pure query listing confirmed and unresolved actions for a player in a given
-  `%Preme.GameState{}` (CR 104.3a, CR 305.1, CR 601.2, CR 602.2, CR 605.3a, D13, D16).
+  Pure query enumerating confirmed and conservatively unresolved legal actions for a
+  player in a `%Preme.GameState{}` (CR 104.3a, CR 116.2, CR 305.1, CR 601.2, CR 602.2,
+  CR 605.3a, CR 702.61a).
 
-  Shares candidate discovery directly with `Preme.Engine` and `Preme.Stack`, and
-  verifies completability constructively through `Preme.Engine.handle_action/3`
-  and `Preme.PaymentPlanner` (reusing engine probes lazily from the first
-  candidate that reaches `:pay_mana`, with zero synthetic prompts).
+  ## Pipeline
+
+    * Finished games and lost or unknown players return `[]`.
+    * While a prompt is pending, the prompt's owner receives
+      `{:respond_prompt, prompt.id, prompt.kind}`, any legal mana abilities permitted by
+      `prompt.allow_mana_abilities?` (CR 605.3a), and `:concede`; all other live players
+      receive `[:concede]`.
+    * When no prompt is pending and `player_id` holds priority, returns
+      `:pass_priority`, candidate land plays (`Preme.Engine`), special actions
+      (`Preme.SpecialActions`), spell casts (`Preme.Stack`), non-mana activated abilities,
+      mana abilities, and `:concede`. Split second (CR 702.61a) suppresses spell casts and
+      non-mana activated abilities while still allowing special actions and mana abilities.
+    * When no prompt is pending and `player_id` does not hold priority, returns
+      `[:concede]` (CR 104.3a).
+
+  ## Constructive verification and invariants
+
+    * Candidate discovery is shared directly with `Preme.Engine`, `Preme.SpecialActions`,
+      and `Preme.Stack` so action legality stays aligned with execution.
+    * Each non-trivial candidate is verified constructively by driving real prompts
+      through `Preme.Engine.handle_action/3` and `Preme.PaymentPlanner` (reusing mana-source
+      probes lazily from the first candidate that reaches `:pay_mana`, with no synthetic
+      prompts).
+    * Exploration fails open: if a candidate exceeds the prompt depth limit (`32`), per-action
+      answer/search budget (`96`), encounters a dynamic `X` cost, or receives an inconclusive
+      payment-planner verdict, the action is retained and recorded in `stats().unsure_actions`.
   """
 
   alias Preme.Characteristics
@@ -39,6 +62,15 @@ defmodule Preme.LegalActions do
   @rejected {:no, :incomplete, :branch}
   @accepted {:yes, :committed}
 
+  @typedoc """
+  Exploration statistics returned alongside legal actions by `for_player_with_stats/2`.
+
+    * `:payment_attempts` — number of `:pay_mana` prompts evaluated through
+      `Preme.PaymentPlanner.feasibility_with_budget/3`.
+    * `:unsure_count` — number of candidate actions retained conservatively after an
+      inconclusive search (`{:unknown, reason}`).
+    * `:unsure_actions` — those unresolved candidate actions in discovery order.
+  """
   @type stats :: %{
           payment_attempts: non_neg_integer(),
           unsure_count: non_neg_integer(),
@@ -46,7 +78,10 @@ defmodule Preme.LegalActions do
         }
 
   @doc """
-  Lists possible actions for `player_id`, including unresolved announcements.
+  Lists legal actions for `player_id` in `state`, including conservatively retained
+  unresolved announcements.
+
+  Convenience wrapper over `for_player_with_stats/2`.
   """
   @spec for_player(GameState.t(), Player.id()) :: [Engine.legal_action()]
   def for_player(%GameState{} = state, player_id) do
@@ -55,8 +90,12 @@ defmodule Preme.LegalActions do
   end
 
   @doc """
-  Same list as `for_player/2`, with unresolved actions counted once after
-  trying alternatives, and the number of payment attempts.
+  Computes the legal action list for `player_id` in `state` paired with `stats()`.
+
+  Each candidate that remains inconclusive after trying its alternatives is kept in the
+  returned action list, counted once in `:unsure_count`, and recorded in `:unsure_actions`.
+  Returns `{[], empty_stats}` when the game is `:finished` or `player_id` has lost or is
+  not a player in `state`.
   """
   @spec for_player_with_stats(GameState.t(), Player.id()) :: {[Engine.legal_action()], stats()}
   def for_player_with_stats(%GameState{status: :finished}, _player_id) do
@@ -132,14 +171,16 @@ defmodule Preme.LegalActions do
 
   defp compute_for_live_player(%GameState{}, _player_id), do: {[:concede], empty_stats()}
 
-  # --- Special Action Enumeration ---
+  # --- Special action enumeration ---
 
+  # CR 702.61b: Special actions remain legal even while a spell with split second is on
+  # the stack, so they are not gated by Stack.split_second_on_stack?/2.
   defp legal_special_actions(state, player_id, snapshot, acc) do
     candidates = SpecialActions.candidate_special_actions(state, player_id, snapshot)
     filter_completable(candidates, state, player_id, nil, acc)
   end
 
-  # --- Spell Cast Enumeration ---
+  # --- Spell cast enumeration ---
 
   defp legal_spell_casts(state, player_id, %{chars: chars_map, rules: rules} = snapshot, acc) do
     if Stack.split_second_on_stack?(state, chars_map) do
@@ -157,6 +198,8 @@ defmodule Preme.LegalActions do
     end
   end
 
+  # Always scan own hand, own graveyard, and exile; only scan opponents' graveyards and
+  # library tops when continuous play permissions are active in the snapshot.
   defp candidate_spell_oids(state, player_id, rules) do
     hand = Zones.ids(state, {:hand, player_id})
     own_gy = Zones.ids(state, {:graveyard, player_id})
@@ -178,7 +221,7 @@ defmodule Preme.LegalActions do
     Enum.uniq(hand ++ own_gy ++ exile ++ extra)
   end
 
-  # --- Activated Ability Enumeration (Non-Mana & Mana) ---
+  # --- Activated ability enumeration (non-mana and mana) ---
 
   defp legal_non_mana_abilities(state, player_id, %{chars: chars_map} = snapshot, acc) do
     if Stack.split_second_on_stack?(state, chars_map) do
@@ -238,6 +281,8 @@ defmodule Preme.LegalActions do
     end
   end
 
+  # Battlefield mana abilities whose only costs are tapping and/or sacrificing self have
+  # already cleared Stack.quick_mana_ability_eligible?/7 and cannot fail cost payment.
   defp trivial_mana_ability_cost?(%GameObject{zone: :battlefield}, cost) when is_list(cost) do
     Enum.all?(cost, &(&1 in [:tap, {:sacrifice, :self}]))
   end
@@ -270,9 +315,20 @@ defmodule Preme.LegalActions do
     |> then(fn {kept, a} -> {Enum.reverse(kept), a} end)
   end
 
-  # --- Constructive Completability Driver (via Engine.handle_action) ---
+  # --- Constructive completability driver ---
 
-  @doc "Keep an announcement unless every continuation fails before the requested stage."
+  @doc """
+  Tests whether an in-progress engine transition `result` for `player_id` can reach the
+  requested `stage` (`:payment` or `:commit`).
+
+  Used by `Preme.Stack`, `Preme.Prompt.Announcement`, and `Preme.Playtest.Runner` to filter
+  mid-announcement branches. Stops with `true` upon reaching `:pay_mana` when `stage` is
+  `:payment`, or drives through payment to commit/handoff when `stage` is `:commit`.
+
+  Fails open on inconclusive exploration (returning `true` for `{:unknown, _}` verdicts)
+  and returns `false` only when every continuation fails with an error or a matching
+  CR 734.1 cancellation.
+  """
   def can_reach?(result, player_id, stage) when stage in [:payment, :commit] do
     {outer_id, target} =
       case result do
@@ -330,6 +386,9 @@ defmodule Preme.LegalActions do
   defp drive_to_commit({:error, _reason}, _player_id, _outer_id, _depth, acc),
     do: {@rejected, acc}
 
+  # Check CR 734.1 cancellation before prompt handoff: a cancelled nested activation
+  # restores an earlier outer prompt (prompt.id <= outer_id) alongside an ActionCancelled
+  # event, whereas a completed nested activation restores the outer prompt cleanly.
   defp drive_to_commit({:awaiting_input, owner, prompt, state, events}, pid, outer_id, depth, acc) do
     cond do
       Events.cancelled?(events, acc.cancel_target) -> {@rejected, acc}
@@ -520,6 +579,8 @@ defmodule Preme.LegalActions do
   defp combine(prior, {:no, _, _}, next, _), do: {:cont, {prior, next}}
   defp combine(prior, answer, next, _), do: {:cont, {Result.merge(prior, answer), next}}
 
+  # --- Mana payment and shortage-scope pruning ---
+
   defp drive_pay_mana(state, pid, prompt, outer_id, depth, acc) do
     snapshot = Layers.evaluate_snapshot(state)
 
@@ -563,6 +624,10 @@ defmodule Preme.LegalActions do
     end
   end
 
+  # Only escalate a :cannot_pay verdict to ActionFacts.shortage_scope/2 (which may prune
+  # sibling target/mode branches with :targets) when no remaining non-mana costs compete
+  # with battlefield-only mana sources, or Helpers.shortage?/4 proves an unconditional
+  # upper-bound capacity deficit.
   defp shortage_scope(state, prompt, snapshot, %{entries: entries}) do
     pid = prompt.player_id
     {:ok, spec} = PaymentSpec.from_state(state, pid, snapshot: snapshot)
@@ -576,9 +641,12 @@ defmodule Preme.LegalActions do
 
   defp shortage_scope(_, _, _, _), do: :branch
 
-  # CR 601.2b-f: let the actual announcement choose and lock each cost.
-  # With no prompt maximum, compare the first X of every interval on
-  # which the supported MV predicates and division constraints are constant.
+  # --- X-value boundary enumeration ---
+
+  # CR 601.2b–f: Let the real announcement choose and lock each cost. When X has no prompt
+  # upper bound, test the minimum first and then sample boundaries around every threshold
+  # where :x-filtered target predicates (mana value), division minimums, cost modifiers,
+  # restricted floating mana, or mana-ability production restrictions can change behavior.
   defp drive_choose_x(state, pid, prompt, outer_id, depth, acc) do
     first = Map.get(prompt.options, :min, 0)
     last = prompt.options[:max]
@@ -692,6 +760,8 @@ defmodule Preme.LegalActions do
   defp extract_filter_mv_thresholds({:not, inner}), do: extract_filter_mv_thresholds(inner)
   defp extract_filter_mv_thresholds(_), do: []
 
+  # --- Target combination ordering and division helpers ---
+
   defp enumerate_mode_answers(modes, minimum, maximum, repeat) do
     upper = if repeat, do: maximum, else: min(maximum, length(modes))
     Choices.subsets(modes, minimum, upper, repeat)
@@ -710,6 +780,8 @@ defmodule Preme.LegalActions do
     )
   end
 
+  # Heuristic ordering: try untaxed targets and targets matching self-cost-reduction
+  # predicates first so a payable witness is found within the per-action answer budget.
   defp prioritize_cost_reducing_targets(state, pid, prompt, legal) do
     taxed_oids = targeting_cost_increase_oids(state, pid)
 

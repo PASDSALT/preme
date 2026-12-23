@@ -1,12 +1,61 @@
 defmodule Preme.SBA do
   @moduledoc """
-  Fixed-point State-Based Actions (CR 704) and Game End (CR 104).
+  Coordinator for the CR 704 state-based actions fixed-point loop, CR 117.5
+  trigger-flushing cycle, CR 104 game-end checks, and CR 104.4b loop detection.
 
-  Runs before any player would receive priority (CR 117.5) and during cleanup
-  (CR 514.3a). Each pass detects all applicable SBAs simultaneously, applies
-  them in a single `EventPipeline.apply_all_and_continue/4` batch (which snapshots
-  pre-SBA LKI per CR 704.8, and may pause for a CR 616.1 replacement choice),
-  checks game end (CR 104.2a / 104.4a), and repeats until no SBAs fire.
+  ## Fixed-point loop (`check_and_continue/4`)
+
+  Runs before any player receives priority (`Preme.Turn`), during cleanup
+  (CR 514.3a), during CR 725.1 turn termination (with `flush_triggers?: false`),
+  and from stack-resolution hooks:
+
+    1. Collect CR 603.8 state-triggered abilities
+       (`Preme.Triggers.collect_state_triggers/1`).
+    2. Detect all applicable SBAs simultaneously against a single
+       characteristics snapshot.
+    3. Resolve any `:legend_rule` choices interactively in APNAP order
+       (CR 704.5j), then execute all detected actions in a single
+       `Preme.EventPipeline.apply_all_and_continue/4` batch (snapshotting
+       pre-SBA last-known information per CR 704.8 and pausing on CR 616.1
+       replacement choices).
+    4. Check game end (`check_game_end/2`, CR 104.2a / CR 104.4a) and loop
+       until no SBAs apply.
+    5. Clear one-shot empty-library draw flags (CR 704.5b) and deathtouch
+       damage flags (CR 704.5h), then — unless `flush_triggers?: false` — flush
+       waiting triggers via `Preme.Triggers.flush_pending/3` and re-enter the
+       loop before invoking the caller's `t:on_complete/0` callback.
+
+  ## Checked state-based actions (CR 704.5)
+
+    * **Player losses:** 0 or less life (CR 704.5a), attempted draw from an
+      empty library (CR 704.5b), and 10 or more poison counters (CR 704.5c),
+      respecting "can't lose" rule effects.
+    * **Non-card cleanup:** tokens outside `:battlefield` (CR 704.5d) and spell
+      copies or abilities outside `:stack` (CR 704.5e, CR 707.10a) cease to
+      exist.
+    * **Creatures:** toughness 0 or less put into owner's graveyard (CR 704.5f),
+      lethal damage (CR 704.5g), and deathtouch damage (CR 704.5h), respecting
+      indestructible (CR 702.12b).
+    * **Planeswalkers and battles:** 0 or less loyalty (CR 704.5i) and 0 or
+      less defense counters (CR 704.5v Siege trigger exception, CR 704.5w).
+    * **Legend and world rules:** duplicate legendary permanents per player
+      (CR 704.5j) and multiple world permanents (CR 704.5k).
+    * **Attachments and counters:** illegal or unattached Auras (CR 704.5m,
+      with CR 702.103f bestow unbestow exception), illegal Equipment or
+      Fortification attachments including protection (CR 704.5n, CR 704.5p,
+      CR 702.16d), creatures or battles attached to anything (CR 704.5p,
+      CR 303.4d, CR 310.10), and `+1/+1` / `-1/-1` counter annihilation
+      (CR 704.5q).
+
+  ## Loop detection and prompt integration
+
+  Normalized state fingerprinting (keyed by stable `entity_id`s rather than
+  monotonic `object_id`s) ends the game in a draw if an unstoppable SBA or
+  trigger-flush loop repeats a previously seen state (CR 104.4b). Exports
+  `:legend_rule` continuations, multiplayer departure hooks
+  (`handle_player_departed/5`, `handle_other_player_departed/5`), pipeline and
+  trigger callbacks (`after_batch/3`, `after_triggers_flushed/3`), and
+  checkpoint determinization (`determinize_prompt/3`).
   """
 
   alias Preme.Characteristics
@@ -22,8 +71,29 @@ defmodule Preme.SBA do
   alias Preme.Triggers
   alias Preme.Zones
 
+  @typedoc """
+  Continuation MFA-context tuple `{module, function, ctx}` invoked as
+  `apply(module, function, [state, ctx, events, any_sba_or_trigger?])` once the
+  SBA and trigger-flushing fixed point finishes.
+  """
   @type on_complete :: {module(), atom(), map()}
 
+  @doc """
+  Runs the CR 704 state-based actions fixed-point loop and (by default) CR 117.5
+  trigger flushing starting from `state`, preserving `prior_events`, then
+  invokes `on_complete`.
+
+  Short-circuits with `{:ok, state, prior_events}` when `state.status` is
+  already `:finished`. May return `{:ok, state, events}` or
+  `{:awaiting_input, player_id, prompt, state, events}` if legend-rule choices,
+  replacement choices, or trigger stacking pause for input.
+
+  ## Options
+
+    * `:flush_triggers?` — whether to flush `state.pending_triggers` via
+      `Preme.Triggers.flush_pending/3` and re-check SBAs after a clean pass
+      (default `true`). Pass `false` for CR 725.1c immediate turn termination.
+  """
   @spec check_and_continue(GameState.t(), [Events.event()], on_complete(), keyword()) :: term()
   def check_and_continue(state, prior_events, on_complete, opts \\ [])
 
@@ -38,7 +108,12 @@ defmodule Preme.SBA do
 
   @doc """
   Checks whether the game has ended after one or more players left (CR 104.2a,
-  CR 104.4a). Returns `{state, events}`.
+  CR 104.4a).
+
+  Emits `%Preme.Events.GameEnded{outcome: :draw}` if zero active players remain
+  or `{:win, winner}` if one active player remains in a multi-player game
+  (`length(state.turn_order) > 1`; single-player states do not end). No-ops
+  when `state.status == :finished`. Returns `{next_state, events}`.
   """
   @spec check_game_end(GameState.t(), [Events.event()]) :: {GameState.t(), [Events.event()]}
   def check_game_end(%GameState{status: :finished} = state, events), do: {state, events}
@@ -66,6 +141,8 @@ defmodule Preme.SBA do
         {state, events}
     end
   end
+
+  # --- Fixed-point loop (CR 704.3, CR 117.5, CR 104.4b) ---
 
   defp loop(
          %GameState{status: :finished} = state,
@@ -157,12 +234,16 @@ defmodule Preme.SBA do
     {:ok, end_state, events ++ end_events}
   end
 
-  @doc """
-  Continuation callback for `:legend_rule` prompts (CR 704.5j).
+  # --- Legend rule resolution (CR 704.5j) ---
 
-  Accepts the `object_id` (or `[object_id]`) of the single legendary permanent to
-  keep; all other candidates in the group are placed into their owners' graveyards
-  simultaneously with the rest of the SBA batch (CR 704.3 / CR 101.4).
+  @doc """
+  Prompt continuation for `:legend_rule` prompts (CR 704.5j).
+
+  Accepts either `object_id` or `[object_id]` identifying the single legendary
+  permanent from `prompt.options.candidates` to keep; every other permanent in
+  the group is queued to be placed into its owner's graveyard simultaneously
+  with the rest of the SBA batch (CR 704.3, CR 101.4). Returns
+  `{:error, :invalid_legend_rule_choice}` on an invalid answer.
   """
   @spec handle_legend_rule(GameState.t(), Prompt.t(), term(), map()) :: term()
   def handle_legend_rule(
@@ -331,6 +412,8 @@ defmodule Preme.SBA do
     end)
   end
 
+  # Multiplayer departure hook called by `Preme.Engine` when the prompted player
+  # leaves during `:legend_rule` (CR 800.4h); skips their group and continues.
   @doc false
   def handle_player_departed(
         %GameState{} = state,
@@ -344,6 +427,9 @@ defmodule Preme.SBA do
 
   def handle_player_departed(_state, _prompt, _fun, _ctx, _events), do: :fallback
 
+  # Multiplayer departure hook called by `Preme.Engine` when another player leaves
+  # while a `:legend_rule` prompt is active; re-validates live candidates and
+  # prunes any remaining legend groups owned by departed seats.
   @doc false
   def handle_other_player_departed(
         %GameState{} = state,
@@ -394,6 +480,8 @@ defmodule Preme.SBA do
      %{state | priority_player_id: nil, pending_prompt: prompt}, events}
   end
 
+  # Pipeline continuation invoked after a simultaneous SBA batch executes; checks
+  # game end and loops back with the pre-batch fingerprint recorded in `seen`.
   @doc false
   def after_batch(
         %GameState{} = state,
@@ -410,6 +498,8 @@ defmodule Preme.SBA do
     end
   end
 
+  # Preserve first-seen order when the same permanent is queued for graveyard
+  # placement by more than one SBA (e.g., world rule and legend rule).
   defp dedupe_gy_entries(entries) do
     {rev, _seen} =
       Enum.reduce(entries, {[], MapSet.new()}, fn {oid, _owner, _reason} = entry, {acc, seen} ->
@@ -421,6 +511,9 @@ defmodule Preme.SBA do
     Enum.reverse(rev)
   end
 
+  # Continuation invoked by `Preme.Triggers.flush_pending/3` once waiting triggers
+  # have been stacked; re-checks SBAs with `any_sba? = true` so cleanup knows to
+  # grant priority and schedule another cleanup step.
   @doc false
   def after_triggers_flushed(
         %GameState{} = state,
@@ -431,6 +524,8 @@ defmodule Preme.SBA do
     # `any_sba_or_trigger? = true` so cleanup schedules an extra cleanup step.
     loop(state, events, on_complete, true, seen, true)
   end
+
+  # --- State-based action detection (CR 704.5) ---
 
   defp detect(%GameState{} = state) do
     %{chars: chars_map, rules: rules} = Characteristics.snapshot(state)
@@ -635,6 +730,8 @@ defmodule Preme.SBA do
     world_rule_victims(worlds)
   end
 
+  # Prefer batch IDs (shared by simultaneous entries/turn-face-ups on the
+  # timestamp counter) so simultaneous world permanents tie per CR 704.5k.
   defp world_acquired_key(state, oid, obj) do
     fallback_key = obj.meta.turned_face_up_batch_id || obj.meta.move_batch_id || obj.timestamp
 
@@ -814,6 +911,8 @@ defmodule Preme.SBA do
     end
   end
 
+  # CR 704.5a–c: Emit at most one loss reason per player per SBA pass so a player
+  # meeting multiple loss conditions simultaneously only loses once.
   defp player_loss_reasons(player) do
     reasons = []
     reasons = if player.life <= 0, do: [:zero_life | reasons], else: reasons
@@ -840,6 +939,8 @@ defmodule Preme.SBA do
        do: true
 
   defp empty?(_), do: false
+
+  # --- Simultaneous batch execution (CR 704.3) ---
 
   defp execute_batch(%GameState{} = state, detected, prior_events, k_ctx) do
     # Clear one-shot drew_from_empty_library? flags (CR 704.5b) and
@@ -926,6 +1027,8 @@ defmodule Preme.SBA do
     end
   end
 
+  # --- Loop fingerprinting (CR 104.4b) and determinization ---
+
   # CR 104.4b: Normalize state without monotonic object_ids so zone-changing
   # infinite SBA loops still produce repeating fingerprints.
   defp state_fingerprint(%GameState{} = state) do
@@ -985,6 +1088,8 @@ defmodule Preme.SBA do
     end
   end
 
+  # Checkpoint determinization hook called by `Preme.Determinize`. `:legend_rule`
+  # references only public battlefield permanents, so it passes through unchanged.
   @doc false
   @spec determinize_prompt(GameState.t(), Prompt.t(), map()) ::
           {:ok, Prompt.t()} | {:error, :incompatible_checkpoint}

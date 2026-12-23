@@ -1,18 +1,48 @@
 defmodule Preme.Combat do
   @moduledoc """
-  CR 506–511 Combat Phase turn-based actions.
+  Coordinator for CR 506–511 combat phase turn-based actions, invoked by
+  `Preme.Turn` on step entry.
 
-  - CR 508: Always prompts `:declare_attackers` to the active player, validates
-    atomically, taps non-vigilance attackers, and always grants active player
-    priority in `:declare_attackers` (CR 508.2) before CR 508.8 skip on exit.
-  - CR 509: Prompts each attacked defending player in APNAP order (D17), validates
-    untapped creatures without tapping blockers, records `blocked_attackers`
-    (CR 509.1h), and grants active player priority (CR 509.2).
-  - CR 510: Post-*Foundations* CR 510.1c free multi-blocker damage division
-    without damage assignment order, `power <= 0` assigns none (CR 510.1a),
-    blocked-with-0-blockers and blocker-with-0-attackers assign none (CR 509.1h,
-    510.1c–d), deals all combat damage simultaneously (CR 510.2), then SBAs and
-    active player priority (CR 510.3).
+  ## Step pipeline
+
+    * **CR 508 (`:declare_attackers`)** — `enter_declare_attackers/2` always
+      prompts the active player (unless they have already lost) using options
+      prepared by `Preme.Combat.Attacks.prepare/4`. Submissions are validated
+      atomically by `Preme.Combat.AttackDeclaration.validate/2`, followed by
+      optional enlist helper prompts (CR 702.154a, CR 508.1g) before any taps
+      or events are committed. Committing taps non-vigilance attackers
+      (CR 508.1f) and enlisted helpers, emits `%Preme.Events.DeclareAttackers{}`
+      (CR 508.3a, CR 508.4), records CR 508.6 `attacked_players`, and grants
+      priority to the active player (CR 508.2) before `Preme.Turn` evaluates
+      the CR 508.8 skip on step exit.
+    * **CR 509 (`:declare_blockers`)** — `enter_declare_blockers/2` prompts
+      each live attacked defending player sequentially in APNAP order with
+      options from `Preme.Combat.Blocks.options/3`. Submissions are validated
+      atomically by `Preme.Combat.Blocks.validate/4` without tapping blockers,
+      updating `blockers`, `blocked_by`, and `blocked_attackers`, and emitting
+      `%Preme.Events.DeclareBlockers{}`. Once all defending players finish,
+      every remaining attacker becomes unblocked (CR 509.1h) and priority is
+      granted (CR 509.2).
+    * **CR 510 (`:combat_damage`)** — `enter_combat_damage/2` initializes the
+      first-strike vs. regular damage step snapshot (`Preme.Combat.Damage.start/3`,
+      CR 510.4, CR 702.7b), prompts the active player for any multi-blocker or
+      trample attacker divisions (CR 510.1c free division without a damage
+      assignment order; CR 702.19b), and then prompts each defending player in
+      APNAP order for any multi-attacker blocker divisions (CR 510.1d).
+      Creatures with `power <= 0` assign none (CR 510.1a); blocked attackers
+      with zero live blockers (lacking trample) and blockers with zero live
+      attackers assign none (CR 509.1h, CR 510.1c–d, CR 702.19d). All combat
+      damage events are dealt simultaneously via `Preme.EventPipeline`
+      (CR 510.2, permitting CR 616.1 replacement and prevention ordering),
+      followed by SBAs and active player priority (CR 510.3).
+
+  ## Multiplayer departure recovery & query helpers
+
+  Exports `Preme.Prompt` / `Preme.Engine` departure callbacks
+  (`handle_player_departed/5`, `handle_other_player_departed/5`, CR 800.4) and
+  `Preme.Determinize` checkpoint support (`determinize_prompt/3`), as well as
+  delegates to `Preme.Combat.Attacks` (`valid_attack_targets/3`) and
+  `Preme.Combat.Offer` (`legal_next_assignments/3`, `repair_partial_plan/2`).
   """
 
   alias Preme.Characteristics
@@ -26,8 +56,16 @@ defmodule Preme.Combat do
   alias Preme.Turn
   alias Preme.Zones
 
-  # --- CR 508: Declare Attackers ---
+  # --- CR 508: Declare attackers ---
 
+  @doc """
+  Enters the `:declare_attackers` step turn-based action (CR 508.1).
+
+  Ensures `state.combat` is initialized and prompts the active player with
+  `:declare_attackers` options from `Preme.Combat.Attacks.prepare/4`. If the
+  active player has already lost the game, skips the prompt and advances to
+  SBAs and priority via `Preme.Turn.grant_priority_with_sba/3`.
+  """
   @spec enter_declare_attackers(GameState.t(), [Events.event()]) :: term()
   def enter_declare_attackers(%GameState{active_player_id: active_pid} = state, prior_events) do
     state = %{state | combat: state.combat || CombatState.new()}
@@ -53,6 +91,10 @@ defmodule Preme.Combat do
     end
   end
 
+  # Serialized prompt continuation for `:declare_attackers`. Validates the
+  # active player's `%{attacker_id => target}` map atomically, then collects
+  # any optional enlist helper taps before committing taps and events.
+  @doc false
   @spec handle_declare_attackers(GameState.t(), Prompt.t(), term(), map()) :: term()
   def handle_declare_attackers(
         %GameState{active_player_id: active_pid} = state,
@@ -65,8 +107,8 @@ defmodule Preme.Combat do
     plan = Attacks.prepare(state, active_pid, chars_map, rules)
 
     with :ok <- AttackDeclaration.validate(plan, answer) do
-      # CR 508.1g. Gather all choices before committing any taps or
-      # triggering events. A creature with vigilance is still attacking.
+      # CR 508.1g / CR 702.154a: Gather all optional enlist choices before
+      # committing any taps or events. A creature with vigilance is still attacking.
       instances =
         for oid <- Enum.sort(Map.keys(answer)),
             %{event: :enlist, id: id} <- chars_map[oid].abilities,
@@ -85,7 +127,9 @@ defmodule Preme.Combat do
     {:error, :invalid_attacker_declaration}
   end
 
-  # A nonattacker with defender can help even though it cannot attack.
+  # CR 702.154a: Any non-attacking untapped creature without summoning sickness
+  # controlled by the active player can be tapped for enlist (defender does not
+  # prevent a creature from enlisting).
   defp enlist_candidates(state, answer, chars_map) do
     state
     |> Zones.ids(:battlefield)
@@ -123,6 +167,9 @@ defmodule Preme.Combat do
     {:awaiting_input, prompt.player_id, prompt, %{state | pending_prompt: prompt}, []}
   end
 
+  # Serialized `:choose_objects` continuation for optional enlist helper taps
+  # (CR 702.154a, CR 508.1g). Each chosen helper is removed from remaining
+  # candidates so the same creature cannot be tapped for two enlist instances.
   @doc false
   def handle_enlist(state, prompt, answer, ctx) do
     candidates = prompt.options.candidates
@@ -164,8 +211,8 @@ defmodule Preme.Combat do
       prev_combat
       | attackers_declared?: true,
         any_attacker_declared?: prev_combat.any_attacker_declared? or map_size(answer) > 0,
-        # CR 508.6 records declarations against players. Keep this history
-        # even if an attacker leaves combat or another enters attacking.
+        # CR 508.6: Record players declared as attack targets; preserve this
+        # history even if an attacker leaves combat or another enters attacking.
         attacked_players: for({_, {:player, pid}} <- answer, into: MapSet.new(), do: pid),
         attackers: answer,
         attacker_defenders: attacker_defenders
@@ -173,7 +220,7 @@ defmodule Preme.Combat do
 
     state = %{state | combat: combat, pending_prompt: nil}
 
-    # CR 508.1f: Tap declared attackers lacking vigilance.
+    # CR 508.1f: Tap declared attackers that do not have vigilance.
     tap_events =
       answer
       |> Map.keys()
@@ -188,8 +235,8 @@ defmodule Preme.Combat do
           do: %Events.TapPermanent{object_id: oid, player_id: active_pid}
 
     # CR 508.3a / CR 508.4: Emit DeclareAttackers alongside tapping so all
-    # declared attackers (including those with vigilance) trigger :attacks
-    # abilities and record that active_pid attacked this turn.
+    # declared attackers (including those with vigilance) trigger `:attacks`
+    # abilities and record that `active_pid` attacked this turn.
     declare_events =
       if map_size(answer) > 0 do
         [
@@ -204,12 +251,21 @@ defmodule Preme.Combat do
       end
 
     {next_state, events} = EventPipeline.apply_all(state, tap_events ++ costs ++ declare_events)
-    # CR 508.2: Active player always receives priority in declare attackers.
+    # CR 508.2: Active player always receives priority in declare attackers
+    # before CR 508.8 skips later steps on step exit.
     Turn.grant_priority_with_sba(next_state, active_pid, events)
   end
 
-  # --- CR 509: Declare Blockers ---
+  # --- CR 509: Declare blockers ---
 
+  @doc """
+  Enters the `:declare_blockers` step turn-based action (CR 509.1).
+
+  Collects every live defending player currently being attacked (directly or
+  via a planeswalker they control) in APNAP order and prompts each sequentially
+  to declare blockers. Once all defenders finish (or if none remain), marks
+  unblocked attackers (CR 509.1h) and grants priority (CR 509.2).
+  """
   @spec enter_declare_blockers(GameState.t(), [Events.event()]) :: term()
   def enter_declare_blockers(%GameState{} = state, prior_events) do
     combat = state.combat || CombatState.new()
@@ -277,6 +333,12 @@ defmodule Preme.Combat do
      prior_events}
   end
 
+  # --- Multiplayer departure recovery (CR 800.4) ---
+
+  # `Preme.Prompt` departure callback invoked when the currently prompted player
+  # leaves the game: marks attacker declaration done for active-player prompts,
+  # skips to the next defender for blocker prompts, or advances combat damage
+  # assignment without the departed player.
   @doc false
   def handle_player_departed(
         %GameState{active_player_id: active_pid} = state,
@@ -341,6 +403,9 @@ defmodule Preme.Combat do
 
   def handle_player_departed(_state, _prompt, _fun, _ctx, _events), do: :fallback
 
+  # `Preme.Engine` departure callback invoked when another player leaves the
+  # game while a combat prompt is pending: refreshes live options/targets or
+  # re-prompts when prior combat assignments were invalidated.
   @doc false
   def handle_other_player_departed(
         %GameState{} = state,
@@ -398,8 +463,9 @@ defmodule Preme.Combat do
     end
   end
 
-  # A concession can invalidate a defender, an attacker or a reserved
-  # helper. No tap has been committed, so ask for a fresh declaration.
+  # A departing player can invalidate an attack target, attacker, or reserved
+  # enlist helper. Because no taps have been committed yet, rebuild a fresh
+  # `:declare_attackers` prompt while preserving `prompt_id`.
   def handle_other_player_departed(state, %Prompt{id: prompt_id}, :handle_enlist, _ctx, events) do
     case enter_declare_attackers(state, events) do
       {:awaiting_input, pid, %Prompt{} = rebuilt, next_state, next_events} ->
@@ -454,6 +520,11 @@ defmodule Preme.Combat do
      %{state | priority_player_id: nil, pending_prompt: prompt}, events}
   end
 
+  # Serialized prompt continuation for `:declare_blockers`. Validates the
+  # defending player's `%{blocker_id => attacker_id | [attacker_id]}` map
+  # atomically, updates combat blocking maps, emits `DeclareBlockers`, and
+  # advances to the next defending player.
+  @doc false
   @spec handle_declare_blockers(GameState.t(), Prompt.t(), term(), map()) :: term()
   def handle_declare_blockers(
         %GameState{} = state,
@@ -499,8 +570,17 @@ defmodule Preme.Combat do
     end)
   end
 
-  # --- CR 510: Combat Damage ---
+  # --- CR 510: Combat damage ---
 
+  @doc """
+  Enters a `:combat_damage` step turn-based action (CR 510.1–510.4).
+
+  Initializes `damage_step` (`:first_strike` or `:regular`) on first entry via
+  `Preme.Combat.Damage.start/3`, prompts the active player for any required
+  attacker damage divisions (CR 510.1c), then prompts defending players in
+  APNAP order for any required blocker damage divisions (CR 510.1d), and
+  finally deals all combat damage simultaneously (CR 510.2).
+  """
   @spec enter_combat_damage(GameState.t(), [Events.event()]) :: term()
   def enter_combat_damage(%GameState{active_player_id: active_pid} = state, prior_events) do
     combat = state.combat || CombatState.new()
@@ -571,6 +651,8 @@ defmodule Preme.Combat do
            Damage.blocker_choices(state, combat, chars_map, def_pid) do
       {prompt_id, state} = GameState.allocate_prompt_id(state)
 
+      # Blocker division prompts reuse the `:attackers` key in `options` to hold
+      # `%{blocker_id => DamageAssignment.spec()}` so callers handle one shape.
       prompt = %Prompt{
         id: prompt_id,
         player_id: def_pid,
@@ -603,8 +685,10 @@ defmodule Preme.Combat do
     end
   end
 
-  # CR 510.1d: Defending players in APNAP order who control a live eligible blocker
-  # blocking 2+ live attackers with power > 0 must divide its combat damage.
+  # Reconciles previously submitted attacker and blocker damage assignments
+  # after a player leaves mid-blocker-assignment (CR 800.4): re-prompts the
+  # active player if their attacker assignment became invalid, otherwise prunes
+  # stale blocker assignments and refreshes or advances defender prompts.
   defp refresh_blocker_damage_after_departure(state, prompt, combat, chars_map, ctx, events) do
     def_pid = prompt && prompt.player_id
     attacker_specs = Damage.attacker_choices(state, combat, chars_map)
@@ -744,8 +828,9 @@ defmodule Preme.Combat do
             end
 
           :error ->
-            # Blocker no longer needs a division choice (<=1 live attacker or power <= 0);
-            # drop stale assignment so Damage.events uses forced/zero distribution.
+            # Blocker no longer needs a division choice (<= 1 live attacker or
+            # power <= 0); drop the stale assignment so `Damage.events/5` uses
+            # the automatic or zero distribution.
             {kept, invalidated}
         end
       else
@@ -781,6 +866,8 @@ defmodule Preme.Combat do
     live_remaining ++ extra
   end
 
+  # CR 510.1d: Defending players in APNAP order who control a live eligible
+  # blocker blocking 2+ live attackers with power > 0 must divide its damage.
   defp defenders_requiring_blocker_damage_assignment(state, combat, chars_map) do
     state
     |> GameState.apnap_order(include_lost?: false)
@@ -790,6 +877,10 @@ defmodule Preme.Combat do
     end)
   end
 
+  # Serialized prompt continuation for `:assign_combat_damage`. Handles both
+  # `:attackers` (CR 510.1c + trample check) and `:blockers` (CR 510.1d) roles,
+  # advancing to the next defender prompt or simultaneous combat damage dealing.
+  @doc false
   @spec handle_assign_combat_damage(GameState.t(), Prompt.t(), term(), map()) :: term()
   def handle_assign_combat_damage(
         %GameState{} = state,
@@ -851,8 +942,8 @@ defmodule Preme.Combat do
        ) do
     combat = state.combat || CombatState.new()
 
-    # CR 510.2: All combat damage is dealt simultaneously; CR 616.1: the affected players
-    # may need to order replacement and prevention effects first.
+    # CR 510.2: Deal all combat damage simultaneously; CR 616.1: affected
+    # players may order replacement and prevention effects first.
     EventPipeline.apply_all_and_continue(
       state,
       Damage.events(
@@ -867,19 +958,36 @@ defmodule Preme.Combat do
     )
   end
 
+  # `Preme.EventPipeline` continuation after simultaneous combat damage resolves
+  # (CR 510.3: run SBAs and grant priority to the active player).
   @doc false
-  # CR 510.3: SBAs then active player priority.
   def after_combat_damage(state, %{active_pid: active_pid}, events) do
     Turn.grant_priority_with_sba(state, active_pid, events)
   end
 
-  @doc false
+  # --- Public query delegates and checkpoint determinization ---
+
+  @doc """
+  Returns valid attack targets for `active_pid` against `chars_map`: live
+  opponents (`{:player, pid}`) followed by opponent-controlled planeswalkers on
+  `:battlefield` (`{:object, oid}`). Delegates to
+  `Preme.Combat.Attacks.valid_attack_targets/3`.
+  """
   defdelegate valid_attack_targets(state, active_pid, chars_map), to: Attacks
 
-  @doc "Assignments admitting a legal completion. Use :skip in a prefix and omit skipped keys on submission."
+  @doc """
+  Returns every assignment for `next_id` in `offer` that admits at least one
+  legal completion extending `partial`. Use `:skip` in `partial` for skipped
+  combatants and omit skipped keys when submitting the final declaration.
+  Delegates to `Preme.Combat.Offer.legal_next_assignments/3`.
+  """
   defdelegate legal_next_assignments(offer, partial, next_id), to: Preme.Combat.Offer
 
-  @doc "Explicitly complete or repair a declaration. Record substitutions separately in the driver."
+  @doc """
+  Completes or repairs `plan` into a full legal declaration for `offer`,
+  preferring entries already present in `plan` when legal, or returns `nil` if
+  no completion exists. Delegates to `Preme.Combat.Offer.repair_partial_plan/2`.
+  """
   defdelegate repair_partial_plan(offer, plan), to: Preme.Combat.Offer
 
   @prompt_handlers [
@@ -889,6 +997,8 @@ defmodule Preme.Combat do
     :handle_enlist
   ]
 
+  # `Preme.Determinize` callback. Combat prompts only reference public
+  # battlefield objects and player IDs, so no hidden-zone ID remapping is needed.
   @doc false
   @spec determinize_prompt(GameState.t(), Prompt.t(), map()) ::
           {:ok, Prompt.t()} | {:error, :incompatible_checkpoint}

@@ -1,12 +1,29 @@
 defmodule Preme.Combat.Damage do
   @moduledoc """
-  Translate current combatants into damage choices and ordered events.
-  Recompute after interruptions. Combat owns prompts and continuations.
+  Stateless combat damage step planning, validation, and event generation (CR 510.1–510.4).
+
+  Called by `Preme.Combat` to initialize first-strike vs. regular damage steps, compute
+  non-trivial attacker and blocker damage-assignment specs, validate attacker assignments
+  with cross-attacker trample lethal checks, and translate final assignments into ordered
+  `%Preme.Events.DealDamage{combat?: true}` events.
+
+  `Preme.Combat` owns prompt lifecycles, continuations, and recomputing choices after
+  mid-step interruptions such as a player leaving the game.
   """
+
   alias Preme.{CombatState, Events, GameState, Player}
   alias Preme.Combat.{Combatant, DamageAssignment, DamageStep}
   @typep chars :: map()
 
+  @doc """
+  Computes combat damage division specs for all live blockers controlled by `def_pid`
+  that must divide damage across two or more live attackers (CR 510.1d).
+
+  Blockers ineligible in the current damage step, with non-positive power, or blocking
+  fewer than two live attackers have forced assignments and are omitted. Each spec reuses
+  `Preme.Combat.DamageAssignment.spec/0` with `trample?: false`, `attack_target: nil`,
+  `lethal: %{}`, and the live blocked attacker IDs stored under `:blockers`.
+  """
   @spec blocker_choices(GameState.t(), CombatState.t(), chars(), Player.id()) ::
           DamageAssignment.specs()
   def blocker_choices(state, combat, chars_map, def_pid) do
@@ -30,9 +47,16 @@ defmodule Preme.Combat.Damage do
     end)
   end
 
-  # CR 510.4 / CR 702.7b: Determine first-strike step when entering combat damage
-  # for the first time, snapshotting every live attacker/blocker with first strike
-  # or double strike regardless of whether it assigns or deals damage.
+  @doc """
+  Initializes `combat.damage_step` when entering combat damage for the first time
+  (CR 510.4, CR 702.7b).
+
+  Snapshots every live attacking or blocking creature on the battlefield with first strike
+  or double strike—regardless of whether its power is positive—into
+  `had_first_strike_at_start`. Sets `damage_step` to `:first_strike` when at least one
+  such combatant exists, or directly to `:regular` otherwise. Returns `combat` unchanged
+  if combat damage has already started.
+  """
   @spec start(GameState.t(), CombatState.t(), chars()) :: CombatState.t()
   def start(state, %CombatState{damage_step: :none} = combat, chars_map) do
     fs_ids = collect_first_strike_combatants(state, combat, chars_map)
@@ -46,6 +70,14 @@ defmodule Preme.Combat.Damage do
 
   def start(_state, combat, _chars_map), do: combat
 
+  @doc """
+  Computes combat damage division specs for all live attacking creatures that require a
+  player assignment choice in the current damage step (CR 510.1c, CR 702.19b).
+
+  Unblocked attackers, blocked attackers with zero live blockers (CR 509.1h, CR 702.19d),
+  and single-blocker attackers unable to trample past lethal have forced assignments and
+  are omitted.
+  """
   @spec attacker_choices(GameState.t(), CombatState.t(), chars()) :: DamageAssignment.specs()
   def attacker_choices(state, combat, chars_map) do
     combat.attackers
@@ -75,6 +107,8 @@ defmodule Preme.Combat.Damage do
   defp build_damage_assignment_spec(state, combat, chars_map, aid, chars, blockers) do
     target = live_attack_target(state, chars_map, combat.attackers[aid])
 
+    # When a single blocker blocks multiple attackers, every other eligible attacker
+    # sharing that blocker can contribute toward lethal damage for trample spillover.
     support =
       case blockers do
         [bid] ->
@@ -102,6 +136,15 @@ defmodule Preme.Combat.Damage do
     Map.new(ids, &{&1, {chars_map[&1].toughness, state.objects[&1].damage_marked}})
   end
 
+  @doc """
+  Validates the active player's submitted attacker damage `answer` against `specs`
+  (CR 510.1c, CR 702.19b, CR 702.2c).
+
+  First validates per-attacker shapes, recipients, and totals via
+  `Preme.Combat.DamageAssignment.validate/2`, then verifies trample lethal thresholds
+  across all positive-power attackers (including forced single-blocker assignments) via
+  `Preme.Combat.DamageAssignment.check_trample/3`.
+  """
   @spec validate_attackers(
           map(),
           DamageAssignment.specs(),
@@ -133,6 +176,15 @@ defmodule Preme.Combat.Damage do
     end
   end
 
+  @doc """
+  Builds the deterministic list of `%Preme.Events.DealDamage{combat?: true}` events for
+  the current damage step (CR 510.2).
+
+  Emits attacker damage events followed by blocker damage events, each ordered by source
+  creature ID and recipient. Uses submitted distributions in `attackers` and `blockers`
+  when present and falls back to forced CR 510.1c–d / CR 509.1h / CR 702.19d
+  distributions otherwise. Zero-damage assignments are omitted.
+  """
   @spec events(
           GameState.t(),
           CombatState.t(),
@@ -160,7 +212,8 @@ defmodule Preme.Combat.Damage do
     chosen_damage_events(aid, distribution)
   end
 
-  # CR 510.1a: a creature can only assign positive power in its damage step.
+  # CR 510.1a: A creature assigns combat damage only if it is on the battlefield with
+  # positive power and eligible in the current damage step.
   defp damage_source(id, state, combat, chars_map) do
     with {:ok, %{zone: :battlefield}} <- Map.fetch(state.objects, id),
          {:ok, chars} <- Map.fetch(chars_map, id),
@@ -178,8 +231,8 @@ defmodule Preme.Combat.Damage do
     end
   end
 
-  # Chosen and forced distributions have identical keys. Only a blocker
-  # has a bare object ID. An attacked planeswalker retains its tagged target.
+  # Chosen and forced distributions use identical recipient keys: bare integer IDs for
+  # blockers and tagged {:player, _} / {:object, _} tuples for attack targets.
   defp attacker_distribution(aid, target, state, combat, chosen, chars_map) do
     case damage_source(aid, state, combat, chars_map) do
       :none ->
@@ -190,7 +243,8 @@ defmodule Preme.Combat.Damage do
           live = live_attack_target(state, chars_map, target)
           blocked? = MapSet.member?(combat.blocked_attackers, aid)
           blockers = if blocked?, do: live_blockers_for(state, combat, chars_map, aid), else: []
-          # CR 509.1h / 702.19d: losing the last blocker does not unblock an attacker.
+          # CR 509.1h / CR 702.19d: Losing the last blocker does not unblock an attacker;
+          # only trample assigns damage to the defender when no blockers remain.
           case blockers do
             [id] ->
               %{id => chars.power}
@@ -207,6 +261,7 @@ defmodule Preme.Combat.Damage do
     end
   end
 
+  # Sorting keys uses Erlang term order (bare integer blocker IDs before tagged target tuples).
   defp chosen_damage_events(aid, distribution) do
     distribution
     |> Enum.sort_by(&elem(&1, 0))

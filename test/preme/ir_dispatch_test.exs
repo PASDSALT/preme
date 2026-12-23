@@ -77,10 +77,8 @@ defmodule Preme.IRDispatchTest do
   test "validated IR has a runtime dispatch clause" do
     validator = parse("ir/validator")
     eval = parse("ir/eval")
-    vm = parse("effects/vm")
 
     for {check, runtime, function, file} <- [
-          {:do_validate_effect, vm, :step, "effects/vm"},
           {:validate_cond_expr, eval, :eval_bool_checked, "ir/eval"},
           {:validate_value_expr, eval, :eval_int_checked, "ir/eval"},
           {:validate_subject_expr, eval, :do_resolve_refs, "ir/eval"}

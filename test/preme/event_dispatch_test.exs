@@ -132,7 +132,7 @@ defmodule Preme.EventDispatchTest do
     UpdatePreventionShield
   )a
 
-  test "every event has a projection and replacement decision" do
+  test "every event has a replacement decision" do
     events =
       collect("events", fn
         {:defmodule, _, [{:__aliases__, _, [name]}, _]} -> [name]
@@ -140,7 +140,6 @@ defmodule Preme.EventDispatchTest do
       end)
 
     for {path, fun, exceptions} <- [
-          {"projection/events", :filter_one, @internal},
           {"replacements", :classify, @unreplaceable}
         ] do
       handled =

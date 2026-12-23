@@ -75,7 +75,39 @@ defmodule Preme.SpellChoicesTest do
       assert reply(s, :alternative).players.alice.life == 18
       paid = reply(s, unquote(label)) |> complete()
       assert [_] = paid.zones.stack
-      assert paid.players.alice.life == if(unquote(label) == :pay_life, do: 19, else: 20)
+      check_payment(paid, elem(cost, 0))
+    end
+  end
+
+  defp check_payment(s, kind) do
+    assert s.players.alice.life == if(kind == :pay_life, do: 19, else: 20)
+    assert ManaPool.total(s.players.alice.mana_pool) == if(kind == :mana, do: 0, else: 1)
+
+    assert length(s.zones.battlefield) ==
+             if(kind in [:sacrifice, :exile_permanent, :return_to_hand], do: 0, else: 1)
+
+    assert length(s.zones[{:hand, :alice}]) ==
+             (case kind do
+                :return_to_hand -> 2
+                k when k in [:discard, :discard_random] -> 0
+                _ -> 1
+              end)
+
+    assert length(s.zones[{:graveyard, :alice}]) ==
+             (case kind do
+                :exile_from_graveyard -> 0
+                k when k in [:discard, :discard_random, :sacrifice] -> 2
+                _ -> 1
+              end)
+
+    assert length(s.zones.exile) ==
+             if(kind in [:exile_from_graveyard, :exile_permanent], do: 1, else: 0)
+
+    if kind in [:add_counters_other, :remove_counters_among] do
+      [body] = s.zones.battlefield
+
+      assert Map.get(s.objects[body].counters, "+1/+1", 0) ==
+               if(kind == :add_counters_other, do: 2, else: 0)
     end
   end
 

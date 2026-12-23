@@ -840,7 +840,12 @@ defmodule Preme.LegalActions do
   defp target_matches_any_pred?(state, chars_map, pid, oid, preds) do
     with %GameObject{} = obj <- Map.get(state.objects, oid),
          %Characteristics{} = chars <- Map.get(chars_map, oid) do
-      ctx = Predicate.context_for_object(obj, %{controller_id: pid})
+      ctx =
+        Predicate.context_for_object(obj, %{
+          controller_id: pid,
+          attacking?: Preme.CombatState.attacking?(state.combat, oid)
+        })
+
       Enum.any?(preds, &Predicate.matches_object?(chars, Predicate.normalize(&1), ctx))
     else
       _ -> false

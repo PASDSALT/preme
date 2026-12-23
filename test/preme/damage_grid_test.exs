@@ -29,6 +29,23 @@ defmodule Preme.DamageGridTest do
     {%{s | replacement_effects: effects}, ids, hits}
   end
 
+  test "damage options redact a hidden source from the hit" do
+    {s, ids, hits} = simultaneous([{9001, 3}], [f: "Furnace of Rath"], 3)
+
+    {:awaiting_input, :bob, _, first, _} =
+      Preme.EventPipeline.apply_all_and_continue(s, hits, {__MODULE__, :done, %{}}, [])
+
+    hidden =
+      first
+      |> put_in([Access.key(:objects), ids.a1, Access.key(:zone)], {:hand, :alice})
+      |> update_in([Access.key(:zones), :battlefield], &List.delete(&1, ids.a1))
+      |> put_in([Access.key(:zones), {:hand, :alice}], [ids.a1])
+    options = Projection.describe_prompt(hidden, :bob).options
+    assert [x, y] = Enum.filter(options.candidates, &(&1.source_object_id == ids.f))
+    assert x.hit.source_id == nil
+    assert y.hit.source_id == ids.a2
+  end
+
   test "E23 both shields must be spent whichever source deals the last point" do
     {s, ids, hits} = simultaneous([{9001, 3}, {9002, 1}], [], 2)
     results = shield_results(s, Preme.Replacements.plan_batch(s, hits))

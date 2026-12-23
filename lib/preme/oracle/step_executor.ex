@@ -571,7 +571,24 @@ defmodule Preme.Oracle.StepExecutor do
       ])
 
     res = Engine.handle_action(ctx.state, pid, {:activate_ability, oid, ab_id})
-    outcome = handle_action_result(res, ctx, pid, act, pool, mode)
+
+    outcome =
+      case res do
+        {:error, {:unknown_ability, _}} when mode == :illegal and is_nil(from_eid) ->
+          # Losing all abilities and phasing out are legitimate negative probes.
+          # A visible copy exception, however, must resolve to its actual id.
+          if Enum.any?(
+               Map.get(Map.get(view.objects, oid, %{}), :abilities, []),
+               &Map.get(&1, :copy_added?, false)
+             ) do
+            {:fail, "unresolved copy ability at line #{line}"}
+          else
+            handle_action_result(res, ctx, pid, act, pool, mode)
+          end
+
+        _ ->
+          handle_action_result(res, ctx, pid, act, pool, mode)
+      end
 
     verify_step_legal_actions(
       outcome,
@@ -6776,7 +6793,7 @@ defmodule Preme.Oracle.StepExecutor do
   defp find_object_ability_id(obj, line, from_eid, ability_idx) do
     matching =
       Enum.filter(
-        scenario_abilities(obj.abilities),
+        scenario_abilities(obj.abilities, from_eid),
         &(&1.kind == :activated and ability_matches_line?(&1, line, from_eid))
       )
 
@@ -6788,7 +6805,10 @@ defmodule Preme.Oracle.StepExecutor do
 
   # CR 707.9a: copy exceptions are part of the copiable text. Number in
   # order so copying a copy preserves the earlier additions.
-  defp scenario_abilities(abilities) do
+  # A source-qualified reference uses the original grant line.
+  defp scenario_abilities(abilities, eid) when not is_nil(eid), do: abilities
+
+  defp scenario_abilities(abilities, nil) do
     {numbered, _} =
       Enum.map_reduce(abilities, 0, fn ab, last ->
         cond do

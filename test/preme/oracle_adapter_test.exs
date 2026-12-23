@@ -9,6 +9,30 @@ defmodule Preme.OracleAdapterTest do
     {:ok, store: store}
   end
 
+  test "illegal cannot manufacture rejection by missing a copy-added line", %{store: store} do
+    for {line, reason} <- [{2, "accepted"}, {999, "unresolved copy ability"}] do
+      scenario = %{
+        "id" => "illegal-copy-line",
+        "setup" => %{
+          "alice" => %{
+            "battlefield" => [%{"elves" => "Llanowar Elves"}, %{"card" => "Island", "count" => 4}],
+            "hand" => [%{"effigy" => "Machine God's Effigy"}]
+          },
+          "bob" => %{}
+        },
+        "steps" => [
+          %{"cast" => %{"card" => "effigy"}},
+          %{"pass_until" => "stack_empty", "choices" => %{"alice" => %{"choose" => ["elves"]}}},
+          %{"illegal" => %{"activate" => %{"card" => "effigy", "line" => line}}}
+        ]
+      }
+
+      result = Runner.run_scenario(scenario, "test.yaml", store)
+      assert result.status == :fail
+      assert result.reason =~ reason
+    end
+  end
+
   test "adapter fails on unused choice and unanswered prompt", %{store: store} do
     unused_scenario = %{
       "id" => "unused-choice",

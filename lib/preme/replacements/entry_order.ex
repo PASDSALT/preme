@@ -12,7 +12,7 @@ defmodule Preme.Replacements.EntryOrder do
       # choice of which one to apply first cannot matter. A multiplier
       # that becomes applicable afterwards still gets its own round.
       identical =
-        Enum.all?(candidates, &match?(%{modification: {:enters_with_counters, _, _}}, &1)) and
+        Enum.all?(candidates, &match?(%{modification: [{:counters, _, _}]}, &1)) and
           length(Enum.uniq_by(candidates, & &1.modification)) == 1
 
       observer = not identical and length(additions) > 1 and newly_enabled.(additions)
@@ -65,29 +65,27 @@ defmodule Preme.Replacements.EntryOrder do
     end)
   end
 
-  @tap {:tapped, {:set, true}}
-  @plus {{:counter, "+1/+1"}, :add}
-  defp writes(:enters_tapped), do: [@tap]
+  defp writes({:optional, cost, yes, no}), do: writes([cost | yes ++ no])
+
+  defp writes(parts) when is_list(parts) do
+    Enum.reduce_while(parts, [], fn part, fields ->
+      case writes(part) do
+        :unknown -> {:halt, :unknown}
+        more -> {:cont, more ++ fields}
+      end
+    end)
+  end
+
+  defp writes(:tapped), do: [tapped: {:set, true}]
   defp writes({:choose, :creature_type}), do: [subtypes: :choose]
-  defp writes({:choose, kind}), do: [{{:choice, kind}, :choose}]
-  defp writes({:enters_tapped_and_choose, kind}), do: [@tap | writes({:choose, kind})]
-  defp writes({:enters_with_counters, k, n}) when is_integer(n), do: [{{:counter, k}, :add}]
-
-  defp writes({:enters_tapped_and_with_counters, k, n}) when is_integer(n),
-    do: [@tap, {{:counter, k}, :add}]
-
-  defp writes({:choose_and_enters_with_counters, kind, k, n}) when is_integer(n),
-    do: [{{:counter, k}, :add} | writes({:choose, kind})]
-
-  defp writes({:bloodthirst, _}), do: [@plus]
-  defp writes(:riot_optional_counter), do: [@plus, {:haste, {:set, true}}]
-  defp writes(:unleash_optional_counter), do: [@plus]
-  defp writes({:optional_pay_life_or_tapped, _}), do: [@tap, {:life, :spend}]
-  defp writes({:optional_reveal_from_hand_or_tapped, _, _}), do: [@tap, {:hand, :reveal}]
-  defp writes({:devour, _}), do: [@plus, {:battlefield, :consume}]
-
-  defp writes({:optional_return_permanent_for_counters, _, k, n}) when is_integer(n),
-    do: [{{:counter, k}, :add}, {:battlefield, :consume}]
+  defp writes({:choose, :color}), do: [{{:choice, :color}, :choose}]
+  defp writes({:counters, k, n}) when is_integer(n), do: [{{:counter, k}, :add}]
+  defp writes({:grant, :haste}), do: [haste: {:set, true}]
+  defp writes(choice) when choice in [:riot, :unleash], do: []
+  defp writes({:pay_life, _}), do: [life: :spend]
+  defp writes({:reveal, _, _}), do: [hand: :reveal]
+  defp writes({:return, _}), do: [battlefield: :consume]
+  defp writes({:devour, _}), do: [{{:counter, "+1/+1"}, :add}, {:battlefield, :consume}]
 
   defp writes({:multiply_amount, _}), do: [counters: :scale]
   defp writes(:halve_floor), do: [counters: :halve]

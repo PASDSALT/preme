@@ -76,7 +76,11 @@ defmodule Preme.Templates.Decoder.Instructions do
     ]
 
   import Preme.Templates.Decoder.Replacements,
-    only: [decode_replacement_modification: 1, decode_replacement_pattern: 1]
+    only: [
+      decode_entry_parts: 1,
+      decode_replacement_modification: 1,
+      decode_replacement_pattern: 1
+    ]
 
   import Preme.Templates.Decoder.Triggers,
     only: [decode_trigger_event: 1, decode_trigger_filter: 1, decode_triggered_envelope_extras: 1]
@@ -2337,94 +2341,23 @@ defmodule Preme.Templates.Decoder.Instructions do
   defp decode_optional_modifications([]), do: {:ok, []}
   defp decode_optional_modifications(list), do: decode_modifications_ir(list)
 
-  defp decode_replacement_transform(["enters_tapped_and_choose", kind_raw])
-       when is_binary(kind_raw) do
-    case decode_slot_ref(kind_raw) do
-      {:ok, ref} ->
-        {:ok, {:enters_tapped_and_choose, ref}}
-
-      :not_ref when kind_raw == "creature_type" ->
-        {:ok, {:enters_tapped_and_choose, :creature_type}}
-
-      :not_ref when kind_raw == "color" ->
-        {:ok, {:enters_tapped_and_choose, :color}}
-
-      :not_ref ->
-        {:error, {:invalid_choice_kind, kind_raw}}
-    end
+  defp decode_replacement_transform(["optional", cost, yes, no]) do
+    with {:ok, c} <- decode_entry_cost(cost),
+         {:ok, y} <- decode_entry_parts(yes),
+         {:ok, n} <- decode_entry_parts(no),
+         do: {:ok, {:optional, c, y, n}}
   end
 
-  defp decode_replacement_transform(["choose", kind_raw]) when is_binary(kind_raw) do
-    case decode_slot_ref(kind_raw) do
-      {:ok, ref} -> {:ok, {:choose, ref}}
-      :not_ref when kind_raw == "creature_type" -> {:ok, {:choose, :creature_type}}
-      :not_ref when kind_raw == "color" -> {:ok, {:choose, :color}}
-      :not_ref -> {:error, {:invalid_choice_kind, kind_raw}}
-    end
-  end
-
-  defp decode_replacement_transform(str) when is_binary(str) do
-    fetch_closed(Tables.replacement_transform_atoms(), str, :unknown_replacement_transform)
-  end
-
-  defp decode_replacement_transform(["enters_with_counters", kind_raw, count_raw]) do
-    with {:ok, dk} <- decode_counter_kind_ir(kind_raw),
-         {:ok, dc} <- decode_value_ir(count_raw) do
-      {:ok, {:enters_with_counters, dk, dc}}
-    end
-  end
-
-  defp decode_replacement_transform(["enters_tapped_and_with_counters", kind_raw, count_raw]) do
-    with {:ok, dk} <- decode_counter_kind_ir(kind_raw),
-         {:ok, dc} <- decode_value_ir(count_raw) do
-      {:ok, {:enters_tapped_and_with_counters, dk, dc}}
-    end
-  end
-
-  defp decode_replacement_transform([
-         "choose_and_enters_with_counters",
-         "creature_type",
-         kind_raw,
-         count_raw
-       ]) do
-    with {:ok, dk} <- decode_counter_kind_ir(kind_raw),
-         {:ok, dc} <- decode_value_ir(count_raw) do
-      {:ok, {:choose_and_enters_with_counters, :creature_type, dk, dc}}
-    end
+  # Turning face up is a separate event.
+  defp decode_replacement_transform(["enters_with_counters", kind, count]) do
+    with {:ok, k} <- decode_counter_kind_ir(kind),
+         {:ok, n} <- decode_value_ir(count),
+         do: {:ok, {:enters_with_counters, k, n}}
   end
 
   defp decode_replacement_transform(["look_hand_and_choose_name", pred_raw]) do
     with {:ok, dp} <- decode_predicate_ir(pred_raw),
          do: {:ok, {:look_hand_and_choose_name, dp}}
-  end
-
-  defp decode_replacement_transform(["optional_pay_life_or_tapped", n_raw]) do
-    with {:ok, n} <- decode_pos_int_or_ref(n_raw),
-         do: {:ok, {:optional_pay_life_or_tapped, n}}
-  end
-
-  defp decode_replacement_transform([
-         "optional_reveal_from_hand_or_tapped",
-         reveal_raw,
-         control_raw
-       ]) do
-    with {:ok, rev_pred} <- decode_predicate_ref_any(reveal_raw),
-         {:ok, ctrl_pred} <- decode_optional_predicate_ref_any(control_raw) do
-      {:ok, {:optional_reveal_from_hand_or_tapped, rev_pred, ctrl_pred}}
-    end
-  end
-
-  defp decode_replacement_transform([
-         "optional_return_permanent_for_counters",
-         perm_raw,
-         kind_raw,
-         count_raw
-       ]) do
-    with {:ok, pred} <- decode_predicate_ref_any(perm_raw),
-         {:ok, dk} <- decode_counter_kind_ir(kind_raw),
-         {:ok, dc} <- decode_value_ir(count_raw) do
-      {:ok, {:optional_return_permanent_for_counters, pred, dk, dc}}
-    end
   end
 
   defp decode_replacement_transform([
@@ -2441,8 +2374,26 @@ defmodule Preme.Templates.Decoder.Instructions do
     end
   end
 
+  defp decode_replacement_transform([_ | _] = parts), do: decode_entry_parts(parts)
+
   defp decode_replacement_transform(other),
     do: {:error, {:unknown_replacement_transform, other}}
+
+  defp decode_entry_cost(["pay_life", raw]) do
+    with {:ok, n} <- decode_pos_int_or_ref(raw), do: {:ok, {:pay_life, n}}
+  end
+
+  defp decode_entry_cost(["return", raw]) do
+    with {:ok, pred} <- decode_predicate_ref_any(raw), do: {:ok, {:return, pred}}
+  end
+
+  defp decode_entry_cost(["reveal", raw, control]) do
+    with {:ok, pred} <- decode_predicate_ref_any(raw),
+         {:ok, ctrl} <- decode_optional_predicate_ref_any(control),
+         do: {:ok, {:reveal, pred, ctrl}}
+  end
+
+  defp decode_entry_cost(other), do: {:error, {:invalid_entry_cost, other}}
 
   defp decode_on_spend_effect_ir(
          %{"filter" => f_raw, "duration" => dur_raw, "modifications" => mods_raw} = raw

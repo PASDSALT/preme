@@ -1296,7 +1296,7 @@ defmodule Preme.AuditFixesTest do
             kind: :replacement,
             event: :enters_battlefield,
             applies_to: :self,
-            replace_with: {:enters_with_counters, "+1/+1", 1},
+            replace_with: [{:counters, "+1/+1", 1}],
             source_zones: [:battlefield]
           }
         ],
@@ -2173,7 +2173,7 @@ defmodule Preme.AuditFixesTest do
             kind: :replacement,
             event: :enters_battlefield,
             applies_to: :self,
-            replace_with: :enters_tapped
+            replace_with: [:tapped]
           },
           %{
             id: {:line, 2},
@@ -2181,7 +2181,7 @@ defmodule Preme.AuditFixesTest do
             kind: :replacement,
             event: :enters_battlefield,
             applies_to: :self,
-            replace_with: :enters_tapped
+            replace_with: [:tapped]
           }
         ],
         supported?: true

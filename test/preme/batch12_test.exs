@@ -251,7 +251,7 @@ defmodule Preme.Batch12Test do
                  event: :enters_battlefield,
                  applies_to: :self,
                  condition: :was_cast_from_hand,
-                 replace_with: {:enters_with_counters, "divinity", 1}
+                 replace_with: [{:counters, "divinity", 1}]
                })
 
       assert {:error, {:invalid_was_cast_context, _}} =
@@ -846,7 +846,7 @@ defmodule Preme.Batch12Test do
               event: :enters_battlefield,
               applies_to: :self,
               condition: :was_cast_from_hand,
-              replace_with: {:enters_with_counters, "divinity", 1}
+              replace_with: [{:counters, "divinity", 1}]
             }
           ]
         )

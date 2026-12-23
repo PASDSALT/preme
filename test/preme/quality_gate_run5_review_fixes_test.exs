@@ -829,7 +829,7 @@ defmodule Preme.QualityGateRun5ReviewFixesTest do
               kind: :replacement,
               applies_to: :self,
               event: :enters_battlefield,
-              replace_with: {:enters_with_counters, "+1/+1", :x}
+              replace_with: [{:counters, "+1/+1", :x}]
             }
           ]
         )

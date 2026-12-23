@@ -882,7 +882,7 @@ defmodule Preme.EngineApiTest do
     assert {:error, :batched_private_choices} ==
              Preme.EventPipeline.determinize_prompt(s, rep_prompt, %{})
 
-    # 5. EventPipeline.determinize_prompt catches 5-tuple optional_reveal_or_tapped, SurveilCompleted moved OIDs, and prior prevention splits
+    # 5. EventPipeline.determinize_prompt catches entry reveal candidates, SurveilCompleted moved OIDs, and prior prevention splits
     reveal_plan = %{
       pending: 0,
       items: %{
@@ -891,7 +891,7 @@ defmodule Preme.EngineApiTest do
           side_done: [],
           side_subs: [],
           subs: [
-            %{applied: MapSet.new(), pending: {:optional_reveal_or_tapped, :bob, [42], :any, 1}}
+            %{applied: MapSet.new(), pending: {:entry_cost, %{controller_id: :bob}, [42]}}
           ]
         }
       }

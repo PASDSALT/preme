@@ -438,7 +438,7 @@ defmodule Preme.BatchNTest do
         kind: :replacement,
         event: :enters_battlefield,
         applies_to: :self,
-        replace_with: {:enters_with_counters, "+1/+1", 2},
+        replace_with: [{:counters, "+1/+1", 2}],
         text: "This permanent enters with two +1/+1 counters on it."
       }
 

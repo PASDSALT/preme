@@ -1413,7 +1413,7 @@ defmodule Preme.Characteristics do
       kind: :replacement,
       event: :enters_battlefield,
       applies_to: :self,
-      replace_with: {:bloodthirst, n},
+      replace_with: [{:counters, "+1/+1", {:bloodthirst, n}}],
       text: "Bloodthirst #{n}"
     }
 
@@ -1429,7 +1429,7 @@ defmodule Preme.Characteristics do
       kind: :replacement,
       event: :enters_battlefield,
       applies_to: :self,
-      replace_with: {:enters_with_counters, "+1/+1", :x},
+      replace_with: [{:counters, "+1/+1", :x}],
       text: "Ravenous"
     }
 
@@ -1473,7 +1473,7 @@ defmodule Preme.Characteristics do
       kind: :replacement,
       event: :enters_battlefield,
       applies_to: :self,
-      replace_with: :sunburst,
+      replace_with: [{:counters, :sunburst, :colors_spent}],
       text: "Sunburst"
     }
 
@@ -1487,7 +1487,7 @@ defmodule Preme.Characteristics do
       kind: :replacement,
       event: :enters_battlefield,
       applies_to: :self,
-      replace_with: {:bloodthirst, :x},
+      replace_with: [{:counters, "+1/+1", {:bloodthirst, :x}}],
       text: "Bloodthirst X"
     }
 
@@ -1748,7 +1748,7 @@ defmodule Preme.Characteristics do
       kind: :replacement,
       event: :enters_battlefield,
       applies_to: :self,
-      replace_with: {:enters_with_counters, counter, n},
+      replace_with: [{:counters, counter, n}],
       text: text
     }
 
@@ -1801,7 +1801,7 @@ defmodule Preme.Characteristics do
       kind: :replacement,
       event: :enters_battlefield,
       applies_to: :self,
-      replace_with: {:enters_with_counters, "+1/+1", n},
+      replace_with: [{:counters, "+1/+1", n}],
       text: "Graft #{n}"
     }
 
@@ -1830,7 +1830,7 @@ defmodule Preme.Characteristics do
       kind: :replacement,
       event: :enters_battlefield,
       applies_to: :self,
-      replace_with: {:enters_with_counters, "+1/+1", n},
+      replace_with: [{:counters, "+1/+1", n}],
       text: "Modular #{n}"
     }
 
@@ -1908,7 +1908,7 @@ defmodule Preme.Characteristics do
       kind: :replacement,
       event: :enters_battlefield,
       applies_to: :self,
-      replace_with: :unleash_optional_counter,
+      replace_with: {:optional, :unleash, [{:counters, "+1/+1", 1}], []},
       text: "Unleash"
     }
 
@@ -1923,7 +1923,7 @@ defmodule Preme.Characteristics do
       kind: :replacement,
       event: :enters_battlefield,
       applies_to: :self,
-      replace_with: :riot_optional_counter,
+      replace_with: {:optional, :riot, [{:counters, "+1/+1", 1}], [{:grant, :haste}]},
       text: "Riot"
     }
 

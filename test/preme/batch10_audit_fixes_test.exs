@@ -1713,7 +1713,7 @@ defmodule Preme.Batch10AuditFixesTest do
       bad_rep = %{
         kind: :replacement,
         pattern: {:enters, {:and, [:permanent, {:type, :creature}]}},
-        modification: {:enters_with_counters, "+1/+1", :triggering_damage_amount}
+        modification: [{:counters, "+1/+1", :triggering_damage_amount}]
       }
 
       assert {:error, {:invalid_triggering_damage_amount_context, _}} =
@@ -2638,7 +2638,7 @@ defmodule Preme.Batch10AuditFixesTest do
         kind: :replacement,
         event: :enters_battlefield,
         applies_to: :self,
-        replace_with: {:choose_and_enters_with_counters, :creature_type, "+1/+1", 0}
+        replace_with: [{:choose, :creature_type}, {:counters, "+1/+1", 0}]
       }
 
       assert {:error, {:non_positive_literal, 0, _}} = Validator.validate_ability(bad_choose_etb)
@@ -2646,7 +2646,7 @@ defmodule Preme.Batch10AuditFixesTest do
       bad_static_rep = %{
         kind: :replacement,
         pattern: {:enters, {:and, [:permanent, {:type, :creature}]}},
-        modification: {:enters_with_counters, "+1/+1", -1}
+        modification: [{:counters, "+1/+1", -1}]
       }
 
       assert {:error, {:non_positive_literal, -1, _}} = Validator.validate_ability(bad_static_rep)

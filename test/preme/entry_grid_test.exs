@@ -7,11 +7,10 @@ defmodule Preme.EntryGridTest do
   setup_all do: %{lib: Templates.load!()}
 
   @selfs %{
-    "reveal" => {{:optional_reveal_from_hand_or_tapped, {:type, :creature}, nil}, [:pay]},
-    "bloodthirst" => {{:bloodthirst, 2}, [{:add, 2}]},
-    "converge" => {:plus_one_per_color_spent, []},
-    "choose and counters" =>
-      {{:choose_and_enters_with_counters, :creature_type, "+1/+1", 2}, [{:add, 2}]},
+    "reveal" => {{:optional, {:reveal, {:type, :creature}, nil}, [], [:tapped]}, [:pay]},
+    "bloodthirst" => {[{:counters, "+1/+1", {:bloodthirst, 2}}], [{:add, 2}]},
+    "converge" => {[{:counters, "+1/+1", :colors_spent}], []},
+    "choose and counters" => {[{:choose, :creature_type}, {:counters, "+1/+1", 2}], [{:add, 2}]},
     "plain" => {"", []},
     "tapped" => {"{SELF} enters tapped.", [:tap]},
     "two counters" => {"{SELF} enters with two +1/+1 counters on it.", [{:add, 2}]},

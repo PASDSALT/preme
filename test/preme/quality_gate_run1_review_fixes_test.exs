@@ -441,7 +441,7 @@ defmodule Preme.QualityGateRun1ReviewFixesTest do
                Validator.validate_ability(%{
                  kind: :replacement,
                  pattern: {:damage, %{source: :any, recipient: :any}},
-                 modification: :enters_tapped
+                 modification: [:tapped]
                })
 
       assert :ok ==

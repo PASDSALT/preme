@@ -103,7 +103,7 @@ defmodule Preme.BatchKToolingTest do
           kind: "replacement"
           event: "enters_battlefield"
           applies_to: "self"
-          replace_with: "enters_tapped"
+          replace_with: ["tapped"]
       - id: "ab_cant_block"
         kind: "static"
         pattern: "{SELF} can't block."

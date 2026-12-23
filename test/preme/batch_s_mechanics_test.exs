@@ -778,7 +778,7 @@ defmodule Preme.BatchSMechanicsTest do
               kind: :replacement,
               event: :enters_battlefield,
               applies_to: :self,
-              replace_with: {:optional_return_permanent_for_counters, :any, "+1/+1", 1},
+              replace_with: {:optional, {:return, :any}, [{:counters, "+1/+1", 1}], []},
               source_zones: [:stack, :hand, :graveyard, :exile, :library, :battlefield]
             }
           ]

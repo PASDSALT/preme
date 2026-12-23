@@ -436,7 +436,7 @@ defmodule Preme.IR.Op do
           | {:redirect, :battlefield, %{controller: :owner}}
           | {:redirect, :owner_library,
              %{optional(:reveal?) => boolean(), optional(:shuffle?) => boolean()}}
-          | {:enters_with_counters, String.t(), value_expr()}
+          | [entry_part(), ...]
 
   @type atomic_op ::
           {:add_mana, mana_spec(), value_expr()}
@@ -638,22 +638,23 @@ defmodule Preme.IR.Op do
           | {:return_unblocked_attacker, pos_integer()}
           | :unpayable
 
-  @type replacement_transform ::
-          :enters_tapped
-          | {:enters_with_counters, String.t(), value_expr()}
-          | {:enters_tapped_and_with_counters, String.t(), value_expr()}
-          | :sunburst
-          | {:devour, pos_integer()}
-          | :plus_one_per_color_spent
-          | {:bloodthirst, pos_integer() | :x}
-          | :unleash_optional_counter
-          | :riot_optional_counter
-          | {:optional_pay_life_or_tapped, pos_integer()}
-          | {:optional_reveal_from_hand_or_tapped, Predicate.t(), Predicate.t() | nil}
-          | {:optional_return_permanent_for_counters, Predicate.t(), String.t(), value_expr()}
+  @type entry_part ::
+          :tapped
           | {:choose, :creature_type | :color}
-          | {:enters_tapped_and_choose, :creature_type | :color}
-          | {:choose_and_enters_with_counters, :creature_type, String.t(), value_expr()}
+          | {:grant, :haste}
+          | {:counters, String.t() | :sunburst,
+             value_expr() | :colors_spent | {:bloodthirst, pos_integer() | :x}}
+  @type entry_cost ::
+          :riot
+          | :unleash
+          | {:pay_life, pos_integer()}
+          | {:reveal, Predicate.t(), Predicate.t() | nil}
+          | {:return, Predicate.t()}
+  @type replacement_transform ::
+          [entry_part(), ...]
+          | {:optional, entry_cost(), [entry_part()], [entry_part()]}
+          | {:enters_with_counters, String.t(), value_expr()}
+          | {:devour, pos_integer()}
           | {:look_hand_and_choose_name, Predicate.t()}
           | {:enter_as_copy, Predicate.t(), map(), cond_expr() | nil}
 

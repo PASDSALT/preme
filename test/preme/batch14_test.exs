@@ -265,14 +265,14 @@ defmodule Preme.Batch14Test do
                  MapSet.new()
                )
 
-      # {:enters_tapped_and_choose, :color | :creature_type}
+      # [:tapped, {:choose, :color | :creature_type}]
       valid_repl = %{
         id: {:line, 1},
         line: 1,
         kind: :replacement,
         event: :enters_battlefield,
         applies_to: :self,
-        replace_with: {:enters_tapped_and_choose, :color}
+        replace_with: [:tapped, {:choose, :color}]
       }
 
       assert :ok == Validator.validate_ability(valid_repl)
@@ -280,7 +280,7 @@ defmodule Preme.Batch14Test do
       assert {:error, _} =
                Validator.validate_ability(%{
                  valid_repl
-                 | replace_with: {:enters_tapped_and_choose, :card_name}
+                 | replace_with: [:tapped, {:choose, :card_name}]
                })
 
       # :may_pay_cost bind_players? boolean
@@ -635,7 +635,7 @@ defmodule Preme.Batch14Test do
     end
   end
 
-  describe "CR 614.1c / CR 614.12a: {:enters_tapped_and_choose, :color}" do
+  describe "CR 614.1c / CR 614.12a: [:tapped, {:choose, :color}]" do
     test "tapped-and-choose replacement enters tapped and prompts choose_color atomically", %{
       library: library
     } do

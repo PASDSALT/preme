@@ -633,7 +633,7 @@ defmodule Preme.IR.Validator do
            kind: :replacement,
            event: :turned_face_up,
            applies_to: :self,
-           replace_with: {:enters_with_counters, kind, _count} = replace_with
+           replace_with: {:enters_with_counters, kind, count} = replace_with
          } = ab,
          allow_grantor?
        )
@@ -645,7 +645,7 @@ defmodule Preme.IR.Validator do
       |> Map.put(:allow_grantor?, allow_grantor?)
       |> Map.put(:allow_was_cast?, false)
 
-    with :ok <- validate_replacement_transform(replace_with, ab),
+    with :ok <- validate_entry_counters(kind, count, ab),
          :ok <- validate_trigger_referents(replace_with, refs, ab),
          :ok <- validate_cond_expr(condition, ab) do
       validate_trigger_referents(condition, refs, ab)
@@ -3848,91 +3848,18 @@ defmodule Preme.IR.Validator do
 
   defp valid_mode_count?(_, _, _), do: false
 
-  defp validate_replacement_transform(:plus_one_per_color_spent, _root), do: :ok
+  defp validate_replacement_transform([_ | _] = parts, root),
+    do: validate_list(parts, &validate_entry_part(&1, root))
+
+  defp validate_replacement_transform({:optional, cost, yes, no}, root)
+       when is_list(yes) and is_list(no) do
+    with :ok <- validate_entry_cost(cost, root),
+         :ok <- validate_list(yes, &validate_entry_part(&1, root)) do
+      validate_list(no, &validate_entry_part(&1, root))
+    end
+  end
+
   defp validate_replacement_transform({:devour, n}, _root) when is_integer(n) and n > 0, do: :ok
-  defp validate_replacement_transform(:sunburst, _root), do: :ok
-  defp validate_replacement_transform(:enters_tapped, _root), do: :ok
-
-  defp validate_replacement_transform({:enters_with_counters, kind, count}, root) do
-    cond do
-      not valid_permanent_counter_kind?(kind) ->
-        {:error, {:unsupported_counter_kind, kind, root}}
-
-      is_integer(count) and count <= 0 ->
-        {:error, {:non_positive_literal, count, root}}
-
-      true ->
-        validate_value_expr(count, root, MapSet.new())
-    end
-  end
-
-  defp validate_replacement_transform({:enters_tapped_and_with_counters, kind, count}, root) do
-    validate_replacement_transform({:enters_with_counters, kind, count}, root)
-  end
-
-  defp validate_replacement_transform({:bloodthirst, :x}, _root), do: :ok
-
-  defp validate_replacement_transform({:bloodthirst, n}, _root)
-       when is_integer(n) and n > 0,
-       do: :ok
-
-  defp validate_replacement_transform(:unleash_optional_counter, _root), do: :ok
-  defp validate_replacement_transform(:riot_optional_counter, _root), do: :ok
-
-  defp validate_replacement_transform({:optional_pay_life_or_tapped, n}, _root)
-       when is_integer(n) and n > 0,
-       do: :ok
-
-  defp validate_replacement_transform(
-         {:optional_reveal_from_hand_or_tapped, reveal_pred, nil},
-         root
-       ) do
-    validate_predicate(reveal_pred, root)
-  end
-
-  defp validate_replacement_transform(
-         {:optional_reveal_from_hand_or_tapped, reveal_pred, control_pred},
-         root
-       ) do
-    with :ok <- validate_predicate(reveal_pred, root) do
-      validate_predicate(control_pred, root)
-    end
-  end
-
-  defp validate_replacement_transform(
-         {:optional_return_permanent_for_counters, perm_pred, kind, count},
-         root
-       ) do
-    with :ok <- validate_predicate(perm_pred, root) do
-      validate_replacement_transform({:enters_with_counters, kind, count}, root)
-    end
-  end
-
-  # CR 614.1c / CR 614.12a: "As this enters, choose a creature type / choose a color."
-  defp validate_replacement_transform({:choose, kind}, _root)
-       when kind in [:creature_type, :color],
-       do: :ok
-
-  # CR 614.1d / CR 614.12a: "This permanent enters tapped. As it enters, choose a color/creature type."
-  defp validate_replacement_transform({:enters_tapped_and_choose, kind}, _root)
-       when kind in [:creature_type, :color],
-       do: :ok
-
-  defp validate_replacement_transform(
-         {:choose_and_enters_with_counters, :creature_type, kind, count_expr},
-         root
-       ) do
-    cond do
-      not valid_permanent_counter_kind?(kind) ->
-        {:error, {:unsupported_counter_kind, kind, root}}
-
-      is_integer(count_expr) and count_expr <= 0 ->
-        {:error, {:non_positive_literal, count_expr, root}}
-
-      true ->
-        validate_value_expr(count_expr, root, MapSet.new())
-    end
-  end
 
   defp validate_replacement_transform({:look_hand_and_choose_name, pred}, root) do
     validate_predicate(pred, root)
@@ -3948,6 +3875,40 @@ defmodule Preme.IR.Validator do
 
   defp validate_replacement_transform(other, root),
     do: {:error, {:unsupported_replacement_transform, other, root}}
+
+  defp validate_entry_cost(choice, _) when choice in [:riot, :unleash], do: :ok
+  defp validate_entry_cost({:pay_life, n}, _) when is_integer(n) and n > 0, do: :ok
+  defp validate_entry_cost({:return, pred}, root), do: validate_predicate(pred, root)
+  defp validate_entry_cost({:reveal, pred, nil}, root), do: validate_predicate(pred, root)
+
+  defp validate_entry_cost({:reveal, pred, control}, root) do
+    with :ok <- validate_predicate(pred, root), do: validate_predicate(control, root)
+  end
+
+  defp validate_entry_cost(other, root),
+    do: {:error, {:unsupported_replacement_transform, other, root}}
+
+  defp validate_entry_part(:tapped, _), do: :ok
+  defp validate_entry_part({:grant, :haste}, _), do: :ok
+  defp validate_entry_part({:choose, kind}, _) when kind in [:creature_type, :color], do: :ok
+  defp validate_entry_part({:counters, :sunburst, :colors_spent}, %{applies_to: :self}), do: :ok
+
+  defp validate_entry_part({:counters, kind, count}, root),
+    do: validate_entry_counters(kind, count, root)
+
+  defp validate_entry_part(other, root),
+    do: {:error, {:unsupported_replacement_transform, other, root}}
+
+  defp validate_entry_counters(kind, count, root) do
+    cond do
+      not valid_permanent_counter_kind?(kind) -> {:error, {:unsupported_counter_kind, kind, root}}
+      is_integer(count) and count <= 0 -> {:error, {:non_positive_literal, count, root}}
+      match?(%{event: :turned_face_up}, root) -> validate_value_expr(count, root, MapSet.new())
+      count == :colors_spent -> :ok
+      match?({:bloodthirst, n} when n == :x or (is_integer(n) and n > 0), count) -> :ok
+      true -> validate_value_expr(count, root, MapSet.new())
+    end
+  end
 
   defp validate_add_mana_choice_opts(opts, eff) do
     extra = Map.keys(opts) -- [:only_for, :persist_until_eot?, :any_combination?]
@@ -4257,7 +4218,10 @@ defmodule Preme.IR.Validator do
   def validate_replacement_modification(:halve_floor, _root), do: :ok
 
   def validate_replacement_modification(:prevent, _root), do: :ok
-  def validate_replacement_modification(:enters_tapped, _root), do: :ok
+
+  def validate_replacement_modification([_ | _] = parts, root),
+    do: validate_replacement_transform(parts, root)
+
   def validate_replacement_modification({:redirect, :exile}, _root), do: :ok
 
   def validate_replacement_modification({:redirect, :battlefield, opts}, root)
@@ -4283,19 +4247,6 @@ defmodule Preme.IR.Validator do
     end
   end
 
-  def validate_replacement_modification({:enters_with_counters, kind, count_expr}, root) do
-    cond do
-      not valid_permanent_counter_kind?(kind) ->
-        {:error, {:unsupported_counter_kind, kind, root}}
-
-      is_integer(count_expr) and count_expr <= 0 ->
-        {:error, {:non_positive_literal, count_expr, root}}
-
-      true ->
-        validate_value_expr(count_expr, root, MapSet.new())
-    end
-  end
-
   def validate_replacement_modification(other, root),
     do: {:error, {:unsupported_replacement_modification, other, root}}
 
@@ -4312,8 +4263,7 @@ defmodule Preme.IR.Validator do
 
   defp validate_replacement_pair({:put_counters_by, _, _, _}, :halve_floor, _root), do: :ok
   defp validate_replacement_pair({:explore, _}, {:multiply_amount, _}, _root), do: :ok
-  defp validate_replacement_pair({:enters, _}, :enters_tapped, _root), do: :ok
-  defp validate_replacement_pair({:enters, _}, {:enters_with_counters, _, _}, _root), do: :ok
+  defp validate_replacement_pair({:enters, _}, [_ | _], _root), do: :ok
   defp validate_replacement_pair({:zone_move, _}, {:redirect, :exile}, _root), do: :ok
   defp validate_replacement_pair({:zone_move, _}, {:redirect, :owner_library, _}, _root), do: :ok
   defp validate_replacement_pair({:discard, _}, {:redirect, :battlefield, _}, _root), do: :ok

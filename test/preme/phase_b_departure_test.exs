@@ -637,7 +637,7 @@ defmodule Preme.PhaseBDepartureTest do
             kind: :replacement,
             event: :enters_battlefield,
             applies_to: :self,
-            replace_with: {:optional_return_permanent_for_counters, {:type, :land}, "+1/+1", 1}
+            replace_with: {:optional, {:return, {:type, :land}}, [{:counters, "+1/+1", 1}], []}
           }
         ])
 
@@ -911,7 +911,7 @@ defmodule Preme.PhaseBDepartureTest do
             kind: :replacement,
             event: :enters_battlefield,
             applies_to: :self,
-            replace_with: {:choose, :color}
+            replace_with: [{:choose, :color}]
           }
         ])
 
@@ -1065,7 +1065,7 @@ defmodule Preme.PhaseBDepartureTest do
       assert done_s.objects[ab2].damage_marked == 2
     end
 
-    test "enters_tapped_and_choose does not mutate enters_tapped? before choice commits" do
+    test "tapped plus choice does not mutate enters_tapped? before choice commits" do
       land =
         card("TapChooser",
           types: [:land],
@@ -1078,7 +1078,7 @@ defmodule Preme.PhaseBDepartureTest do
               kind: :replacement,
               event: :enters_battlefield,
               applies_to: :self,
-              replace_with: {:enters_tapped_and_choose, :color}
+              replace_with: [:tapped, {:choose, :color}]
             }
           ]
         )
@@ -1112,7 +1112,7 @@ defmodule Preme.PhaseBDepartureTest do
       {Preme.EventPipeline, :handle_replacement_choice, %{plan: plan}} = p1.continuation
       [sub] = plan.items[0].subs
       refute sub.event.enters_tapped?
-      assert sub.pending == {:value, :color, true}
+      assert {:entry_value, :color, _, _, []} = sub.pending
 
       assert {:ok, done_s, _} = Engine.handle_action(paused, :alice, {:respond, p1.id, :green})
       [bf_land] = done_s.zones[:battlefield]

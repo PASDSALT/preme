@@ -110,7 +110,6 @@ defmodule Preme.Templates.Decoder.Replacements do
 
   def decode_replacement_modification("$" <> name = ref) when name != "", do: decode_slot_ref(ref)
   def decode_replacement_modification("prevent"), do: {:ok, :prevent}
-  def decode_replacement_modification("enters_tapped"), do: {:ok, :enters_tapped}
   def decode_replacement_modification("halve_floor"), do: {:ok, :halve_floor}
 
   def decode_replacement_modification(["prevent_amount", raw_n]) do
@@ -149,13 +148,41 @@ defmodule Preme.Templates.Decoder.Replacements do
     end
   end
 
-  def decode_replacement_modification(["enters_with_counters", kind_raw, count_raw]) do
-    with {:ok, dk} <- decode_counter_kind_ir(kind_raw),
-         {:ok, dc} <- decode_value_ir(count_raw) do
-      {:ok, {:enters_with_counters, dk, dc}}
-    end
-  end
+  def decode_replacement_modification([_ | _] = parts), do: decode_entry_parts(parts)
 
   def decode_replacement_modification(other),
     do: {:error, {:invalid_replacement_modification, other}}
+
+  def decode_entry_parts(parts) when is_list(parts) do
+    Enum.reduce_while(parts, {:ok, []}, fn part, {:ok, acc} ->
+      case decode_entry_part(part) do
+        {:ok, value} -> {:cont, {:ok, acc ++ [value]}}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  def decode_entry_parts(other), do: {:error, {:invalid_entry_parts, other}}
+
+  defp decode_entry_part(str) when is_binary(str),
+    do: fetch_closed(Tables.replacement_transform_atoms(), str, :unknown_replacement_transform)
+
+  defp decode_entry_part(["choose", "color"]), do: {:ok, {:choose, :color}}
+  defp decode_entry_part(["choose", "creature_type"]), do: {:ok, {:choose, :creature_type}}
+
+  defp decode_entry_part(["choose", "$" <> _ = raw]) do
+    with {:ok, ref} <- decode_slot_ref(raw), do: {:ok, {:choose, ref}}
+  end
+
+  defp decode_entry_part(["grant", "haste"]), do: {:ok, {:grant, :haste}}
+
+  defp decode_entry_part(["counters", kind, count]) do
+    with {:ok, k} <- decode_counter_kind_ir(kind),
+         {:ok, n} <-
+           if(count == "colors_spent", do: {:ok, :colors_spent}, else: decode_value_ir(count)) do
+      {:ok, {:counters, k, n}}
+    end
+  end
+
+  defp decode_entry_part(other), do: {:error, {:invalid_entry_part, other}}
 end

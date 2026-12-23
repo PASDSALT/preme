@@ -837,7 +837,7 @@ defmodule Preme.GameStartTest do
             kind: :replacement,
             event: :enters_battlefield,
             applies_to: :self,
-            replace_with: {:choose, :color},
+            replace_with: [{:choose, :color}],
             condition: nil
           }
         ],

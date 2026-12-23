@@ -126,12 +126,12 @@ defmodule Preme.TemplatesTest do
                   kind: :replacement,
                   event: :enters_battlefield,
                   applies_to: :self,
-                  replace_with: :enters_tapped
+                  replace_with: [:tapped]
                 }
               ]} =
                Templates.compile("This land enters tapped.", %{name: "Gate", supertypes: []}, lib)
 
-      assert {:ok, [%{line: 1, kind: :replacement, replace_with: :enters_tapped}]} =
+      assert {:ok, [%{line: 1, kind: :replacement, replace_with: [:tapped]}]} =
                Templates.compile(
                  "This creature enters tapped.",
                  %{name: "Ghoul", supertypes: []},
@@ -278,7 +278,7 @@ defmodule Preme.TemplatesTest do
                 kind: :replacement,
                 event: :enters_battlefield,
                 applies_to: :self,
-                replace_with: :enters_tapped
+                replace_with: [:tapped]
               },
               compiled: elem(Slots.compile_pattern("bear cub enters tapped.", %{}, true), 1),
               slots: [],

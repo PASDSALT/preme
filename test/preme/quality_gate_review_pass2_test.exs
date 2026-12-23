@@ -111,7 +111,7 @@ defmodule Preme.QualityGateReviewPass2Test do
               kind: :replacement,
               event: :enters_battlefield,
               applies_to: :self,
-              replace_with: {:choose, :creature_type}
+              replace_with: [{:choose, :creature_type}]
             }
           ]
         )
@@ -125,7 +125,7 @@ defmodule Preme.QualityGateReviewPass2Test do
               kind: :replacement,
               event: :enters_battlefield,
               applies_to: :self,
-              replace_with: {:choose, :creature_type}
+              replace_with: [{:choose, :creature_type}]
             }
           ]
         )

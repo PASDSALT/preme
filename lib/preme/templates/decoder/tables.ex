@@ -372,8 +372,7 @@ defmodule Preme.Templates.Decoder.Tables do
   }
 
   @replacement_transform_atoms %{
-    "plus_one_per_color_spent" => :plus_one_per_color_spent,
-    "enters_tapped" => :enters_tapped
+    "tapped" => :tapped
   }
 
   @trigger_event_atoms %{

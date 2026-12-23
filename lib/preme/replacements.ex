@@ -1232,72 +1232,18 @@ defmodule Preme.Replacements do
     end
   end
 
-  # CR 614.12a / CR 205.3m: the choice must be an existing creature type.
-  defp answer_pending(state, sctx, %{pending: {:value, :creature_type}} = sub, answer) do
-    answer_pending(state, sctx, %{sub | pending: {:value, :creature_type, false}}, answer)
-  end
+  # CR 614.12a. Resume this paragraph before reconsidering other effects.
+  defp answer_pending(state, ctx, %{pending: {:entry_value, kind, cand, ev, rest}} = sub, answer) do
+    cond do
+      kind == :creature_type and not (is_binary(answer) and CreatureTypes.member?(answer)) ->
+        {:error, {:invalid_creature_type, answer}}
 
-  defp answer_pending(state, sctx, %{pending: {:value, :creature_type, tapped?}} = sub, answer) do
-    if is_binary(answer) and CreatureTypes.member?(answer) do
-      ev = sub.event
-      chosen = %{ev | choices: Map.put(ev.choices || %{}, :creature_type, answer)}
-      chosen = if tapped?, do: %{chosen | enters_tapped?: true}, else: chosen
-      {:ok, loop(state, sctx, %{sub | event: chosen, pending: nil} |> Map.delete(:paused_key))}
-    else
-      {:error, {:invalid_creature_type, answer}}
-    end
-  end
+      kind == :color and answer not in @valid_colors ->
+        {:error, {:invalid_color_choice, answer}}
 
-  # CR 614.12a / CR 105.1 / CR 105.4: the choice must be one of the five colors.
-  defp answer_pending(state, sctx, %{pending: {:value, :color}} = sub, answer) do
-    answer_pending(state, sctx, %{sub | pending: {:value, :color, false}}, answer)
-  end
-
-  defp answer_pending(state, sctx, %{pending: {:value, :color, tapped?}} = sub, answer) do
-    if answer in @valid_colors do
-      ev = sub.event
-      chosen = %{ev | choices: Map.put(ev.choices || %{}, :color, answer)}
-      chosen = if tapped?, do: %{chosen | enters_tapped?: true}, else: chosen
-      {:ok, loop(state, sctx, %{sub | event: chosen, pending: nil} |> Map.delete(:paused_key))}
-    else
-      {:error, {:invalid_color_choice, answer}}
-    end
-  end
-
-  # CR 614.12a / CR 614.16: Choose a creature type and enter with counters computed
-  # from that choice; only populate `enters_with_counters` when count > 0 so
-  # counter-doubling replacements apply iff count > 0.
-  defp answer_pending(
-         state,
-         sctx,
-         %{pending: {:value_and_counters, :creature_type, ctrl, kind, count_expr, src_oid}} = sub,
-         answer
-       ) do
-    if is_binary(answer) and CreatureTypes.member?(answer) do
-      ev = sub.event
-      new_choices = Map.put(ev.choices || %{}, :creature_type, answer)
-      ev_with_choice = %{ev | choices: new_choices}
-
-      count =
-        Eval.eval_int(state, count_expr, %{
-          controller_id: ctrl,
-          source_object_id: src_oid,
-          choices: new_choices
-        })
-
-      final_ev =
-        if count > 0 do
-          updated =
-            Map.update(ev_with_choice.enters_with_counters || %{}, kind, count, &(&1 + count))
-
-          %{ev_with_choice | enters_with_counters: updated}
-        else
-          ev_with_choice
-        end
-
-      {:ok, loop(state, sctx, %{sub | event: final_ev, pending: nil})}
-    else
-      {:error, {:invalid_creature_type, answer}}
+      true ->
+        chosen = %{ev | choices: Map.put(ev.choices || %{}, kind, answer)}
+        resume_entry(state, ctx, sub, cand, chosen, rest)
     end
   end
 
@@ -1361,147 +1307,15 @@ defmodule Preme.Replacements do
     end
   end
 
-  # CR 702.98a, 702.136a. Haste depends on declining this instance,
-  # independently of other counters or later changes to the placement.
-  defp answer_pending(state, sctx, %{pending: {choice}} = sub, answer)
-       when choice in [:unleash_may, :riot_may] and is_boolean(answer) do
-    ev =
-      cond do
-        answer ->
-          updated = Map.update(sub.event.enters_with_counters || %{}, "+1/+1", 1, &(&1 + 1))
-          %{sub.event | enters_with_counters: updated}
+  defp answer_pending(state, ctx, %{pending: {:entry_cost, cand, ids}} = sub, answer) do
+    {:optional, cost, yes, no} = cand.modification
 
-        choice == :riot_may ->
-          add_riot_haste(sub.event)
-
-        true ->
-          sub.event
-      end
-
-    {:ok, loop(state, sctx, %{sub | event: ev, pending: nil})}
-  end
-
-  defp answer_pending(_state, _sctx, %{pending: {choice}}, answer)
-       when choice in [:unleash_may, :riot_may] do
-    {:error, {:invalid_may_answer, answer}}
-  end
-
-  # CR 614.1c / CR 614.12a / CR 119.4: "As this enters, you may pay N life. If you don't, it enters tapped."
-  defp answer_pending(
-         state,
-         sctx,
-         %{pending: {:optional_pay_life_or_tapped, pid, n}} = sub,
-         answer
-       ) do
-    cond do
-      answer in [false, :decline] ->
-        ev = %{sub.event | enters_tapped?: true}
-        {:ok, loop(state, sctx, %{sub | event: ev, pending: nil})}
-
-      accept_optional_life_payment?(answer) ->
-        player = Map.fetch!(state.players, pid)
-
-        life_ev = %Events.LifeChange{
-          player_id: pid,
-          delta: -n,
-          new_life: player.life - n,
-          reason: :cost
-        }
-
-        sides = Map.get(sub, :side_events, []) ++ [life_ev]
-        {:ok, loop(state, sctx, %{sub | side_events: sides, pending: nil})}
-
-      true ->
-        {:error, {:invalid_optional_cost_answer, answer}}
+    with {:ok, paid?, events} <- pay_entry_cost(state, cand, cost, ids, answer) do
+      # A choice in the selected branch can still pause or be restarted
+      # after a departure. Commit the payment only with the whole paragraph.
+      cand = Map.put(cand, :payment_events, events)
+      resume_entry(state, ctx, sub, cand, sub.event, if(paid?, do: yes, else: no))
     end
-  end
-
-  # CR 614.1c / CR 614.12a / CR 701.20a–c: "As this enters, you may reveal ... from your hand."
-  defp answer_pending(
-         state,
-         sctx,
-         %{pending: {:optional_reveal_or_tapped, pid, candidates, or_control_pred, src_oid}} =
-           sub,
-         answer
-       )
-       when is_list(answer) do
-    case answer do
-      [] ->
-        ev =
-          if controls_matching_permanent?(state, pid, or_control_pred, src_oid) do
-            sub.event
-          else
-            %{sub.event | enters_tapped?: true}
-          end
-
-        {:ok, loop(state, sctx, %{sub | event: ev, pending: nil})}
-
-      [chosen_oid] ->
-        if chosen_oid in candidates do
-          obj = Map.fetch!(state.objects, chosen_oid)
-
-          show_ev = %Events.CardsShown{
-            entity_ids: [obj.entity_id],
-            viewers: state.turn_order,
-            reason: :reveal,
-            from_library?: false
-          }
-
-          sides = Map.get(sub, :side_events, []) ++ [show_ev]
-          {:ok, loop(state, sctx, %{sub | side_events: sides, pending: nil})}
-        else
-          {:error, {:invalid_object_choice, answer}}
-        end
-
-      _ ->
-        {:error, {:invalid_object_choice, answer}}
-    end
-  end
-
-  defp answer_pending(
-         _state,
-         _sctx,
-         %{pending: {:optional_reveal_or_tapped, _, _, _, _}},
-         answer
-       ) do
-    {:error, {:invalid_object_choice, answer}}
-  end
-
-  # CR 614.1c / CR 614.13 / CR 400.3: "As this enters, you may return [perm] you control to its owner's hand."
-  defp answer_pending(
-         state,
-         sctx,
-         %{pending: {:optional_return_for_counters, pid, candidates, kind, count_expr, src_oid}} =
-           sub,
-         answer
-       )
-       when is_list(answer) do
-    case answer do
-      [] ->
-        {:ok, loop(state, sctx, %{sub | pending: nil})}
-
-      [ret_oid] ->
-        if ret_oid in candidates do
-          ret_ev = build_replacement_return_event(state, ret_oid)
-          ev = apply_replacement_return_counters(state, sub.event, pid, src_oid, kind, count_expr)
-          sides = Map.get(sub, :side_events, []) ++ [ret_ev]
-          {:ok, loop(state, sctx, %{sub | event: ev, side_events: sides, pending: nil})}
-        else
-          {:error, {:invalid_object_choice, answer}}
-        end
-
-      _ ->
-        {:error, {:invalid_object_choice, answer}}
-    end
-  end
-
-  defp answer_pending(
-         _state,
-         _sctx,
-         %{pending: {:optional_return_for_counters, _, _, _, _, _}},
-         answer
-       ) do
-    {:error, {:invalid_object_choice, answer}}
   end
 
   # CR 616.1c / CR 707.5 / CR 707.9: "You may have {SELF} enter as a copy of ..."
@@ -1603,16 +1417,68 @@ defmodule Preme.Replacements do
     }
   end
 
-  defp apply_replacement_return_counters(state, event, pid, src_oid, kind, count_expr) do
-    count = Eval.eval_int(state, count_expr, %{controller_id: pid, source_object_id: src_oid})
+  defp resume_entry(state, ctx, sub, cand, ev, parts) do
+    result = entry_parts(state, ev, cand, parts)
 
-    if count > 0 do
-      updated = Map.update(event.enters_with_counters || %{}, kind, count, &(&1 + count))
-      %{event | enters_with_counters: updated}
-    else
-      event
+    sub =
+      case result do
+        {:event, _} -> %{sub | side_events: sub.side_events ++ Map.get(cand, :payment_events, [])}
+        _ -> sub
+      end
+
+    {:ok, handle_modification(state, ctx, %{sub | pending: nil}, cand, result)}
+  end
+
+  defp pay_entry_cost(_, _, choice, _, answer) when choice in [:riot, :unleash] do
+    if is_boolean(answer), do: {:ok, answer, []}, else: {:error, {:invalid_may_answer, answer}}
+  end
+
+  defp pay_entry_cost(state, %{controller_id: pid}, {:pay_life, n}, _, answer) do
+    cond do
+      answer in [false, :decline] ->
+        {:ok, false, []}
+
+      accept_optional_life_payment?(answer) ->
+        life = state.players[pid].life
+
+        {:ok, true,
+         [%Events.LifeChange{player_id: pid, delta: -n, new_life: life - n, reason: :cost}]}
+
+      true ->
+        {:error, {:invalid_optional_cost_answer, answer}}
     end
   end
+
+  defp pay_entry_cost(state, cand, {:reveal, _, control}, _, []) do
+    {:ok, controls_matching_permanent?(state, cand.controller_id, control, cand.source_object_id),
+     []}
+  end
+
+  defp pay_entry_cost(_, _, {:return, _}, _, []), do: {:ok, false, []}
+
+  defp pay_entry_cost(state, _, cost, ids, [oid] = answer) do
+    if oid in ids do
+      event =
+        case cost do
+          {:return, _} ->
+            build_replacement_return_event(state, oid)
+
+          {:reveal, _, _} ->
+            %Events.CardsShown{
+              entity_ids: [state.objects[oid].entity_id],
+              viewers: state.turn_order,
+              reason: :reveal,
+              from_library?: false
+            }
+        end
+
+      {:ok, true, [event]}
+    else
+      {:error, {:invalid_object_choice, answer}}
+    end
+  end
+
+  defp pay_entry_cost(_, _, _, _, answer), do: {:error, {:invalid_object_choice, answer}}
 
   defp accept_optional_life_payment?(%{pay: pay}) when is_map(pay) and map_size(pay) == 0,
     do: true
@@ -1624,7 +1490,7 @@ defmodule Preme.Replacements do
 
   # Bind the grant to the new object at entry. It is neither copiable
   # nor tied to control of the permanent or continued presence of Riot.
-  defp add_riot_haste(ev) do
+  defp grant_haste(ev) do
     haste = %ContinuousEffect{
       id: nil,
       timestamp: nil,
@@ -1674,118 +1540,15 @@ defmodule Preme.Replacements do
   defp handle_modification(_state, _sctx, sub, _cand, {:instead, evs}),
     do: {:final, sub.notes ++ evs}
 
-  defp handle_modification(_state, _sctx, sub, cand, {:choose_value, value_kind, pid})
-       when value_kind in [:color, :creature_type] do
-    prompt_entering_value(sub, cand, sub.event, value_kind, pid, false)
+  defp handle_modification(_, _, sub, cand, {:entry_value, kind, ev, rest}) do
+    opts = %{object_id: entering_object_id(ev), source_entity_id: cand.source_entity_id}
+    pending = {:entry_value, kind, cand, ev, rest}
+    {:choose, cand.controller_id, value_prompt_kind(kind), opts, %{sub | pending: pending}}
   end
 
-  defp handle_modification(
-         _state,
-         _sctx,
-         sub,
-         cand,
-         {:choose_value_tapped, value_kind, pid}
-       )
-       when value_kind in [:color, :creature_type] do
-    prompt_entering_value(sub, cand, sub.event, value_kind, pid, true)
-  end
-
-  defp handle_modification(
-         _state,
-         _sctx,
-         sub,
-         cand,
-         {:choose_may, pid, mod}
-       )
-       when mod in [:unleash_optional_counter, :riot_optional_counter] do
-    name = cand.source_name || "this permanent"
-
-    {action, choice} =
-      case mod do
-        :riot_optional_counter ->
-          {"have #{name} enter with an additional +1/+1 counter instead of gaining haste",
-           :riot_may}
-
-        :unleash_optional_counter ->
-          {"have #{name} enter with a +1/+1 counter on it", :unleash_may}
-      end
-
-    opts = %{
-      action: action,
-      source_object_id: cand.source_object_id,
-      source_entity_id: cand.source_entity_id,
-      source_name: cand.source_name
-    }
-
-    {:choose, pid, :confirm_may, opts, %{sub | pending: {choice}}}
-  end
-
-  defp handle_modification(
-         _state,
-         _sctx,
-         sub,
-         cand,
-         {:choose_optional_pay_life_or_tapped, pid, n}
-       ) do
-    opts = %{
-      allow_mana_abilities?: false,
-      has_x?: false,
-      mana_cost: %{},
-      life_cost: n,
-      energy_cost: 0,
-      cost: [{:pay_life, n}],
-      non_mana_payable?: true,
-      pool: %{},
-      usable_pool: %{},
-      source_object_id: cand.source_object_id,
-      source_entity_id: cand.source_entity_id,
-      source_name: cand.source_name
-    }
-
-    {:choose, pid, :pay_optional_cost, opts,
-     %{sub | pending: {:optional_pay_life_or_tapped, pid, n}}}
-  end
-
-  defp handle_modification(
-         _state,
-         _sctx,
-         sub,
-         cand,
-         {:choose_optional_reveal_or_tapped, pid, candidates, or_control_pred, src_oid}
-       ) do
-    opts = %{
-      candidates: candidates,
-      min: 0,
-      max: 1,
-      reason: :reveal,
-      source_object_id: cand.source_object_id,
-      source_entity_id: cand.source_entity_id,
-      source_name: cand.source_name
-    }
-
-    {:choose, pid, :choose_objects, opts,
-     %{sub | pending: {:optional_reveal_or_tapped, pid, candidates, or_control_pred, src_oid}}}
-  end
-
-  defp handle_modification(
-         _state,
-         _sctx,
-         sub,
-         cand,
-         {:choose_optional_return_for_counters, pid, candidates, kind, count_expr, src_oid}
-       ) do
-    opts = %{
-      candidates: candidates,
-      min: 0,
-      max: 1,
-      reason: :return,
-      source_object_id: cand.source_object_id,
-      source_entity_id: cand.source_entity_id,
-      source_name: cand.source_name
-    }
-
-    {:choose, pid, :choose_objects, opts,
-     %{sub | pending: {:optional_return_for_counters, pid, candidates, kind, count_expr, src_oid}}}
+  defp handle_modification(_, _, sub, cand, {:entry_cost, kind, opts, ids}) do
+    opts = Map.merge(opts, Map.take(cand, [:source_object_id, :source_entity_id, :source_name]))
+    {:choose, cand.controller_id, kind, opts, %{sub | pending: {:entry_cost, cand, ids}}}
   end
 
   defp handle_modification(
@@ -1823,22 +1586,6 @@ defmodule Preme.Replacements do
     {:choose, pid, :choose_attach, opts, %{sub | pending: {:attach, candidates}}}
   end
 
-  defp handle_modification(
-         _state,
-         _sctx,
-         sub,
-         cand,
-         {:choose_value_and_counters, :creature_type, pid, counter_kind, count_expr, src_oid}
-       ) do
-    opts = %{
-      object_id: entering_object_id(sub.event),
-      source_entity_id: cand.source_entity_id
-    }
-
-    pending = {:value_and_counters, :creature_type, pid, counter_kind, count_expr, src_oid}
-    {:choose, pid, :choose_creature_type, opts, %{sub | pending: pending}}
-  end
-
   defp handle_modification(state, _sctx, sub, cand, {:look_hand_and_choose_name, pid, []}) do
     build_choose_card_name_prompt(state, sub, pid, nil, cand.source_entity_id)
   end
@@ -1852,20 +1599,6 @@ defmodule Preme.Replacements do
 
     {:choose, pid, :choose_player, opts,
      %{sub | pending: {:look_hand_opponent, pid, many, cand.source_entity_id}}}
-  end
-
-  defp prompt_entering_value(sub, cand, ev, value_kind, pid, enters_tapped?) do
-    opts = %{
-      object_id: entering_object_id(ev),
-      source_entity_id: cand.source_entity_id
-    }
-
-    pending =
-      if enters_tapped?,
-        do: {:value, value_kind, true},
-        else: {:value, value_kind}
-
-    {:choose, pid, value_prompt_kind(value_kind), opts, %{sub | event: ev, pending: pending}}
   end
 
   defp value_prompt_kind(:color), do: :choose_color
@@ -2094,6 +1827,14 @@ defmodule Preme.Replacements do
         case Devour.candidates(state, pid, reserved) do
           [] -> []
           ids -> [Map.put(cand, :devour_candidates, ids)]
+        end
+
+      %{pattern: {:enters, pred}, modification: parts} = cand
+      when pred != :self and is_list(parts) ->
+        # Other permanents use the same amounts as self-entry effects.
+        case resolve_parts(parts, state, sub.event, cand) do
+          [] -> []
+          resolved -> [%{cand | modification: resolved}]
         end
 
       cand ->
@@ -2566,7 +2307,7 @@ defmodule Preme.Replacements do
         text: Map.get(ab, :text),
         timestamp: 0,
         pattern: {:enters, :self},
-        modification: entry_modification(ab.replace_with, ev, info),
+        modification: entry_modification(ab.replace_with, state, ev, info),
         affected: nil
       }
     end)
@@ -2575,23 +2316,48 @@ defmodule Preme.Replacements do
 
   # CR 702.44a–b. Count actual payments, including additional costs, before
   # offering replacement choices. Zero counters give no replacement to order.
-  defp entry_modification(mod, ev, info) when mod in [:sunburst, :plus_one_per_color_spent] do
-    case colors_spent_to_cast(ev) do
-      0 -> nil
-      count -> {:enters_with_counters, entry_counter_kind(mod, info), count}
+  defp entry_modification(parts, state, ev, info) when is_list(parts) do
+    case resolve_parts(parts, state, ev, info) do
+      [] -> nil
+      resolved -> resolved
     end
   end
 
-  # CR 107.3m. A zero or absent X adds no counters and must not
-  # compete with another entry choice such as Riot.
-  defp entry_modification({:enters_with_counters, kind, :x}, ev, _info) do
-    case Map.get(ev, :x_value) do
-      n when is_integer(n) and n > 0 -> {:enters_with_counters, kind, n}
-      _ -> nil
-    end
+  defp entry_modification({:optional, cost, yes, no}, state, ev, info) do
+    {:optional, cost, resolve_parts(yes, state, ev, info), resolve_parts(no, state, ev, info)}
   end
 
-  defp entry_modification(mod, _ev, _info), do: mod
+  defp entry_modification(mod, _, _, _), do: mod
+
+  # Leave expressions reading earlier choices for execution in paragraph order.
+  defp resolve_parts(parts, state, ev, info) do
+    Enum.flat_map(parts, fn
+      {:counters, kind, :colors_spent} ->
+        case colors_spent_to_cast(ev) do
+          0 -> []
+          count -> [{:counters, entry_counter_kind(kind, info), count}]
+        end
+
+      {:counters, kind, :x} ->
+        case Map.get(ev, :x_value) do
+          n when is_integer(n) and n > 0 -> [{:counters, kind, n}]
+          _ -> []
+        end
+
+      {:counters, kind, {:bloodthirst, spec}} ->
+        damage =
+          Preme.TurnHistory.damage_dealt_to_opponents(
+            state.turn_history,
+            state.turn_order,
+            info.controller_id
+          )
+
+        if damage > 0, do: [{:counters, kind, if(spec == :x, do: damage, else: spec)}], else: []
+
+      part ->
+        [part]
+    end)
+  end
 
   defp colors_spent_to_cast(%Events.MoveZone{reason: :resolve_spell, cast?: true} = ev) do
     types = Events.MoveZone.meta(ev, :mana_types_spent, [])
@@ -2605,7 +2371,7 @@ defmodule Preme.Replacements do
     if :creature in info.copiable_types, do: "+1/+1", else: "charge"
   end
 
-  defp entry_counter_kind(:plus_one_per_color_spent, _info), do: "+1/+1"
+  defp entry_counter_kind(kind, _info), do: kind
 
   @doc """
   CR 614.12: Returns `true` when `ability` is a self-entering battlefield replacement
@@ -2638,29 +2404,15 @@ defmodule Preme.Replacements do
 
   defp matching_entering_ability?(state, ev, info, ab) do
     if self_entering_replacement?(ab) do
-      bloodthirst_ok? =
-        case Map.get(ab, :replace_with) do
-          {:bloodthirst, _} ->
-            Preme.TurnHistory.damage_dealt_to_opponents(
-              state.turn_history,
-              state.turn_order,
-              info.controller_id
-            ) > 0
-
-          _ ->
-            true
-        end
-
-      bloodthirst_ok? and
-        Eval.eval_bool(state, Map.get(ab, :condition), %{
-          controller_id: info.controller_id,
-          source_object_id: info.source_object_id,
-          kicked?: Map.get(ev, :kicked?, false),
-          cast?: Map.get(ev, :cast?, false),
-          cast_from_own_hand?: Map.get(ev, :cast_from_own_hand?, false),
-          choices: Map.get(ev, :choices) || %{},
-          x_value: Map.get(ev, :x_value)
-        })
+      Eval.eval_bool(state, Map.get(ab, :condition), %{
+        controller_id: info.controller_id,
+        source_object_id: info.source_object_id,
+        kicked?: Map.get(ev, :kicked?, false),
+        cast?: Map.get(ev, :cast?, false),
+        cast_from_own_hand?: Map.get(ev, :cast_from_own_hand?, false),
+        choices: Map.get(ev, :choices) || %{},
+        x_value: Map.get(ev, :x_value)
+      })
     else
       false
     end
@@ -2681,7 +2433,7 @@ defmodule Preme.Replacements do
           text: "CR 306.5b",
           timestamp: 0,
           pattern: {:enters, :self},
-          modification: {:enters_with_counters, "loyalty", loyalty},
+          modification: [{:counters, "loyalty", loyalty}],
           affected: nil
         }
       ]
@@ -2708,7 +2460,7 @@ defmodule Preme.Replacements do
           text: "CR 310.4b",
           timestamp: 0,
           pattern: {:enters, :self},
-          modification: {:enters_with_counters, "defense", defense},
+          modification: [{:counters, "defense", defense}],
           affected: nil
         }
       ]
@@ -3408,8 +3160,16 @@ defmodule Preme.Replacements do
     end
   end
 
-  defp modify(_state, :enter, ev, %{modification: :enters_tapped}),
-    do: {:event, %{ev | enters_tapped?: true}}
+  defp modify(state, :enter, ev, %{modification: parts} = cand) when is_list(parts),
+    do: entry_parts(state, ev, cand, parts)
+
+  defp modify(state, :enter, ev, %{modification: {:optional, cost, yes, no}} = cand) do
+    case entry_offer(state, ev, cand, cost) do
+      :paid -> entry_parts(state, ev, cand, yes)
+      :unpaid -> entry_parts(state, ev, cand, no)
+      prompt -> prompt
+    end
+  end
 
   # CR 616.1c / CR 707.5: "You may have {SELF} enter as a copy of <filter> [exceptions]."
   defp modify(
@@ -3502,219 +3262,8 @@ defmodule Preme.Replacements do
     end
   end
 
-  defp modify(
-         state,
-         :enter,
-         ev,
-         %{modification: {:enters_with_counters, kind, count_expr}} = cand
-       )
-       when is_binary(kind) do
-    choices =
-      if match?({:etb, _}, cand.key) or
-           (not is_nil(cand.source_object_id) and cand.source_object_id == entering_object_id(ev)) do
-        Map.merge(source_object_choices(state, cand.source_object_id), ev.choices || %{})
-      else
-        source_object_choices(state, cand.source_object_id)
-      end
-
-    count =
-      Eval.eval_int(state, count_expr, %{
-        controller_id: cand.controller_id,
-        source_object_id: cand.source_object_id,
-        x_value: Map.get(ev, :x_value) || 0,
-        convoked_by: event_convoked_by(ev),
-        choices: choices
-      })
-
-    if count > 0 do
-      updated = Map.update(ev.enters_with_counters || %{}, kind, count, &(&1 + count))
-      {:event, %{ev | enters_with_counters: updated}}
-    else
-      {:event, ev}
-    end
-  end
-
-  # CR 614.1c–d: "This permanent enters tapped with N <kind> counters on it."
-  defp modify(
-         state,
-         :enter,
-         ev,
-         %{modification: {:enters_tapped_and_with_counters, kind, count_expr}} = cand
-       )
-       when is_binary(kind) do
-    tapped_ev = %{ev | enters_tapped?: true}
-
-    modify(state, :enter, tapped_ev, %{
-      cand
-      | modification: {:enters_with_counters, kind, count_expr}
-    })
-  end
-
-  # CR 702.54a–c / CR 614.1c: Bloodthirst N / Bloodthirst X enters with +1/+1 counters.
-  defp modify(state, :enter, ev, %{modification: {:bloodthirst, spec}, controller_id: ctrl}) do
-    opp_dmg =
-      Preme.TurnHistory.damage_dealt_to_opponents(state.turn_history, state.turn_order, ctrl)
-
-    count =
-      cond do
-        opp_dmg <= 0 -> 0
-        spec == :x -> opp_dmg
-        is_integer(spec) and spec > 0 -> spec
-        true -> 0
-      end
-
-    if count > 0 do
-      updated = Map.update(ev.enters_with_counters || %{}, "+1/+1", count, &(&1 + count))
-      {:event, %{ev | enters_with_counters: updated}}
-    else
-      {:event, ev}
-    end
-  end
-
-  defp modify(_state, :enter, _ev, %{modification: mod, controller_id: pid})
-       when mod in [:unleash_optional_counter, :riot_optional_counter] do
-    {:choose_may, pid, mod}
-  end
-
-  defp modify(
-         state,
-         :enter,
-         ev,
-         %{modification: {:optional_pay_life_or_tapped, n}, controller_id: pid} = cand
-       )
-       when is_integer(n) and n > 0 do
-    player = Map.get(state.players, pid)
-    reserved = Map.get(Map.get(cand, :reserved_life_paid, %{}), pid, 0)
-
-    if player != nil and not player.lost? and
-         Preme.LifePayment.payable?(player.life - reserved, n) do
-      {:choose_optional_pay_life_or_tapped, pid, n}
-    else
-      {:event, %{ev | enters_tapped?: true}}
-    end
-  end
-
-  defp modify(
-         state,
-         :enter,
-         ev,
-         %{
-           modification: {:optional_reveal_from_hand_or_tapped, reveal_pred, or_control_pred},
-           controller_id: pid,
-           source_object_id: src_oid
-         }
-       ) do
-    entering_oid = entering_object_id(ev)
-    norm_reveal = Predicate.normalize(reveal_pred)
-
-    candidates =
-      state
-      |> Zones.ids({:hand, pid})
-      |> Enum.reject(&(&1 == entering_oid))
-      |> Enum.filter(fn oid ->
-        with %GameObject{} = obj <- Map.get(state.objects, oid),
-             {:ok, chars} <- Characteristics.get(state, oid) do
-          ctx =
-            Predicate.context_for_object(obj, %{controller_id: pid, source_object_id: src_oid})
-
-          Predicate.matches_object?(chars, norm_reveal, ctx)
-        else
-          _ -> false
-        end
-      end)
-
-    cond do
-      candidates != [] ->
-        {:choose_optional_reveal_or_tapped, pid, candidates, or_control_pred, src_oid}
-
-      controls_matching_permanent?(state, pid, or_control_pred, src_oid) ->
-        {:event, ev}
-
-      true ->
-        {:event, %{ev | enters_tapped?: true}}
-    end
-  end
-
-  defp modify(
-         state,
-         :enter,
-         ev,
-         %{
-           modification: {:optional_return_permanent_for_counters, perm_pred, kind, count_expr},
-           controller_id: pid,
-           source_object_id: src_oid
-         } = cand
-       ) do
-    reserved = Map.get(cand, :reserved_return_oids, MapSet.new())
-    chars_map = Characteristics.all(state)
-    norm_pred = Predicate.normalize({:and, [:permanent, {:controller, :you}, perm_pred]})
-
-    candidates =
-      state
-      |> Zones.ids(:battlefield)
-      |> Enum.reject(&(&1 == Map.get(ev, :object_id) or MapSet.member?(reserved, &1)))
-      |> Enum.filter(fn oid ->
-        with %GameObject{} = obj <- Map.get(state.objects, oid),
-             %{} = chars <- Map.get(chars_map, oid) do
-          ctx =
-            Predicate.context_for_object(obj, %{controller_id: pid, source_object_id: src_oid})
-
-          Predicate.matches_object?(chars, norm_pred, ctx)
-        else
-          _ -> false
-        end
-      end)
-
-    if candidates == [] do
-      {:event, ev}
-    else
-      {:choose_optional_return_for_counters, pid, candidates, kind, count_expr, src_oid}
-    end
-  end
-
   defp modify(_state, :enter, _ev, %{modification: {:devour, n}, devour_candidates: ids}),
     do: {:choose_devour, n, ids}
-
-  defp modify(_state, :enter, ev, %{modification: {:choose, :creature_type}, controller_id: pid}) do
-    if Map.has_key?(ev.choices || %{}, :creature_type),
-      do: {:event, ev},
-      else: {:choose_value, :creature_type, pid}
-  end
-
-  defp modify(_state, :enter, ev, %{modification: {:choose, :color}, controller_id: pid}) do
-    if Map.has_key?(ev.choices || %{}, :color),
-      do: {:event, ev},
-      else: {:choose_value, :color, pid}
-  end
-
-  # CR 614.1d / CR 614.12a: "This permanent enters tapped. As it enters, choose a color/creature type."
-  defp modify(
-         _state,
-         :enter,
-         ev,
-         %{modification: {:enters_tapped_and_choose, kind}, controller_id: pid}
-       )
-       when kind in [:color, :creature_type] do
-    if Map.has_key?(ev.choices || %{}, kind) do
-      tapped_ev = %{ev | enters_tapped?: true}
-      {:event, tapped_ev}
-    else
-      {:choose_value_tapped, kind, pid}
-    end
-  end
-
-  defp modify(
-         _state,
-         :enter,
-         _ev,
-         %{
-           modification: {:choose_and_enters_with_counters, :creature_type, kind, count_expr},
-           controller_id: pid,
-           source_object_id: src_oid
-         }
-       ) do
-    {:choose_value_and_counters, :creature_type, pid, kind, count_expr, src_oid}
-  end
 
   defp modify(
          state,
@@ -3812,6 +3361,152 @@ defmodule Preme.Replacements do
   end
 
   defp modify(_state, _kind, ev, _cand), do: {:event, ev}
+
+  # All parts share the same applied key. A paused choice carries the staged
+  # event and the tail, leaving the original event intact until commit.
+  defp entry_parts(_, ev, _, []), do: {:event, ev}
+
+  defp entry_parts(state, ev, cand, [:tapped | rest]),
+    do: entry_parts(state, %{ev | enters_tapped?: true}, cand, rest)
+
+  defp entry_parts(state, ev, cand, [{:grant, :haste} | rest]),
+    do: entry_parts(state, grant_haste(ev), cand, rest)
+
+  defp entry_parts(state, ev, cand, [{:choose, kind} | rest]) do
+    if Map.has_key?(ev.choices || %{}, kind),
+      do: entry_parts(state, ev, cand, rest),
+      else: {:entry_value, kind, ev, rest}
+  end
+
+  defp entry_parts(state, ev, cand, [{:counters, kind, expr} | rest]),
+    do: entry_parts(state, add_entry_counters(state, ev, cand, kind, expr), cand, rest)
+
+  defp add_entry_counters(state, ev, cand, kind, count_expr) do
+    choices =
+      if cand.pattern == {:enters, :self} or
+           (not is_nil(cand.source_object_id) and cand.source_object_id == entering_object_id(ev)) do
+        Map.merge(source_object_choices(state, cand.source_object_id), ev.choices || %{})
+      else
+        source_object_choices(state, cand.source_object_id)
+      end
+
+    count =
+      Eval.eval_int(state, count_expr, %{
+        controller_id: cand.controller_id,
+        source_object_id: cand.source_object_id,
+        x_value: Map.get(ev, :x_value) || 0,
+        convoked_by: event_convoked_by(ev),
+        choices: choices
+      })
+
+    if count > 0 do
+      updated = Map.update(ev.enters_with_counters || %{}, kind, count, &(&1 + count))
+      %{ev | enters_with_counters: updated}
+    else
+      ev
+    end
+  end
+
+  defp entry_offer(_, _, cand, choice) when choice in [:riot, :unleash] do
+    name = cand.source_name || "this permanent"
+
+    action =
+      case choice do
+        :riot -> "have #{name} enter with an additional +1/+1 counter instead of gaining haste"
+        :unleash -> "have #{name} enter with a +1/+1 counter on it"
+      end
+
+    {:entry_cost, :confirm_may, %{action: action}, []}
+  end
+
+  defp entry_offer(state, _, cand, {:pay_life, n}) do
+    player = state.players[cand.controller_id]
+    reserved = Map.get(Map.get(cand, :reserved_life_paid, %{}), cand.controller_id, 0)
+
+    if player != nil and not player.lost? and
+         Preme.LifePayment.payable?(player.life - reserved, n) do
+      opts = %{
+        allow_mana_abilities?: false,
+        has_x?: false,
+        mana_cost: %{},
+        life_cost: n,
+        energy_cost: 0,
+        cost: [{:pay_life, n}],
+        non_mana_payable?: true,
+        pool: %{},
+        usable_pool: %{}
+      }
+
+      {:entry_cost, :pay_optional_cost, opts, []}
+    else
+      :unpaid
+    end
+  end
+
+  defp entry_offer(
+         state,
+         ev,
+         %{controller_id: pid, source_object_id: src_oid},
+         {:reveal, reveal_pred, control}
+       ) do
+    entering_oid = entering_object_id(ev)
+    norm_reveal = Predicate.normalize(reveal_pred)
+
+    candidates =
+      state
+      |> Zones.ids({:hand, pid})
+      |> Enum.reject(&(&1 == entering_oid))
+      |> Enum.filter(fn oid ->
+        with %GameObject{} = obj <- Map.get(state.objects, oid),
+             {:ok, chars} <- Characteristics.get(state, oid) do
+          ctx =
+            Predicate.context_for_object(obj, %{controller_id: pid, source_object_id: src_oid})
+
+          Predicate.matches_object?(chars, norm_reveal, ctx)
+        else
+          _ -> false
+        end
+      end)
+
+    cond do
+      candidates != [] -> object_offer(:reveal, candidates)
+      controls_matching_permanent?(state, pid, control, src_oid) -> :paid
+      true -> :unpaid
+    end
+  end
+
+  defp entry_offer(
+         state,
+         ev,
+         %{controller_id: pid, source_object_id: src_oid} = cand,
+         {:return, perm_pred}
+       ) do
+    reserved = Map.get(cand, :reserved_return_oids, MapSet.new())
+    chars_map = Characteristics.all(state)
+    norm_pred = Predicate.normalize({:and, [:permanent, {:controller, :you}, perm_pred]})
+
+    candidates =
+      state
+      |> Zones.ids(:battlefield)
+      |> Enum.reject(&(&1 == Map.get(ev, :object_id) or MapSet.member?(reserved, &1)))
+      |> Enum.filter(fn oid ->
+        with %GameObject{} = obj <- Map.get(state.objects, oid),
+             %{} = chars <- Map.get(chars_map, oid) do
+          ctx =
+            Predicate.context_for_object(obj, %{controller_id: pid, source_object_id: src_oid})
+
+          Predicate.matches_object?(chars, norm_pred, ctx)
+        else
+          _ -> false
+        end
+      end)
+
+    if candidates == [], do: :unpaid, else: object_offer(:return, candidates)
+  end
+
+  defp object_offer(reason, ids) do
+    {:entry_cost, :choose_objects, %{candidates: ids, min: 0, max: 1, reason: reason}, ids}
+  end
 
   defp event_convoked_by(%Events.MoveZone{} = ev), do: Events.MoveZone.meta(ev, :convoked_by)
   defp event_convoked_by(_ev), do: nil

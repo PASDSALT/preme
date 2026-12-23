@@ -219,7 +219,7 @@ defmodule Preme.BatchTMechanicsTest do
               kind: :replacement,
               event: :enters_battlefield,
               applies_to: :self,
-              replace_with: :enters_tapped
+              replace_with: [:tapped]
             }
           ]
         )

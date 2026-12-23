@@ -1110,12 +1110,11 @@ defmodule Preme.EngineApiTest do
 
     assert {:awaiting_input, :alice, cas_p, _cas_paused, _} =
              Preme.Effects.VM.run(
-               cas_s,
+               %{cas_s | lki: Map.put(cas_s.lki, 99999, %{characteristics: %{mana_value: 3}})},
                {:cascade, :self},
                %{
                  controller_id: :alice,
-                 source_object_id: nil,
-                 source_lki: %{characteristics: %{mana_value: 3}}
+                 source_object_id: 99999
                },
                {Preme.Turn, :grant_priority_with_sba, %{player_id: :alice}}
              )

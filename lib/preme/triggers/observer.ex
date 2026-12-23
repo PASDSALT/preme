@@ -1,6 +1,6 @@
 defmodule Preme.Triggers.Observer do
   @moduledoc """
-  Source identity and last-known-information policy for triggered abilities
+  Source identity for triggered abilities
   discovered on game objects (CR 603.3a, CR 603.10), called by
   `Preme.Triggers.Source`.
 
@@ -67,21 +67,4 @@ defmodule Preme.Triggers.Observer do
         )
     }
   end
-
-  @doc """
-  Decides how source last-known information should be obtained for `pass` given
-  any already-recorded `state.lki` entry.
-
-  Returns `:none` when no snapshot is needed (`:state`, or `:after` with no
-  existing LKI record), `{:recorded, record}` to reuse an existing snapshot, or
-  `:capture` when the caller must capture LKI (including combat participation)
-  from the same observation snapshot (`:deferred`, or `:before` without a prior
-  record).
-  """
-  @spec last_known(observation(), term()) :: :capture | :none | {:recorded, term()}
-  def last_known(:state, _), do: :none
-  def last_known(:deferred, _), do: :capture
-  def last_known(_, record) when not is_nil(record), do: {:recorded, record}
-  def last_known(:before, nil), do: :capture
-  def last_known(:after, nil), do: :none
 end

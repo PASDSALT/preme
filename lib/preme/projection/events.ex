@@ -614,8 +614,8 @@ defmodule Preme.Projection.Events do
       :error ->
         object_eid(ctx.after_state.objects, oid) ||
           object_eid(ctx.before_state.objects, oid) ||
-          lki_eid(ctx.before_state.lki, oid) ||
-          lki_eid(ctx.after_state.lki, oid)
+          Preme.ObjectInfo.entity_id(ctx.before_state, oid) ||
+          Preme.ObjectInfo.entity_id(ctx.after_state, oid)
     end
   end
 
@@ -624,13 +624,6 @@ defmodule Preme.Projection.Events do
   defp object_eid(objects, oid) do
     case Map.get(objects, oid) do
       %GameObject{entity_id: eid} when is_integer(eid) -> eid
-      _ -> nil
-    end
-  end
-
-  defp lki_eid(lki, oid) do
-    case Map.get(lki, oid) do
-      %{entity_id: eid} when is_integer(eid) -> eid
       _ -> nil
     end
   end
@@ -851,7 +844,7 @@ defmodule Preme.Projection.Events do
         eid
 
       nil ->
-        case Map.get(state.lki, oid) do
+        case Preme.ObjectInfo.record(state, oid) do
           %{entity_id: eid} -> eid
           _ -> nil
         end
@@ -868,14 +861,7 @@ defmodule Preme.Projection.Events do
   defp lookup_object_or_lki_name(state, chars_map, oid) do
     case Map.fetch(state.objects, oid) do
       {:ok, obj} -> chars_display_name(obj, chars_map)
-      :error -> lookup_lki_name(state.lki, oid)
-    end
-  end
-
-  defp lookup_lki_name(lki_map, oid) do
-    case Map.fetch(lki_map, oid) do
-      {:ok, lki} -> lki_display_name(lki)
-      :error -> nil
+      :error -> lki_display_name(Preme.ObjectInfo.record(state, oid))
     end
   end
 
@@ -1803,7 +1789,7 @@ defmodule Preme.Projection.Events do
         {:ok, state, snap, sd}
 
       _ ->
-        case Map.get(state.lki, oid) do
+        case Preme.ObjectInfo.record(state, oid) do
           %{kind: :ability, stack_data: %{} = sd} -> {:ok, state, snap, sd}
           _ -> nil
         end
@@ -1854,7 +1840,7 @@ defmodule Preme.Projection.Events do
       end)
 
     obj_name ||
-      Enum.find_value(state.lki, fn
+      Enum.find_value(Preme.ObjectInfo.records(state), fn
         {_oid, %{entity_id: ^eid} = lki} -> lki_display_name(lki)
         _ -> nil
       end)
@@ -1908,7 +1894,7 @@ defmodule Preme.Projection.Events do
       end)
 
     live ||
-      Enum.find_value(state.lki, fn
+      Enum.find_value(Preme.ObjectInfo.records(state), fn
         {oid, %{entity_id: ^eid} = lki} ->
           case lki_shown_name(lki) do
             name when is_binary(name) and name != "" -> {oid, name}
@@ -1939,8 +1925,8 @@ defmodule Preme.Projection.Events do
   defp event_oid_face_down?(ctx, oid) do
     match?(%{face_down?: true}, Map.get(ctx.after_state.objects, oid)) or
       match?(%{face_down?: true}, Map.get(ctx.before_state.objects, oid)) or
-      match?(%{face_down?: true}, Map.get(ctx.after_state.lki, oid)) or
-      match?(%{face_down?: true}, Map.get(ctx.before_state.lki, oid))
+      match?(%{face_down?: true}, Preme.ObjectInfo.record(ctx.after_state, oid)) or
+      match?(%{face_down?: true}, Preme.ObjectInfo.record(ctx.before_state, oid))
   end
 
   defp resolve_face_up_name(ctx, oid, eid) do
@@ -1957,7 +1943,7 @@ defmodule Preme.Projection.Events do
   defp lookup_face_up_oid_name(_state, nil), do: nil
 
   defp lookup_face_up_oid_name(state, oid) do
-    case Map.get(state.objects, oid) || Map.get(state.lki, oid) do
+    case Preme.ObjectInfo.fetch(state, oid) do
       %{base: %CardDefinition{} = card, zone: z} = obj ->
         {face_card, _} = CardDefinition.effective_base(card, z, Map.get(obj, :active_face, 1))
         if face_card.name == "", do: nil, else: face_card.name
@@ -2000,7 +1986,7 @@ defmodule Preme.Projection.Events do
         sd
 
       _ ->
-        case Map.get(state.lki, oid) do
+        case Preme.ObjectInfo.record(state, oid) do
           %{stack_data: %{} = sd} -> sd
           _ -> nil
         end

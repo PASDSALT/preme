@@ -7051,8 +7051,7 @@ defmodule Preme.Effects.VM do
       filter: :self,
       targets: Map.get(body, :targets, []),
       effect: body.effect,
-      x_value: effective_x,
-      source_lki: Map.get(after_alloc.lki, src_oid)
+      x_value: effective_x
     }
 
     queued_ev = %Events.TriggerQueued{
@@ -7426,21 +7425,10 @@ defmodule Preme.Effects.VM do
   defp maybe_put_spell_filter(cast_opts, pred), do: Map.put(cast_opts, :spell_filter, pred)
 
   defp cascade_spell_mana_value(state, subj, ctx, env) do
-    case Eval.resolve_objects(state, subj, ctx, env) do
-      [oid | _] ->
-        case Characteristics.get(state, oid) do
-          {:ok, %{mana_value: mv}} when is_integer(mv) -> mv
-          _ -> cascade_lki_mana_value(state, oid, ctx)
-        end
+    oid = List.first(Eval.resolve_objects(state, subj, ctx, env), Map.get(ctx, :source_object_id))
 
-      [] ->
-        cascade_lki_mana_value(state, Map.get(ctx, :source_object_id), ctx)
-    end
-  end
-
-  defp cascade_lki_mana_value(state, oid, _ctx) do
-    case Preme.ObjectInfo.record(state, oid) do
-      %{characteristics: %{mana_value: mv}} when is_integer(mv) -> mv
+    case Preme.ObjectInfo.characteristics(state, oid) do
+      %{mana_value: mv} when is_integer(mv) -> mv
       _ -> 0
     end
   end
@@ -7628,23 +7616,7 @@ defmodule Preme.Effects.VM do
   end
 
   defp resolve_source_name(state, src_oid, ctx) do
-    Map.get(ctx, :source_name) || lookup_source_name(state, src_oid)
-  end
-
-  defp lookup_source_name(state, oid) when is_integer(oid) do
-    case Characteristics.get(state, oid) do
-      {:ok, %{name: name}} -> name
-      _ -> lookup_lki_source_name(state, oid)
-    end
-  end
-
-  defp lookup_source_name(_state, _oid), do: nil
-
-  defp lookup_lki_source_name(state, oid) do
-    case Preme.ObjectInfo.record(state, oid) do
-      %{characteristics: %{name: name}} -> name
-      _ -> nil
-    end
+    Map.get(ctx, :source_name) || Preme.ObjectInfo.name(state, src_oid, nil)
   end
 
   defp start_may_step(state, subj, inner_op, rest, ctx, env, events, on_complete) do
@@ -7753,15 +7725,9 @@ defmodule Preme.Effects.VM do
   defp bind_controller_in_predicate(other, _pid), do: other
 
   defp resolve_object_power_or_lki(state, oid) do
-    case Characteristics.get(state, oid) do
-      {:ok, %Characteristics{power: p}} when is_integer(p) ->
-        p
-
-      _ ->
-        case Preme.ObjectInfo.record(state, oid) do
-          %{characteristics: %Characteristics{power: p}} when is_integer(p) -> p
-          _ -> 0
-        end
+    case Preme.ObjectInfo.characteristics(state, oid) do
+      %{power: p} when is_integer(p) -> p
+      _ -> 0
     end
   end
 

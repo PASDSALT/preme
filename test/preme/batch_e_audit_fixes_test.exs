@@ -720,7 +720,6 @@ defmodule Preme.BatchEAuditFixesTest do
       bear_oid = obj_id(state, labels, "bear")
       secret_oid = obj_id(state, labels, "secret")
       secret_obj = %{state.objects[secret_oid] | choices: %{creature_type: "Goblin"}}
-      {:ok, secret_chars} = Characteristics.get(state, secret_oid)
       state = %{state | objects: Map.put(state.objects, secret_oid, secret_obj)}
 
       spec = %TargetSpec{
@@ -741,7 +740,6 @@ defmodule Preme.BatchEAuditFixesTest do
         source_entity_id: secret_obj.entity_id,
         source_zone: {:hand, :bob},
         source_name: "Adaptive Automaton",
-        source_lki: %{zone: {:hand, :bob}, characteristics: %{secret_chars | power: 7}},
         ability_id: {:line, 1},
         line: 1,
         text: "Target {SELF} ability.",
@@ -1279,7 +1277,7 @@ defmodule Preme.BatchEAuditFixesTest do
       assert Descriptions.describe_may_action(:exile_until) == "exile until this leaves"
     end
 
-    test "Finding 2: :order_triggers includes source_zone/source_lki and resolves departed public sources absent from state.lki",
+    test "Finding 2: ordering triggers shows departed public sources",
          %{store: store} do
       {state, labels} =
         build_state(
@@ -1314,20 +1312,8 @@ defmodule Preme.BatchEAuditFixesTest do
       {:awaiting_input, :alice, %Prompt{kind: :order_triggers}, st_ord, _} =
         Engine.handle_action(st_order, :alice, {:respond, order_pr.id, order_pr.options.cards})
 
-      # Raw trigger_summaries carries :source_zone and :source_lki.
-      raw_triggers = st_ord.pending_prompt.options.triggers
-      assert length(raw_triggers) == 2
-
-      for raw_t <- raw_triggers do
-        assert raw_t.source_zone == :battlefield
-        assert is_map(raw_t.source_lki)
-      end
-
-      # Even if state.lki does not contain the departed source OID, projection resolves
-      # it from fallback_zone/fallback_lki without redacting name or {SELF}, and leaks no
-      # raw :source_zone or :source_lki keys into the projected prompt.
-      st_without_lki = %{st_ord | lki: %{}}
-      proj = Projection.for_player(st_without_lki, :alice)
+      proj = Projection.for_player(st_ord, :alice)
+      assert length(proj.pending_prompt.options.triggers) == 2
       assert :ok = PlainDataCheck.check_projection(proj, :alice)
 
       for proj_t <- proj.pending_prompt.options.triggers do
@@ -1335,7 +1321,6 @@ defmodule Preme.BatchEAuditFixesTest do
         assert proj_t.source_name == "Perilous Myr"
         assert proj_t.text =~ "Perilous Myr"
         refute Map.has_key?(proj_t, :source_zone)
-        refute Map.has_key?(proj_t, :source_lki)
       end
     end
 

@@ -24,18 +24,4 @@ defmodule Preme.Triggers.ObserverTest do
              }
     end
   end
-
-  test "last known information is captured only when required" do
-    stored = %{object_id: 5}
-
-    for {pass, missing, present} <- [
-          {:before, :capture, {:recorded, stored}},
-          {:after, :none, {:recorded, stored}},
-          {:deferred, :capture, :capture},
-          {:state, :none, :none}
-        ] do
-      assert Observer.last_known(pass, nil) == missing
-      assert Observer.last_known(pass, stored) == present
-    end
-  end
 end

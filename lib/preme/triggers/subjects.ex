@@ -427,7 +427,7 @@ defmodule Preme.Triggers.Subjects do
       :error ->
         if is_struct(event, Events.ExploreCompleted) or is_struct(event, Events.DealDamage) or
              match?(%{damage_batch: true}, event) do
-          if lki = state.lki[id], do: {lki, lki.characteristics}
+          if lki = Preme.ObjectInfo.record(state, id), do: {lki, lki.characteristics}
         end
     end
   end

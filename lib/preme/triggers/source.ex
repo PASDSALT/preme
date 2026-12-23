@@ -1,15 +1,14 @@
 defmodule Preme.Triggers.Source do
   @moduledoc """
-  Observer packaging, last-known information capture, and pass-scoped ability
+  Observer identity and pass-scoped ability
   filtering for trigger collection (CR 113.6, CR 603.3a, CR 603.10).
 
   Imported by `Preme.Triggers.Collection`, `Preme.Triggers.Deferred`, and
   `Preme.Triggers.StateTriggers` to connect the pure policy helpers in
   `Preme.Triggers.Observer` and `Preme.Triggers.Observation` with live
-  `Preme.GameState`, `Preme.Characteristics`, and `Preme.LKI` data.
+  objects and their evaluated characteristics.
   """
   alias Preme.Characteristics
-  alias Preme.LKI
   alias Preme.Triggers.Observer
   import Preme.Triggers.Observation, only: [matcher_in_pass?: 2]
 
@@ -27,32 +26,6 @@ defmodule Preme.Triggers.Source do
       chars: chars,
       identity: Observer.identify(pass, oid, obj, chars)
     }
-  end
-
-  @doc """
-  Returns the last-known information snapshot to attach to triggers from
-  `source`, consulting `Preme.Triggers.Observer.last_known/2` for `source.pass`
-  and any already-recorded `record` from `state.lki`.
-
-  When capture is required (look-back `:before` passes without a recorded
-  snapshot, or `:deferred` target-selection snapshots), builds a fresh
-  `Preme.LKI` from `source.obj`, `source.chars`, and combat participation in
-  `observed`.
-  """
-  def observer_lki(observed, source, record \\ nil) do
-    case Observer.last_known(source.pass, record) do
-      :none ->
-        nil
-
-      {:recorded, record} ->
-        record
-
-      :capture ->
-        LKI.from_object(source.obj, source.chars,
-          attacking?: LKI.attacking_in_state?(observed, source.oid),
-          blocking?: LKI.blocking_in_state?(observed, source.oid)
-        )
-    end
   end
 
   @doc """

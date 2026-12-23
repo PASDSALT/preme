@@ -3138,7 +3138,7 @@ defmodule Preme.Stack do
          } = pay_ctx,
          prior_events
        ) do
-    obj = Map.get(state.objects, src_oid) || Map.fetch!(state.lki, src_oid)
+    obj = Preme.ObjectInfo.fetch(state, src_oid)
     spend_context = ability_spend_context(state, player_id, src_oid)
 
     # CR 608.2h: Record sacrificed cost objects on stack_data (kept as LKI GC roots)
@@ -3640,7 +3640,7 @@ defmodule Preme.Stack do
   end
 
   defp continue_mana_ability_object_costs(state, player_id, [], pay_ctx) do
-    case Map.get(state.objects, pay_ctx.source_oid) || Map.get(state.lki, pay_ctx.source_oid) do
+    case Preme.ObjectInfo.fetch(state, pay_ctx.source_oid) do
       nil ->
         {:error, {:unknown_object, pay_ctx.source_oid}}
 
@@ -3981,7 +3981,7 @@ defmodule Preme.Stack do
       source_object_id: sd.source_object_id,
       source_entity_id: sd.source_entity_id,
       source_name: Map.get(sd, :source_name),
-      source_lki: Map.get(sd, :source_lki),
+      trigger_attached_to: Map.get(sd, :trigger_attached_to),
       from_object_id: Map.get(sd, :from_object_id),
       from_entity_id: Map.get(sd, :from_entity_id),
       from_line: Map.get(sd, :from_line),
@@ -4078,7 +4078,7 @@ defmodule Preme.Stack do
       Enum.find_value(cease_events, fn
         %Events.CeaseToExist{object_id: ^stack_oid, lki_snapshot: snap} -> snap
         _ -> nil
-      end) || Map.get(next_state.lki, stack_oid)
+      end) || Preme.ObjectInfo.record(next_state, stack_oid)
 
     controller_id = Map.get(ctx, :controller_id) || (lki_snap && lki_snap.controller_id)
 

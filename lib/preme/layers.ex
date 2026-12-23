@@ -306,8 +306,8 @@ defmodule Preme.Layers do
   end
 
   defp layer_inputs_key(%GameState{} = s) do
-    {s.objects, s.zones, s.continuous_effects, s.combat, s.lki, s.turn_history, s.players,
-     s.active_player_id, s.turn_order, s.phase, s.step, s.turn_number}
+    {s.objects, s.zones, s.continuous_effects, s.combat, Preme.ObjectInfo.records(s),
+     s.turn_history, s.players, s.active_player_id, s.turn_order, s.phase, s.step, s.turn_number}
   end
 
   defp same_layer_inputs?(%GameState{} = s, key) do
@@ -319,7 +319,7 @@ defmodule Preme.Layers do
       TermIdentity.same?(s.zones, z2) and
       TermIdentity.same?(s.continuous_effects, ce2) and
       TermIdentity.same?(s.combat, c2) and
-      TermIdentity.same?(s.lki, l2)
+      TermIdentity.same?(Preme.ObjectInfo.records(s), l2)
   end
 
   defp same_layer_turn_inputs?(s, {_o2, _z2, _ce2, _c2, _l2, th2, p2, ap2, to2, ph2, st2, tn2}) do
@@ -1909,10 +1909,8 @@ defmodule Preme.Layers do
          }
        ) do
     resolved_pred = resolve_chosen_in_filter(pred, state, source_oid)
-    src_obj = source_oid && Map.get(state.objects, source_oid)
-    src_lki = source_oid && Map.get(state.lki, source_oid)
-    src_eid = resolve_play_permission_source_entity_id(eff, src_obj, src_lki)
-    src_name = resolve_play_permission_source_name(eff, working, source_oid, src_obj, src_lki)
+    src_eid = Map.get(eff, :source_entity_id) || Preme.ObjectInfo.entity_id(state, source_oid)
+    src_name = Map.get(eff, :source_name) || Preme.ObjectInfo.name(state, source_oid, working)
 
     entry = %{
       players: players,
@@ -2125,10 +2123,8 @@ defmodule Preme.Layers do
       working: working
     } = ctx
 
-    src_obj = source_oid && Map.get(state.objects, source_oid)
-    src_lki = source_oid && Map.get(state.lki, source_oid)
-    src_eid = resolve_play_permission_source_entity_id(eff, src_obj, src_lki)
-    src_name = resolve_play_permission_source_name(eff, working, source_oid, src_obj, src_lki)
+    src_eid = Map.get(eff, :source_entity_id) || Preme.ObjectInfo.entity_id(state, source_oid)
+    src_name = Map.get(eff, :source_name) || Preme.ObjectInfo.name(state, source_oid, working)
     affected_list = normalize_affected_list(Map.get(eff, :affected_object_ids))
 
     resolved_filter =
@@ -2146,32 +2142,6 @@ defmodule Preme.Layers do
 
     %{acc | play_permissions: acc.play_permissions ++ [entry]}
   end
-
-  defp resolve_play_permission_source_entity_id(eff, src_obj, src_lki) do
-    Map.get(eff, :source_entity_id) ||
-      (src_obj && src_obj.entity_id) ||
-      (src_lki && src_lki.entity_id)
-  end
-
-  defp resolve_play_permission_source_name(eff, working, source_oid, src_obj, src_lki) do
-    Map.get(eff, :source_name) ||
-      working_entry_name(working, source_oid) ||
-      object_base_name(src_obj) ||
-      lki_name(src_lki)
-  end
-
-  defp working_entry_name(working, source_oid) do
-    case Map.get(working, source_oid) do
-      %{name: n} when is_binary(n) -> n
-      _ -> nil
-    end
-  end
-
-  defp object_base_name(%GameObject{base: %{name: name}}), do: name
-  defp object_base_name(_), do: nil
-
-  defp lki_name(%{characteristics: %{name: name}}), do: name
-  defp lki_name(_), do: nil
 
   defp normalize_affected_list(%MapSet{} = set), do: MapSet.to_list(set)
   defp normalize_affected_list(list) when is_list(list), do: list
@@ -2278,7 +2248,7 @@ defmodule Preme.Layers do
   def copiable_values(%GameState{} = state, oid) when is_integer(oid) do
     case Map.get(state.objects, oid) do
       %GameObject{} = obj -> copiable_values_for_object(obj)
-      nil -> state.lki |> Map.get(oid) |> copiable_values_for_object()
+      nil -> Preme.ObjectInfo.record(state, oid) |> copiable_values_for_object()
     end
   end
 
@@ -2455,18 +2425,7 @@ defmodule Preme.Layers do
 
   defp resolve_chosen_in_spec(spec, _state, _eff), do: spec
 
-  defp source_choice(state, src_oid, key) do
-    case src_oid && Map.get(state.objects, src_oid) do
-      %GameObject{choices: choices} when is_map(choices) ->
-        Map.get(choices, key)
-
-      _ ->
-        case src_oid && Map.get(state.lki, src_oid) do
-          %{choices: choices} when is_map(choices) -> Map.get(choices, key)
-          _ -> nil
-        end
-    end
-  end
+  defp source_choice(state, id, key), do: Map.get(Preme.ObjectInfo.choices(state, id) || %{}, key)
 
   # Replaces `{:subtype, {:chosen, key}}` and `{:color, {:chosen, key}}` inside a
   # filter with the source's choice; when no choice exists, rewrites to

@@ -269,7 +269,7 @@ defmodule Preme.QualityGateRun1ReviewFixesTest do
           lki: Map.put(state.lki, src_oid, src_lki)
       }
 
-      ctx = %{controller_id: :bob, source_object_id: src_oid, source_lki: src_lki}
+      ctx = %{controller_id: :bob, source_object_id: src_oid}
       assert Targeting.can_be_targeted?(state, {:object, target_spell_oid}, ctx)
       refute Targeting.can_be_targeted?(state, {:object, target_green_oid}, ctx)
       refute Targeting.can_be_targeted?(state, {:object, target_perm_oid}, ctx)

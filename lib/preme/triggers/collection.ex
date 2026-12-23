@@ -411,8 +411,6 @@ defmodule Preme.Triggers.Collection do
   defp queue_subjects(_, _, _, [], acc), do: acc
 
   defp queue_subjects(scan_state, source, ab, subjects, acc) do
-    {s_cur, _evs_cur} = acc
-    source_lki = observer_lki(scan_state, source, s_cur.lki[source.oid])
     prior_modes = resolve_prior_chosen_modes(ab, source.obj)
 
     Enum.reduce(subjects, acc, fn {subj_ref, sub_event}, {s2, evs2} ->
@@ -422,7 +420,7 @@ defmodule Preme.Triggers.Collection do
         ab,
         scan_state,
         Map.merge(source.identity, %{
-          source_lki: source_lki,
+          trigger_attached_to: trigger_host(source.obj, sub_event),
           x_value: etb_x_value(CounterBatch.origin(sub_event), source.oid),
           prior_chosen_modes: prior_modes,
           triggering_event: sub_event,
@@ -454,4 +452,13 @@ defmodule Preme.Triggers.Collection do
        do: xv
 
   defp etb_x_value(_sub_event, _oid), do: nil
+
+  # CR 603.10a, 704.5m. The Aura may be unattached by the time it leaves.
+  defp trigger_host(%{attached_to: host}, %Preme.Events.MoveZone{
+         object_id: host,
+         from: :battlefield
+       })
+       when is_integer(host), do: host
+
+  defp trigger_host(_, _), do: nil
 end

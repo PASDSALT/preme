@@ -87,7 +87,6 @@ defmodule Preme.Batch3TriggersTest do
       trigger_obj = Map.fetch!(view.objects, trigger_oid)
       assert trigger_obj.controller_id == :bob
       assert trigger_obj.stack_data.kind == :triggered_ability
-      assert trigger_obj.stack_data.source_lki.controller_id == :bob
 
       # Resolve trigger: Bob gets the Treasure token, not Alice.
       {:ok, s1, _} = Engine.handle_action(stacked_state, :alice, :pass_priority)

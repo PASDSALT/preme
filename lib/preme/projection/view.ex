@@ -374,7 +374,7 @@ defmodule Preme.Projection.View do
       end)
 
     lki =
-      Map.new(state.lki, fn {oid, entry} ->
+      Map.new(Preme.ObjectInfo.records(state), fn {oid, entry} ->
         {oid, project_lki_entry(entry)}
       end)
 
@@ -388,7 +388,7 @@ defmodule Preme.Projection.View do
       end)
 
     ceased_token_entities =
-      state.lki
+      Preme.ObjectInfo.records(state)
       |> Map.values()
       |> Enum.reduce(MapSet.new(), fn
         %{entity_id: eid, kind: :token, zone: z}, acc

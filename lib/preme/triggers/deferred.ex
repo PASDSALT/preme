@@ -142,20 +142,17 @@ defmodule Preme.Triggers.Deferred do
     if subjects == [] do
       []
     else
-      source_lki = observer_lki(state, source)
-
       Enum.flat_map(subjects, fn subject ->
-        maybe_build_deferred_trigger(state, source, source_lki, ab, subject)
+        maybe_build_deferred_trigger(state, source, ab, subject)
       end)
     end
   end
 
-  defp maybe_build_deferred_trigger(state, source, source_lki, ab, {subj_ref, sub_event}) do
+  defp maybe_build_deferred_trigger(state, source, ab, {subj_ref, sub_event}) do
     trig_pid = resolve_triggering_player_id(state, subj_ref, sub_event)
 
     meta =
       Map.merge(source.identity, %{
-        source_lki: source_lki,
         triggering_event: sub_event,
         triggering_subject: subj_ref,
         triggering_player_id: trig_pid

@@ -14,7 +14,6 @@ defmodule Preme.AuditFixesTest do
   alias Preme.Events
   alias Preme.GameState
   alias Preme.IR.Eval
-  alias Preme.LKI
   alias Preme.Oracle.Runner
   alias Preme.Oracle.Setup
   alias Preme.Oracle.StepExecutor
@@ -267,7 +266,7 @@ defmodule Preme.AuditFixesTest do
     end
   end
 
-  describe "A3: Eval.lookup_lki prefers state.lki over trigger-time ctx.source_lki" do
+  describe "A3: use the final battlefield record after departure" do
     test "reads last existence on battlefield after attachment and power changed before leaving",
          %{store: store} do
       {state, labels} =
@@ -289,18 +288,6 @@ defmodule Preme.AuditFixesTest do
       cub_b_oid = obj_id_for(state, labels, "cub_b")
       gear_oid = obj_id_for(state, labels, "gear")
 
-      trigger_gear_lki =
-        LKI.from_object(
-          Map.fetch!(state.objects, gear_oid),
-          Characteristics.get!(state, gear_oid)
-        )
-
-      trigger_cub_lki =
-        LKI.from_object(
-          Map.fetch!(state.objects, cub_a_oid),
-          Characteristics.get!(state, cub_a_oid)
-        )
-
       {state, _} =
         EventPipeline.apply_all(state, [
           %Events.AttachPermanent{object_id: gear_oid, target_id: cub_b_oid},
@@ -316,21 +303,21 @@ defmodule Preme.AuditFixesTest do
       assert Eval.resolve_objects(
                state,
                :equipped_creature,
-               %{source_object_id: gear_oid, source_lki: trigger_gear_lki, controller_id: :alice},
+               %{source_object_id: gear_oid, controller_id: :alice},
                %{}
              ) == [cub_b_oid]
 
       assert Eval.eval_int(
                state,
                {:object_stat, :power, :self},
-               %{source_object_id: cub_a_oid, source_lki: trigger_cub_lki, controller_id: :alice},
+               %{source_object_id: cub_a_oid, controller_id: :alice},
                %{}
              ) == 5
 
       assert Eval.eval_bool(
                state,
                {:lki_matches, :self, {:stat_cmp, :power, :gte, 5}},
-               %{source_object_id: cub_a_oid, source_lki: trigger_cub_lki, controller_id: :alice},
+               %{source_object_id: cub_a_oid, controller_id: :alice},
                %{}
              ) == true
     end

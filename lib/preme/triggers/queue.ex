@@ -12,10 +12,8 @@ defmodule Preme.Triggers.Queue do
   `%Preme.Events.TriggerQueued{}`.
   """
   alias Preme.Events
-  alias Preme.GameObject
   alias Preme.GameState
   alias Preme.IR.Eval
-  alias Preme.LKI
   alias Preme.PendingTrigger
   alias Preme.Player
   alias Preme.Triggers.EventObject
@@ -59,7 +57,7 @@ defmodule Preme.Triggers.Queue do
       Map.take(meta, [
         :controller_id,
         :source_object_id,
-        :source_lki,
+        :trigger_attached_to,
         :triggering_event,
         :triggering_subject,
         :triggering_player_id,
@@ -187,7 +185,7 @@ defmodule Preme.Triggers.Queue do
         entity_id: resolve_trigger_object_entity_id(state, triggering_object_id),
         refers?: EventObject.refers_to_event_object?(ab)
       },
-      source_lki: meta.source_lki,
+      trigger_attached_to: Map.get(meta, :trigger_attached_to),
       x_value: Map.get(meta, :x_value),
       tracked_object_ids: Map.get(meta, :tracked_object_ids, [])
     }
@@ -196,20 +194,7 @@ defmodule Preme.Triggers.Queue do
   # CR 400.7: The event object's physical `entity_id` is captured when the trigger is
   # queued, so it stays available after the object leaves its zone or was already in
   # `state.lki` (as for `:dies` / `:sacrificed` / `:leaves_battlefield`).
-  defp resolve_trigger_object_entity_id(_state, oid) when not is_integer(oid), do: nil
-
-  defp resolve_trigger_object_entity_id(state, oid) do
-    case Map.get(state.objects, oid) do
-      %GameObject{entity_id: eid} when not is_nil(eid) ->
-        eid
-
-      _ ->
-        case Map.get(state.lki, oid) do
-          %LKI{entity_id: eid} when not is_nil(eid) -> eid
-          _ -> nil
-        end
-    end
-  end
+  defp resolve_trigger_object_entity_id(state, oid), do: Preme.ObjectInfo.entity_id(state, oid)
 
   @doc """
   Derives the triggering player ID ("that player") from `subj` and `ev` via

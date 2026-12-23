@@ -215,6 +215,6 @@ defmodule Preme.Stack.CostCandidates do
   the board. Raises if `oid` is absent from both maps.
   """
   def source(state, oid) do
-    Map.get(state.objects, oid) || Map.fetch!(state.lki, oid)
+    Preme.ObjectInfo.fetch(state, oid)
   end
 end

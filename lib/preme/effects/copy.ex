@@ -127,7 +127,7 @@ defmodule Preme.Effects.Copy do
   end
 
   defp lookup_lki_stack_spell(state, oid) do
-    case Map.get(state.lki, oid) do
+    case Preme.ObjectInfo.record(state, oid) do
       %{zone: :stack, base: base, stack_data: sd} = lki when not is_nil(base) ->
         {oid, base, sd,
          %{

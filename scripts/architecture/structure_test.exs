@@ -74,6 +74,14 @@ defmodule Architecture.StructureTest do
     assert error =~ "$moved_objects"
   end
 
+  test "only record owners can read last known information" do
+    for code <- ["s.lki", "s[:lki]", "Map.get(s, :lki)", "%{lki: values} = s"] do
+      ast = Code.string_to_quoted!(code)
+      assert [_] = Boundaries.source("lib/preme/ir/eval.ex", ast)
+      assert [] = Boundaries.source("lib/preme/object_info.ex", ast)
+    end
+  end
+
   test "driver continuation reads include patterns, access syntax and dot access" do
     for code <- [
           "p.continuation",

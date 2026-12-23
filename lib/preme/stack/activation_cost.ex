@@ -46,7 +46,7 @@ defmodule Preme.Stack.ActivationCost do
           else: {:ok, obj, chars}
 
       _ ->
-        case {requirement, state.lki[id]} do
+        case {requirement, Preme.ObjectInfo.record(state, id)} do
           {:last_known, %Preme.LKI{characteristics: chars} = lki} -> {:ok, lki, chars}
           _ -> {:error, {:unknown_object, id}}
         end

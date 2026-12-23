@@ -2,11 +2,9 @@ defmodule Preme.ObjectInfoTest do
   use ExUnit.Case, async: true
 
   alias Preme.{
-    Characteristics,
     EventPipeline,
     Events,
     IR.Eval,
-    LKI,
     Oracle.Setup,
     Projection.Details
   }
@@ -29,8 +27,7 @@ defmodule Preme.ObjectInfoTest do
 
     ctx = %{
       source_object_id: id,
-      controller_id: :alice,
-      source_lki: LKI.from_object(obj, Characteristics.get!(s, id))
+      controller_id: :alice
     }
 
     {buffed, _} =
@@ -85,5 +82,111 @@ defmodule Preme.ObjectInfoTest do
 
       assert desc.source_power == 5
     end
+  end
+
+  test "a delayed ability can still read its departed source after cleanup", %{
+    gone: s,
+    id: id,
+    ctx: ctx
+  } do
+    dt = %Preme.DelayedTrigger{
+      id: 42,
+      controller_id: :alice,
+      source_object_id: id,
+      event: {:step_begins, :end_step},
+      effect: :noop
+    }
+
+    cleanup = %{s | phase: :ending, step: :cleanup, pending_triggers: [], delayed_triggers: [dt]}
+    {:ok, next, _} = Preme.Turn.advance_step(cleanup, [])
+    assert next.turn_number == s.turn_number + 1
+    assert Eval.eval_int(next, {:object_stat, :power, :self}, ctx, %{}) == 5
+  end
+
+  test "phasing out leaves neither current nor departed facts", %{live: s, id: id} do
+    {obj, objects} = Map.pop!(s.objects, id)
+    phased = %{s | objects: objects, phased_out: %{id => {:alice, obj}}}
+
+    for f <- [:fetch, :record, :attached_to, :counters, :choices, :entity_id, :characteristics] do
+      assert apply(Preme.ObjectInfo, f, [phased, id]) == nil
+    end
+  end
+
+  test "the final characteristics survive a copy, a token, control change and a face-down departure",
+       %{live: s, id: id, obj: obj} do
+    {:ok, bear} = Preme.CardStore.fetch_by_name(Preme.TestCardStore.default!(), "Bear Cub")
+
+    for {source, power, name, ctrl} <- [
+          {%{obj | kind: :token}, 2, "Murderous Redcap", :alice},
+          {%{obj | controller_id: :bob}, 2, "Murderous Redcap", :bob},
+          {put_in(obj.meta.copy_base, bear), 2, "Bear Cub", :alice},
+          {%{obj | face_down?: true}, 2, "", :alice}
+        ] do
+      state = put_in(s.objects[id], source)
+      {gone, _} = EventPipeline.apply_all(state, [%Events.DestroyPermanent{object_id: id}])
+      assert %{power: ^power} = Preme.ObjectInfo.characteristics(gone, id)
+      assert Preme.ObjectInfo.controller(gone, id, nil) == ctrl
+      assert Preme.ObjectInfo.name(gone, id, nil) == name
+    end
+  end
+
+  test "the equipment's final host depends on the departure batch" do
+    {:ok, s, _} =
+      Setup.build(
+        %{
+          "setup" => %{
+            "alice" => %{
+              "battlefield" => [
+                %{"host" => "Bear Cub"},
+                %{"gear" => %{"card" => "Adventuring Gear", "attached_to" => "host"}}
+              ]
+            },
+            "bob" => %{}
+          }
+        },
+        Preme.TestCardStore.default!()
+      )
+
+    {gear, %{attached_to: host}} = Enum.find(s.objects, fn {_, o} -> o.attached_to != nil end)
+    a = %Events.DestroyPermanent{object_id: host}
+    b = %Events.DestroyPermanent{object_id: gear}
+    {together, _} = EventPipeline.apply_all(s, [a, b])
+    {first, _} = EventPipeline.apply_all(s, [a])
+    {later, _} = EventPipeline.apply_all(first, [b])
+    assert Preme.ObjectInfo.host_id(together, gear) == host
+    assert Preme.ObjectInfo.host_id(later, gear) == nil
+  end
+
+  test "departure filters use final types and copied values omit counters", %{
+    gone: s,
+    id: id,
+    ctx: ctx
+  } do
+    destroyed = %Events.DestroyPermanent{object_id: id}
+    moved = %Events.MoveZone{object_id: id, from: :battlefield, to: {:graveyard, :alice}}
+    env = %{destroyed: [destroyed], moved: [moved]}
+
+    for {type, count} <- [creature: 1, land: 0] do
+      pred = {:type, type}
+      assert Eval.eval_int(s, {:count_destroyed, {:var, :destroyed}, pred}, ctx, env) == count
+
+      assert Eval.eval_bool(s, {:moved_matches?, {:var, :moved}, pred, :before}, ctx, env) ==
+               (count == 1)
+    end
+
+    assert Eval.eval_int(s, {:lki_counter_count, :self, "+1/+1"}, ctx, %{}) == 3
+    assert %{name: "Murderous Redcap", power: 2} = Preme.Layers.copiable_values(s, id)
+  end
+
+  test "departure preserves links only for objects that remain in exile", %{
+    gone: s,
+    id: id,
+    ctx: ctx
+  } do
+    {grave, obj} = Enum.find(s.objects, fn {_, o} -> o.previous_object_id == id end)
+    s = put_in(s.lki[id].linked_exiled_ids, [grave, 999])
+    assert Eval.resolve_objects(s, {:linked_exiled, :self}, ctx, %{}) == []
+    s = put_in(s.objects[999], %{obj | object_id: 999, entity_id: 999, zone: :exile})
+    assert Eval.resolve_objects(s, {:linked_exiled, :self}, ctx, %{}) == [999]
   end
 end

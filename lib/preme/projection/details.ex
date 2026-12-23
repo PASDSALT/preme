@@ -566,7 +566,8 @@ defmodule Preme.Projection.Details do
   end
 
   defp project_non_live_object_ref(state, chars_map, rules, oid, viewer_id, opts) do
-    lki = (is_integer(oid) && Map.get(state.lki, oid)) || Keyword.get(opts, :fallback_lki)
+    lki =
+      Preme.ObjectInfo.record(state, oid)
 
     case lki do
       %{kind: :ability, zone: :stack} = ab_lki ->
@@ -641,7 +642,6 @@ defmodule Preme.Projection.Details do
       %{object_id: nil, name: nil, zone: nil, zone_key: nil, owner_id: nil, hidden?: true}
     else
       ref_opts = [
-        fallback_lki: Map.get(sd, :source_lki),
         fallback_zone: Map.get(sd, :source_zone),
         fallback_name: Map.get(sd, :source_name),
         fallback_entity_id: Map.get(sd, :source_entity_id),
@@ -690,25 +690,9 @@ defmodule Preme.Projection.Details do
   # Read live names only from `chars_map` (never `obj.base.name`) so face-down and
   # Layer 1 copy characteristics are respected.
   defp revealed_source_name(state, chars_map, sd, src_oid) do
-    live_source_name(state, chars_map, src_oid) ||
-      lki_source_name(state, src_oid) ||
-      lki_name(Map.get(sd, :source_lki)) ||
+    non_empty_string(Preme.ObjectInfo.name(state, src_oid, chars_map)) ||
       non_empty_string(Map.get(sd, :source_name))
   end
-
-  defp live_source_name(_state, chars_map, src_oid) when is_integer(src_oid) do
-    case Map.get(chars_map, src_oid) do
-      %Characteristics{name: n} when is_binary(n) and n != "" -> n
-      _ -> nil
-    end
-  end
-
-  defp live_source_name(_state, _chars_map, _src_oid), do: nil
-
-  defp lki_source_name(state, src_oid) when is_integer(src_oid),
-    do: lki_name(Map.get(state.lki, src_oid))
-
-  defp lki_source_name(_state, _src_oid), do: nil
 
   defp shown_eid?(opts, eid) when is_integer(eid) do
     case Keyword.get(opts, :shown_eids) do
@@ -964,30 +948,14 @@ defmodule Preme.Projection.Details do
     ab_id = Map.get(sd, :ability_id)
     src_oid = Map.get(sd, :source_object_id)
 
-    lki_abilities = lki_abilities_for(state, sd, src_oid)
-    live_abilities = live_abilities_for(cm, src_oid)
+    case Preme.ObjectInfo.characteristics(state, src_oid, cm) do
+      %{abilities: abilities} when is_list(abilities) ->
+        mode_labels_from_abilities(abilities, ab_id)
 
-    mode_labels_from_abilities(lki_abilities, ab_id)
-    |> Map.merge(mode_labels_from_abilities(live_abilities, ab_id), fn _k, v1, _v2 -> v1 end)
-  end
-
-  defp lki_abilities_for(state, sd, src_oid) do
-    entry = Map.get(sd, :source_lki) || (is_integer(src_oid) && Map.get(state.lki, src_oid))
-
-    case entry do
-      %{characteristics: %{abilities: abs}} when is_list(abs) -> abs
-      _ -> []
+      _ ->
+        %{}
     end
   end
-
-  defp live_abilities_for(cm, src_oid) when is_integer(src_oid) do
-    case Map.get(cm, src_oid) do
-      %{abilities: abs} when is_list(abs) -> abs
-      _ -> []
-    end
-  end
-
-  defp live_abilities_for(_cm, _src_oid), do: []
 
   defp mode_labels_from_abilities(abilities, target_ab_id) when is_list(abilities) do
     Enum.reduce(abilities, %{}, fn ab, acc ->
@@ -1944,7 +1912,7 @@ defmodule Preme.Projection.Details do
     else
       base = add_object_ctx(state, cm, rules, viewer_id, trig.source_object_id, base)
 
-      case trig.source_lki do
+      case Map.get(Preme.ObjectInfo.records(state), trig.source_object_id) do
         %{characteristics: %{power: p}} when is_integer(p) ->
           Map.put_new(base, :source_power, p)
 
@@ -1984,7 +1952,7 @@ defmodule Preme.Projection.Details do
   defp add_stack_data_source_ctx(base, state, cm, rules, viewer_id, sd) when is_map(sd) do
     base = add_object_ctx(state, cm, rules, viewer_id, Map.get(sd, :source_object_id), base)
 
-    case Map.get(state.lki, Map.get(sd, :source_object_id)) do
+    case Map.get(Preme.ObjectInfo.records(state), Map.get(sd, :source_object_id)) do
       %{characteristics: %{power: p}} when is_integer(p) ->
         Map.put_new(base, :source_power, p)
 
@@ -2088,7 +2056,6 @@ defmodule Preme.Projection.Details do
   def render_trigger_summary(state, cm, rules, trig, viewer_id) when is_map(trig) do
     src_ref =
       project_object_ref(state, cm, rules, Map.get(trig, :source_object_id), viewer_id,
-        fallback_lki: Map.get(trig, :source_lki),
         fallback_zone: Map.get(trig, :source_zone),
         fallback_name: Map.get(trig, :source_name)
       )
@@ -2425,10 +2392,8 @@ defmodule Preme.Projection.Details do
         %Prompt{continuation: {Triggers, _fun, %{trigger: %PendingTrigger{} = trig}}},
         v
       ) do
-    if is_integer(trig.source_object_id) or not is_nil(trig.source_zone) or
-         not is_nil(trig.source_lki) do
+    if is_integer(trig.source_object_id) or not is_nil(trig.source_zone) do
       project_object_ref(state, cm, rules, trig.source_object_id, v,
-        fallback_lki: trig.source_lki,
         fallback_zone: trig.source_zone,
         fallback_name: trig.source_name
       )
@@ -2577,7 +2542,6 @@ defmodule Preme.Projection.Details do
       is_integer(Map.get(vm_ctx, :source_object_id)) ->
         base_ref =
           project_object_ref(state, cm, rules, vm_ctx.source_object_id, v,
-            fallback_lki: Map.get(vm_ctx, :source_lki),
             fallback_zone: Map.get(vm_ctx, :source_zone),
             fallback_name: Map.get(vm_ctx, :source_name)
           )

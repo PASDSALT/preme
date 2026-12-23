@@ -114,6 +114,15 @@ defmodule Architecture.Boundaries do
   defp name({name, _, _}), do: name
   defp name(_), do: nil
 
+  @record_owners ~w(lib/preme/object_info.ex lib/preme/lki.ex lib/preme/event_pipeline.ex lib/preme/game_state.ex lib/preme/oracle/checks.ex lib/preme/stack/undo_diff.ex lib/preme/stack/mana_rollback.ex)
+  defp forbidden?({:., _, [_, :lki]}, _, owner) when owner in [:omniscient, :layer_input_fields],
+    do: true
+
+  # Layer input declarations and the omniscient output key are data, not reads.
+  defp forbidden?(:lki, "lib/preme/layers.ex", :layer_input_fields), do: false
+  defp forbidden?(:lki, "lib/preme/projection/view.ex", :omniscient), do: false
+  defp forbidden?(:lki, path, _), do: path not in @record_owners
+
   # The escaper must know all reserved spellings. The evaluator reads the
   # current legality and move history. Only ExecutionContext records moves.
   defp forbidden?(key, path, owner) when key in @keys do

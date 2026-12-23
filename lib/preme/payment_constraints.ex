@@ -153,7 +153,7 @@ defmodule Preme.PaymentConstraints do
         }
 
       _ ->
-        case Map.get(state.lki, src_oid) do
+        case Preme.ObjectInfo.record(state, src_oid) do
           %{characteristics: chars} = lki ->
             %{
               kind: :ability,
@@ -306,7 +306,7 @@ defmodule Preme.PaymentConstraints do
 
     src_obj =
       if is_integer(src_oid),
-        do: Map.get(state.objects, src_oid) || Map.get(state.lki, src_oid),
+        do: Preme.ObjectInfo.fetch(state, src_oid),
         else: nil
 
     ctx = %{state: state, player: player_id, id: src_oid, source: src_obj, chars: chars_map}

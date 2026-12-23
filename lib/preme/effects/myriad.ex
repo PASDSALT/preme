@@ -33,7 +33,7 @@ defmodule Preme.Effects.Myriad do
   """
   def copies(state, ctx, opponents) do
     source =
-      state.objects[ctx.source_object_id] || state.lki[ctx.source_object_id] || ctx[:source_lki]
+      Preme.ObjectInfo.fetch(state, ctx.source_object_id)
 
     definition = Layers.copiable_values(state, source)
 

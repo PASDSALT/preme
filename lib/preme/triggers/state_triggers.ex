@@ -20,7 +20,7 @@ defmodule Preme.Triggers.StateTriggers do
   alias Preme.Layers.ObjectCache
   alias Preme.PendingTrigger
   alias Preme.Zones
-  import Preme.Triggers.Source, only: [observer: 4, observer_lki: 2]
+  import Preme.Triggers.Source, only: [observer: 4]
   import Preme.Triggers.Queue, only: [player_lost?: 2, maybe_queue_trigger: 4]
 
   @doc """
@@ -90,7 +90,6 @@ defmodule Preme.Triggers.StateTriggers do
         evs_cur,
         ab,
         Map.merge(source.identity, %{
-          source_lki: observer_lki(s_cur, source),
           x_value: nil,
           prior_chosen_modes: MapSet.new(),
           triggering_event: nil,

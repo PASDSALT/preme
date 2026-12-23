@@ -116,18 +116,33 @@ defmodule Preme.TriggerSnapshotTest do
       after_state = put_in(live.players[2].lost?, lost?)
       {out, _} = Triggers.collect(before, [leave, enter], after_state)
       by_source = Map.new(out.pending_triggers, &{&1.source_object_id, &1})
-      assert %{controller_id: 1, source_entity_id: 101, source_lki: nil} = by_source[103]
+      assert %{controller_id: 1, source_entity_id: 101} = by_source[103]
 
       if lost? do
         assert length(out.pending_triggers) == 1
         refute by_source[101]
       else
         assert length(out.pending_triggers) == 2
+        %{chars: chars, rules: rules} = Preme.Characteristics.snapshot(out)
+
+        for viewer <- [1, 2] do
+          summary = fn id ->
+            Preme.Projection.Details.render_trigger_summary(
+              out,
+              chars,
+              rules,
+              by_source[id],
+              viewer
+            )
+          end
+
+          assert %{source_object_id: nil, source_name: "Creature101"} = summary.(101)
+          assert %{source_object_id: 103, source_name: "Creature101"} = summary.(103)
+        end
 
         assert %{
                  controller_id: 2,
-                 source_entity_id: 101,
-                 source_lki: %{object_id: 101, controller_id: 2}
+                 source_entity_id: 101
                } = by_source[101]
       end
     end

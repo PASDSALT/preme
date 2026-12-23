@@ -15,8 +15,30 @@ defmodule Preme.ObjectInfo do
   def records(state), do: state.lki
   def record(state, id), do: Map.get(state.lki, id)
 
-  def put_chosen_modes(state, id, record) do
-    %{state | lki: Map.put(state.lki, id, record)}
+  # Unique modes belong to the same object across pending abilities, even
+  # when the player chooses a mode after its departure.
+  def record_modes(state, id, ability, ids) do
+    case fetch(state, id) do
+      nil ->
+        state
+
+      obj ->
+        modes =
+          Map.update(
+            obj.chosen_modes || %{},
+            ability,
+            MapSet.new(ids),
+            &MapSet.union(&1, MapSet.new(ids))
+          )
+
+        updated = %{obj | chosen_modes: modes}
+
+        if is_struct(obj, Preme.GameObject) do
+          %{state | objects: Map.put(state.objects, id, updated)}
+        else
+          %{state | lki: Map.put(state.lki, id, updated)}
+        end
+    end
   end
 
   def name(state, id, working) do

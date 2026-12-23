@@ -21,7 +21,6 @@ defmodule Preme.PendingTrigger do
 
   alias Preme.GameObject
   alias Preme.IR.Op
-  alias Preme.LKI
   alias Preme.ModeSpec
   alias Preme.Player
   alias Preme.Zones
@@ -82,7 +81,7 @@ defmodule Preme.PendingTrigger do
           triggering_subject: {:object, GameObject.object_id()} | {:player, Player.id()} | nil,
           triggering_player_id: Player.id() | nil,
           event_object: event_object(),
-          source_lki: LKI.t() | nil,
+          trigger_attached_to: integer() | nil,
           x_value: non_neg_integer() | nil,
           tracked_object_ids: [GameObject.object_id()]
         }
@@ -106,7 +105,7 @@ defmodule Preme.PendingTrigger do
     :triggering_event,
     :triggering_subject,
     :triggering_player_id,
-    :source_lki,
+    :trigger_attached_to,
     :x_value,
     tracked_object_ids: [],
     event_object: %{object_id: nil, entity_id: nil, refers?: false},

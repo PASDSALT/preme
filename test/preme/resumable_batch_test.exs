@@ -382,12 +382,11 @@ defmodule Preme.ResumableBatchTest do
     # Cascade with spell_mv=3 pauses cleanly for CR 616.1 choice on the exiled library card
     assert {:awaiting_input, :alice, p1, paused, _} =
              Preme.Effects.VM.run(
-               state,
+               %{state | lki: Map.put(state.lki, 99999, %{characteristics: %{mana_value: 3}})},
                {:cascade, :self},
                %{
                  controller_id: :alice,
-                 source_object_id: nil,
-                 source_lki: %{characteristics: %{mana_value: 3}}
+                 source_object_id: 99999
                },
                {__MODULE__, :done, %{}}
              )

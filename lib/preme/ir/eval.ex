@@ -526,19 +526,7 @@ defmodule Preme.IR.Eval do
       when is_binary(kind) do
     src_oid = Map.get(ctx, :source_object_id)
 
-    # CR 608.2h: Use live object state while the object is still in its zone; fall back to LKI once departed.
-    counters =
-      case src_oid && Map.get(state.objects, src_oid) do
-        %GameObject{counters: c} when is_map(c) ->
-          c
-
-        _ ->
-          case Preme.ObjectInfo.record(state, src_oid) do
-            %LKI{counters: c} when is_map(c) -> c
-            _ -> %{}
-          end
-      end
-
+    counters = Preme.ObjectInfo.counters(state, src_oid) || %{}
     {:ok, Map.get(counters, kind, 0)}
   end
 
@@ -1365,15 +1353,9 @@ defmodule Preme.IR.Eval do
     src_oid = Map.get(ctx, :source_object_id)
 
     linked_ids =
-      case src_oid && Map.get(state.objects, src_oid) do
-        %GameObject{linked_exiled_ids: ids} when is_list(ids) ->
-          ids
-
-        _ ->
-          case Preme.ObjectInfo.record(state, src_oid) do
-            %LKI{linked_exiled_ids: ids} when is_list(ids) -> ids
-            _ -> []
-          end
+      case Preme.ObjectInfo.fetch(state, src_oid) do
+        %{linked_exiled_ids: ids} when is_list(ids) -> ids
+        _ -> []
       end
 
     # CR 406.6 / CR 607.2a / CR 400.7: Only objects still in `:exile` remain linked.
@@ -1815,7 +1797,7 @@ defmodule Preme.IR.Eval do
     |> Enum.reduce(%{}, fn ref, acc ->
       case resolve_objects_for_info(state, ref, ctx, env) do
         [oid | _] ->
-          name = lookup_object_name(state, chars_map, oid, ctx)
+          name = Preme.ObjectInfo.name(state, oid, chars_map)
           Map.put(acc, ref, %{object_id: oid, name: name})
 
         [] ->
@@ -1952,8 +1934,8 @@ defmodule Preme.IR.Eval do
     with ^oid <- Map.get(ctx, :source_object_id),
          %Events.MoveZone{object_id: left_oid, from: :battlefield, batch_id: trig_batch} <-
            Map.get(ctx, :triggering_event),
-         %{attached_to: ^left_oid} <-
-           Map.get(ctx, :source_lki) || Preme.ObjectInfo.record(state, oid),
+         ^left_oid <-
+           Map.get(ctx, :trigger_attached_to) || Preme.ObjectInfo.attached_to(state, oid),
          {new_oid, %GameObject{}} <-
            Enum.find(state.objects, fn {_id, o} ->
              o.previous_object_id == oid and
@@ -2360,13 +2342,6 @@ defmodule Preme.IR.Eval do
           %LKI{zone: :battlefield, characteristics: %{types: types}} -> :creature in types
           _ -> false
         end
-    end
-  end
-
-  defp lookup_object_name(state, chars_map, oid, _ctx) do
-    case Map.fetch(chars_map, oid) do
-      {:ok, %{name: n}} -> n
-      :error -> Preme.ObjectInfo.name(state, oid, %{})
     end
   end
 

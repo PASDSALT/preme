@@ -1538,9 +1538,6 @@ defmodule Preme.Oracle.Checks do
       is_integer(src_oid) and Map.has_key?(Map.get(omni, :lki, %{}), src_oid) ->
         zone_visible_to?(get_in(omni, [:lki, src_oid, :zone]), viewer)
 
-      is_map(Map.get(sd, :source_lki)) ->
-        zone_visible_to?(lki_field_zone(Map.get(sd, :source_lki)), viewer)
-
       true ->
         zone_visible_to?(Map.get(sd, :source_zone), viewer)
     end
@@ -1548,19 +1545,12 @@ defmodule Preme.Oracle.Checks do
 
   defp ability_source_identity_allowed?(_omni, _sd, _viewer, _live_visible), do: false
 
-  defp lki_field_zone(%{zone: z}), do: z
-  defp lki_field_zone(_), do: nil
-
-  defp lki_field_name(%{characteristics: %{name: n}}) when is_binary(n) and n != "", do: n
-  defp lki_field_name(_), do: nil
-
   defp add_ability_source_names_from_omni(acc, omni, sd) do
     src_oid = Map.get(sd, :source_object_id)
 
     acc =
       acc
       |> maybe_put_name(Map.get(sd, :source_name))
-      |> maybe_put_name(lki_field_name(Map.get(sd, :source_lki)))
 
     acc =
       case is_integer(src_oid) && Map.get(omni.objects, src_oid) do
@@ -3300,7 +3290,6 @@ defmodule Preme.Oracle.Checks do
           |> MapSet.union(singleton_name_set(Map.get(sd, :source_name)))
           |> add_oid_names(st, src_oid)
           |> add_eid_names(st, src_eid)
-          |> add_lki_names(Map.get(sd, :source_lki))
         else
           acc
         end
@@ -3335,8 +3324,7 @@ defmodule Preme.Oracle.Checks do
       Map.get(sd, :source_revealed?, false) == true or
       zone_visible_to?(Map.get(sd, :source_zone), st.viewer) or
       source_oid_authorized?(st, Map.get(sd, :source_object_id), allowed_oids) or
-      source_eid_authorized?(st, Map.get(sd, :source_entity_id)) or
-      source_lki_visible?(sd, st.viewer)
+      source_eid_authorized?(st, Map.get(sd, :source_entity_id))
   end
 
   defp source_oid_authorized?(st, src_oid, allowed_oids) when is_integer(src_oid) do
@@ -3349,12 +3337,6 @@ defmodule Preme.Oracle.Checks do
     do: MapSet.member?(st.auth_eids, src_eid)
 
   defp source_eid_authorized?(_st, _src_eid), do: false
-
-  defp source_lki_visible?(%{source_lki: lki}, viewer) when is_map(lki) do
-    zone_visible_to?(lki_field_zone(lki), viewer)
-  end
-
-  defp source_lki_visible?(_sd, _viewer), do: false
 
   # --- L1: Zero Structs or Forbidden Internal Keys ---
 
@@ -3536,8 +3518,8 @@ defmodule Preme.Oracle.Checks do
   defp omni_oid_face_down?(st, oid) do
     match?(%{face_down?: true}, Map.get(st.after_omni.objects, oid)) or
       match?(%{face_down?: true}, Map.get(st.before_omni.objects, oid)) or
-      match?(%{face_down?: true}, Map.get(st.after_omni.lki, oid)) or
-      match?(%{face_down?: true}, Map.get(st.before_omni.lki, oid))
+      match?(%{face_down?: true}, Preme.ObjectInfo.record(st.after_omni, oid)) or
+      match?(%{face_down?: true}, Preme.ObjectInfo.record(st.before_omni, oid))
   end
 
   defp check_l3_event(%{type: type} = fev, %{allowed?: false}, viewer)

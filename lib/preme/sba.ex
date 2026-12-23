@@ -1081,7 +1081,7 @@ defmodule Preme.SBA do
         {:object, eid}
 
       _ ->
-        case Map.get(state.lki, attached_to) do
+        case Preme.ObjectInfo.record(state, attached_to) do
           %{entity_id: eid} when not is_nil(eid) -> {:dangling, eid}
           _ -> :dangling
         end

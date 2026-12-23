@@ -722,7 +722,7 @@ defmodule Preme.Triggers do
           source_object_id: t.source_object_id,
           source_entity_id: t.source_entity_id,
           source_zone: t.source_zone,
-          source_lki: t.source_lki,
+          trigger_attached_to: t.trigger_attached_to,
           source_name: t.source_name,
           ability_id: t.ability_id,
           line: t.line,
@@ -1099,7 +1099,7 @@ defmodule Preme.Triggers do
       controller_id: t.controller_id,
       source_object_id: t.source_object_id,
       source_entity_id: t.source_entity_id,
-      source_lki: t.source_lki,
+      trigger_attached_to: t.trigger_attached_to,
       triggering_player_id: t.triggering_player_id,
       stack_object_id: nil,
       x_value: t.x_value
@@ -1114,15 +1114,9 @@ defmodule Preme.Triggers do
          %PendingTrigger{modes: modes, unique_modes: %{per_object?: true}} = t
        ) do
     live_chosen =
-      case Map.get(state.objects, t.source_object_id) do
-        %GameObject{chosen_modes: cm} when is_map(cm) ->
-          Map.get(cm, t.ability_id, MapSet.new())
-
-        _ ->
-          case Map.get(state.lki, t.source_object_id) do
-            %{chosen_modes: cm} when is_map(cm) -> Map.get(cm, t.ability_id, MapSet.new())
-            _ -> MapSet.new()
-          end
+      case Preme.ObjectInfo.fetch(state, t.source_object_id) do
+        %{chosen_modes: cm} when is_map(cm) -> Map.get(cm, t.ability_id, MapSet.new())
+        _ -> MapSet.new()
       end
 
     already_chosen = MapSet.union(t.unique_modes.prior_chosen, live_chosen)
@@ -1141,25 +1135,7 @@ defmodule Preme.Triggers do
          chosen_mode_ids
        )
        when is_integer(src_oid) do
-    case Map.get(state.objects, src_oid) do
-      %GameObject{chosen_modes: cm} = obj ->
-        existing = Map.get(cm || %{}, ab_id, MapSet.new())
-        updated_set = Enum.reduce(chosen_mode_ids, existing, &MapSet.put(&2, &1))
-        updated_obj = %{obj | chosen_modes: Map.put(cm || %{}, ab_id, updated_set)}
-        %{state | objects: Map.put(state.objects, src_oid, updated_obj)}
-
-      _ ->
-        case Map.get(state.lki, src_oid) do
-          %{chosen_modes: cm} = lki ->
-            existing = Map.get(cm || %{}, ab_id, MapSet.new())
-            updated_set = Enum.reduce(chosen_mode_ids, existing, &MapSet.put(&2, &1))
-            updated_lki = %{lki | chosen_modes: Map.put(cm || %{}, ab_id, updated_set)}
-            %{state | lki: Map.put(state.lki, src_oid, updated_lki)}
-
-          _ ->
-            state
-        end
-    end
+    Preme.ObjectInfo.record_modes(state, src_oid, ab_id, chosen_mode_ids)
   end
 
   defp record_unique_modes(state, _trigger, _chosen_mode_ids), do: state
@@ -1296,8 +1272,6 @@ defmodule Preme.Triggers do
          chosen_targets,
          chosen_divisions \\ %{}
        ) do
-    source_lki = trigger.source_lki || Map.get(state.lki, trigger.source_object_id)
-
     stack_data = %{
       kind: :triggered_ability,
       source_object_id: trigger.source_object_id,
@@ -1325,10 +1299,10 @@ defmodule Preme.Triggers do
       triggering_object_entity_id: trigger.event_object.entity_id,
       refers_to_event_object?: trigger.event_object.refers?,
       for_entity_id: for_entity_id(trigger),
-      source_lki: source_lki,
+      trigger_attached_to: trigger.trigger_attached_to,
       x_value: trigger.x_value,
       tracked_object_ids: trigger.tracked_object_ids || [],
-      backup_granted_mods: snapshot_backup_granted_mods(state, trigger, source_lki),
+      backup_granted_mods: snapshot_backup_granted_mods(state, trigger),
       controller_id: trigger.controller_id
     }
 
@@ -1401,15 +1375,10 @@ defmodule Preme.Triggers do
            effect: {:backup_resolve, _n, _subj},
            source_object_id: src_oid,
            line: backup_line
-         },
-         source_lki
+         }
        )
        when is_integer(backup_line) do
-    source_chars =
-      case Characteristics.get(state, src_oid) do
-        {:ok, chars} -> chars
-        {:error, _} -> source_lki && source_lki.characteristics
-      end
+    source_chars = Preme.ObjectInfo.characteristics(state, src_oid)
 
     case source_chars do
       %Characteristics{abilities: abilities} when is_list(abilities) ->
@@ -1422,7 +1391,7 @@ defmodule Preme.Triggers do
     end
   end
 
-  defp snapshot_backup_granted_mods(_state, _trigger, _source_lki), do: []
+  defp snapshot_backup_granted_mods(_state, _trigger), do: []
 
   defp backup_eligible_ability?(ab, backup_line) when is_map(ab) do
     not Map.get(ab, :granted?, false) and

@@ -208,14 +208,6 @@ defmodule Preme.Triggers.Delayed do
 
       src_zone = object_zone(acc, dt.source_object_id)
 
-      # CR 603.7d: Fall back to recorded LKI when the creating source has already left its zone.
-      src_lki =
-        if is_nil(src_zone) and is_integer(dt.source_object_id) do
-          Map.get(acc.lki, dt.source_object_id)
-        else
-          nil
-        end
-
       meta = %{
         controller_id: dt.controller_id,
         source_object_id: dt.source_object_id,
@@ -224,7 +216,6 @@ defmodule Preme.Triggers.Delayed do
         source_name: dt.source_name,
         triggering_event: ev,
         triggering_subject: triggering_subject,
-        source_lki: src_lki,
         x_value: Map.get(dt, :x_value),
         tracked_object_ids: dt.tracked_object_ids || []
       }

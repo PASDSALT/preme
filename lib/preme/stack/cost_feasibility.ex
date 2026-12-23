@@ -494,7 +494,7 @@ defmodule Preme.Stack.CostFeasibility do
     cost = Map.get(ability, :cost, [])
     chars_map = if snapshot, do: snapshot.chars, else: Characteristics.all(state)
 
-    case Map.get(state.objects, src_oid) || Map.get(state.lki, src_oid) do
+    case Preme.ObjectInfo.fetch(state, src_oid) do
       %struct{} = obj when struct in [GameObject, LKI] ->
         excluded_leave = excluded_leavers(obj.object_id, cost)
         excluded_tap = excluded_taps(obj.object_id, ability)

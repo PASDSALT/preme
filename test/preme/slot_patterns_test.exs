@@ -43,17 +43,58 @@ defmodule Preme.SlotPatternsTest do
   end
 
   test "sentence and activation condition alternatives survive capture and parsing" do
+    shared = [
+      "you attacked this turn",
+      "a creature died this turn",
+      "an opponent lost life this turn",
+      "there are two or more cards in your graveyard",
+      "creatures you control have total power 2 or greater",
+      "you control two or more lands",
+      "you control a creature with power 2 or greater",
+      "you have no cards in hand",
+      "an opponent has no cards in hand",
+      "you have a card in hand",
+      "you have two or more cards in hand",
+      "you have 2 or fewer cards in hand",
+      "you have exactly two cards in your hand",
+      "you own a card in exile",
+      "an opponent owns a card in exile"
+    ]
+
     for {slot, samples} <- [
-          sentence_if_condition: [
-            "If you attacked this turn",
-            "If a creature died this turn",
-            "If an opponent lost life this turn"
-          ],
-          activation_condition: [
-            "you control a Time Lord creature",
-            "you control a Goblin creature",
-            "you control a Time Lord creature or a Goblin creature"
-          ]
+          sentence_if_condition:
+            Enum.map(shared, &("If " <> &1)) ++
+              [
+                "If you've gained two or more life this turn",
+                "If there are 3 or more creatures on the battlefield",
+                "If you control another creature with power two or greater",
+                "If you control an artifact"
+              ],
+          activation_condition:
+            shared ++
+              [
+                "you control no creatures",
+                "you control two or more green creatures",
+                "you have at least 2 life more than your starting life total",
+                "{SELF}'s power is two or greater",
+                "there are two or more charge counters on {SELF}",
+                "{SELF} has 2 or more charge counters on it",
+                "enchanted creature is untapped",
+                "a player has two or less life",
+                "a player has no cards in hand",
+                "an opponent has 2 or more cards in their graveyard",
+                "an opponent has 2 or more poison counters",
+                "an opponent is poisoned",
+                "an opponent controls 2 or more artifacts",
+                "an opponent controls a red permanent",
+                "an opponent controls more lands than you",
+                "an opponent has more cards in hand than you",
+                "an opponent discarded a card this turn",
+                "an opponent was dealt damage this turn",
+                "you control a Time Lord creature",
+                "you control a Goblin creature",
+                "you control a Time Lord creature or a Goblin creature"
+              ]
         ] do
       assert {:ok, pattern} = Slots.compile_pattern("{value:#{slot}}")
 

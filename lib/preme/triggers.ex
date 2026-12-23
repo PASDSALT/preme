@@ -8,7 +8,7 @@ defmodule Preme.Triggers do
     * `collect/3` batches simultaneous counter and damage events, runs a
       CR 603.10a look-back-in-time pass on `before_state` for leaves-the-battlefield
       events (preserving pre-departure characteristics, CR 603.3a effective
-      controllers, and Stage 2 LKI), scans remaining post-triggerable events on
+      controllers, and the attachment to a departing host), scans remaining post-triggerable events on
       `after_state`, and collects delayed (CR 603.7), madness (CR 702.35), and
       state-triggered (CR 603.8) abilities.
     * Enforces CR 603.4 intervening-`if` conditions and skips triggers whose

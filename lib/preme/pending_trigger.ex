@@ -8,8 +8,12 @@ defmodule Preme.PendingTrigger do
   All fields hold pure, `:safe`-serializable data with zero closures: source and
   grantor provenance (`source_*`, `from_*`), normalized ability identity (`ability_id`,
   `line`, `text`, `event`, `filter`, `condition`, `targets`, `effect`, and modal
-  metadata), and trigger-time snapshots (`triggering_*`, `event_object`, `source_lki`,
+  metadata), and trigger-time snapshots (`triggering_*`, `event_object`, `trigger_attached_to`,
   `x_value`, `tracked_object_ids`).
+
+  When a host leaves the battlefield, `trigger_attached_to` preserves its id
+  for an attached source. An Aura may detach before it leaves (CR 704.5m).
+  Other source facts come from `Preme.ObjectInfo` at the time of the query.
 
   CR 603.2 / CR 400.7: `event_object` captures the object named by the trigger event
   ("that creature") at queue time so its identity survives zone changes, together with
@@ -31,7 +35,7 @@ defmodule Preme.PendingTrigger do
 
   * `:object_id` — object ID of the referenced event object, or `nil` when the event
     names no object.
-  * `:entity_id` — physical `entity_id` resolved from live objects or `state.lki`,
+  * `:entity_id` — physical `entity_id` resolved by `Preme.ObjectInfo.entity_id/2`,
     used by `Preme.Triggers.for_entity_id/1`.
   * `:refers?` — whether the full unchosen ability's IR refers to that event object.
   """
@@ -49,7 +53,7 @@ defmodule Preme.PendingTrigger do
   ability-grantor provenance (`source_*`, `from_*`), normalized ability fields and
   modal-choice state (`modes`, `mode_count`, `allow_repeat_modes?`, `unique_modes`,
   `chosen_modes`, `mode_labels`, `mode_slots`), optional CR 603.4 intervening-`if`
-  `condition`, trigger-time event/subject/player/LKI/X snapshots, and
+  `condition`, trigger-time event, subject, player, host and X values, and
   `tracked_object_ids` forwarded from delayed triggers.
   """
   @type t :: %__MODULE__{

@@ -2234,7 +2234,7 @@ defmodule Preme.Layers do
 
   @doc """
   CR 707.2 / CR 613.2c: Returns the copiable `%Preme.CardDefinition{}` for a
-  live object ID (falling back to `state.lki`), `%Preme.GameObject{}`,
+  live or departed object ID (via `Preme.ObjectInfo`), `%Preme.GameObject{}`,
   `%Preme.LKI{}`, or object-like template map, or `nil` if unavailable.
 
   Honors face-down copiable values on `:stack` and `:battlefield` (CR 708.2),

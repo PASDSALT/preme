@@ -470,15 +470,14 @@ defmodule Preme.Projection.Details do
     every live object). Objects hidden by zone rules whose `entity_id` appears in
     `:shown_eids` expose `name` with `object_id: nil` and `hidden?: false`; all
     other hidden live objects redact both `object_id` and `name` to `nil`.
-  - Non-live or `nil` IDs fall back to `state.lki` or `:fallback_lki`, always
-    returning `object_id: nil`.
+  - For a departed or missing id, consult `Preme.ObjectInfo.record/2` and
+    apply the visibility rules to the available metadata. The projected
+    `object_id` is always `nil` in this case.
 
   ## Options
 
   - `:shown_eids` — `MapSet` of entity IDs explicitly revealed to `viewer_id`.
   - `:library_allowed_oids` — forwarded to `object_visible_to_viewer?/5`.
-  - `:fallback_lki` — fallback last-known snapshot map when `oid` is absent from
-    `state.lki`.
   - `:fallback_zone`, `:fallback_name`, `:fallback_entity_id` — fallback fields
     when last-known metadata is partial or absent.
   """
@@ -942,8 +941,8 @@ defmodule Preme.Projection.Details do
     end
   end
 
-  # CR 400.7 / CR 608.2h: Prefer last-known ability definitions over live
-  # characteristics so mode labels reflect the source when the ability was stacked.
+  # CR 400.7 / CR 608.2h: Fill missing mode labels from the original source
+  # using its live characteristics or its final record after departure.
   defp ability_fallback_mode_labels(state, cm, sd) do
     ab_id = Map.get(sd, :ability_id)
     src_oid = Map.get(sd, :source_object_id)

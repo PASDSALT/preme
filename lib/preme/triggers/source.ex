@@ -1,12 +1,12 @@
 defmodule Preme.Triggers.Source do
   @moduledoc """
-  Observer identity and pass-scoped ability
-  filtering for trigger collection (CR 113.6, CR 603.3a, CR 603.10).
+  Observer identity and ability filtering for each trigger collection pass
+  (CR 113.6, CR 603.3a, CR 603.10).
 
   Imported by `Preme.Triggers.Collection`, `Preme.Triggers.Deferred`, and
   `Preme.Triggers.StateTriggers` to connect the pure policy helpers in
-  `Preme.Triggers.Observer` and `Preme.Triggers.Observation` with live
-  objects and their evaluated characteristics.
+  `Preme.Triggers.Observer` and `Preme.Triggers.Observation` with
+  observed objects and their evaluated characteristics.
   """
   alias Preme.Characteristics
   alias Preme.Triggers.Observer

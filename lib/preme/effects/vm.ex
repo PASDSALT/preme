@@ -218,7 +218,7 @@ defmodule Preme.Effects.VM do
   `apply(mod, fun, [state, arg, events])` when all frames finish.
 
   Common `ctx` keys include `:controller_id`, `:source_object_id`,
-  `:source_entity_id`, `:source_name`, `:source_lki`, `:line`, `:text`,
+  `:source_entity_id`, `:source_name`, `:trigger_attached_to`, `:line`, `:text`,
   `:targets`, `:divisions`, `:x_value`, `:pre_action_state`, `:env`, and
   `:prior_events`. Halts immediately without running `on_complete` if
   `state.status == :finished` or an `:end_turn` op executes (CR 725.1).

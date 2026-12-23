@@ -191,9 +191,8 @@ defmodule Preme.Triggers.Queue do
     }
   end
 
-  # CR 400.7: The event object's physical `entity_id` is captured when the trigger is
-  # queued, so it stays available after the object leaves its zone or was already in
-  # `state.lki` (as for `:dies` / `:sacrificed` / `:leaves_battlefield`).
+  # CR 400.7: Save the event object's entity id at queue time. Preme.ObjectInfo
+  # can still supply it after a death, sacrifice or other departure.
   defp resolve_trigger_object_entity_id(state, oid), do: Preme.ObjectInfo.entity_id(state, oid)
 
   @doc """

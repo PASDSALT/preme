@@ -131,7 +131,7 @@ defmodule Preme.PaymentConstraints do
 
   Reads live characteristics from `snapshot` (or `Preme.Characteristics.get/2`)
   when `src_oid` is still on the battlefield/in a zone, falling back to
-  last-known information in `state.lki` if the source has already left (e.g.
+  last-known information from `Preme.ObjectInfo` if the source has already left (e.g.
   sacrificed while paying an earlier cost), or `%{kind: :ability, chars: nil}`
   if unavailable.
   """

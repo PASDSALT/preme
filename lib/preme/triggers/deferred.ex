@@ -9,7 +9,7 @@ defmodule Preme.Triggers.Deferred do
   activated. Delegated through `Preme.Triggers.Collection` and `Preme.Triggers`:
 
     * `collect_becomes_targeted/4` snapshots matching triggers and their
-      source last-known information at target-selection time without mutating
+      source identity at target-selection time without mutating
       `state.pending_triggers`.
     * `enqueue_deferred/2` commits those snapshots onto `state.pending_triggers`
       at CR 601.2i; if the cast or activation is cancelled (CR 734.1), the
@@ -40,7 +40,7 @@ defmodule Preme.Triggers.Deferred do
   Considers only distinct `{:object, oid}` entries in `target_refs` so a spell
   or ability that targets the same permanent multiple times triggers at most
   once per object (CR 603.2c). Returns deferred `{ability, meta}` tuples with
-  captured source LKI and evaluated trigger conditions, ready to be passed to
+  source identity and evaluated trigger conditions, ready to be passed to
   `enqueue_deferred/2` at CR 601.2i or discarded on CR 734.1 cancellation.
   Returns `[]` when the game is `:finished` or no object targets were chosen.
   """

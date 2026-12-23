@@ -44,7 +44,7 @@ defmodule Preme.Targeting do
 
   Includes required `:controller_id` plus optional `:stack_object_id` (for
   CR 115.5 self-exclusion), source metadata (`:source_object_id`,
-  `:source_entity_id`, `:source_chars`, `:source_lki`, `:choices`),
+  `:source_entity_id`, `:source_chars`, `:choices`),
   `:attachment?` (switches `matches_filter?/5` into CR 303.4f / CR 704.5m
   attachment mode), `:triggering_player_id`, `:x_value`, cross-slot target maps
   (`:chosen_targets`, `:valid_targets`), and `:changed_slots` (for CR 115.7d–e

@@ -2713,7 +2713,7 @@ defmodule Preme.Replacements do
     do: match?({:graveyard, _}, ev.to) and ev.discard?
 
   # CR 701.44a–c / CR 614.5: Explore replacement checks live battlefield characteristics
-  # with fallback to `state.lki[oid]` if the permanent left before resolving.
+  # with fallback to `Preme.ObjectInfo.record/2` if the permanent left before resolving.
   defp matches?(state, sctx, %{pattern: {:explore, pred}} = cand, :explore, %Events.Explore{
          object_id: oid
        }) do

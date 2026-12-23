@@ -450,7 +450,7 @@ defmodule Preme.Stack.CostFeasibility do
 
   For spells, checks `:tap_objects`, battlefield-leaving costs, and
   `:add_counters_other`. For activated and mana abilities whose source still
-  exists in `state.objects` or `state.lki`, checks self-resource conflicts and
+  can be resolved by `Preme.ObjectInfo`, checks self-resource conflicts and
   joint object demands. For special actions, checks battlefield-leaving costs.
   Returns `:ok` for all other prompts or missing sources.
   """

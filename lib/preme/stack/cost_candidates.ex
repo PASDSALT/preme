@@ -210,9 +210,8 @@ defmodule Preme.Stack.CostCandidates do
   end
 
   @doc """
-  Fetches the ability source `%Preme.GameObject{}` from `state.objects`,
-  falling back to `%Preme.LKI{}` in `state.lki` if the source has already left
-  the board. Raises if `oid` is absent from both maps.
+  Uses `Preme.ObjectInfo.fetch/2` to return the live ability source or its
+  departure record. Returns `nil` if neither is available.
   """
   def source(state, oid) do
     Preme.ObjectInfo.fetch(state, oid)

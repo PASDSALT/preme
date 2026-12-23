@@ -402,7 +402,7 @@ defmodule Preme.Oracle.StepExecutor do
   end
 
   defp execute_action(ctx, "activate", %{"card" => label, "line" => line} = spec, pool, mode) do
-    view = Projection.omniscient(ctx.state)
+    view = action_view(ctx.state, mode)
 
     with :ok <-
            check_allowed_spec_keys(
@@ -490,7 +490,7 @@ defmodule Preme.Oracle.StepExecutor do
   defp execute_action(ctx, "attack", attack_spec, pool, mode) do
     # Passing to reach the declare attackers step (CR 508.1) still happens under `illegal`.
     with {:ok, ctx_at_prompt, pool} <- pass_until_prompt(ctx, :declare_attackers, pool),
-         view = Projection.omniscient(ctx_at_prompt.state),
+         view = action_view(ctx_at_prompt.state, mode),
          prompt = view.pending_prompt,
          {:ok, answer_map} <-
            build_attacker_answer(view, ctx_at_prompt.labels, prompt.player_id, attack_spec) do
@@ -507,7 +507,7 @@ defmodule Preme.Oracle.StepExecutor do
 
   defp execute_action(ctx, "block", block_spec, pool, mode) do
     with {:ok, ctx_at_prompt, pool} <- pass_until_prompt(ctx, :declare_blockers, pool),
-         view = Projection.omniscient(ctx_at_prompt.state),
+         view = action_view(ctx_at_prompt.state, mode),
          prompt = view.pending_prompt,
          {:ok, answer_map} <- build_blocker_answer(view, ctx_at_prompt.labels, block_spec) do
       submit_declaration_response(
@@ -538,6 +538,13 @@ defmodule Preme.Oracle.StepExecutor do
       pass_until_step(ctx, target, pool, false, mode, 0)
     end
   end
+
+  defp action_view(state, :illegal) do
+    view = Projection.omniscient(state)
+    %{view | entity_to_object: Map.merge(Projection.phased_out_ids(state), view.entity_to_object)}
+  end
+
+  defp action_view(state, _mode), do: Projection.omniscient(state)
 
   defp activate_resolved_object(
          ctx,
@@ -1877,7 +1884,7 @@ defmodule Preme.Oracle.StepExecutor do
   end
 
   defp handle_action_choose_targets(ctx, pid, prompt, act, pool, mode) do
-    view = Projection.omniscient(ctx.state)
+    view = action_view(ctx.state, mode)
     opts = prompt.options
     {min, max} = TargetSpec.count_bounds(opts.spec)
 
@@ -6769,7 +6776,7 @@ defmodule Preme.Oracle.StepExecutor do
   defp find_object_ability_id(obj, line, from_eid, ability_idx) do
     matching =
       Enum.filter(
-        obj.abilities,
+        scenario_abilities(obj.abilities),
         &(&1.kind == :activated and ability_matches_line?(&1, line, from_eid))
       )
 
@@ -6777,6 +6784,26 @@ defmodule Preme.Oracle.StepExecutor do
       %{id: ab_id} -> ab_id
       nil -> fallback_ability_id(obj, line, from_eid, ability_idx)
     end
+  end
+
+  # CR 707.9a: copy exceptions are part of the copiable text. Number in
+  # order so copying a copy preserves the earlier additions.
+  defp scenario_abilities(abilities) do
+    {numbered, _} =
+      Enum.map_reduce(abilities, 0, fn ab, last ->
+        cond do
+          Map.get(ab, :copy_added?, false) ->
+            {ab |> Map.delete(:from_entity_id) |> Map.put(:line, last + 1), last + 1}
+
+          is_nil(Map.get(ab, :from_entity_id)) ->
+            {ab, max(last, Map.get(ab, :line) || 0)}
+
+          true ->
+            {ab, last}
+        end
+      end)
+
+    numbered
   end
 
   defp ability_matches_line?(ab, line, nil) do

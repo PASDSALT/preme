@@ -176,4 +176,15 @@ defmodule Preme.Projection do
   """
   @spec omniscient(GameState.t()) :: map()
   defdelegate omniscient(state), to: View
+
+  @doc """
+  Omniscient identity lookup for illegal action probes (CR 702.26).
+  Phased-out objects retain their IDs but are absent from the live view.
+  """
+  def phased_out_ids(state) do
+    for {oid, {_pid, %{entity_id: eid}}} <- state.phased_out,
+        not is_nil(eid),
+        into: %{},
+        do: {eid, oid}
+  end
 end

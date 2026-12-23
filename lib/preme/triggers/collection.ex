@@ -224,87 +224,88 @@ defmodule Preme.Triggers.Collection do
     end
   end
 
-  defp post_triggerable_event?(%Events.MoveZone{from: from, to: :battlefield, new_object_id: oid})
-       when from != :battlefield and not is_nil(oid),
-       do: true
+  @doc false
+  def post_triggerable_event?(%Events.MoveZone{from: from, to: :battlefield, new_object_id: oid})
+      when from != :battlefield and not is_nil(oid),
+      do: true
 
-  defp post_triggerable_event?(%Events.ActivateAbility{stack_object_id: oid})
-       when is_integer(oid),
-       do: true
+  def post_triggerable_event?(%Events.ActivateAbility{stack_object_id: oid})
+      when is_integer(oid),
+      do: true
 
-  defp post_triggerable_event?(%Events.CreateToken{object_ids: [_ | _]}), do: true
+  def post_triggerable_event?(%Events.CreateToken{object_ids: [_ | _]}), do: true
 
-  defp post_triggerable_event?(%Events.LifeChange{delta: d}) when is_integer(d) and d != 0,
+  def post_triggerable_event?(%Events.LifeChange{delta: d}) when is_integer(d) and d != 0,
     do: true
 
-  defp post_triggerable_event?(%Events.DeclareAttackers{attackers: attackers})
-       when is_map(attackers) and map_size(attackers) > 0,
-       do: true
+  def post_triggerable_event?(%Events.DeclareAttackers{attackers: attackers})
+      when is_map(attackers) and map_size(attackers) > 0,
+      do: true
 
-  defp post_triggerable_event?(%Events.DeclareBlockers{blockers: blockers})
-       when is_map(blockers) and map_size(blockers) > 0,
-       do: true
+  def post_triggerable_event?(%Events.DeclareBlockers{blockers: blockers})
+      when is_map(blockers) and map_size(blockers) > 0,
+      do: true
 
-  defp post_triggerable_event?(%Events.TapPermanent{changed?: true, object_id: oid})
-       when not is_nil(oid),
-       do: true
+  def post_triggerable_event?(%Events.TapPermanent{changed?: true, object_id: oid})
+      when not is_nil(oid),
+      do: true
 
-  defp post_triggerable_event?(%Events.UntapPermanent{changed?: true, object_id: oid})
-       when not is_nil(oid),
-       do: true
+  def post_triggerable_event?(%Events.UntapPermanent{changed?: true, object_id: oid})
+      when not is_nil(oid),
+      do: true
 
-  defp post_triggerable_event?(%CounterBatch{object_id: oid, entries: [_ | _]})
-       when not is_nil(oid),
-       do: true
+  def post_triggerable_event?(%CounterBatch{object_id: oid, entries: [_ | _]})
+      when not is_nil(oid),
+      do: true
 
-  defp post_triggerable_event?(%Events.AddCounter{amount: amt, object_id: oid})
-       when is_integer(amt) and amt > 0 and not is_nil(oid),
-       do: true
+  def post_triggerable_event?(%Events.AddCounter{amount: amt, object_id: oid})
+      when is_integer(amt) and amt > 0 and not is_nil(oid),
+      do: true
 
-  defp post_triggerable_event?(%Events.AddPlayerCounter{amount: amt, player_id: pid})
-       when is_integer(amt) and amt > 0 and not is_nil(pid),
-       do: true
+  def post_triggerable_event?(%Events.AddPlayerCounter{amount: amt, player_id: pid})
+      when is_integer(amt) and amt > 0 and not is_nil(pid),
+      do: true
 
-  defp post_triggerable_event?(%Events.ExploreCompleted{object_id: oid})
-       when not is_nil(oid),
-       do: true
+  def post_triggerable_event?(%Events.ExploreCompleted{object_id: oid})
+      when not is_nil(oid),
+      do: true
 
-  defp post_triggerable_event?(%Events.DiscardCard{player_id: pid}) when not is_nil(pid), do: true
-  defp post_triggerable_event?(%Events.CardCycled{player_id: pid}) when not is_nil(pid), do: true
+  def post_triggerable_event?(%Events.DiscardCard{player_id: pid}) when not is_nil(pid), do: true
+  def post_triggerable_event?(%Events.CardCycled{player_id: pid}) when not is_nil(pid), do: true
 
-  defp post_triggerable_event?(%Events.StepChanged{step: step})
-       when step in [:upkeep, :draw, :beginning_of_combat, :end_step],
-       do: true
+  def post_triggerable_event?(%Events.StepChanged{step: step})
+      when step in [:upkeep, :draw, :beginning_of_combat, :end_step],
+      do: true
 
-  defp post_triggerable_event?(%Events.CastSpell{object_id: oid}) when not is_nil(oid), do: true
+  def post_triggerable_event?(%Events.CastSpell{object_id: oid}) when not is_nil(oid), do: true
 
-  defp post_triggerable_event?(%Events.DrawCard{failed?: false, draw_number: n})
-       when is_integer(n),
-       do: true
+  def post_triggerable_event?(%Events.DrawCard{failed?: false, draw_number: n})
+      when is_integer(n),
+      do: true
 
-  defp post_triggerable_event?(%Events.BecomesTargeted{target_ref: {:object, oid}})
-       when not is_nil(oid),
-       do: true
+  def post_triggerable_event?(%Events.BecomesTargeted{target_ref: {:object, oid}})
+      when not is_nil(oid),
+      do: true
 
-  defp post_triggerable_event?(%Events.TurnedFaceUp{object_id: oid}) when not is_nil(oid),
+  def post_triggerable_event?(%Events.TurnedFaceUp{object_id: oid}) when not is_nil(oid),
     do: true
 
-  defp post_triggerable_event?(%Events.BecamePlotted{object_id: oid}) when not is_nil(oid),
+  def post_triggerable_event?(%Events.BecamePlotted{object_id: oid}) when not is_nil(oid),
     do: true
 
-  defp post_triggerable_event?(%Events.CardForetold{player_id: pid}) when not is_nil(pid),
+  def post_triggerable_event?(%Events.CardForetold{player_id: pid}) when not is_nil(pid),
     do: true
 
-  defp post_triggerable_event?(%Events.Investigate{player_id: pid}) when not is_nil(pid),
+  def post_triggerable_event?(%Events.Investigate{player_id: pid}) when not is_nil(pid),
     do: true
 
-  defp post_triggerable_event?({:earlier_time_removal, _}), do: true
+  def post_triggerable_event?({:earlier_time_removal, _}), do: true
 
-  defp post_triggerable_event?(%Events.RemoveCounter{object_id: oid, kind: "time", amount: amt})
-       when not is_nil(oid) and is_integer(amt) and amt > 0,
-       do: true
+  def post_triggerable_event?(%Events.RemoveCounter{object_id: oid, kind: "time", amount: amt})
+      when not is_nil(oid) and is_integer(amt) and amt > 0,
+      do: true
 
-  defp post_triggerable_event?(_), do: false
+  def post_triggerable_event?(_), do: false
 
   # Queueing changes trigger counts and pending entries, never the set of
   # observers. Loss is always checked against the live board.

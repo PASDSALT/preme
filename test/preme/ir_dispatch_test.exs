@@ -1,6 +1,77 @@
 defmodule Preme.IRDispatchTest do
   use ExUnit.Case, async: true
 
+  defp collect_ops(tuple, acc) when is_tuple(tuple) do
+    acc =
+      if tuple_size(tuple) > 0 and is_atom(elem(tuple, 0)),
+        do: Map.put_new(acc, elem(tuple, 0), tuple),
+        else: acc
+
+    collect_ops(Tuple.to_list(tuple), acc)
+  end
+
+  defp collect_ops(map, acc) when is_map(map), do: collect_ops(Map.values(map), acc)
+  defp collect_ops(list, acc) when is_list(list), do: Enum.reduce(list, acc, &collect_ops/2)
+  defp collect_ops(_, acc), do: acc
+
+  test "each validated action reaches VM execution" do
+    store = Preme.TestCardStore.default!()
+
+    examples =
+      store.by_name
+      |> Enum.sort_by(&elem(&1, 0))
+      |> Enum.reduce(%{}, fn {_, card}, acc ->
+        if card.supported?, do: collect_ops(card.abilities, acc), else: acc
+      end)
+
+    # Keyword expansion and legacy validator forms without a printed effect.
+    examples =
+      Map.merge(examples, %{
+        become_renowned: {:become_renowned, :self},
+        end_turn: :end_turn,
+        myriad: {:myriad},
+        sacrifice_by: {:sacrifice_by, :controller, :self},
+        backup_resolve: {:backup_resolve, 1, :self},
+        cascade: {:cascade, :controller},
+        move_counter: {:move_counter, :self, :self, "+1/+1"},
+        sacrifice_by_controller: {:sacrifice_by_controller, :self}
+      })
+
+    body = %{card_def: Map.fetch!(store.by_name, "Bear Cub")}
+    board = %{battlefield: [body], hand: [body], library: [body, body, body], graveyard: [body]}
+
+    {:ok, s, _} =
+      Preme.Engine.from_setup(%{
+        turn_order: [:alice, :bob],
+        active_player_id: :alice,
+        step: :precombat_main,
+        seed: 9,
+        players: %{alice: board, bob: board}
+      })
+
+    s = %{s | predefined_tokens: Preme.CardStore.predefined_tokens(store)}
+    [id, other] = s.zones.battlefield
+
+    ctx = %{
+      controller_id: :alice,
+      source_object_id: id,
+      source_entity_id: s.objects[id].entity_id,
+      targets: %{0 => [{:object, other}]},
+      x_value: 1,
+      choices: %{}
+    }
+
+    for tag <- tags(parse("ir/validator"), :do_validate_effect, 0) do
+      op = Map.fetch!(examples, tag)
+
+      case Preme.Effects.VM.run(s, op, ctx) do
+        {:ok, _, _} -> :ok
+        {:awaiting_input, _, _, _, _} -> :ok
+        err -> flunk("VM failed for #{inspect(op)}: #{inspect(err, limit: 8)}")
+      end
+    end
+  end
+
   # Extract only dispatch heads and their guards. A use of an op in a body
   # (or a catch-all handler) is not evidence that the evaluator accepts it.
   test "validated IR has a runtime dispatch clause" do
@@ -74,33 +145,6 @@ defmodule Preme.IRDispatchTest do
   # source zone, use the default argument position or need no leading guard.
   # Delayed and reflexive triggers run separately from their creating effect.
   # unless_player_acts contains choices, not an executable child effect.
-  @actions ~w(
-    add_extra_phase add_mana add_mana_choice add_mana_tracked attach attach_self
-    backup_resolve become_renowned cascade cast_from_objects change_life choose_and_move
-    choose_and_sacrifice choose_and_untap choose_color_and_grant_protection
-    choose_exile_from_hand_and_plot choose_keep_per_type_and_sacrifice cloak copy_spell
-    counter_and_suspend counter_stack_object counter_unless_pays create_delayed_trigger
-    create_emblem create_token cumulative_upkeep deal_damage deal_damage_batch
-    deal_damage_from destroy discard_cards discard_cards_random discard_hand double_counters
-    double_power draw_cards encore_create_tokens end_turn exile_and_suspend exile_top
-    exile_until explore fight grant_play_permission if investigate let let_int let_objects
-    living_swap look_top_and_pick look_top_and_pile_split lose_game lose_unspent_mana
-    manifest manifest_dread may may_pay_cost mill mobilize modify_counters
-    modify_player_counters move_counter move_random_card move_zone myriad phase_out
-    proliferate put_self_onto_bf_tapped_and_attacking queue_reflexive_trigger regenerate
-    register_effect remove_counter_if_you_do retarget reveal_hand
-    reveal_hand_and_choose_discard reveal_hand_and_choose_exile reveal_until_and_move
-    sacrifice sacrifice_by sacrifice_by_controller scry search_library seq
-    shuffle_zone_into_library skip_next_untap skip_next_untap_mass
-    skip_next_untap_mass_player station_add_charge_counters surveil tap tap_mana_lands
-    unearth_return unless_player_acts untap win_game
-  )a
-  @costs ~w(
-    add_counters add_counters_other discard discard_hand discard_random exile
-    exile_from_graveyard exile_permanent loyalty mana pay_energy pay_life remove_counters
-    return_to_hand return_unblocked_attacker reveal_from_hand reveal_self_from_hand
-    sacrifice tap tap_creatures_total_power tap_object tap_objects unpayable
-  )a
   @specific %{
     reachable_ops: ~w(
       end_turn if let let_int let_objects may may_pay_cost remove_counter_if_you_do seq
@@ -160,24 +204,12 @@ defmodule Preme.IRDispatchTest do
 
   test "each effect has a reviewed default or a specific walker clause" do
     actions = tags(parse("ir/validator"), :do_validate_effect, 0)
-    delta = MapSet.symmetric_difference(actions, MapSet.new(@actions))
-
-    assert MapSet.size(delta) == 0,
-           "Review #{inspect(delta)} in each @walkers file in ir_dispatch_test.exs"
 
     for {path, fun, index} <- @walkers do
       handled = MapSet.intersection(actions, walker_tags(parse(path), fun, index))
       changes = MapSet.symmetric_difference(handled, MapSet.new(Map.fetch!(@specific, fun)))
       assert MapSet.size(changes) == 0, "review #{inspect(changes)} in #{path}.ex #{fun}"
     end
-  end
-
-  test "a new cost needs a payment and assignment witness" do
-    accepted = tags(parse("ir/validator"), :validate_cost_element, 0)
-    delta = MapSet.symmetric_difference(accepted, MapSet.new(@costs))
-
-    assert MapSet.size(delta) == 0,
-           "exercise #{inspect(delta)} in cost_pair_test.exs, stack/cost_events.ex and stack/cost_assignment.ex"
   end
 
   defp parse(file), do: File.read!("lib/preme/#{file}.ex") |> Code.string_to_quoted!()

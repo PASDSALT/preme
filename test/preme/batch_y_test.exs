@@ -635,12 +635,6 @@ defmodule Preme.BatchYTest do
   describe "Item 4: Validator/Runtime activated ability cost parity (all 28 shapes)" do
     test "every cost element accepted by Validator.validate_cost_element/1 is handled by runtime",
          %{store: store, token_index: ti} do
-      validator_path = Path.expand("../../lib/preme/ir/validator.ex", __DIR__)
-      {:ok, ast} = validator_path |> File.read!() |> Code.string_to_quoted()
-
-      validator_heads = extract_validate_cost_element_shapes(ast)
-
-      # All 28 concrete cost element shapes accepted by Validator.validate_cost_element/1
       fixtures = [
         {:tap, :tap},
         {{:sacrifice, :self}, {:sacrifice, :self}},
@@ -673,9 +667,10 @@ defmodule Preme.BatchYTest do
         {{:mana, :map}, {:mana, %{G: 1}}}
       ]
 
-      fixture_shapes = MapSet.new(fixtures, &elem(&1, 0))
-      assert fixture_shapes == MapSet.new(validator_heads)
-      assert length(fixtures) == 28
+      Preme.Test.ValidatorExamples.cover!(
+        :validate_cost_element,
+        Enum.map(fixtures, fn {_, c} -> [c] end)
+      )
 
       for {shape_key, cost_elem} <- fixtures do
         assert :ok = Validator.validate_cost_element(cost_elem),
@@ -1813,67 +1808,6 @@ defmodule Preme.BatchYTest do
   # ============================================================================
   # Helpers for Item 4 enumeration test
   # ============================================================================
-
-  defp extract_validate_cost_element_shapes(ast) do
-    {_, shapes} =
-      Macro.prewalk(ast, [], fn
-        {:def, _, [{:validate_cost_element, _, [arg]} | _]} = node, acc ->
-          {node, acc ++ classify_cost_element_head(arg, nil)}
-
-        {:def, _, [{:when, _, [{:validate_cost_element, _, [arg]}, guard]} | _]} = node, acc ->
-          {node, acc ++ classify_cost_element_head(arg, guard)}
-
-        node, acc ->
-          {node, acc}
-      end)
-
-    shapes
-  end
-
-  defp classify_cost_element_head(atom, _guard) when is_atom(atom), do: [atom]
-
-  defp classify_cost_element_head({:=, _, [inner, _var]}, guard),
-    do: classify_cost_element_head(inner, guard)
-
-  defp classify_cost_element_head({:{}, _, [{kind_var, _, nil}, _pred, _count]}, guard)
-       when is_atom(kind_var) do
-    extract_in_atoms(guard, kind_var) |> Enum.map(&{&1, 3})
-  end
-
-  defp classify_cost_element_head({:{}, _, [tag | rest]}, _guard) when is_atom(tag) do
-    case rest do
-      [:self | _] -> [{tag, :self}]
-      _ -> [{tag, 1 + length(rest)}]
-    end
-  end
-
-  defp classify_cost_element_head({tag, :self}, _guard) when is_atom(tag), do: [{tag, :self}]
-
-  defp classify_cost_element_head({tag, :grantor}, _guard) when is_atom(tag),
-    do: [{tag, :grantor}]
-
-  defp classify_cost_element_head({:mana, :card_mana_cost}, _guard),
-    do: [{:mana, :card_mana_cost}]
-
-  defp classify_cost_element_head({:mana, _cost_var}, _guard), do: [{:mana, :map}]
-
-  defp classify_cost_element_head({tag, _arg}, _guard) when is_atom(tag), do: [{tag, 2}]
-
-  # Catch-all `def validate_cost_element(other)` error clause
-  defp classify_cost_element_head({var, _, nil}, _guard) when is_atom(var), do: []
-
-  defp extract_in_atoms(guard, var_name) do
-    {_, found} =
-      Macro.prewalk(guard, [], fn
-        {:in, _, [{^var_name, _, nil}, list]} = node, acc when is_list(list) ->
-          {node, acc ++ list}
-
-        node, acc ->
-          {node, acc}
-      end)
-
-    found
-  end
 
   defp setup_state_for_cost_element(cost_elem, store, ti) do
     {base_state, _} = build_state(%{"alice" => %{}, "bob" => %{}}, store, ti)

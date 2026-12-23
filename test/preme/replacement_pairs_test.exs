@@ -30,25 +30,11 @@ defmodule Preme.ReplacementPairsTest do
           do: {pattern, mod}
 
     assert pairs == MapSet.new(@cases, fn {p, m, _} -> {p, m} end)
-    ast = File.read!("lib/preme/ir/validator.ex") |> Code.string_to_quoted!()
 
-    {_, heads} =
-      Macro.prewalk(ast, [], fn
-        {:defp, _, [{:validate_replacement_pair, _, _} = head, [do: :ok]]} = node, acc ->
-          {node, [head | acc]}
-
-        {:defp, _, [{:when, _, [{:validate_replacement_pair, _, _}, _]} = head, [do: :ok]]} = node,
-        acc ->
-          {node, [head | acc]}
-
-        node, acc ->
-          {node, acc}
-      end)
-
-    assert length(@cases) == 13
-
-    assert length(heads) == 11,
-           "add each new validator pair to replacement_pairs_test.exs and replacements.ex"
+    Preme.Test.ValidatorExamples.cover!(
+      :validate_replacement_pair,
+      for({p, m, _} <- @cases, do: [p, m, nil])
+    )
   end
 
   defp ability(pattern, mod) do
@@ -111,7 +97,75 @@ defmodule Preme.ReplacementPairsTest do
         if obj.base.name == "Target" or tag == :discard, do: id
       end)
 
+    source_id =
+      Enum.find_value(state.objects, fn {id, o} -> if o.base.name == "Source", do: id end)
+
+    doubled =
+      put_in(state.objects[source_id].base.abilities, [ab, %{ab | id: {:line, 2}, line: 2}])
+
+    event = event(tag, oid)
+
+    case Preme.Replacements.plan_batch(doubled, [event]) do
+      {:choose, :alice, :choose_replacement, options, _} ->
+        assert length(options.candidates) == 2
+
+        assert options.event.kind ==
+                 Map.fetch!(
+                   %{
+                     damage: :damage,
+                     gain_life: :life_gain,
+                     create_tokens: :create_tokens,
+                     put_counters: :counters,
+                     put_counters_by: :counters,
+                     explore: :explore,
+                     enters: :zone_move,
+                     zone_move: :zone_move,
+                     discard: :zone_move
+                   },
+                   tag
+                 )
+
+      # Independent tap effects commute and need no ordering choice.
+      {:done, _} when tag == :enters ->
+        assert execute(tag, doubled, oid)
+
+      {:done, _} ->
+        flunk("no choice for #{inspect(tag)}")
+    end
+
     execute(tag, state, oid)
+  end
+
+  defp event(:explore, oid), do: %Events.Explore{object_id: oid, controller_id: :alice}
+
+  defp event(tag, oid) do
+    case tag do
+      :damage ->
+        %Events.DealDamage{source_id: oid, target: {:player, :alice}, amount: 3}
+
+      :gain_life ->
+        %Events.LifeChange{player_id: :alice, delta: 3, new_life: 23}
+
+      :create_tokens ->
+        %Events.CreateToken{controller_id: :alice, token_def: creature("Token"), amount: 1}
+
+      t when t in [:put_counters, :put_counters_by] ->
+        %Events.AddCounter{object_id: oid, kind: "+1/+1", amount: 3, by_player_id: :alice}
+
+      :enters ->
+        %Events.MoveZone{object_id: oid, to: :battlefield, controller_id: :alice}
+
+      :zone_move ->
+        %Events.MoveZone{object_id: oid, to: {:graveyard, :alice}}
+
+      :discard ->
+        %Events.DiscardCard{
+          object_id: oid,
+          player_id: :alice,
+          reason: :effect,
+          caused_by_controller_id: :bob
+        }
+    end
   end
 
   defp execute(:explore, state, oid) do
@@ -125,35 +179,7 @@ defmodule Preme.ReplacementPairsTest do
   end
 
   defp execute(tag, state, oid) do
-    ev =
-      case tag do
-        :damage ->
-          %Events.DealDamage{source_id: oid, target: {:player, :alice}, amount: 3}
-
-        :gain_life ->
-          %Events.LifeChange{player_id: :alice, delta: 3, new_life: 23}
-
-        :create_tokens ->
-          %Events.CreateToken{controller_id: :alice, token_def: creature("Token"), amount: 1}
-
-        t when t in [:put_counters, :put_counters_by] ->
-          %Events.AddCounter{object_id: oid, kind: "+1/+1", amount: 3, by_player_id: :alice}
-
-        :enters ->
-          %Events.MoveZone{object_id: oid, to: :battlefield, controller_id: :alice}
-
-        :zone_move ->
-          %Events.MoveZone{object_id: oid, to: {:graveyard, :alice}}
-
-        :discard ->
-          %Events.DiscardCard{
-            object_id: oid,
-            player_id: :alice,
-            reason: :effect,
-            caused_by_controller_id: :bob
-          }
-      end
-
+    ev = event(tag, oid)
     {next, _} = EventPipeline.apply_event(state, ev)
 
     case tag do

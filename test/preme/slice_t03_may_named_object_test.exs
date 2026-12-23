@@ -8,7 +8,7 @@ defmodule Preme.SliceT03MayNamedObjectTest do
   `Preme.Effects.VM`'s named-object optional costs (`:confirm_may` +
   `handle_optional_named_cost/4`), named `:choose_and_move` / `:choose_and_sacrifice`,
   the guard/tag parity clauses, departure handling, and strict wrong-key refusal in both
-  directions. No PIE tests are ported.
+  directions.
   """
 
   use ExUnit.Case, async: true

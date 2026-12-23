@@ -85,8 +85,8 @@ defmodule Preme.Batch6RulesTest do
     Map.fetch!(view.entity_to_object, Map.fetch!(labels, lbl))
   end
 
-  describe "Ward, CR 601.2c (PIE finding #13), and multi-instance Prowess/Ward" do
-    test "PIE #13: Ward collected at CR 601.2c survives payment-window departure and is discarded on :cancel",
+  describe "Ward, CR 601.2c, and multi-instance Prowess/Ward" do
+    test "CR 601.2c: Ward collected at targeting survives payment-window departure and is discarded on :cancel",
          %{lib: lib} do
       # Bob controls a Ward {2} creature; Alice casts a {1} targeted spell.
       ward_creature =

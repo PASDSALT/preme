@@ -290,7 +290,7 @@ defmodule Preme.Batch2RulesTest do
     assert length(Projection.omniscient(cast_state).stack) == 1
   end
 
-  test "CR 601.2h (PIE finding #12): non-mana activated ability re-validates :tap cost after :pay_mana",
+  test "CR 601.2h: non-mana activated ability re-validates :tap cost after :pay_mana",
        %{lib: lib} do
     # Artifact with both "{T}: Add {C}{C}." (line 1) and "{2}, {T}, Sacrifice this artifact: You gain 17 life." (line 2)
     text = "{T}: Add {C}{C}.\n{2}, {T}, Sacrifice this artifact: You gain 17 life."

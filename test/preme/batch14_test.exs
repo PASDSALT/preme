@@ -539,7 +539,7 @@ defmodule Preme.Batch14Test do
                VM.run(state, op, ctx)
 
       # Bob sacrifices his creature -> Carol is STILL prompted (ruling a87dd31e) and Bob's creature
-      # has NOT left the battlefield yet (CR 101.4 simultaneous execution, avoiding PIE #6).
+      # has NOT left the battlefield yet (CR 101.4 simultaneous execution).
       assert {:awaiting_input, :carol,
               %Prompt{kind: :sacrifice_objects, options: %{optional?: true}}, st2, _} =
                Engine.handle_action(st1, :bob, {:respond, [bob_c]})

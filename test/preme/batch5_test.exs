@@ -248,7 +248,7 @@ defmodule Preme.Batch5Test do
   end
 
   describe "APNAP simultaneous discard, surveil, search & optional actions (CR 101.4, 701.9, 701.23-25, D13)" do
-    test "each player discards gathers choices in APNAP order before mutating any hand (PIE finding #6)",
+    test "each player discards gathers choices in APNAP order before mutating any hand (CR 101.4)",
          %{store: store} do
       cub = defn_by_name!(store, "Bear Cub")
       lions = defn_by_name!(store, "Savannah Lions")
@@ -427,7 +427,7 @@ defmodule Preme.Batch5Test do
   end
 
   describe "ETB counter replacements, double_counters, sacrifice, and owner_hand (CR 614.1c, 701.10e, 701.21a, 400.7)" do
-    test "double_counters emits AddCounter for current count only (CR 701.10e / PIE finding #20)",
+    test "double_counters emits AddCounter for current count only (CR 701.10e)",
          %{store: store} do
       hydra = defn_by_name!(store, "Mossborn Hydra")
 
@@ -597,7 +597,7 @@ defmodule Preme.Batch5Test do
                Matcher.match(lib, ab_good_and)
     end
 
-    test "CR 605.1a structural mana_ability? rejects surveil, mill, search_library, and may-draw (PIE finding #8)" do
+    test "CR 605.1a structural mana_ability? rejects surveil, mill, search_library, and may-draw" do
       for op <- [
             {:surveil, :controller, 1},
             {:mill, :controller, 2},
@@ -1083,7 +1083,7 @@ defmodule Preme.Batch5Test do
                Matcher.match(lib, valid_etb)
     end
 
-    test "Finding 2 (CR 608.2b / PIE #11): {:object_stat, _, {:slot, id}} returns :no_information for illegal target and VM skips dependent op",
+    test "CR 608.2b: {:object_stat, _, {:slot, id}} returns :no_information for illegal target and VM skips dependent op",
          %{store: store} do
       {state, _} = make_state(store, alice: %{}, bob: %{})
 

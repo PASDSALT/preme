@@ -11,7 +11,7 @@ defmodule Preme.SliceT04ScrySurveilEachTest do
   and `pop_legal_surveil/2` queues and their strict exhaustion/unused rules), and
   `Preme.Oracle.StepExecutor` (per-prompt FIFO answering, re-projection between prompts, and
   the engine as the single source of truth for which cards a look may name). Scenarios are
-  inlined maps over the real Scryfall store; no PIE tests are ported.
+  inlined maps over the real Scryfall store.
   """
 
   use ExUnit.Case, async: true

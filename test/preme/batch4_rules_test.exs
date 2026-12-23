@@ -221,7 +221,7 @@ defmodule Preme.Batch4RulesTest do
   end
 
   describe "CR 613, CR 122.1a & CR 107.1b: Layers 6 & 7c, Counters, Timestamps & RuleEffects" do
-    test "CR 122.1a (PIE finding #5): off-battlefield creature card with +1/+1 counter still evaluates Layer 7c with slow path active",
+    test "CR 122.1a: off-battlefield creature card with +1/+1 counter still evaluates Layer 7c with slow path active",
          %{store: store} do
       anthem = defn_by_name!(store, "Anthem of Champions")
       cub = defn_by_name!(store, "Bear Cub")
@@ -241,7 +241,7 @@ defmodule Preme.Batch4RulesTest do
       assert {chars.power, chars.toughness} == {4, 4}
     end
 
-    test "CR 122.1a (PIE finding #4): +1/+1 counters on a noncreature permanent do not modify P/T or crash",
+    test "CR 122.1a: +1/+1 counters on a noncreature permanent do not modify P/T or crash",
          %{store: store} do
       anthem = defn_by_name!(store, "Anthem of Champions")
 

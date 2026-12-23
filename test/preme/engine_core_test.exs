@@ -120,7 +120,7 @@ defmodule Preme.EngineCoreTest do
     assert bf_oid != stack_oid
     assert Map.has_key?(state.lki, stack_oid)
 
-    # Pass to beginning_of_combat — LKI is NOT prematurely pruned per step (PIE finding #10).
+    # Pass to beginning_of_combat — LKI is NOT prematurely pruned per step.
     {:ok, state, _} = Engine.handle_action(state, :alice, :pass_priority)
     {:ok, state, _} = Engine.handle_action(state, :bob, :pass_priority)
     assert Map.has_key?(state.lki, stack_oid)

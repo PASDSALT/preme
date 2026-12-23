@@ -532,6 +532,13 @@ defmodule Preme.BatchKToolingTest do
   end
 
   describe "MeaningDump deterministic output, warnings, and safety (Item 4)" do
+    test "both Markdown layouts sort nested IR map keys" do
+      ir = %{event: :dies, condition: %{tapped?: false, reveal?: true}}
+      expected = "%{condition: %{reveal?: true, tapped?: false}, event: :dies}"
+      assert MeaningDump.Markdown.pretty_term(ir) == expected
+      assert MeaningDump.Markdown.compact_term(ir) == expected
+    end
+
     test "writes deterministic index and per-template files across own, subject, and nested IDs, non-compiling cards, unknown names, and CR 607.2a warnings" do
       lib_dir = tmp_dir!("preme_md_lib")
       out_a = tmp_dir!("preme_md_out_a")

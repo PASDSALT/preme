@@ -1,8 +1,3 @@
-# Inspect prints small atom-keyed maps in VM atom allocation order. The old
-# Loader interned these keys together. Give both checkouts that same starting
-# order before loading any decoder so the Markdown comparison remains bytewise.
-_ = [:event, :condition, :source_zones, :reveal?, :up_to?, :tapped?, :shuffle?]
-
 alias Preme.{CardPool, Templates}
 alias Preme.Templates.MeaningDump
 

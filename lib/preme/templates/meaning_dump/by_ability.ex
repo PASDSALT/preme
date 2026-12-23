@@ -852,7 +852,7 @@ defmodule Preme.Templates.MeaningDump.ByAbility do
 
     targets_block =
       if meta.raw_targets != [] do
-        ["- **Targets:** `#{inspect_compact(meta.raw_targets)}`"]
+        ["- **Targets:** `#{Markdown.compact_term(meta.raw_targets)}`"]
       else
         []
       end
@@ -860,7 +860,7 @@ defmodule Preme.Templates.MeaningDump.ByAbility do
     ([
        "### `#{meta.id}` — #{Markdown.section_label(meta.section)}#{extra_line}",
        "- **Pattern:** `#{Markdown.collapse_newlines(meta.pattern)}`",
-       "- **Template IR:** `#{inspect_compact(meta.raw_ir)}`"
+       "- **Template IR:** `#{Markdown.compact_term(meta.raw_ir)}`"
      ] ++ targets_block)
     |> Enum.join("\n")
   end
@@ -1088,7 +1088,7 @@ defmodule Preme.Templates.MeaningDump.ByAbility do
     lines =
       Enum.flat_map(cards, fn c ->
         header = "- **#{c.name}** (`#{c.oracle_id}`, layout `#{c.layout}`)"
-        blockers = Enum.map(c.blockers, &"  - Blocker: `#{inspect(&1)}`")
+        blockers = Enum.map(c.blockers, &"  - Blocker: `#{Markdown.compact_term(&1)}`")
 
         unmatched =
           Enum.map(c.unmatched_abilities, fn ab ->
@@ -1157,10 +1157,6 @@ defmodule Preme.Templates.MeaningDump.ByAbility do
     text
     |> String.split("\n")
     |> Enum.map_join("\n", &(prefix <> &1))
-  end
-
-  defp inspect_compact(term) do
-    inspect(term, pretty: false, limit: :infinity, printable_limit: :infinity)
   end
 
   defp clear_stale_markdown(dir) do

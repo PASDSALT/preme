@@ -103,9 +103,11 @@ defmodule Preme.Templates.MeaningDump.Markdown do
   def section_label(:keywords), do: "keywords.yaml"
   def section_label(:matcher), do: "matcher (built-in)"
 
-  def pretty_term(term) do
-    inspect(term, pretty: true, width: 100, limit: :infinity, printable_limit: :infinity)
-  end
+  # Small maps otherwise follow VM atom creation order, including nested IR.
+  @term_options [limit: :infinity, printable_limit: :infinity, custom_options: [sort_maps: true]]
+
+  def pretty_term(term), do: inspect(term, [pretty: true, width: 100] ++ @term_options)
+  def compact_term(term), do: inspect(term, @term_options)
 
   def format_parsed_subjects([]), do: []
 
@@ -116,7 +118,7 @@ defmodule Preme.Templates.MeaningDump.Markdown do
         slot_domain = Map.get(bd, :slot_type) || Map.get(bd, :domain)
         flat_tag = if Map.get(bd, :kind) == :flat, do: ", flat", else: ""
         parts_str = format_part_contributions(bd)
-        ir_str = inspect(bd.ir, pretty: false, limit: :infinity, printable_limit: :infinity)
+        ir_str = compact_term(bd.ir)
 
         "  - `#{slot_name}` (`#{slot_domain}`#{flat_tag}): `\"#{bd.phrase}\"` -> #{parts_str} -> `#{ir_str}`"
       end)
@@ -127,7 +129,7 @@ defmodule Preme.Templates.MeaningDump.Markdown do
   defp format_part_contributions(%{part_contributions: contribs})
        when is_list(contribs) and contribs != [] do
     Enum.map_join(contribs, ", ", fn {part_id, contrib_ir} ->
-      c_str = inspect(contrib_ir, pretty: false, limit: :infinity, printable_limit: :infinity)
+      c_str = compact_term(contrib_ir)
       "`#{part_id}` (`#{c_str}`)"
     end)
   end

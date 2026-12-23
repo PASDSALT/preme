@@ -669,7 +669,7 @@ defmodule Preme.Templates.MeaningDump do
 
     blocker_lines =
       Enum.map(c.blockers, fn b ->
-        "  - Blocker: `#{inspect(b)}`"
+        "  - Blocker: `#{Markdown.compact_term(b)}`"
       end)
 
     unmatched_lines =
@@ -727,7 +727,7 @@ defmodule Preme.Templates.MeaningDump do
       Enum.map(rows, fn r ->
         ir_str =
           r.ir
-          |> inspect(pretty: false, limit: :infinity, printable_limit: :infinity)
+          |> Markdown.compact_term()
           |> String.replace("|", "\\|")
 
         phrase_str = String.replace(r.phrase, "|", "\\|")

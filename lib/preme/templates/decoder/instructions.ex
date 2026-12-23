@@ -12,7 +12,7 @@ defmodule Preme.Templates.Decoder.Instructions do
   `Preme.Templates.ClauseRecorder` for
   `Preme.Templates.Loader.__manifest_clauses__/0`.
   """
-  use Preme.Templates.ClauseRecorder, prefixes: ["decode_", "do_decode_"]
+  use Preme.Templates.ClauseRecorder, prefixes: ["decode_"]
 
   alias Preme.TargetSpec
   alias Preme.Templates.Decoder.Tables

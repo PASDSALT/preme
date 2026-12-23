@@ -10,7 +10,7 @@ defmodule Preme.Templates.Decoder.Replacements do
   compile time via `Preme.Templates.ClauseRecorder` for
   `Preme.Templates.Loader.__manifest_clauses__/0`.
   """
-  use Preme.Templates.ClauseRecorder, prefixes: ["decode_", "do_decode_"]
+  use Preme.Templates.ClauseRecorder, prefixes: ["decode_"]
 
   alias Preme.Templates.Decoder.Tables
 

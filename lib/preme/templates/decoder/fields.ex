@@ -11,7 +11,7 @@ defmodule Preme.Templates.Decoder.Fields do
   - Structured YAML maps reject unexpected keys (`check_allowed_keys/3`) and
     distinguish `$slot` placeholders (`decode_slot_ref/1`) from literal values.
   """
-  use Preme.Templates.ClauseRecorder, prefixes: ["decode_", "do_decode_"]
+  use Preme.Templates.ClauseRecorder, prefixes: ["decode_"]
 
   @doc """
   Verifies that `map` contains only keys listed in `allowed`.

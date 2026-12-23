@@ -121,7 +121,7 @@ defmodule Preme.Templates.Slots do
     functions: [
       :slot_regex_fragment,
       :emblem_permanent_only_ability?,
-      :filter_references_permanent_self_or_attached?
+      :ir_references_permanent_self_or_attached?
     ]
 
   @slot_types [

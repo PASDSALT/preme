@@ -92,6 +92,23 @@ defmodule Preme.Templates.ClauseRecorder do
   # Elixir `@before_compile` callback; emits `__manifest_clauses__/0` for manifest introspection.
   @doc false
   defmacro __before_compile__(env) do
+    cfg = Module.get_attribute(env.module, :__cr_config__)
+    definitions = Module.definitions_in(env.module)
+
+    for selector <- cfg.functions ++ cfg.prefixes do
+      config =
+        if is_binary(selector),
+          do: %{functions: [], prefixes: [selector]},
+          else: %{functions: [selector], prefixes: []}
+
+      unless Enum.any?(definitions, fn {name, arity} -> match_function?(name, arity, config) end) do
+        raise CompileError,
+          file: env.file,
+          description:
+            "ClauseRecorder in #{inspect(env.module)} matched no function for #{inspect(selector)}"
+      end
+    end
+
     grouped =
       env.module
       |> Module.get_attribute(:__cr_clauses__)

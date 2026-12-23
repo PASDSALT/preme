@@ -61,7 +61,7 @@ defmodule Preme.Templates.Loader do
   @no_dot_blocked_tags Tables.no_dot_blocked_tags()
 
   use Preme.Templates.ClauseRecorder,
-    prefixes: ["decode_", "do_decode_"],
+    prefixes: ["decode_"],
     include: [
       Preme.Templates.Decoder.Costs,
       Preme.Templates.Decoder.Expressions,

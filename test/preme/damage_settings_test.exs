@@ -95,10 +95,30 @@ defmodule Preme.DamageSettingsTest do
     assert length(accepted) == 28
     initial = board(accepted)
 
-    assert length(boards) == 64
+    assert length(boards) == 88
 
-    for [left, combat, hits, predictions] <- boards do
+    for [left, combat, source, hits, predictions] <- boards do
       s = put_in(initial.players.c.lost?, left)
+
+      s =
+        if source do
+          id = Map.fetch!(@objects, source)
+          owner = s.objects[id].owner_id
+
+          {after_cost, _} =
+            Preme.EventPipeline.apply_event(s, %Events.MoveZone{
+              object_id: id,
+              from: :battlefield,
+              to: {:graveyard, owner},
+              reason: :sacrifice
+            })
+
+          refute Map.has_key?(after_cost.objects, id)
+          assert Map.has_key?(after_cost.lki, id)
+          after_cost
+        else
+          s
+        end
 
       events =
         for [a, b, n] <- hits,
@@ -181,6 +201,127 @@ defmodule Preme.DamageSettingsTest do
 
     {out, _} = Triggers.collect(s, hits, s)
     assert Enum.map(out.pending_triggers, & &1.triggering_subject) == [{:object, 3}]
+  end
+
+  defp shoot(name, event, filter, owner, creature?) do
+    ab = ability(event, filter, 1)
+    assert :ok = Validator.validate_ability(ab)
+    enchantment = %{Preme.Test.Vintage.card("Larceny") | abilities: [ab]}
+    source = Preme.Test.Vintage.entry(name)
+
+    players = %{
+      a: %{battlefield: [%{card_def: enchantment}]},
+      b: %{battlefield: [Preme.Test.Vintage.entry("Bear Cub")]}
+    }
+
+    players = update_in(players[owner].battlefield, &(&1 ++ [source]))
+    {:ok, s, _} = Engine.from_setup(%{turn_order: [:a, :b], players: players})
+    id = Enum.find(s.zones.battlefield, &(s.objects[&1].base.name == name))
+
+    target =
+      if creature?,
+        do: {:object, Enum.find(s.zones.battlefield, &(s.objects[&1].base.name == "Bear Cub"))},
+        else: {:player, :b}
+
+    s =
+      if owner == :b do
+        effect = %Preme.ContinuousEffect{
+          id: 101,
+          timestamp: 101,
+          controller_id: :a,
+          affected_object_ids: MapSet.new([id]),
+          duration: :until_end_of_turn,
+          modifications: [layer2: {:set_controller, {:player, :a}}]
+        }
+
+        %{s | continuous_effects: [effect]}
+      else
+        s
+      end
+
+    assert Preme.Characteristics.get!(s, id).controller_id == :a
+
+    assert {:awaiting_input, :a, %{kind: :choose_targets}, s, _} =
+             Engine.handle_action(s, :a, {:activate_ability, id, {:line, 1}})
+
+    assert {:ok, s, _} = Engine.handle_action(s, :a, {:respond, [target]})
+
+    if name == "Mogg Fanatic" do
+      refute Map.has_key?(s.objects, id)
+      assert s.lki[id].controller_id == :a
+    end
+
+    assert {:ok, s, _} = Engine.handle_action(s, :a, :pass_priority)
+    assert {:ok, s, events} = Engine.handle_action(s, :b, :pass_priority)
+
+    assert [%Events.DealDamage{source_id: ^id, target: ^target, amount: 1}] =
+             Enum.filter(events, &is_struct(&1, Events.DealDamage))
+
+    assert [trigger] = s.zones.stack
+    assert s.objects[trigger].stack_data.triggering_event.amount == 1
+    assert {:ok, s, _} = Engine.handle_action(s, :a, :pass_priority)
+    assert {:ok, s, _} = Engine.handle_action(s, :b, :pass_priority)
+    assert s.players.a.life == 21
+  end
+
+  test "noncombat triggers see both live creatures and creatures sacrificed as a cost" do
+    for status <- [:noncombat, :either],
+        recipient <- [:any, :player, :opponent, :creature],
+        filter <-
+          if(recipient == :opponent,
+            do: [:controller, @filters["predicate"]],
+            else: [@filters["predicate"]]
+          ),
+        name <- ["Prodigal Pyromancer", "Mogg Fanatic"] do
+      shoot(name, {:damage, {status, recipient}}, filter, :a, recipient == :creature)
+    end
+  end
+
+  test "damage uses control at sacrifice even when the opponent owns the source" do
+    for filter <- [:controller, @filters["predicate"]] do
+      shoot("Mogg Fanatic", {:damage, {:noncombat, :opponent}}, filter, :b, false)
+    end
+  end
+
+  test "an object reference requires agreement on which end of the hit it names" do
+    player = {:damage, {:combat, :player}}
+    creature = {:damage, {:combat, :creature}}
+    effect = {:modify_counters, :add, :triggering_object, "+1/+1", 1}
+
+    for arms <- [[player, creature], [creature, player]] do
+      ab = ability({:any_of, arms}, :self, 1)
+      assert :ok = Validator.validate_ability(ab)
+
+      assert {:error, {:invalid_triggering_object_context, _}} =
+               Validator.validate_ability(%{ab | effect: effect})
+    end
+
+    ab = %{ability(creature, :self, 1) | effect: effect}
+
+    assert :ok =
+             Validator.validate_ability(%{
+               ab
+               | event: {:any_of, [creature, {:damage, {:noncombat, :creature}}]}
+             })
+  end
+
+  test "a self-filtered creature hit identifies the damaged creature for trigger ordering" do
+    ab = %{
+      ability({:damage, {:combat, :creature}}, :self, 1)
+      | effect: {:modify_counters, :add, :triggering_object, "+1/+1", 1}
+    }
+
+    assert :ok = Validator.validate_ability(ab)
+    s = board([ab])
+
+    hits =
+      for id <- [2, 3],
+          do: %Events.DealDamage{source_id: 1, target: {:object, id}, amount: 1, combat?: true}
+
+    {out, _} = Triggers.collect(s, hits, s)
+
+    assert Enum.map(out.pending_triggers, &Triggers.for_entity_id/1) ==
+             Enum.map([2, 3], &s.objects[&1].entity_id)
   end
 
   test "all pairs of different damage units conflict in both orders" do

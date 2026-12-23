@@ -146,8 +146,17 @@ defmodule Preme.Triggers.DefinitionTest do
             {{:damage, {:combat, :creature}}, combat? and not player?},
             {{:damage, {:noncombat, :opponent}}, not combat? and player?}
           ] do
-        assert Damage.extract_subjects(matcher, hit, %{}) != [] == (qualifies? and amount > 0)
+        assert Damage.extract_subjects(matcher, hit, %{ctrl: :a}) != [] ==
+                 (qualifies? and amount > 0)
       end
+    end
+  end
+
+  test "opponent damage needs the observer controller" do
+    hit = %Events.DealDamage{source_id: 1, target: {:player, :b}, amount: 1, combat?: false}
+
+    assert_raise MatchError, fn ->
+      Damage.extract_subjects({:damage, {:noncombat, :opponent}}, hit, %{})
     end
   end
 

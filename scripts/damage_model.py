@@ -423,7 +423,13 @@ def trigger_grid():
             trigger = Trigger("watch", sources, targets, dict(combat=True, noncombat=False).get(status),
                               group_src=to == "self", group_to=to == "any")
             expected.append(trigger.observations(dealt))
-        boards.append([left, combat, [[h.src, h.to, h.n] for h in dealt], expected])
+        # Leaving as a cost changes where we find the source characteristics,
+        # not which hits or triggers the ability produces (113.7a, 608.2h).
+        departed = [None]
+        if not combat:
+            departed += sorted({h.src for h in hits if h.src != "x"} - {h.to for h in hits})
+        for source in departed:
+            boards.append([left, combat, source, [[h.src, h.to, h.n] for h in dealt], expected])
     return [settings, boards]
 
 

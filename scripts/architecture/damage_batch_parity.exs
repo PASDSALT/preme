@@ -72,9 +72,23 @@ hits =
 
 pool = [%Events.TapPermanent{player_id: :a, object_id: 1} | hits]
 
+# The archived controller filter carried the victim in the subject too.
+# Translate only that redundant copy after checking it against the actual hit.
+translate = fn
+  %{
+    triggering_subject: {:noncombat_damage, src, victim},
+    triggering_event: %Events.DealDamage{source_id: src, target: {:player, victim}}
+  } = trigger ->
+    %{trigger | triggering_subject: {:object, src}}
+
+  trigger ->
+    trigger
+end
+
 for a <- pool, b <- pool, c <- pool do
   events = [a, b, c]
-  old = Prior.Collection.collect(s, events, s)
+  {prior, emitted} = Prior.Collection.collect(s, events, s)
+  old = {%{prior | pending_triggers: Enum.map(prior.pending_triggers, translate)}, emitted}
   new = Preme.Triggers.Collection.collect(s, events, s)
   if old !== new, do: raise("collection differs for #{inspect(events)}")
 end

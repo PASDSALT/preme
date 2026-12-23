@@ -77,7 +77,9 @@ defmodule Preme.IR.TriggerReferences do
   def base_events, do: Map.keys(@subjects)
 
   defp supports?({:any_of, events}, ref) when is_list(events),
-    do: events != [] and Enum.all?(events, &supports?(&1, ref))
+    do:
+      events != [] and Enum.all?(events, &supports?(&1, ref)) and
+        (ref != :object or Preme.IR.DamageTrigger.consistent_object?(events))
 
   defp supports?({:damage, _} = event, ref), do: Preme.IR.DamageTrigger.supports?(event, ref)
 

@@ -70,6 +70,7 @@ defmodule Preme.Triggers.Subjects do
     ctx = %{
       ab: ab,
       filter: Map.get(ab, :filter, :self),
+      event: event,
       source_oid: source_oid,
       ctrl: ctrl,
       scan_state: scan_state,
@@ -223,29 +224,6 @@ defmodule Preme.Triggers.Subjects do
     end
   end
 
-  # CR 701.44b–c: When a permanent explores after leaving the battlefield, evaluate
-  # `:explores` predicate filters against its LKI snapshot.
-  defp match_extracted_subject(
-         {{:object, subj_oid} = subject_ref, %Events.ExploreCompleted{} = sub_ev},
-         %{
-           ab: ab,
-           filter: filter,
-           source_oid: source_oid,
-           ctrl: ctrl,
-           scan_state: scan_state
-         } = ctx
-       ) do
-    matched? =
-      if Map.has_key?(scan_state.objects, subj_oid) do
-        subject_matches_common?(subject_ref, ctx)
-      else
-        during_matches?(Map.get(ab, :during), scan_state.active_player_id, ctrl) and
-          matches_lki_filter?(filter, subj_oid, source_oid, ctrl, scan_state)
-      end
-
-    if matched?, do: [{subject_ref, sub_ev}], else: []
-  end
-
   defp match_extracted_subject(
          {{:sacrificed_batch, sac_pid, oids}, %{events: [first_ev | _]}},
          %{ab: ab, ctrl: ctrl} = ctx
@@ -290,16 +268,9 @@ defmodule Preme.Triggers.Subjects do
     end
   end
 
-  defp subject_matches_common?(subject_ref, %{
-         ab: ab,
-         filter: filter,
-         source_oid: source_oid,
-         ctrl: ctrl,
-         scan_state: scan_state,
-         chars_map: chars_map
-       }) do
-    during_matches?(Map.get(ab, :during), scan_state.active_player_id, ctrl) and
-      matches_filter?(filter, subject_ref, source_oid, ctrl, scan_state, chars_map)
+  defp subject_matches_common?(subject_ref, ctx) do
+    during_matches?(Map.get(ctx.ab, :during), ctx.scan_state.active_player_id, ctx.ctrl) and
+      matches_filter?(ctx.filter, subject_ref, ctx)
   end
 
   defp counter_kind_matches?(nil, _kind), do: true
@@ -372,93 +343,57 @@ defmodule Preme.Triggers.Subjects do
   defp source_controller_matches?(:opponent, src_ctrl, obs_ctrl), do: src_ctrl != obs_ctrl
   defp source_controller_matches?(:you, src_ctrl, obs_ctrl), do: src_ctrl == obs_ctrl
 
-  defp matches_filter?(:self, {:object, oid}, source_oid, _ctrl, _scan_state, _chars_map),
-    do: oid == source_oid
+  defp matches_filter?(:self, {:object, oid}, ctx), do: oid == ctx.source_oid
 
-  defp matches_filter?(:controller, {:player, pid}, _source_oid, ctrl, _scan_state, _chars_map),
-    do: pid == ctrl
+  defp matches_filter?(who, {:player, pid}, ctx) when who in [:controller, :you],
+    do: pid == ctx.ctrl
 
-  defp matches_filter?(:you, {:player, pid}, _source_oid, ctrl, _scan_state, _chars_map),
-    do: pid == ctrl
+  defp matches_filter?(:opponent, {:player, pid}, ctx), do: pid != ctx.ctrl
+  defp matches_filter?(:any, _, _), do: true
 
-  defp matches_filter?(:opponent, {:player, pid}, _source_oid, ctrl, _scan_state, _chars_map),
-    do: pid != ctrl
+  defp matches_filter?(:controller, {:object, _} = source, %{event: %Events.DealDamage{}} = ctx),
+    do: matches_filter?({:predicate, {:controller, :you}}, source, ctx)
 
-  defp matches_filter?(
-         :controller,
-         {:noncombat_damage, src_oid, _victim_pid},
-         _source_oid,
-         ctrl,
-         scan_state,
-         chars_map
-       ) do
-    src_ctrl =
-      case Map.fetch(chars_map, src_oid) do
-        {:ok, %{controller_id: c}} when not is_nil(c) ->
-          c
+  defp matches_filter?({:predicate, pred}, {:object, id}, ctx) do
+    case subject_object(id, ctx) do
+      {obj, chars} ->
+        pred_ctx = build_predicate_context(obj, id, ctx.source_oid, ctx.ctrl, ctx.scan_state)
+        Predicate.matches_object?(chars, pred, pred_ctx)
 
-        _ ->
-          case Map.get(scan_state.lki, src_oid) do
-            %{controller_id: c} -> c
-            _ -> nil
-          end
-      end
-
-    src_ctrl == ctrl
-  end
-
-  defp matches_filter?(:any, _subject, _source_oid, _ctrl, _scan_state, _chars_map), do: true
-
-  defp matches_filter?(
-         {:predicate, pred},
-         {:object, subj_oid},
-         source_oid,
-         ctrl,
-         scan_state,
-         chars_map
-       ) do
-    with {:ok, subj_obj} <- Map.fetch(scan_state.objects, subj_oid),
-         {:ok, subj_chars} <- Map.fetch(chars_map, subj_oid) do
-      pred_ctx = build_predicate_context(subj_obj, subj_oid, source_oid, ctrl, scan_state)
-      Predicate.matches_object?(subj_chars, pred, pred_ctx)
-    else
-      _ -> false
-    end
-  end
-
-  defp matches_filter?(_filter, _subject, _source_oid, _ctrl, _scan_state, _chars_map), do: false
-
-  defp matches_lki_filter?(:self, subj_oid, source_oid, _ctrl, _scan_state),
-    do: subj_oid == source_oid
-
-  defp matches_lki_filter?(:any, _subj_oid, _source_oid, _ctrl, _scan_state), do: true
-
-  defp matches_lki_filter?({:predicate, pred}, subj_oid, source_oid, ctrl, scan_state) do
-    case Map.get(scan_state.lki, subj_oid) do
-      %Preme.LKI{characteristics: %{} = subj_chars} = lki ->
-        src_obj = Map.get(scan_state.objects, source_oid)
-
-        pred_ctx =
-          Predicate.context_for_object(lki, %{
-            controller_id: ctrl,
-            source_object_id: source_oid,
-            source_entity_id: src_obj && src_obj.entity_id,
-            choices: (src_obj && src_obj.choices) || %{}
-          })
-
-        Predicate.matches_object?(subj_chars, pred, pred_ctx)
-
-      _ ->
+      nil ->
         false
     end
   end
 
-  defp matches_lki_filter?(_filter, _subj_oid, _source_oid, _ctrl, _scan_state), do: false
+  defp matches_filter?(_, _, _), do: false
+
+  # CR 113.7a, 608.2h, 701.44b–c. A damage source or exploring permanent
+  # can leave before the ability resolves. Prefer its current characteristics.
+  defp subject_object(id, %{scan_state: state, chars_map: chars, event: event}) do
+    case Map.fetch(state.objects, id) do
+      {:ok, obj} ->
+        if current = chars[id], do: {obj, current}
+
+      :error ->
+        if is_struct(event, Events.ExploreCompleted) or is_struct(event, Events.DealDamage) or
+             match?(%{damage_batch: true}, event) do
+          if lki = state.lki[id], do: {lki, lki.characteristics}
+        end
+    end
+  end
 
   defp build_predicate_context(subj_obj, subj_oid, source_oid, ctrl, scan_state) do
     src_obj = Map.get(scan_state.objects, source_oid)
-    attacking? = CombatState.attacking?(scan_state.combat, subj_oid)
-    blocking? = CombatState.blocking?(scan_state.combat, subj_oid)
+
+    {attacking?, blocking?} =
+      case subj_obj do
+        %Preme.LKI{} ->
+          {subj_obj.attacking?, subj_obj.blocking?}
+
+        _ ->
+          {CombatState.attacking?(scan_state.combat, subj_oid),
+           CombatState.blocking?(scan_state.combat, subj_oid)}
+      end
 
     Predicate.context_for_object(subj_obj, %{
       controller_id: ctrl,

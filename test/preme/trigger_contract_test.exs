@@ -258,8 +258,17 @@ defmodule Preme.TriggerContractTest do
     for {event, refs} <- expected, do: assert_refs(event, refs)
     alternatives = Map.delete(expected, :state_trigger)
 
+    sources = [
+      {:damage, {:combat, :player}},
+      {:damage, {:combat, :any}},
+      {:damage, {:either, :any}}
+    ]
+
+    recipients = [{:damage, {:combat, :creature}}, {:damage, {:either, :self}}]
+
     for {a, {ao, ap}} <- alternatives, {b, {bo, bp}} <- alternatives, a != b do
-      assert_refs({:any_of, [a, b]}, {ao and bo, ap and bp})
+      roles_disagree = (a in sources and b in recipients) or (b in sources and a in recipients)
+      assert_refs({:any_of, [a, b]}, {ao and bo and not roles_disagree, ap and bp})
     end
   end
 

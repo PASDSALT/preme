@@ -44,6 +44,16 @@ defmodule Preme.IR.DamageTrigger do
   def names_creature?({:damage, {_, :creature}}), do: true
   def names_creature?(_), do: false
 
+  # A single reference cannot alternate between damage source and recipient.
+  def consistent_object?(arms) do
+    roles =
+      for {:damage, {_, recipient}} <- arms,
+          uniq: true,
+          do: if(recipient in [:creature, :self], do: :recipient, else: :source)
+
+    length(roles) <= 1
+  end
+
   def supports?({:damage, {_, r}}, :object), do: r != :opponent
   def supports?({:damage, {_, r}}, :player), do: r == :player
   def supports?(_, ref), do: ref in [:triggering_damage_amount, :triggering_event_amount]

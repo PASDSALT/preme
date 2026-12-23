@@ -51,13 +51,8 @@ defmodule Preme.Triggers.Damage do
   defp subject(:player, {:player, _}, src, hit, _), do: [{{:object, src}, hit}]
 
   defp subject(:opponent, {:player, victim}, src, hit, ctx) when not is_nil(victim) do
-    cond do
-      victim == Map.get(ctx, :ctrl) -> []
-      # Preserve the subject in saved controller-filtered triggers. Subjects
-      # resolves control from characteristics or last known information.
-      Map.get(ctx, :filter) == :controller -> [{{:noncombat_damage, src, victim}, hit}]
-      true -> [{{:object, src}, hit}]
-    end
+    %{ctrl: ctrl} = ctx
+    if victim != ctrl, do: [{{:object, src}, hit}], else: []
   end
 
   defp subject(_, _, _, _, _), do: []

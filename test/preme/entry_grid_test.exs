@@ -158,10 +158,19 @@ defmodule Preme.EntryGridTest do
             [id] ->
               o = s.objects[id]
 
-              {MapSet.new([
-                 {o.tapped?, Map.get(o.counters, "+1/+1", 0),
-                  :haste in Characteristics.get!(s, id).keywords}
-               ]), stats}
+              result =
+                {o.tapped?, Map.get(o.counters, "+1/+1", 0),
+                 :haste in Characteristics.get!(s, id).keywords}
+
+              outcome =
+                if target == :paragraph do
+                  {result, o.choices[:creature_type] == "Bear", o.choices[:color] == :red,
+                   s.players.a.life == 18, Enum.any?(before, &(&1 not in s.zones.battlefield))}
+                else
+                  result
+                end
+
+              {MapSet.new([outcome]), stats}
 
             other ->
               {MapSet.new([{:wrong_objects, length(other)}]), stats}
@@ -293,6 +302,127 @@ defmodule Preme.EntryGridTest do
   end
 
   def done(s, _, events), do: {:ok, s, events}
+
+  # Generate test-only paragraphs and send them through the real template
+  # loader. The model uses the labels, never the decoded replacement effect.
+  @parts %{
+    tap: {"tap it", "tapped"},
+    counters: {"put two +1/+1 counters on it", ["counters", "+1/+1", 2]},
+    color: {"choose a color", ["choose", "color"]},
+    type: {"choose a creature type", ["choose", "creature_type"]},
+    haste: {"it gains haste", ["grant", "haste"]}
+  }
+  @costs %{
+    life: {"pay 2 life", ["pay_life", 2]},
+    reveal: {"reveal a creature card from your hand", ["reveal", ["type", "creature"], nil]},
+    return: {"return a Bear you control to its owner's hand", ["return", ["subtype", "Bear"]]}
+  }
+
+  defp lists(_, 0), do: [[]]
+  defp lists(parts, n), do: for(p <- parts, rest <- lists(parts -- [p], n - 1), do: [p | rest])
+
+  defp paragraph({parts, cost, branch}, i) do
+    {words, ir} = Enum.map(parts, &Map.fetch!(@parts, &1)) |> Enum.unzip()
+    text = Enum.join(words, ", then ")
+
+    {body, effect} =
+      if cost do
+        {payment, raw} = Map.fetch!(@costs, cost)
+        {condition, yes, no} = if branch == :yes, do: {"do", ir, []}, else: {"don't", [], ir}
+        {"you may #{payment}. If you #{condition}, #{text}", ["optional", raw, yes, no]}
+      else
+        {text, ir}
+      end
+
+    %{
+      id: "grid_entry_#{i}",
+      pattern: "As {SELF} enters the battlefield, #{body}.",
+      kind: "replacement",
+      cr: "614.1c",
+      ir: %{
+        kind: "replacement",
+        event: "enters_battlefield",
+        applies_to: "self",
+        replace_with: effect
+      }
+    }
+  end
+
+  test "generated paragraphs commute across fields and ask precisely for distinct orders", c do
+    keys = Map.keys(@parts)
+    plain = for n <- 1..3, parts <- lists(keys, n), do: {parts, nil, nil}
+    offers = for cost <- Map.keys(@costs), p <- keys, side <- [:yes, :no], do: {[p], cost, side}
+    rows = plain ++ offers
+    templates = Enum.with_index(rows, &paragraph/2)
+
+    path =
+      Path.join(
+        System.tmp_dir!(),
+        "entry-grid-#{System.pid()}-#{System.unique_integer([:positive])}.yaml"
+      )
+
+    on_exit(fn -> File.rm(path) end)
+    File.write!(path, JSON.encode!(%{abilities: templates}))
+    assert {:ok, %{merged: lib}} = Templates.Loader.load_with_additions("templates", path)
+
+    for {{parts, cost, side}, template} <- Enum.zip(rows, templates) do
+      entrant = subject(template.pattern, %{c | lib: lib})
+      assert [%{kind: :replacement}] = entrant.card_def.abilities
+
+      for observe <- [false, true] do
+        mine = if observe, do: [:adder, "Vorinclex, Monstrous Raider"], else: []
+        {s, id} = board(:direct, entrant, {mine, [], []}, c)
+
+        move = %Preme.Events.MoveZone{
+          object_id: id,
+          to: :battlefield,
+          controller_id: :a,
+          reason: :effect
+        }
+
+        token = %Preme.Events.CreateToken{controller_id: :a, token_def: entrant.card_def}
+        expected = paragraph_model(parts, cost, side, observe)
+
+        for event <- [move, token] do
+          result =
+            Preme.EventPipeline.apply_all_and_continue(s, [event], {__MODULE__, :done, %{}}, [])
+
+          next =
+            case result do
+              {:ok, n, _} -> n
+              {:awaiting_input, _, _, n, _} -> n
+            end
+
+          {got, stats} = explore(next, s.zones.battlefield, :paragraph, %{})
+
+          assert got == expected,
+                 inspect({template.pattern, event.__struct__, observe, got, expected})
+
+          refute Map.has_key?(stats, :needless), template.pattern
+
+          assert Map.has_key?(stats, :useful) == (observe and :counters in parts),
+                 template.pattern
+        end
+      end
+    end
+  end
+
+  defp paragraph_model(parts, cost, side, observe) do
+    for paid <- if(cost, do: [:yes, :no], else: [nil]),
+        active = if(paid == side, do: parts, else: []),
+        # The observer doubles once after either or both additions.
+        n <-
+          (case {observe, :counters in active} do
+             {true, true} -> [4, 5, 6]
+             {true, false} -> [2]
+             {false, true} -> [2]
+             {false, false} -> [0]
+           end),
+        into: MapSet.new() do
+      {{:tap in active, n, :haste in active}, :type in active, :color in active,
+       cost == :life and paid == :yes, cost == :return and paid == :yes}
+    end
+  end
 
   test "adding a type cannot disable an existing Construct bonus", c do
     {s, id} = board(:cast, free("Adaptive Automaton"), {["Metallic Mimic"], [], []}, c)

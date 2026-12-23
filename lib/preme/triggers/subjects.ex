@@ -179,7 +179,15 @@ defmodule Preme.Triggers.Subjects do
          } =
            ctx
        ) do
-    other_filter = Map.get(ab, :other_filter, {:and, [:permanent, {:type, :creature}]})
+    creature = {:and, [:permanent, {:type, :creature}]}
+    # Damage to a creature still requires a creature when a further
+    # restriction (for example, another permanent you control) is present.
+    other_filter =
+      case {sub_ev, Map.fetch(ab, :other_filter)} do
+        {%Events.DealDamage{}, {:ok, pred}} -> {:and, [creature, pred]}
+        {_, {:ok, pred}} -> pred
+        _ -> creature
+      end
 
     other_matches? =
       case {Map.get(scan_state.objects, other_oid), Map.get(chars_map, other_oid)} do

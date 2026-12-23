@@ -140,6 +140,19 @@ defmodule Preme.DamageSettingsTest do
     end
   end
 
+  test "an additional recipient predicate cannot make a planeswalker a creature" do
+    ab = ability({:damage, {:combat, :creature}}, :self, 1) |> Map.put(:other_filter, :permanent)
+    assert :ok = Validator.validate_ability(ab)
+    s = board([ab])
+
+    hits =
+      for id <- [3, 4],
+          do: %Events.DealDamage{source_id: 1, target: {:object, id}, amount: 2, combat?: true}
+
+    {out, _} = Triggers.collect(s, hits, s)
+    assert Enum.map(out.pending_triggers, & &1.triggering_subject) == [{:object, 3}]
+  end
+
   test "all pairs of different damage units conflict in both orders" do
     groups = [
       [either: :self],

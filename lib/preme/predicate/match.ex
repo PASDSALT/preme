@@ -76,6 +76,11 @@ defmodule Preme.Predicate.Match do
   # Keep this diagnostic out of release builds, including the call itself.
   if Mix.env() == :test do
     @facts %{
+      mana_value_eq_x: [:x_value],
+      mana_value_cmp_x: [:x_value],
+      mana_value_cmp_power: [:source_power],
+      chosen_subtype: [:choices],
+      chosen_color: [:choices],
       attached: [:attached_to_source?],
       dealt_damage_by_self_this_turn: [:dealt_damage_by_self_this_turn?],
       was_dealt_damage: [:damage_pairs, :object_id],
@@ -481,6 +486,7 @@ defmodule Preme.Predicate.Match do
 
   # CR 202.3 / CR 107.3a: Compare effective mana value against a literal or announced X.
   def matches_object?(%{mana_value: mv}, {:mana_value_eq, :x}, ctx) when is_integer(mv) do
+    audit_facts(:mana_value_eq_x, ctx)
     mv == (Map.get(ctx, :x_value) || 0)
   end
 
@@ -490,6 +496,7 @@ defmodule Preme.Predicate.Match do
   end
 
   def matches_object?(%{mana_value: mv}, {:mana_value_cmp, op, :x}, ctx) when is_integer(mv) do
+    audit_facts(:mana_value_cmp_x, ctx)
     compare_stat(op, mv, Map.get(ctx, :x_value) || 0)
   end
 
@@ -502,6 +509,7 @@ defmodule Preme.Predicate.Match do
   # current (or LKI if departed) power (`ctx.source_power`).
   def matches_object?(%{mana_value: mv}, {:mana_value_cmp, op, {:source_stat, :power}}, ctx)
       when is_integer(mv) do
+    audit_facts(:mana_value_cmp_power, ctx)
     case Map.get(ctx, :source_power) do
       sp when is_integer(sp) -> compare_stat(op, mv, sp)
       _ -> false
@@ -535,6 +543,7 @@ defmodule Preme.Predicate.Match do
   # before the permanent exists on `:battlefield`).
   def matches_object?(%{subtypes: subtypes}, {:subtype, {:chosen, key}}, ctx)
       when is_list(subtypes) do
+    audit_facts(:chosen_subtype, ctx)
     case get_in(ctx, [:choices, key]) do
       st when is_binary(st) -> st in subtypes
       _ -> false
@@ -548,6 +557,7 @@ defmodule Preme.Predicate.Match do
       when is_list(supertypes), do: sup in supertypes
 
   def matches_object?(%{colors: colors}, {:color, {:chosen, key}}, ctx) when is_list(colors) do
+    audit_facts(:chosen_color, ctx)
     case get_in(ctx, [:choices, key]) do
       c when c in @card_colors -> c in colors
       _ -> false

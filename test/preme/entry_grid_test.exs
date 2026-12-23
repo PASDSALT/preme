@@ -295,6 +295,18 @@ defmodule Preme.EntryGridTest do
 
   def done(s, _, events), do: {:ok, s, events}
 
+  test "adding a type cannot disable an existing Construct bonus", c do
+    {s, id} = board(:cast, free("Adaptive Automaton"), {["Metallic Mimic"], [], []}, c)
+    [mimic | _] = s.zones.battlefield
+    s = put_in(s.objects[mimic].choices, %{creature_type: "Construct"})
+
+    {got, stats} =
+      s |> act(:a, {:cast_spell, id}) |> explore(s.zones.battlefield, {id, "Bear"}, %{})
+
+    assert got == MapSet.new([{false, 1, false}])
+    assert stats == %{}
+  end
+
   test "creature type can disable Grumgully before it grants counters", c do
     for name <- ["Adaptive Automaton", "Metallic Mimic"],
         path <- [:cast, :clone],

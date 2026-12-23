@@ -36,9 +36,14 @@ defmodule Preme.Replacements.EntryOrder do
         :unknown
 
       fields ->
-        if reads_subtype?(c.pattern), do: [{:subtypes, :read} | fields], else: fields
+        if excludes_subtype?(c.pattern), do: [{:subtypes, :read} | fields], else: fields
     end
   end
+
+  defp excludes_subtype?({:not, filter}), do: reads_subtype?(filter)
+  defp excludes_subtype?(tuple) when is_tuple(tuple), do: excludes_subtype?(Tuple.to_list(tuple))
+  defp excludes_subtype?(list) when is_list(list), do: Enum.any?(list, &excludes_subtype?/1)
+  defp excludes_subtype?(_), do: false
 
   defp reads_subtype?({:subtype, _}), do: true
   defp reads_subtype?(tuple) when is_tuple(tuple), do: reads_subtype?(Tuple.to_list(tuple))

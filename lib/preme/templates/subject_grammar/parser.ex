@@ -1,7 +1,32 @@
 defmodule Preme.Templates.SubjectGrammar.Parser do
-  @moduledoc false
-  # Pure structural parser, scope-rule engine, attribute deriver, and canonical
-  # IR projector for `Preme.Templates.SubjectGrammar` (`docs/TEMPLATES.md` §22).
+  @moduledoc """
+  Pure structural parser, scope-rule engine, attribute deriver, and canonical
+  IR projector for `Preme.Templates.SubjectGrammar`.
+
+  Called exclusively by `Preme.Templates.SubjectGrammar.parse_for_domain/3` via
+  `parse_for_contract/4`, this module turns a raw English subject phrase into a
+  canonical IR expression together with provenance metadata (`subject_ids`,
+  `nested_ids`, and per-part contribution breakdowns):
+
+    1. **Bounded coordinated forms** — handles repeated-`each` object unions
+       (`each ... and each ...`) and mixed player/controlled-permanent choices
+       (`target player/opponent, <perm> <ctrl>, or <perm> <ctrl>`) when the
+       corresponding combinator is enabled.
+    2. **Linear peeling** — strips leading header, trailing graveyard zone,
+       trailing qualifiers, trailing controller, and optional typed
+       `card`/`spell` suffix, then splits the remaining span into an English
+       list of pre-modified heads.
+    3. **Consistency & scope validation** — validates suffix whitelists,
+       nonpermanent types, card/zone alignment, controller bases, and
+       multi-branch scoping (shared vs. branch-local pre-modifiers, shared
+       controller, shared vs. creature-narrow qualifiers), gating each list
+       combinator against `grammar.enabled_combinators`.
+    4. **Canonical IR assembly & contract verification** — builds the canonical
+       predicate with shorthand folding (`:creature_spell`,
+       `:noncreature_spell`, `:nonland_permanent`), derives `damageable?`,
+       `creature_only?`, `instant_or_sorcery_only?`, and target constraints,
+       checks the domain acceptance contract, and projects the final IR shape.
+  """
 
   alias Preme.Subtypes
   alias Preme.Templates.Instantiator
@@ -46,6 +71,15 @@ defmodule Preme.Templates.SubjectGrammar.Parser do
                                {:type, :planeswalker}
                              ]}
 
+  @doc """
+  Parses `raw` as a compositional subject phrase against `grammar`, validates
+  all scope rules, combinator enablements, and `contract` requirements for
+  `domain`, and projects the canonical subject IR.
+
+  Returns `{:ok, ir, %{subject_ids: [...], nested_ids: [...], breakdowns: [...]}}`
+  on success, or `{:error, reason}` when the phrase is empty, unparseable,
+  violates a scope or combinator rule, or fails `contract`.
+  """
   @spec parse_for_contract(atom(), map(), String.t(), SubjectGrammar.t()) ::
           {:ok, term(),
            %{subject_ids: [String.t()], nested_ids: [String.t()], breakdowns: [map()]}}
@@ -68,7 +102,7 @@ defmodule Preme.Templates.SubjectGrammar.Parser do
     end
   end
 
-  # --- Bounded Coordinated Forms (§22.4.7) ---
+  # --- Bounded Coordinated Forms ---
 
   defp try_coordinated_forms(domain, contract, trimmed, g) do
     cond do
@@ -476,7 +510,8 @@ defmodule Preme.Templates.SubjectGrammar.Parser do
     end)
   end
 
-  # "that's a Goblin or an Elf" has no compiled pattern: match_trailing_qualifier/5 builds it.
+  # Subtype-list qualifiers (e.g. "that's a Goblin or an Elf") have no compiled
+  # pattern; match_trailing_qualifier/5 builds and matches them directly.
   defp qualifier_may_match?(%{scope_rule: :subtype_list}, words),
     do: MapSet.member?(words, "that")
 
@@ -683,7 +718,7 @@ defmodule Preme.Templates.SubjectGrammar.Parser do
     end
   end
 
-  # --- Step 5: Typed Card/Spell Suffix Peeling (Finding #1) ---
+  # --- Step 5: Typed Card/Spell Suffix Peeling ---
 
   defp parse_heads_with_optional_suffix(rest4, hdr, g) do
     case peel_typed_suffix(rest4, hdr, g) do
@@ -1169,7 +1204,7 @@ defmodule Preme.Templates.SubjectGrammar.Parser do
     end
   end
 
-  # --- Step 7: Suffix, Zone & Branch Validation (Finding #1) ---
+  # --- Step 7: Suffix, Zone & Branch Validation ---
 
   defp validate_branches_and_suffix(branches, suffix_kind, zone_part, quals, ctrl) do
     with :ok <- validate_suffix_whitelist(branches, suffix_kind),
@@ -1328,7 +1363,7 @@ defmodule Preme.Templates.SubjectGrammar.Parser do
     end
   end
 
-  # --- Step 8: Scope Rules 1–6 & Combinator Enablement ---
+  # --- Step 8: Scope Rules & Combinator Enablement ---
 
   defp apply_scope_rules(ctx) do
     base = derive_base(ctx.branches, ctx.suffix_kind)
@@ -1355,7 +1390,8 @@ defmodule Preme.Templates.SubjectGrammar.Parser do
     end
   end
 
-  # Finding #2: refuse "each other player" / "each other opponent" and non-target "other" on players.
+  # Reject "other" on non-target player phrases (e.g. "each other player" /
+  # "each other opponent") and on mixed player/object phrases.
   defp check_player_other_rule(:player, %{other?: true, mode: mode}) when mode != :target do
     {:error, :other_disallowed_on_non_target_player}
   end
@@ -1416,7 +1452,7 @@ defmodule Preme.Templates.SubjectGrammar.Parser do
     end)
   end
 
-  # Scope Rule 4: pre-modifiers on single vs multi-branch head lists.
+  # Pre-modifier scoping on single vs. multi-branch head lists.
   defp scope_premods([single], _g) do
     with :ok <- check_branch_premods_compatible(single) do
       {:ok, single.premods, [%{single | premods: []}], []}
@@ -1565,7 +1601,8 @@ defmodule Preme.Templates.SubjectGrammar.Parser do
     end
   end
 
-  # Scope Rule 2: shared controller on lists.
+  # Controller scoping: a shared controller across a multi-branch head list
+  # requires the explicit `subj_comb_list_shared_controller` combinator.
   defp scope_controller(branches, ctrl, _base, g)
        when length(branches) >= 2 and not is_nil(ctrl) do
     with :ok <- require_combinator(g, "subj_comb_list_shared_controller") do
@@ -1575,7 +1612,7 @@ defmodule Preme.Templates.SubjectGrammar.Parser do
 
   defp scope_controller(_branches, _ctrl, _base, _g), do: {:ok, []}
 
-  # Scope Rule 3: qualifiers on single vs multi-branch lists.
+  # Qualifier scoping on single vs. multi-branch head lists.
   defp scope_qualifiers([single], quals, _g) do
     Enum.reduce_while(quals, {:ok, []}, fn q, {:ok, acc} ->
       if single_branch_qualifier_ok?(q.part, single.head) do
@@ -1679,7 +1716,7 @@ defmodule Preme.Templates.SubjectGrammar.Parser do
 
   defp creature_head?(_), do: false
 
-  # --- Step 9: Canonical AST Construction & Shorthand Folding (§22.4.8) ---
+  # --- Step 9: Canonical AST Construction & Shorthand Folding ---
 
   defp build_final_ast(%{
          hdr: hdr,
@@ -1810,6 +1847,9 @@ defmodule Preme.Templates.SubjectGrammar.Parser do
     {:or, disj}
   end
 
+  # Assemble conjuncts in a deterministic canonical order (other, base,
+  # negated subtypes, heads, shared pre-modifiers, chosen color, controller,
+  # remaining qualifiers, graveyard zone/extra predicates) before shorthand folding.
   defp build_canonical_predicate(hdr, scoped, ctrl, zone_part, contract) do
     other_part =
       cond do
@@ -1906,7 +1946,8 @@ defmodule Preme.Templates.SubjectGrammar.Parser do
     collapse_and(h_ir ++ p_ir ++ lq_ir)
   end
 
-  # Finding #1: permanent + spell => CR 110.4b; permanent inside multi-branch card list => CR 110.4a.
+  # CR 110.4b: "permanent spell" expands to permanent spell types (excluding lands).
+  # CR 110.4a: "permanent" inside a multi-branch card list expands to permanent card types.
   defp head_ir_for_base(%{kind: :permanent}, :spell, _single?), do: [@permanent_spell_types_or]
   defp head_ir_for_base(%{kind: :permanent}, :card, false), do: [@permanent_card_types_or]
   defp head_ir_for_base(%{kind: :permanent}, :permanent_card, _single?), do: []
@@ -1917,7 +1958,8 @@ defmodule Preme.Templates.SubjectGrammar.Parser do
   defp head_ir_for_base(%{ir: list}, _base, _single?) when is_list(list), do: list
   defp head_ir_for_base(%{ir: atom}, _base, _single?), do: [atom]
 
-  # Canonical shorthand folding (§22.4.8) preserving all 6,333 baseline IR fingerprints.
+  # Fold canonical conjunct prefixes into compact IR atoms
+  # (`:creature_spell`, `:noncreature_spell`, `:nonland_permanent`).
   defp fold_canonical_conjuncts([single]), do: single
   defp fold_canonical_conjuncts([:spell, {:type, :creature}]), do: :creature_spell
   defp fold_canonical_conjuncts([:spell, {:not, {:type, :creature}}]), do: :noncreature_spell
@@ -2029,7 +2071,7 @@ defmodule Preme.Templates.SubjectGrammar.Parser do
   defp combinator_label("subj_comb_list_branch_premod"), do: :branch_premod
   defp combinator_label(other), do: other
 
-  # --- Step 10: Domain Contract Verification & IR Projection (§22.7) ---
+  # --- Step 10: Domain Contract Verification & IR Projection ---
 
   defp project_and_verify(domain, contract, raw, ast) do
     with :ok <- verify_contract(domain, contract, ast),

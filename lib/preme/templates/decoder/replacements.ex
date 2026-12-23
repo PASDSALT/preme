@@ -1,5 +1,15 @@
 defmodule Preme.Templates.Decoder.Replacements do
-  @moduledoc false
+  @moduledoc """
+  Decodes YAML replacement and prevention event patterns, replacement
+  modifications, and battlefield-entry modification parts into IR tuples
+  (CR 614.1, CR 615.1).
+
+  Called by `Preme.Templates.Decoder.Instructions` when decoding static
+  replacement/prevention abilities, self-replacement entry abilities, and
+  floating `register_effect` replacement instructions. Clauses are recorded at
+  compile time via `Preme.Templates.ClauseRecorder` for
+  `Preme.Templates.Loader.__manifest_clauses__/0`.
+  """
   use Preme.Templates.ClauseRecorder, prefixes: ["decode_", "do_decode_"]
 
   alias Preme.Templates.Decoder.Tables
@@ -14,6 +24,15 @@ defmodule Preme.Templates.Decoder.Replacements do
 
   import Preme.Templates.Decoder.Fields, only: [decode_slot_ref: 1, fetch_closed: 3]
 
+  @doc """
+  Decodes a replacement or prevention event pattern from YAML into canonical IR
+  (CR 614.1, CR 615.1).
+
+  Supported pattern tags are `"damage"`, `"gain_life"`, `"create_tokens"`,
+  `"enters"`, `"put_counters"`, `"put_counters_by"`, `"explore"`, `"zone_move"`,
+  and `"discard"`. For `"damage"` patterns, `"source_or_recipient"` is mutually
+  exclusive with `"source"` and `"recipient"`.
+  """
   def decode_replacement_pattern(["damage", %{} = spec]) do
     allowed = ["source", "recipient", "source_or_recipient", "combat"]
 
@@ -92,6 +111,8 @@ defmodule Preme.Templates.Decoder.Replacements do
   defp decode_from_zone("any"), do: {:ok, :any}
   defp decode_from_zone(str), do: fetch_closed(Tables.zone_atoms(), str, :unknown_zone)
 
+  # Pattern predicates allow :any (unconstrained), :affected (locked to the
+  # objects affected by a floating replacement effect), or a predicate IR.
   defp decode_pattern_pred("any"), do: {:ok, :any}
   defp decode_pattern_pred("affected"), do: {:ok, :affected}
   defp decode_pattern_pred(raw), do: decode_predicate_ir(raw)
@@ -108,6 +129,15 @@ defmodule Preme.Templates.Decoder.Replacements do
 
   defp decode_combat_flag(other), do: {:error, {:invalid_combat_flag, other}}
 
+  @doc """
+  Decodes a replacement or prevention modification from YAML into canonical IR.
+
+  Supports `$slot` references, `"prevent"`, `"halve_floor"`,
+  `["prevent_amount", n]`, `["multiply_amount", n]`, `["add_amount", n]`,
+  zone redirects (`"exile"`, `"battlefield"` under owner's control, or
+  `"owner_library"` with optional reveal/shuffle flags), and battlefield-entry
+  part lists via `decode_entry_parts/1`.
+  """
   def decode_replacement_modification("$" <> name = ref) when name != "", do: decode_slot_ref(ref)
   def decode_replacement_modification("prevent"), do: {:ok, :prevent}
   def decode_replacement_modification("halve_floor"), do: {:ok, :halve_floor}
@@ -153,6 +183,11 @@ defmodule Preme.Templates.Decoder.Replacements do
   def decode_replacement_modification(other),
     do: {:error, {:invalid_replacement_modification, other}}
 
+  @doc """
+  Decodes a list of battlefield-entry replacement parts (CR 614.1c-d), such as
+  entering tapped, choosing a color or creature type, granting haste, or
+  entering with counters (including `"colors_spent"`).
+  """
   def decode_entry_parts(parts) when is_list(parts) do
     Enum.reduce_while(parts, {:ok, []}, fn part, {:ok, acc} ->
       case decode_entry_part(part) do

@@ -1,26 +1,58 @@
 defmodule Preme.Templates.Matcher do
   @moduledoc """
-  Deterministic, whole-ability-or-nothing matcher for normalized Oracle abilities
-  (D18 #3, `docs/TEMPLATES.md` §5).
+  Deterministic, whole-ability-or-nothing matcher compiling normalized card-text
+  abilities (`%Preme.Templates.Normalizer.NormalizedAbility{}`) against a loaded
+  `%Preme.Templates.Loader.Library{}`.
 
-  Stages:
-    1. Keyword line (single or comma-separated list of supported keywords).
-    2. Whole-ability templates (`templates/abilities.yaml`).
-    3a. Composed match (`templates/prefixes.yaml` + 1+ `templates/clauses.yaml`,
-        with `templates/subjects.yaml` resolved via typed subject slots,
-        supporting `" and "` / `", then "` compound connectors and atomic
-        `"you may "` wrappers).
-    3b. Bare spell-clause match (1+ `templates/clauses.yaml` without a prefix)
-        when `spell_card?: true` (Instant or Sorcery cards).
+  ## Matching stages
 
-  Target specifications (`{:target_spec, filter}`) are extracted from parsed
-  slot bindings in left-to-right pattern/clause order before IR instantiation,
-  assigning sequential slot IDs (`:t1`..`:t4`) and attaching `%TargetSpec{}`
-  entries to the compiled ability.
+  `all_matches/3` collects every validated candidate across five stages:
+
+    1. **Keyword line (`:keyword`)** — single or comma-/semicolon-separated plain
+       keywords (`keywords.yaml`) plus parameterized keywords (`protection from`,
+       `hexproof from`, `ward`, `bushido`, `soulshift`, `bloodthirst`, `toxic`,
+       and `backup`).
+    2. **Whole-ability templates (`:ability`)** — full-text matches against
+       `abilities.yaml` (`:station_striation` templates require
+       `station_card?: true` per CR 722.1 / CR 702.184a), falling back to
+       multi-sentence `:static_group` composition over static templates when no
+       single whole-ability template matches.
+    3a. **Composed abilities (`:composed`)** — non-modal `prefixes.yaml` header
+        (stripping trailing activation or trigger restrictions) plus one or more
+        `clauses.yaml` entries.
+    3b. **Bare spell clauses (`:spell`)** — one or more `clauses.yaml` entries
+        without a prefix when `spell_card?: true` (instant or sorcery cards).
+    4. **Modal spells and abilities (`:modal`, CR 700.2)** — bulleted abilities
+       (`bullets != nil`) combining a modal spell, triggered, or activated
+       header with per-bullet clause sequences compiled into `%Preme.ModeSpec{}`
+       entries.
+
+  Clause sequences support sentence chaining, `" and "` / `", then "` compound
+  continuations with inherited subject tracking, atomic `"you may "` and
+  `"If {SELF} was kicked, "` wrappers, optional-cost `"You may <cost>. If you do,
+  <sentence>."` wrappers (CR 118.12), `"Then "` continuations, sentence-initial
+  trailing `" if <cond>."` conditions, and post-move inspection sentences.
+
+  ## Target extraction, anaphora, and validation
+
+  Target specifications (`{:target_spec, ...}` and `{:player_controlled_mass, ...}`)
+  are extracted from parsed slot bindings in left-to-right pattern/clause order
+  before IR instantiation, assigning sequential slot IDs (`:t1`..`:t4`) and
+  attaching `%Preme.TargetSpec{}` entries to the compiled ability. Contextual
+  `:other_contextual` exclusions and anaphoric pronouns (`"it"`, `"that creature"`,
+  `"that player"`, `"its controller"`, etc.) are resolved against preceding
+  targets, prior ops, and trigger/cost context; divided specs are lowered onto
+  `%Preme.TargetSpec{divide: ...}` (CR 601.2d); blueprints are instantiated via
+  `Preme.Templates.Instantiator`; and every candidate is checked with
+  `Preme.IR.Validator`.
 
   `match/3` returns the deterministic first valid match (or `:nomatch`), while
-  `all_matches/3` exhaustively enumerates every valid match across all stages
-  so `Preme.Templates.Checker` can prove zero ambiguity (D19 #2).
+  `all_matches/3` enumerates every valid match across stages so
+  `Preme.Templates.Checker` can verify zero ambiguity. Separate entry points
+  compile deck-construction copy limits (`match_deck_rule/2`, CR 100.2a),
+  delayed triggered bodies (`match_delayed_body/4`, CR 603.7), reflexive
+  triggered bodies (`match_reflexive_body/2`, CR 603.12), and tooling ambiguity
+  diagnostics (`diagnose_ambiguities/3`).
   """
 
   alias Preme.IR.Validator
@@ -68,6 +100,18 @@ defmodule Preme.Templates.Matcher do
     "sorcery" => :sorcery
   }
 
+  @typedoc """
+  Provenance and coverage metadata returned alongside a compiled ability:
+
+    * `:stage` — matcher stage that produced the compiled ability
+    * `:template_ids` — primary template, wrapper, and restriction tags matched
+    * `:subject_template_ids` — subject and subject-grammar part/combinator IDs matched
+    * `:nested_template_ids` — template IDs matched inside recursive inner slots
+      (quoted/granted/token abilities and delayed or reflexive bodies)
+    * `:subject_breakdowns` — per-slot subject-grammar decomposition traces
+    * `:line_template_ids` — map from 1-based line number (including modal bullet
+      lines) to deduplicated normalized template IDs used on that line
+  """
   @type match_meta :: %{
           required(:stage) => :keyword | :ability | :composed | :spell | :modal,
           required(:template_ids) => [String.t()],
@@ -111,9 +155,9 @@ defmodule Preme.Templates.Matcher do
   end
 
   @doc """
-  Returns the normalized template IDs used on the specified Oracle `lines`
-  from a `match_meta()` (falling back to `all_used_template_ids/1` only when
-  `:line_template_ids` is absent).
+  Returns the normalized template IDs used on the specified card-text `lines`
+  from a `t:match_meta/0` map, falling back to `all_used_template_ids/1` only
+  when `:line_template_ids` is absent.
   """
   @spec used_template_ids_for_lines(map(), [pos_integer()]) :: [String.t()]
   def used_template_ids_for_lines(%{} = meta, lines) when is_list(lines) do
@@ -161,7 +205,9 @@ defmodule Preme.Templates.Matcher do
   end
 
   @doc """
-  Returns the closed matcher tables for the compiler manifest.
+  Returns the closed matcher tables (`:slot_ids`, `:hexproof_from_qualities`,
+  `:object_yielding_trigger_events`, and `:post_move_card_types`) for the
+  compiler manifest.
   """
   @spec manifest_tables() :: map()
   def manifest_tables do
@@ -177,11 +223,12 @@ defmodule Preme.Templates.Matcher do
   end
 
   @doc """
-  CR 100.2a: Matches a single normalized ability line exclusively against the library's
-  `:deck_rule` templates (deck-construction copy limits, which no gameplay stage reads).
+  CR 100.2a: Matches a single normalized ability line exclusively against the
+  library's `:deck_rule` templates (deck-construction copy limits, which have
+  empty runtime `source_zones` and are consumed only during deck validation).
 
-  Returns `{:ok, compiled, meta}` for exactly one match, `:nomatch` for none, and `:ambiguous`
-  when more than one `:deck_rule` template matches the line.
+  Returns `{:ok, compiled, meta}` for exactly one match, `:nomatch` for none,
+  and `:ambiguous` when more than one `:deck_rule` template matches the line.
   """
   @spec match_deck_rule(Library.t(), NormalizedAbility.t()) ::
           {:ok, map(), match_meta()} | :nomatch | :ambiguous
@@ -204,12 +251,23 @@ defmodule Preme.Templates.Matcher do
   end
 
   @doc """
-  Matches a single `%NormalizedAbility{}` against `library`, returning
-  `{:ok, compiled_ability, match_meta}` or `:nomatch`.
+  Matches a single `%NormalizedAbility{}` against `library`, returning the
+  deterministic first valid `{:ok, compiled_ability, match_meta}` from
+  `all_matches/3`, or `:nomatch`.
 
-  Options:
-    * `:spell_card?` — `true` for Instant/Sorcery cards, enabling Stage 3b bare
-      spell-clause matching (defaults to `false`).
+  ## Options
+
+    * `:spell_card?` — `true` for instant or sorcery cards, enabling Stage 3b
+      bare spell-clause matching and modal spell headers while disallowing
+      self-excluding `:other` references (default `false`).
+    * `:allow_grantor?` — `true` when compiling a quoted or granted ability
+      that may reference `:grantor` (default `false`).
+    * `:forbid_self_other?` — `true` to reject `:other` self-exclusion
+      references in contexts without a distinct `{SELF}` permanent (default
+      `false`).
+    * `:station_card?` — `true` when the enclosing card has the `"Station"`
+      keyword ability, enabling `:station_striation` templates per CR 722.1 /
+      CR 702.184a (default `false`).
   """
   @spec match(Library.t(), NormalizedAbility.t(), keyword()) ::
           {:ok, map(), match_meta()} | :nomatch
@@ -220,14 +278,17 @@ defmodule Preme.Templates.Matcher do
     end
   end
 
-  @doc "Build whole-card options once before matching individual abilities."
+  @doc """
+  Computes whole-card matcher options (`[spell_card?: ..., station_card?: ...]`)
+  once per card before matching its individual normalized abilities.
+  """
   def card_options(abilities, spell_card?) do
     [spell_card?: spell_card?, station_card?: station_card?(abilities)]
   end
 
   @doc """
   CR 722.1 / CR 702.184a: Returns `true` iff any normalized ability on the card
-  is `"Station"`. Used to gate `station_threshold_ability` so die-roll tables
+  is `"Station"`. Used to gate `:station_striation` templates so die-roll tables
   (`"20+ | ..."`) never match as station striations.
   """
   @spec station_card?([NormalizedAbility.t()]) :: boolean()
@@ -239,7 +300,13 @@ defmodule Preme.Templates.Matcher do
   end
 
   @doc """
-  Exhaustively enumerates every valid whole-ability match across Stages 1–3b.
+  Exhaustively enumerates every valid match for `ab` across all matcher stages:
+  Stage 1 (keywords), Stage 2 (whole abilities or multi-sentence static groups),
+  Stage 3a (composed prefix + clauses), Stage 3b (bare spell clauses when
+  `spell_card?: true`), and Stage 4 (modal spells and abilities).
+
+  Accepts the same options as `match/3` (`:spell_card?`, `:allow_grantor?`,
+  `:forbid_self_other?`, `:station_card?`).
   """
   @spec all_matches(Library.t(), NormalizedAbility.t(), keyword()) :: [{map(), match_meta()}]
   def all_matches(%Library{} = library, %NormalizedAbility{} = ab, opts \\ []) do
@@ -290,18 +357,29 @@ defmodule Preme.Templates.Matcher do
   end
 
   @doc """
-  Diagnostic ambiguity checker for tooling (`Checker` and `DryRun`).
+  Diagnostic ambiguity checker for tooling (`Preme.Templates.Checker` and
+  `Preme.Templates.DryRun`).
 
   Without altering `match/3` or `all_matches/3`, surfaces every ambiguity on `ab`:
+
     * multiple top-level matches (`{:ambiguous_match, template_id_lists}`);
-    * slot-level ambiguities (`{:ambiguous_subject, ...}`, `{:ambiguous_quoted_ability, ...}`,
-      `{:ambiguous_granted_ability, ...}`, `{:ambiguous_token_ability, ...}`,
-      `{:ambiguous_delayed_body, ...}`, `{:ambiguous_reflexive_body, ...}`) that normal
-      matching folds into `:nomatch`;
-    * multiple matches or slot ambiguities on any modal bullet (even when another bullet
-      is unmatched);
-    * every occurrence of an inner quoted, reflexive, or delayed body derived from
-      `library` (via `Regex.scan`).
+    * slot-level ambiguities (`{:ambiguous_subject, ...}`,
+      `{:ambiguous_quoted_ability, ...}`, `{:ambiguous_granted_ability, ...}`,
+      `{:ambiguous_token_ability, ...}`, `{:ambiguous_delayed_body, ...}`,
+      `{:ambiguous_reflexive_body, ...}`) that normal matching folds into `:nomatch`;
+    * multiple matches or slot ambiguities on any modal bullet (even when another
+      bullet is unmatched);
+    * every occurrence of an inner quoted, reflexive, or delayed body derived
+      from `library` (via `Regex.scan`, recursing up to depth 2 for quoted spans).
+
+  ## Options
+
+    * `:spell_card?` — forwarded to `all_matches/3` and slot diagnostics (default `false`)
+    * `:allow_grantor?` — forwarded to `all_matches/3` (default `false`)
+    * `:forbid_self_other?` — forwarded to `all_matches/3` and modal bullet
+      diagnostics (default `false`)
+    * `:extractors` — precomputed result of `inner_body_extractors/1`
+    * `:depth` — current quoted-ability recursion depth (default `0`, capped at `2`)
   """
   @spec diagnose_ambiguities(Library.t(), NormalizedAbility.t(), keyword()) :: [term()]
   def diagnose_ambiguities(%Library{} = library, %NormalizedAbility{} = ab, opts \\ []) do
@@ -331,12 +409,19 @@ defmodule Preme.Templates.Matcher do
   end
 
   @doc """
-  CR 603.7: Compiles the body of a delayed triggered ability ("copy that spell. You may
-  choose new targets for the copy.") as a clause sequence in its own target scope (slot
-  ids restart at `:t1`), like a quoted ability, so its targets belong to the delayed
-  trigger and are chosen when it is put on the stack (CR 603.3d), never to the spell or
-  mana ability that creates it. "That spell" refers to the spell that triggered it.
-  Returns `{:ok, %{targets, effect, text}}` for exactly one match.
+  CR 603.7: Compiles the body of a delayed triggered ability (for example,
+  `"copy that spell. You may choose new targets for the copy."`) as a clause
+  sequence in its own target scope (slot IDs restart at `:t1`), so its targets
+  belong to the delayed trigger and are chosen when it is put on the stack
+  (CR 603.3d), never when the creating spell or ability is announced.
+
+  Defaults `trigger_event` to `:cast_spell` and `trigger_filter` to `:any`.
+  When `trigger_event == :dies`, rejects multi-sentence bodies so trailing
+  unconditional sentences are never absorbed into the delayed trigger.
+
+  Returns `{:ok, %{targets: specs, effect: effect, text: text}}` for exactly
+  one valid match, `{:error, {:unsupported_delayed_body, text}}` for none, or
+  `{:error, {:ambiguous_delayed_body, text, count}}` for multiple matches.
   """
   @spec match_delayed_body(Library.t(), String.t(), term(), term()) ::
           {:ok, map()} | {:error, term()}
@@ -353,6 +438,9 @@ defmodule Preme.Templates.Matcher do
     end
   end
 
+  # Traced counterpart called by `Preme.Templates.Slots` when parsing `:delayed_body`
+  # slots; enforces a single-sentence guard on `:dies` triggers so trailing sentences
+  # outside the delayed trigger are not mis-scoped inside it.
   @doc false
   @spec match_delayed_body_with_trace(Library.t(), String.t(), term(), term()) ::
           {:ok, map(),
@@ -408,9 +496,15 @@ defmodule Preme.Templates.Matcher do
   end
 
   @doc """
-  CR 603.12: Compiles the body of a reflexive triggered ability ("put X +1/+1 counters
-  on {SELF}.") as a clause sequence in its own target scope (slot ids restart at `:t1`),
-  allowing `:x` in values. Returns `{:ok, %{targets, effect, text}}` for exactly one match.
+  CR 603.12: Compiles the body of a reflexive triggered ability (for example,
+  `"put X +1/+1 counters on {SELF}."`) as a clause sequence in its own target
+  scope (slot IDs restart at `:t1`), validated via
+  `Preme.IR.Validator.validate_reflexive_body/2` so `:x` value references remain
+  legal.
+
+  Returns `{:ok, %{targets: specs, effect: effect, text: text}}` for exactly
+  one valid match, `{:error, {:unsupported_reflexive_body, text}}` for none, or
+  `{:error, {:ambiguous_reflexive_body, text, count}}` for multiple matches.
   """
   @spec match_reflexive_body(Library.t(), String.t()) :: {:ok, map()} | {:error, term()}
   def match_reflexive_body(%Library{} = library, text) when is_binary(text) do
@@ -420,6 +514,8 @@ defmodule Preme.Templates.Matcher do
     end
   end
 
+  # Traced counterpart called by `Preme.Templates.Slots` when parsing `:reflexive_body`
+  # slots.
   @doc false
   @spec match_reflexive_body_with_trace(Library.t(), String.t()) ::
           {:ok, map(),
@@ -479,7 +575,7 @@ defmodule Preme.Templates.Matcher do
      }}
   end
 
-  # --- Stage 1: Keyword Line (plain & parameterized hexproof-from / ward) ---
+  # --- Stage 1: keyword line (plain and parameterized keywords) ---
 
   defp keyword_matches(%Library{keywords: kw_map}, %NormalizedAbility{
          line: line,
@@ -733,7 +829,7 @@ defmodule Preme.Templates.Matcher do
     end
   end
 
-  # --- Stage 2: Whole-Ability Templates & Multi-Sentence Static Groups ---
+  # --- Stage 2: whole-ability templates and multi-sentence static groups ---
 
   defp whole_ability_matches(
          %Library{} = library,
@@ -768,6 +864,8 @@ defmodule Preme.Templates.Matcher do
         allow_grantor?
       )
 
+    # Multi-sentence `:static_group` composition runs only when no single
+    # whole-ability template matched the entire paragraph.
     if full_matches != [] do
       full_matches
     else
@@ -807,6 +905,8 @@ defmodule Preme.Templates.Matcher do
     )
   end
 
+  # CR 722.1 / CR 702.184a: Gate `:station_striation` templates to cards carrying
+  # `"Station"` so die-roll tables do not match as station striations.
   defp try_whole_ability_template(
          %{kind: :station_striation},
          _text,
@@ -952,7 +1052,7 @@ defmodule Preme.Templates.Matcher do
     end
   end
 
-  # --- Stage 3a: Composed (Prefix + 1+ Clauses) ---
+  # --- Stage 3a: composed prefix and clause sequences ---
 
   defp composed_matches(
          %Library{} = library,
@@ -1147,7 +1247,7 @@ defmodule Preme.Templates.Matcher do
     |> Enum.map(&elem(&1, 1))
   end
 
-  # --- Stage 3b: Bare Spell Clauses (Instant / Sorcery Cards Only) ---
+  # --- Stage 3b: bare spell clauses (instant and sorcery cards only) ---
 
   defp spell_clause_matches(
          %Library{} = library,
@@ -1202,7 +1302,7 @@ defmodule Preme.Templates.Matcher do
 
   defp spell_clause_matches(_library, _ab, _forbid_self_other?), do: []
 
-  # --- Stage 4: Modal Abilities (CR 700.2, `bullets != nil`) ---
+  # --- Stage 4: modal spells and abilities (CR 700.2, `bullets != nil`) ---
 
   defp modal_matches(
          %Library{} = library,
@@ -1723,6 +1823,8 @@ defmodule Preme.Templates.Matcher do
     end
   end
 
+  # Suppresses the generic `"You may "` wrapper when an explicit `"may_<id>"`
+  # clause exists in `library.clauses`, avoiding duplicate matches.
   defp has_explicit_may_clause?(%Library{clauses: clauses}, clause_id) do
     may_id = "may_" <> clause_id
     Enum.any?(clauses, &(&1.id == may_id))
@@ -1846,6 +1948,8 @@ defmodule Preme.Templates.Matcher do
     end
   end
 
+  # Resolves literal `{:anaphoric, pronoun}` nodes embedded directly in YAML clause
+  # IR (outside subject slots) once target slots for the clause have been allocated.
   defp resolve_inline_op_anaphora({:anaphoric, pron}, m_ctx, specs) do
     resolve_anaphora(pron, m_ctx, specs)
   end
@@ -2029,6 +2133,9 @@ defmodule Preme.Templates.Matcher do
     end
   end
 
+  # CR 601.2d: Lowers `{:divided, {:slot, id}, total}` nodes from effect IR onto
+  # the matching `%TargetSpec{divide: total}` so cast/activation-time target
+  # division knows the total amount to distribute.
   defp lower_divided_specs(effect, specs) do
     {lowered, div_map} = do_lower_divided(effect, %{})
 
@@ -2497,6 +2604,9 @@ defmodule Preme.Templates.Matcher do
     end
   end
 
+  # Rebinds `:controller` in inherited singular-player continuation clauses
+  # (such as `"<player> draws a card and loses 1 life."` or `"<player> discards
+  # a card, then draws a card."`) to the preceding clause's player subject.
   defp maybe_rebind_inherited(
          {:change_life, dir, :controller, amt},
          %{continuation_mode: :and_singular_player_only},
@@ -2643,7 +2753,7 @@ defmodule Preme.Templates.Matcher do
     MapSet.new(m_ctx.prior_specs ++ specs, & &1.id)
   end
 
-  # --- Left-to-Right Target Slot Extraction & Anaphoric Resolution ---
+  # --- Left-to-right target slot extraction and anaphoric resolution ---
 
   defp extract_target_slots(declared_slots, raw_bindings, start_idx, m_ctx) do
     Enum.reduce_while(
@@ -2699,6 +2809,9 @@ defmodule Preme.Templates.Matcher do
     end
   end
 
+  # Rejects `:other` self-exclusion references in contexts where `{SELF}` is not a
+  # distinct permanent (spells, `forbid_self_other?`, or clauses with prior targets
+  # for `:choose_own_permanent` / `:sentence_if_condition`).
   defp check_static_other_slot(type, val, state, m_ctx)
        when type in [:static_singular, :static_plural] do
     if (Map.get(m_ctx, :forbid_self_other?, false) or Map.get(m_ctx, :spell_card?, false)) and
@@ -2842,6 +2955,9 @@ defmodule Preme.Templates.Matcher do
   defp build_resolved_target_spec_ir(filter, c, nil), do: {:target_spec, filter, c}
   defp build_resolved_target_spec_ir(filter, c, k), do: {:target_spec, filter, c, k}
 
+  # Resolves `:other_contextual` in `{:objects_in, zone, pred}` (e.g. `"each other
+  # creature"`) to `:other` only when `{SELF}` is an unambiguous permanent with no
+  # overlapping preceding target slots or prior/cost-introduced objects.
   defp resolve_mass_other_contextual(zone, pred, m_ctx, specs) do
     if contains_other_contextual?(pred) do
       domain = mass_zone_domain(zone)
@@ -2873,6 +2989,10 @@ defmodule Preme.Templates.Matcher do
     end
   end
 
+  # Resolves `:other_contextual` in target filters (`"another target ..."`):
+  # maps to `:other` (excluding `{SELF}`) when no overlapping preceding target
+  # exists, or to `{:not_in_slot, id}` for each overlapping preceding target in
+  # the same primary head family, gated by the corresponding subject combinator.
   defp resolve_target_other_contextual(filter, m_ctx, specs) do
     if contains_other_contextual?(filter) do
       domain = predicate_target_domain(filter)
@@ -2965,6 +3085,8 @@ defmodule Preme.Templates.Matcher do
   defp contains_other_atom?({:not, inner}), do: contains_other_atom?(inner)
   defp contains_other_atom?(_), do: false
 
+  # Stops at `{:grant_ability, _}` because `:other` inside a granted ability
+  # excludes the granted permanent rather than the outer grantor permanent.
   defp ir_contains_other_atom?(:other), do: true
   defp ir_contains_other_atom?({:grant_ability, _inner}), do: false
 
@@ -3882,7 +4004,7 @@ defmodule Preme.Templates.Matcher do
   defp combine_ops([single]), do: single
   defp combine_ops(many), do: {:seq, many}
 
-  # --- Pattern Matching Helpers ---
+  # --- Pattern matching and trace helpers ---
 
   defp match_compiled_full(%{regex: regex, slots: slots}, text, slot_ctx) do
     case Regex.run(regex, text, capture: :all_but_first) do
@@ -3970,7 +4092,7 @@ defmodule Preme.Templates.Matcher do
      nesteds |> Enum.reverse() |> Enum.uniq(), Enum.reverse(breakdowns)}
   end
 
-  # --- Tool-Side Ambiguity Diagnostics (F1) ---
+  # --- Tool-side ambiguity diagnostics ---
 
   defp derive_slot_body_extractors(entries, target_slot_type) do
     entries
@@ -4394,6 +4516,8 @@ defmodule Preme.Templates.Matcher do
     |> Enum.uniq()
   end
 
+  # Re-splits greedy `([^\n]+)` body captures when the same reflexive or delayed
+  # lead marker appears more than once on a single line.
   defp split_same_line_bodies(trimmed, marker, regex) when marker != "" do
     if String.contains?(String.downcase(trimmed), marker) do
       case Regex.run(regex, trimmed, return: :index) do

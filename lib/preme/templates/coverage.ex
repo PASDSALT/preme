@@ -1,9 +1,17 @@
 defmodule Preme.Templates.Coverage do
   @moduledoc """
-  Measures template library coverage across Foundations (`data/derived/fdn.json`),
-  classifying 517 cards, 30 tokens, 2 emblems, and 1 `Copy` placeholder, and
-  ranking matched and unmatched normalized abilities by distinct card count
-  (D18, `docs/TEMPLATES.md` §7).
+  Measures template library matching coverage across the Foundations baseline
+  dataset (`data/derived/fdn.json`).
+
+  Classifies the Foundations dataset's 517 cards, 30 tokens, 2 emblems, and 1
+  copy placeholder via `Preme.Templates.Checker.classify_fdn_tokens/1`, matches
+  every normalized ability against a `%Preme.Templates.Loader.Library{}`, and
+  ranks the top matched and unmatched normalized abilities by distinct card
+  count.
+
+  This module measures ability-level template matching only. For full card
+  compilation analysis including layout, type-line, mana-cost, and stat
+  blockers across arbitrary card pools, use `Preme.Templates.PoolCoverage`.
   """
 
   alias Preme.Templates.Checker
@@ -12,7 +20,15 @@ defmodule Preme.Templates.Coverage do
   alias Preme.Templates.Normalizer
 
   @doc """
-  Computes a structured coverage report map for `library` against `fdn`.
+  Computes a structured coverage report map for `library` against the decoded
+  Foundations dataset `fdn`.
+
+  Options:
+    * `:top` — maximum entries to include in `:top_matched` and `:top_unmatched`
+      (default `20`)
+
+  The returned map contains `:version`, `:library_counts`, `:cards`, `:tokens`,
+  `:emblems`, `:placeholders`, `:top_matched`, and `:top_unmatched`.
   """
   @spec report(Library.t(), map(), keyword()) :: map()
   def report(%Library{} = library, fdn, opts \\ []) when is_map(fdn) do
@@ -58,7 +74,10 @@ defmodule Preme.Templates.Coverage do
     }
   end
 
-  @doc "Formats a coverage report map as a human-readable string."
+  @doc """
+  Formats a coverage report map produced by `report/3` as a human-readable
+  multi-line summary string.
+  """
   @spec format(map()) :: String.t()
   def format(rep) when is_map(rep) do
     pct =

@@ -1,19 +1,29 @@
 defmodule Preme.Templates.Baseline do
   @moduledoc """
-  Committed compilation baseline (`baselines/pool_coverage.tsv`) read/write and
-  diffing with a hard Foundations invariance gate (Batch H, `docs/TEMPLATES.md` §19.2.4).
+  Serialization, parsing, and diffing for the committed pool compilation baseline
+  (`baselines/pool_coverage.tsv`), with a hard Foundations invariance gate.
+
+  The baseline TSV records every compiling card in a pool as a sorted list of
+  `oracle_id`, `ir_fingerprint`, and `name` columns beneath a `# schema=1 ...`
+  metadata header. Diffing a fresh `Preme.Templates.PoolCoverage` run against
+  the committed baseline surfaces newly compiling cards, regressions, and IR
+  fingerprint drift, while failing `foundations_ok?` if any card in the
+  Foundations baseline set is added, lost, changed, or absent from both the
+  baseline and the current run.
   """
 
   alias Preme.Templates.PoolCoverage
 
   @default_path "baselines/pool_coverage.tsv"
 
+  @typedoc "A single compiling card row parsed from a baseline TSV file."
   @type baseline_entry :: %{
           oracle_id: String.t(),
           ir_fingerprint: String.t(),
           name: String.t()
         }
 
+  @typedoc "Parsed baseline TSV metadata and entries indexed by `oracle_id`."
   @type baseline_doc :: %{
           schema: pos_integer(),
           pool: String.t(),
@@ -23,6 +33,12 @@ defmodule Preme.Templates.Baseline do
           entries: %{optional(String.t()) => baseline_entry()}
         }
 
+  @typedoc """
+  Comparison result between a current compilation run and a baseline document.
+
+  `foundations_ok?` is `true` only when `foundations_changes` is empty, and
+  `clean?` is `true` only when all four change lists are empty.
+  """
   @type diff_result :: %{
           newly_compiling: [map()],
           no_longer_compiling: [map()],
@@ -38,6 +54,9 @@ defmodule Preme.Templates.Baseline do
 
   @doc """
   Formats a `PoolCoverage.report()` as a deterministic TSV baseline document.
+
+  Only cards with `compiles?: true` are emitted, sorted ascending by
+  `oracle_id` with tabs and line breaks normalized out of card names.
   """
   @spec encode(PoolCoverage.report(), MapSet.t(String.t())) :: String.t()
   def encode(report, foundations_ids) when is_map(report) do
@@ -62,7 +81,8 @@ defmodule Preme.Templates.Baseline do
   end
 
   @doc """
-  Writes the baseline TSV for `report` to `path`.
+  Encodes `report` with `encode/2` and writes the baseline TSV to `path`,
+  creating parent directories as needed.
   """
   @spec write(PoolCoverage.report(), MapSet.t(String.t()), Path.t()) :: :ok
   def write(report, foundations_ids, path \\ default_path()) do
@@ -72,6 +92,9 @@ defmodule Preme.Templates.Baseline do
 
   @doc """
   Reads and parses a baseline TSV file into a `baseline_doc()`.
+
+  Returns `{:error, {:baseline_read_error, path, reason}}` on file I/O failure
+  or any parse error returned by `parse/1`.
   """
   @spec read(Path.t()) :: {:ok, baseline_doc()} | {:error, term()}
   def read(path \\ default_path()) when is_binary(path) do
@@ -81,7 +104,12 @@ defmodule Preme.Templates.Baseline do
     end
   end
 
-  @doc "Parses raw TSV baseline content."
+  @doc """
+  Parses raw TSV baseline content into a `baseline_doc()`.
+
+  Rejects empty input, malformed schema-1 headers, rows missing non-empty
+  `oracle_id` or `ir_fingerprint` columns, and duplicate `oracle_id` rows.
+  """
   @spec parse(String.t()) :: {:ok, baseline_doc()} | {:error, term()}
   def parse(content) when is_binary(content) do
     lines =
@@ -103,6 +131,10 @@ defmodule Preme.Templates.Baseline do
   @doc """
   Diffs `current_cards` (`[PoolCoverage.card_result()]`) against `baseline_doc`,
   checking Foundations invariance against `foundations_ids`.
+
+  Any Foundations card that newly compiles, stops compiling, changes its IR
+  fingerprint, or is missing from both `current_cards` and `baseline_doc` is
+  recorded in `foundations_changes` and sets `foundations_ok?: false`.
   """
   @spec diff([PoolCoverage.card_result()], baseline_doc(), MapSet.t(String.t())) :: diff_result()
   def diff(current_cards, %{entries: base_entries}, foundations_ids)
@@ -117,7 +149,7 @@ defmodule Preme.Templates.Baseline do
 
   @doc """
   Diffs only the Foundations subset of `current_cards` against the Foundations
-  entries of `baseline_doc` (used for fast Foundations-only regression checks).
+  entries of `baseline_doc` for fast regression checks over the Foundations set.
   """
   @spec diff_foundations([PoolCoverage.card_result()], baseline_doc(), MapSet.t(String.t())) ::
           diff_result()
@@ -136,7 +168,12 @@ defmodule Preme.Templates.Baseline do
     do_diff(curr_compiling, fdn_base, foundations_ids)
   end
 
-  @doc "Formats a `diff_result()` for stdout."
+  @doc """
+  Formats a `diff_result()` as a human-readable summary for stdout.
+
+  Options:
+    * `:limit` — maximum rows displayed per diff section (default `25`)
+  """
   @spec format_diff(diff_result(), keyword()) :: String.t()
   def format_diff(diff, opts \\ []) do
     limit = Keyword.get(opts, :limit, 25)
@@ -211,6 +248,8 @@ defmodule Preme.Templates.Baseline do
       end)
       |> Enum.sort_by(&{&1.name, &1.oracle_id})
 
+    # Flag Foundations cards absent from both current and baseline so an empty
+    # or truncated baseline cannot silently pass the invariance gate.
     missing_fdn =
       foundations_ids
       |> Enum.reject(fn oid ->

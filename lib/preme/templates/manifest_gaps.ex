@@ -1,13 +1,20 @@
 defmodule Preme.Templates.ManifestGaps do
   @moduledoc """
-  Mechanically computes every IR term, trigger event, value/condition/predicate
-  form, modification, cost element, ability field, and option key that
-  `Preme.IR.Validator` or the runtime (`Preme.IR.Eval`, `Preme.Effects.VM`,
-  `Preme.Effects.LibraryActions`, `Preme.Triggers`, `Preme.Replacements`,
-  `Preme.Layers`) accepts while `Preme.Templates.Loader` or
-  `Preme.Templates.Slots` rejects (Batch H, `docs/TEMPLATES.md` §19.3.3).
+  Read-only diagnostic analyzer that mechanically computes compiler-surface
+  gaps between the IR validator / runtime and the template compiler.
 
-  Reports gaps only — never closes them in Batch H.
+  Introspects `manifest_tables/0` and compile-time `ClauseRecorder` AST records
+  (`__manifest_clauses__/0`) across `Preme.IR.Validator` and the runtime modules
+  (`Preme.IR.Eval`, `Preme.Effects.VM`, `Preme.Effects.LibraryActions`,
+  `Preme.Triggers`, `Preme.Replacements`, and `Preme.Layers`) and compares them
+  against `Preme.Templates.Loader` and `Preme.Templates.Slots`.
+
+  Checks closed vocabularies (trigger events, step names, keywords, durations,
+  counter kinds, rule modifications, subject atoms, predicate atoms), effect
+  ops, value expressions, condition expressions, predicates, continuous-effect
+  modifications, ability and target-spec fields, cost elements and literal brace
+  syntax, replacement modifications, and option keys. Reports gaps without
+  modifying the compiler or template library.
   """
 
   alias Preme.Effects.LibraryActions
@@ -20,6 +27,19 @@ defmodule Preme.Templates.ManifestGaps do
   alias Preme.Templates.Slots
   alias Preme.Triggers
 
+  @typedoc """
+  A single detected gap between runtime/validator acceptance and template
+  compiler acceptance.
+
+    * `:layer` — `:loader` (rejected by `Loader`), `:slots` (unparsed by
+      `Slots`), or `:validator_and_loader` (read at runtime but rejected by both
+      `IR.Validator` and `Loader`)
+    * `:category` — domain grouping such as `:ir_op`, `:value_expr`,
+      `:modification`, `:cost_element`, or `:option_key`
+    * `:item` — identifier of the missing construct or option
+    * `:source` — accepting validator/runtime module(s)
+    * `:detail` — human-readable description of the mismatch
+  """
   @type gap :: %{
           layer: :loader | :slots | :validator_and_loader,
           category: atom(),
@@ -56,7 +76,7 @@ defmodule Preme.Templates.ManifestGaps do
     |> Enum.sort_by(&{Atom.to_string(&1.category), &1.item, Atom.to_string(&1.layer)})
   end
 
-  @doc "Converts gap structs into JSON-encodable maps."
+  @doc "Converts `gap()` maps into string-keyed JSON-encodable maps."
   @spec to_json_list([gap()]) :: [map()]
   def to_json_list(gaps) do
     Enum.map(gaps, fn g ->
@@ -328,6 +348,8 @@ defmodule Preme.Templates.ManifestGaps do
 
   # --- 2. Effect Ops Diff ---
 
+  # Internal continuation frames pushed by the VM during effect execution; they
+  # are not authored in YAML templates and are excluded from Loader op diffs.
   @vm_internal_frames [
     "__bind_let__",
     "__restore_binding__",
@@ -1156,6 +1178,7 @@ defmodule Preme.Templates.ManifestGaps do
       "mana" => "0-9WUBRGCX"
     }
 
+    # Loyalty costs (`[+N]`, `[-N]`, `[0]`) are parsed outside `:cost_list`.
     missing_slots_tags(
       MapSet.delete(val_act_tags, "loyalty"),
       act_tag_markers,
@@ -1425,6 +1448,8 @@ defmodule Preme.Templates.ManifestGaps do
     |> MapSet.new()
   end
 
+  # Runtime context and state keys read inside VM/LibraryActions helpers that
+  # are not IR op option keys.
   @non_opt_runtime_reads MapSet.new([
                            "source_object_id",
                            "source_entity_id",

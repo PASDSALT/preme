@@ -2,8 +2,10 @@ defmodule Preme.Templates.CreatureTypes do
   @moduledoc """
   Closed CR 205.3m creature-type table (2026-11-06 Comprehensive Rules).
 
-  Used to validate creature subtypes in template slots (`if_condition`,
-  `creature_token_spec`) without minting runtime atoms or hardcoding card data.
+  Used by `Preme.CardLoader`, `Preme.Templates.Normalizer`, template slot
+  parsers (`if_condition`, `creature_token_spec`), and Changeling (CR 702.73a)
+  to validate, canonicalize, and merge creature subtypes without minting
+  runtime atoms or hardcoding card data.
   """
 
   # Exact CR 205.3m list from data/rules/MagicCompRules.txt (effective 2026-11-06).
@@ -385,11 +387,17 @@ defmodule Preme.Templates.CreatureTypes do
                  |> Enum.reject(&String.contains?(&1, "’"))
                  |> Enum.sort()
 
-  @doc "Returns the canonical, deduplicated list of all CR 205.3m creature types (for CR 702.73a Changeling)."
+  @doc """
+  Returns the canonical, sorted, deduplicated list of all CR 205.3m creature
+  types using ASCII apostrophes (used for CR 702.73a Changeling).
+  """
   @spec all() :: [String.t()]
   def all, do: @canonical_all
 
-  @doc "Returns `true` if `subtype` is a valid CR 205.3m creature type."
+  @doc """
+  Returns `true` iff `subtype` is a valid CR 205.3m creature type (after
+  canonicalizing curly apostrophes).
+  """
   @spec member?(String.t()) :: boolean()
   def member?("Time Lord"), do: true
 
@@ -399,14 +407,14 @@ defmodule Preme.Templates.CreatureTypes do
 
   def member?(_), do: false
 
-  @doc "Canonicalizes curly apostrophes (`’`) to ASCII `'` for CR 205.3m matching."
+  @doc "Replaces curly apostrophes (`’`) with ASCII apostrophes (`'`) for CR 205.3m matching."
   @spec canonicalize(String.t()) :: String.t()
   def canonicalize(str) when is_binary(str), do: String.replace(str, "’", "'")
 
   @doc """
   Merges adjacent whitespace-split tokens belonging to multi-word CR 205.3m
-  creature types (e.g. `["Time", "Lord"] -> ["Time Lord"]`) while preserving
-  all other subtype tokens verbatim.
+  creature types (`["Time", "Lord"] -> ["Time Lord"]`) while preserving all
+  other subtype tokens verbatim.
   """
   @spec merge_multiword_tokens([String.t()]) :: [String.t()]
   def merge_multiword_tokens(tokens) when is_list(tokens) do
@@ -424,8 +432,13 @@ defmodule Preme.Templates.CreatureTypes do
   end
 
   @doc """
-  Parses a space-separated sequence of 1+ distinct CR 205.3m creature types
-  (handling the two-word `"Time Lord"` subtype).
+  Parses a space-separated sequence of one or more distinct CR 205.3m creature
+  types (canonicalizing curly apostrophes and handling the two-word
+  `"Time Lord"` subtype).
+
+  Returns `{:ok, types}` or `{:error, reason}` where `reason` is
+  `{:empty_creature_types, str}`, `{:unknown_creature_type, tok}`, or
+  `{:duplicate_creature_types, list}`.
   """
   @spec parse_list(String.t()) :: {:ok, [String.t()]} | {:error, term()}
   def parse_list(str) when is_binary(str) do

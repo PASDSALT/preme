@@ -1,12 +1,30 @@
 defmodule Preme.Templates.RuntimeSemantics do
   @moduledoc """
-  Computes effective runtime semantics for compiled ability IR by calling the
-  engine's own derivation and default-option functions (`Characteristics`,
-  `Replacements`, `Layers`, `Stack`, `Effects.LibraryActions`, `Effects.VM`),
-  never reimplementing rules logic separately.
+  Computes effective runtime semantics for compiled ability IR by delegating
+  directly to the engine's own derivation and default-option helpers
+  (`Preme.Characteristics`, `Preme.Replacements`, `Preme.Layers`, `Preme.Stack`,
+  `Preme.Effects.LibraryActions`, and `Preme.Effects.VM`) rather than
+  reimplementing rules logic separately.
 
-  Used by `Preme.Templates.MeaningDump` so blind reviewers see everything the
-  engine overrides, derives, synthesizes, or fills with defaults at run time.
+  Each analysis inspects five dimensions of an ability:
+
+    * **Source zones** (CR 113.6, CR 614.12) — whether the engine derives,
+      overrides, or bypasses `:source_zones` (including self-entering replacement
+      effects and `:static_group` sub-abilities).
+    * **Activated ability classification** (CR 602.5, CR 605.1a, CR 605.3a,
+      CR 606.2–606.3) — mana-ability status, loyalty status and per-turn limit,
+      and effective activation timing.
+    * **Implicit keywords** — keywords granted by non-keyword abilities in
+      `Preme.Layers`.
+    * **Synthesized keyword abilities** — triggered or activated abilities
+      synthesized from keyword definitions.
+    * **Operation-level defaults and overrides** — omitted option defaults and
+      rules-enforced overrides across nested effect and replacement operations
+      (e.g. CR 400.3 owner-zone movement, CR 109.5 self graveyard resolution,
+      CR 701.23b filtered search).
+
+  Consumed by `Preme.Templates.MeaningDump` via `analyze_ability/2`,
+  `intrinsic_land_abilities/2`, and `format_markdown/1`.
   """
 
   alias Preme.Characteristics
@@ -16,12 +34,20 @@ defmodule Preme.Templates.RuntimeSemantics do
   alias Preme.Replacements
   alias Preme.Stack
 
+  @typedoc """
+  Runtime overrides and omitted-option defaults observed for a single effect or
+  replacement operation tag.
+  """
   @type op_note :: %{
           op: atom(),
           overrides: [String.t()],
           defaults: [String.t()]
         }
 
+  @typedoc """
+  Effective vs. raw IR `:source_zones` analysis for an ability or static group
+  (CR 113.6, CR 614.12).
+  """
   @type source_zones_info :: %{
           effective: [atom()] | :any_on_entering_battlefield | [{pos_integer(), [atom()]}],
           raw: [atom()] | :omitted | [{pos_integer(), [atom()] | :omitted}],
@@ -30,6 +56,10 @@ defmodule Preme.Templates.RuntimeSemantics do
           bypass_cr614_12?: boolean()
         }
 
+  @typedoc """
+  Effective classification, timing, and loyalty-limit analysis for an activated
+  ability (CR 602.5, CR 605.1a, CR 605.3a, CR 606.2–606.3).
+  """
   @type activated_info :: %{
           mana_ability?: boolean(),
           loyalty_ability?: boolean(),
@@ -39,6 +69,9 @@ defmodule Preme.Templates.RuntimeSemantics do
           timing_overrides_ir?: boolean()
         }
 
+  @typedoc """
+  Complete runtime semantics report for a compiled ability map.
+  """
   @type t :: %{
           source_zones: source_zones_info(),
           activated: activated_info() | nil,
@@ -50,9 +83,15 @@ defmodule Preme.Templates.RuntimeSemantics do
   @doc """
   Analyzes effective runtime semantics for a single compiled ability map.
 
-  Options:
-    * `:subtypes` — list of face subtype strings (passed to `Characteristics.source_zones/2`,
-      needed for Aura CR 113.6m detection).
+  ## Options
+
+    * `:subtypes` — list of face subtype strings passed to
+      `Preme.Characteristics.source_zones/2` (used for Aura CR 113.6m detection).
+      Defaults to `[]`.
+
+  Returns a `t:t/0` summary covering source zones, activated-ability metadata
+  (`nil` for non-activated abilities), implicit keywords, synthesized keyword
+  abilities, and deduplicated operation-level notes.
   """
   @spec analyze_ability(map(), keyword()) :: t()
   def analyze_ability(compiled, opts \\ []) when is_map(compiled) do
@@ -69,8 +108,8 @@ defmodule Preme.Templates.RuntimeSemantics do
 
   @doc """
   Computes CR 305.6 intrinsic basic-land mana abilities for a face's `types` and
-  `subtypes` using `Characteristics.intrinsic_land_abilities/3`, pairing each
-  synthesized ability with its effective runtime semantics.
+  `subtypes` via `Preme.Characteristics.intrinsic_land_abilities/3`, pairing
+  each synthesized ability map with its `analyze_ability/2` semantics report.
   """
   @spec intrinsic_land_abilities([atom()], [String.t()]) :: [%{ability: map(), semantics: t()}]
   def intrinsic_land_abilities(types, subtypes) when is_list(types) and is_list(subtypes) do
@@ -82,8 +121,8 @@ defmodule Preme.Templates.RuntimeSemantics do
   end
 
   @doc """
-  Renders the `**Effective runtime semantics:**` Markdown block for an analyzed
-  ability.
+  Renders an analyzed `t:t/0` semantics report as a list of Markdown lines
+  beginning with `**Effective runtime semantics:**`.
   """
   @spec format_markdown(t()) :: [String.t()]
   def format_markdown(sem) when is_map(sem) do
@@ -188,6 +227,8 @@ defmodule Preme.Templates.RuntimeSemantics do
 
   # --- Implicit Keywords & Synthesized Keyword Abilities ---
 
+  # Explicit `:keyword` abilities already represent keywords directly; only
+  # non-keyword abilities can implicitly grant additional keywords via `Layers`.
   defp analyze_implicit_keywords(%{kind: :keyword}), do: []
 
   defp analyze_implicit_keywords(compiled) do
@@ -212,6 +253,9 @@ defmodule Preme.Templates.RuntimeSemantics do
     |> Enum.uniq()
   end
 
+  # Recursively collect effect and replacement operations across top-level
+  # effects, modal choices, static groups, granted abilities, tokens, emblems,
+  # and owner-library redirects so nested runtime defaults are reported too.
   defp collect_all_ops(compiled) when is_map(compiled) do
     from_effect = walk_effect_ops(Map.get(compiled, :effect))
 

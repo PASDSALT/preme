@@ -1,21 +1,29 @@
 defmodule Preme.Deck do
   @moduledoc """
-  Constructed deck legality validator (CR 100.2a, 100.5, 101.1, 108.2a–b, 113.6n,
-  114.5, 201.2, 205.4c, D14, D18).
+  Constructed deck legality validator (CR 100.2a, CR 100.5, CR 101.1,
+  CR 108.2a–b, CR 113.6n, CR 114.5, CR 201.2, CR 205.4c).
 
-  Decks are validated as ordered lists of `{name, count}` or `%{card: name, count: count}`
-  entries against a parameterized `%Preme.Deck.Pool{}` with zero hardcoded card data.
+  Decks are validated as ordered lists of `{name, count}` or
+  `%{card: name, count: count}` entries against a parameterized
+  `%Preme.Deck.Pool{}` with no hardcoded card data.
 
-  Scope is membership in the pool, which since 2026-12-10 (D14) is the Vintage card pool: a
-  card the engine cannot compile or play yet is still in scope. The four-copy limit is a
-  default, not a rule of the card: each in-pool card states its own copy limit through its
-  `deck_rules` (read from its text by `Preme.Templates.extract_deck_rules/3`), basic land cards
-  are unlimited (CR 100.2a, CR 205.4c), and a card whose deck-construction line cannot be read
-  fails loudly under `:unreadable_deck_rule` rather than being held to four copies or freed from
-  the limit.
+  ## Scope and copy-limit invariants
 
-  `Preme.Engine.new_game/1` additionally requires every card to satisfy
-  `Preme.Deck.Pool.playable_card?/1`, so a legal deck may still be unplayable.
+    * Deck-legality scope is membership in the supplied `%Preme.Deck.Pool{}`:
+      a traditional card the engine cannot compile or play yet is still in
+      scope when present in the pool.
+    * The four-copy cap is a default rather than a property of a card. Basic
+      land cards have no copy limit (CR 100.2a, CR 205.4c); every other in-pool
+      card states any override through its `deck_rules` (read from its text by
+      `Preme.Templates.extract_deck_rules/3`, plus any `:deck_rule` abilities
+      on hand-built definitions).
+    * A card whose deck-construction copy-limit line cannot be read
+      unambiguously (or names a different card) fails loudly under
+      `:unreadable_deck_rule` rather than silently defaulting to four copies
+      or unlimited.
+    * `Preme.Engine.new_game/1` additionally requires every card to satisfy
+      `Preme.Deck.Pool.playable_card?/1`, so a deck legal under `validate/2`
+      may still be unplayable until all of its cards compile.
   """
 
   alias Preme.CardDefinition
@@ -25,16 +33,31 @@ defmodule Preme.Deck do
   @max_copies 4
   @multiface_front_only_layouts ["adventure", "flip", "modal_dfc", "prepare", "transform"]
 
+  @typedoc "Single deck-list entry as `{card_name, count}` or `%{card: card_name, count: count}`."
   @type entry ::
           {String.t(), pos_integer()}
           | %{required(:card) => String.t(), required(:count) => pos_integer()}
+
+  @typedoc "Ordered list of deck entries; duplicate names are summed in first-seen order."
   @type deck_list :: [entry()]
+
+  @typedoc "Category tag for a deck-legality violation."
   @type violation_reason ::
           :not_in_scope
           | :too_few_cards
           | :unreadable_deck_rule
           | :too_many_copies
           | :invalid_deck
+
+  @typedoc """
+  Structured deck-legality error returned in `{:error, [violation()]}`:
+
+    * `{:not_in_scope, names}` — card names absent from the supplied pool
+    * `{:too_few_cards, %{actual: count, minimum: min}}` — total cards below the constructed minimum
+    * `{:unreadable_deck_rule, [{name, line, text}]}` — in-pool cards with unreadable or unrecognized copy-limit rules
+    * `{:too_many_copies, [{name, actual, limit}]}` — in-pool cards exceeding their copy limit
+    * `{:invalid_deck, reason}` — malformed deck list or entry structure
+  """
   @type violation ::
           {:not_in_scope, [String.t()]}
           | {:too_few_cards, %{actual: non_neg_integer(), minimum: pos_integer()}}
@@ -43,23 +66,25 @@ defmodule Preme.Deck do
           | {:invalid_deck, term()}
 
   @doc """
-  Returns constructed play's minimum deck size (CR 100.2a).
+  Returns constructed play's minimum deck size of 60 cards (CR 100.2a).
   """
   @spec minimum_deck_size() :: pos_integer()
   def minimum_deck_size, do: @minimum_deck_size
 
   @doc """
-  Returns constructed play's default maximum copies per English card name (CR 100.2a).
+  Returns constructed play's default maximum of four copies per English card name
+  (CR 100.2a).
   """
   @spec max_copies() :: pos_integer()
   def max_copies, do: @max_copies
 
   @doc """
   Validates `deck_list` against `pool` under CR 100.2a constructed rules and any
-  compiled `:deck_rule` abilities on in-pool cards.
+  deck-construction copy-limit rules on in-pool cards.
 
   Returns `:ok` if the deck is legal, or `{:error, violations}` listing every
-  broken rule.
+  broken rule (or a single `{:invalid_deck, reason}` when the input list or an
+  entry has an invalid shape).
   """
   @spec validate(deck_list(), Pool.t()) :: :ok | {:error, [violation()]}
   def validate(deck_list, %Pool{} = pool) do
@@ -73,8 +98,11 @@ defmodule Preme.Deck do
   end
 
   @doc """
-  Validates `deck_list` against `pool` and expands it into an ordered list of
-  `%Preme.CardDefinition{}` structs ready to pass to `Preme.Engine.new_game/1`.
+  Validates `deck_list` against `pool` and expands each entry in order into a
+  flat list of `%Preme.CardDefinition{}` structs (one per copy) ready to pass
+  to `Preme.Engine.new_game/1`.
+
+  Returns `{:ok, definitions}` when legal, or `{:error, violations}` otherwise.
   """
   @spec expand(deck_list(), Pool.t()) :: {:ok, [CardDefinition.t()]} | {:error, [violation()]}
   def expand(deck_list, %Pool{} = pool) do
@@ -223,7 +251,7 @@ defmodule Preme.Deck do
     end
   end
 
-  # CR 100.2a / CR 113.6n / D18 #6: Only a rule naming one of this card's own outside-game names
+  # CR 100.2a / CR 113.6n: Only a rule naming one of this card's own outside-game names
   # changes this card's limit. Any extracted `:deck_rule` naming another card or carrying an
   # unrecognized shape is treated as unreadable rather than silently dropped to the default four.
   # `abilities` (and outside-game face abilities) are also read so hand-built `%CardDefinition{}`

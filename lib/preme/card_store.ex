@@ -1,10 +1,24 @@
 defmodule Preme.CardStore do
   @moduledoc """
-  Immutable runtime index of Scryfall card definitions, kept outside `%Preme.GameState{}`.
+  Immutable runtime index of loaded `%Preme.CardDefinition{}` records, kept
+  outside `%Preme.GameState{}` so serialized game states remain small and
+  deterministic.
 
-  All records (including tokens and emblems) are indexed by `oracle_id`, while
-  `by_name` indexes only normal-layout cards so token entries never overwrite
-  cards of the same name (D1, D18).
+  ## Indexes and invariants
+
+    * `by_oracle_id` indexes every record (cards, tokens, and emblems) with a
+      non-empty `oracle_id`.
+    * `by_name` indexes only playable card layouts (`"normal"`, `"adventure"`,
+      `"modal_dfc"`, `"split"`), preventing token and emblem records from
+      overwriting cards of the same name. Non-low-priority entries displace
+      low-priority (`"funny"` / `"memorabilia"`) entries, and a compiled
+      (`supported?: true`) entry displaces an uncompiled entry of the same name.
+    * `face_names` maps individual face names of multi-face cards in `by_name`
+      back to their parent card names for unambiguous alias lookups.
+    * `predefined_tokens` structurally indexes compiled CR 111.10 predefined
+      tokens (`:treasure`, `:food`, `:clue`, `:blood`, etc.).
+    * `valid_card_names` and `valid_oracle_ids` record printed traditional
+      cards from the loaded snapshot (CR 201.4a–d).
   """
 
   alias Preme.CardDefinition
@@ -26,6 +40,17 @@ defmodule Preme.CardStore do
     "Map" => {:map, [:artifact], []}
   }
 
+  @typedoc """
+  Immutable card-definition index struct.
+
+    * `:by_name` — playable card definitions keyed by exact English name
+    * `:face_names` — reverse index from multi-face half names to parent card names
+    * `:by_oracle_id` — all loaded definitions (cards, tokens, emblems) keyed by `oracle_id`
+    * `:predefined_tokens` — compiled CR 111.10 predefined tokens keyed by atom
+    * `:valid_card_names` — CR 201.4a–d choosable traditional card and face names
+    * `:valid_oracle_ids` — `oracle_id`s of traditional card records in the snapshot
+    * `:low_priority_names` — names in `by_name` currently backed by a low-priority record
+  """
   @type t :: %__MODULE__{
           face_names: map(),
           by_name: %{optional(String.t()) => CardDefinition.t()},
@@ -44,6 +69,10 @@ defmodule Preme.CardStore do
             valid_oracle_ids: MapSet.new(),
             low_priority_names: MapSet.new()
 
+  @doc """
+  Builds a `%Preme.CardStore{}` from a list of `%Preme.CardDefinition{}`
+  structs, inserting each in order via `put/2`.
+  """
   @spec new([CardDefinition.t()]) :: t()
   def new(defs) when is_list(defs) do
     Enum.reduce(defs, %__MODULE__{}, fn %CardDefinition{} = defn, acc ->
@@ -51,6 +80,18 @@ defmodule Preme.CardStore do
     end)
   end
 
+  @doc """
+  Inserts `defn` into `store`, updating `by_oracle_id`, `by_name`,
+  `face_names`, `predefined_tokens`, and `low_priority_names`.
+
+  ## Options
+
+    * `:low_priority?` — marks a record (such as a non-Vintage-legal `"funny"`
+      or `"memorabilia"` printing) as low priority in `by_name` (default
+      `false`). A low-priority record only enters `by_name` if no entry exists
+      for that name, and is displaced by any non-low-priority record of the
+      same name.
+  """
   @spec put(t(), CardDefinition.t(), keyword()) :: t()
   def put(
         %__MODULE__{
@@ -103,7 +144,15 @@ defmodule Preme.CardStore do
     end
   end
 
-  @doc "Exact card names win. Ambiguous face aliases have no unique lookup."
+  @doc """
+  Looks up compiled abilities by exact card name or unambiguous multi-face alias.
+
+  Exact `by_name` matches take precedence (flattening all faces' abilities when
+  a multi-face card's top-level `abilities` list is empty). Otherwise, if `name`
+  uniquely identifies a face of a single card in `face_names`, returns that
+  face's abilities. Returns `:error` for unknown names or ambiguous face
+  aliases shared by multiple cards.
+  """
   @spec fetch_face_abilities(t(), String.t()) :: {:ok, [map()]} | :error
   def fetch_face_abilities(store, name) do
     case store.by_name[name] do
@@ -126,7 +175,11 @@ defmodule Preme.CardStore do
     end
   end
 
-  @doc "SHA-256 of the compiled store, independent of map traversal and insertion order."
+  @doc """
+  Computes a deterministic lowercase hex SHA-256 digest of the store's compiled
+  indexes (`by_oracle_id`, `by_name`, `predefined_tokens`, `valid_card_names`,
+  and `valid_oracle_ids`), independent of map traversal or insertion order.
+  """
   @spec snapshot_digest(t()) :: String.t()
   def snapshot_digest(store) do
     ctx = :crypto.hash_update(:crypto.hash_init(:sha256), "preme-card-store-v1")
@@ -166,6 +219,10 @@ defmodule Preme.CardStore do
     end
   end
 
+  @doc """
+  Adds non-empty traditional card and face names (CR 201.4a–d) to
+  `store.valid_card_names`.
+  """
   @spec put_valid_card_names(t(), [String.t()]) :: t()
   def put_valid_card_names(%__MODULE__{valid_card_names: names} = store, new_names)
       when is_list(new_names) do
@@ -178,13 +235,16 @@ defmodule Preme.CardStore do
     %{store | valid_card_names: updated}
   end
 
-  # CR 201.4a: `valid_oracle_ids` names the `oracle_id`s of the loaded Scryfall records that are
-  # printed Magic cards under the same test as `valid_card_names` (any vintage legality, a type
-  # line that is not a Conspiracy card). Unlike `valid_card_names` it identifies one record rather
-  # than a name, so it cannot be satisfied by the separate halves of a multi-face record whose
-  # names happen to collide with two other cards' names. It is *not* the Vintage format's
-  # legality list: format scope is a list of `oracle_id`s (D1, D14), which is how
-  # `Preme.Deck.Pool.from_oracle_ids/2` is built.
+  @doc """
+  Adds non-empty `oracle_id`s of traditional card records (CR 201.4a) to
+  `store.valid_oracle_ids`.
+
+  Records pass the same traditional-card check as `valid_card_names` (any
+  Vintage legality status and a non-Conspiracy type line), keyed by `oracle_id`
+  so separate halves of a multi-face record cannot satisfy a whole-record check
+  by colliding with two other cards' names. This is not a format legality list;
+  format deck scope is supplied separately via `Preme.Deck.Pool.from_oracle_ids/2`.
+  """
   @spec put_valid_oracle_ids(t(), [String.t()]) :: t()
   def put_valid_oracle_ids(%__MODULE__{valid_oracle_ids: ids} = store, new_ids)
       when is_list(new_ids) do
@@ -198,12 +258,18 @@ defmodule Preme.CardStore do
   end
 
   @doc """
-  CR 111.10: Returns the map of loaded Scryfall predefined token definitions
-  (`%{treasure: %CardDefinition{}, food: %CardDefinition{}}`).
+  Returns the map of loaded CR 111.10 predefined token definitions keyed by
+  atom (for example `%{treasure: %CardDefinition{}, food: %CardDefinition{}}`).
   """
   @spec predefined_tokens(t()) :: %{optional(atom()) => CardDefinition.t()}
   def predefined_tokens(%__MODULE__{predefined_tokens: predef}), do: predef
 
+  @doc """
+  Fetches a CR 111.10 predefined token definition by its atom key (such as
+  `:treasure`, `:food`, or `:clue`).
+
+  Returns `{:ok, defn}` or `{:error, {:unknown_predefined_token, kind}}`.
+  """
   @spec fetch_predefined_token(t(), atom()) ::
           {:ok, CardDefinition.t()} | {:error, {:unknown_predefined_token, atom()}}
   def fetch_predefined_token(%__MODULE__{predefined_tokens: predef}, kind) when is_atom(kind) do
@@ -245,6 +311,12 @@ defmodule Preme.CardStore do
 
   defp maybe_index_predefined_token(predef, _defn), do: predef
 
+  @doc """
+  Fetches a playable `%Preme.CardDefinition{}` by exact English name from
+  `store.by_name`.
+
+  Returns `{:ok, defn}` or `{:error, {:unknown_card, name}}`.
+  """
   @spec fetch_by_name(t(), String.t()) ::
           {:ok, CardDefinition.t()} | {:error, {:unknown_card, String.t()}}
   def fetch_by_name(%__MODULE__{by_name: by_name}, name) when is_binary(name) do
@@ -254,6 +326,12 @@ defmodule Preme.CardStore do
     end
   end
 
+  @doc """
+  Fetches any indexed `%Preme.CardDefinition{}` (card, token, or emblem) by
+  `oracle_id` from `store.by_oracle_id`.
+
+  Returns `{:ok, defn}` or `{:error, {:unknown_oracle_id, oracle_id}}`.
+  """
   @spec fetch_by_oracle_id(t(), String.t()) ::
           {:ok, CardDefinition.t()} | {:error, {:unknown_oracle_id, String.t()}}
   def fetch_by_oracle_id(%__MODULE__{by_oracle_id: by_id}, oracle_id)
@@ -264,6 +342,8 @@ defmodule Preme.CardStore do
     end
   end
 
+  # Extracts `:valid_card_names` directly from an option keyword list, falling back to
+  # `opts[:card_store].valid_card_names` when present.
   @doc false
   @spec valid_names_from_options(keyword()) :: MapSet.t(String.t()) | nil
   def valid_names_from_options(opts) do

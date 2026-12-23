@@ -1,21 +1,35 @@
 defmodule Preme.Templates.Normalizer do
   @moduledoc """
   Splits and normalizes raw Scryfall `oracle_text` into 1-based line-numbered
-  ability units (D18 #1, `docs/TEMPLATES.md` §2 & §20.2).
+  ability units for `Preme.Templates.Matcher`.
 
-  Order of operations:
-    1. Split raw `oracle_text` on newlines and assign 1-based Oracle line numbers
-       *before* stripping reminder text (preserving `activate.line` even when an
-       earlier line is reminder-only, such as basic lands or hybrid reminders).
-    2. Group consecutive modal bullet lines (`• ...`) onto their preceding header
-       line as a single ability unit keeping the header's line number.
-    3. Strip parenthesized reminder text (CR 207.2), CR 207.2c ability words,
-       and CR 207.2d flavor words (on top-level lines, Saga chapter lines, and
-       non-anchor modal bullet lines) and drop empty lines.
-    4. Normalize self-references (`name`, CR 201.5c shortened legendary names,
-       and `this <noun>` phrases) and unambiguous legendary third-person pronouns
-       strictly outside `"..."` quoted spans (excluding `"named <CardName>"`
-       spans per CR 201.5 and subtype-position collisions).
+  ## Pipeline
+
+    1. Split raw `oracle_text` on newlines, drop blank lines, and assign
+       1-based line numbers *before* stripping reminder text so line numbers
+       remain aligned with printed paragraphs even when an earlier line is
+       reminder-only (such as basic land mana text or hybrid reminders).
+    2. Group consecutive modal bullet lines (`• ...`) onto their preceding
+       header line as a single `%NormalizedAbility{}` keeping the header's
+       1-based line number.
+    3. Strip parenthesized reminder text (CR 207.2), CR 207.2c ability words
+       (`Preme.Templates.AbilityWords.strip_prefix/1`), and CR 207.2d flavor
+       words (on top-level lines, Saga chapter lines, and non-anchor modal
+       bullet lines — preserving CR 614.12c entry-choice labels), then drop
+       lines that become empty.
+    4. Normalize self-references across unquoted and `"..."` quoted spans:
+       * Unquoted spans mask literal-name contexts (`"named <Name>"`,
+         `"create <Name>, a(n)"`, `"name(s) is/are <Name>"`,
+         `"meld [them] into <Name>"`, and declared token names extending the
+         card's own name), rewrite the card's full name and CR 201.5c
+         shortened legendary names to `{SELF}` (avoiding subtype-position
+         collisions), rewrite `this <noun>` phrases built from generic object
+         nouns plus the card's types/subtypes to `{SELF}`, and normalize
+         legendary third-person pronouns to `it`/`its`/`itself`/`it's`.
+       * Quoted spans rewrite the card's own full/shortened name to `{SELF}`
+         when the preceding unquoted clause grants the ability to `{SELF}`
+         (CR 201.5), or to `{GRANTOR}` when granting to another object
+         (CR 201.5a).
   """
 
   alias Preme.Subtypes
@@ -28,6 +42,14 @@ defmodule Preme.Templates.Normalizer do
   defmodule NormalizedAbility do
     @moduledoc "A single normalized Oracle ability paragraph retaining its 1-based line number."
 
+    @typedoc """
+    Normalized ability paragraph:
+
+      * `:line` — 1-based index of the header line in raw non-empty `oracle_text`
+      * `:raw` — original raw text (header and bullets joined by `\\n` for modal groups)
+      * `:text` — normalized text (header and bullets joined by `\\n` for modal groups)
+      * `:bullets` — list of normalized bullet lines, or `nil` for non-modal abilities
+    """
     @type t :: %__MODULE__{
             line: pos_integer(),
             raw: String.t(),
@@ -57,7 +79,7 @@ defmodule Preme.Templates.Normalizer do
   ]
 
   # Fallback self-reference noun list when card types/subtypes are not supplied
-  # (e.g. quoted granted abilities or legacy test info maps).
+  # (for example, quoted granted abilities or minimal info maps without type fields).
   @self_ref_nouns [
     "creature",
     "land",
@@ -259,7 +281,10 @@ defmodule Preme.Templates.Normalizer do
                           "u"
                         )
 
-  @doc "Returns closed normalization tables for the compiler manifest."
+  @doc """
+  Returns closed normalization tables (`self_ref_nouns`, `self_ref_regex`,
+  `rules_dash_prefixes`) for the compiler manifest.
+  """
   @spec manifest_tables() :: map()
   def manifest_tables do
     %{
@@ -269,7 +294,11 @@ defmodule Preme.Templates.Normalizer do
     }
   end
 
-  @doc "Normalize a line-based card or token record for template reports."
+  @doc """
+  Normalizes a decoded line-based card or token map (`"name"`, `"type_line"`,
+  `"lines"`) into `%{name, spell_card?, abilities}` for template checker,
+  coverage, and scenario-gate reports.
+  """
   def record(rec) do
     name = Map.get(rec, "name") || ""
     type_line = Map.get(rec, "type_line") || ""
@@ -284,9 +313,11 @@ defmodule Preme.Templates.Normalizer do
   end
 
   @doc """
-  Normalizes `oracle_text` for a card or token described by `info`
-  (`%{name: String.t(), supertypes: [atom()], types: [atom()], subtypes: [String.t()]}`
-  or `%CardDefinition{}`).
+  Normalizes `oracle_text` for a card or token described by `info` (a
+  `%Preme.CardDefinition{}` or a map with atom or string keys for `:name`,
+  `:supertypes`, `:types`, `:subtypes`, and/or `:type_line`).
+
+  Returns `[]` for `nil` or `""`.
   """
   @spec normalize(String.t() | nil, map()) :: [NormalizedAbility.t()]
   def normalize(nil, _info), do: []
@@ -454,7 +485,8 @@ defmodule Preme.Templates.Normalizer do
   end
 
   @doc """
-  Strips CR 207.2 parenthesized reminder text and normalizes whitespace.
+  Strips CR 207.2 parenthesized reminder text and collapses surrounding
+  whitespace (including spaces before `,`, `.`, `;`, and `:`).
   """
   @spec strip_reminder(String.t()) :: String.t()
   def strip_reminder(text) when is_binary(text) do
@@ -503,6 +535,9 @@ defmodule Preme.Templates.Normalizer do
     end
   end
 
+  # Reject rules-bearing prefixes, loyalty/mana headers, Prototype, table/die-roll rows,
+  # villainous choices, and any prefix with an odd number of quotes (meaning `" — "`
+  # occurred inside quoted text rather than at the top level).
   defp flavor_word_prefix?(prefix) do
     down = String.downcase(prefix)
 
@@ -518,7 +553,8 @@ defmodule Preme.Templates.Normalizer do
   end
 
   @doc """
-  Computes the primary CR 201.5c shortened legendary name if `legendary?` is true.
+  Returns the longest CR 201.5c shortened legendary name candidate when
+  `legendary?` is `true`, or `nil` if none applies.
   """
   @spec short_legend_name(String.t(), boolean()) :: String.t() | nil
   def short_legend_name(name, legendary?) do
@@ -526,8 +562,10 @@ defmodule Preme.Templates.Normalizer do
   end
 
   @doc """
-  Computes all CR 201.5c shortened legendary name candidates (ordered longest-first)
-  when `legendary?` is true.
+  Computes all CR 201.5c shortened legendary name candidates (comma stems,
+  `" of "`/`" and the "`/`" the "` stems, title-plus-surname forms, royal
+  numeral stems, and filtered first-word stems), deduplicated and ordered
+  longest-first by byte size when `legendary?` is `true` (or `[]` otherwise).
   """
   @spec short_legend_names(String.t(), boolean()) :: [String.t()]
   def short_legend_names(_name, false), do: []
@@ -681,6 +719,8 @@ defmodule Preme.Templates.Normalizer do
     |> Enum.sort_by(&(-String.length(&1)))
   end
 
+  # Preserve the preceding lead-in across bare conjunctions (e.g. `{SELF} gains "A" and "B"`)
+  # so every quoted ability in a coordinated grant sees the same granting subject.
   defp next_unquoted_lead_in(prev, rewritten) when prev != "" do
     if Regex.match?(
          ~r/\A\s*(?:,\s*and|,\s*or|,|\band|\bor)(?:\s+(?:gains?|has|have)(?:\s+[a-z][a-z,\s-]*\band)?)?\s*\z/i,
@@ -870,8 +910,9 @@ defmodule Preme.Templates.Normalizer do
   defp cap_it(_), do: "it"
 
   @doc """
-  Normalizes `"this creature"` / `"this permanent"` / etc. self-references to `{SELF}`
-  (used both outside quotes and when compiling quoted granted abilities).
+  Normalizes fallback `"this <noun>"` self-references (such as `"this creature"`
+  and `"this permanent"`) to `{SELF}` using the static `@self_ref_regex` noun
+  list. Used when compiling quoted granted abilities without card-type metadata.
   """
   @spec normalize_self_nouns(String.t()) :: String.t()
   def normalize_self_nouns(text) when is_binary(text) do

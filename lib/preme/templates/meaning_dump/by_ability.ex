@@ -1,20 +1,22 @@
 defmodule Preme.Templates.MeaningDump.ByAbility do
   @moduledoc """
-  Deterministic `--by-ability` meaning-review dump generator for D5 Tier 1 blind
-  review (`docs/TEMPLATES.md` §22.10).
+  Deterministic `--by-ability` meaning-review dump generator for auditing
+  compiled abilities without repeating shared abilities across templates.
 
   Deduplicates matched abilities by `{normalized_text, semantic_ir_fingerprint}`
   so each distinct ability is reviewed once instead of once per template it uses:
     * `index.md` — summary counts, ability-file table, CR 607.2a warnings,
-      non-compiling/unknown cards, and either an inline card index (when it fits
-      within `max_file_bytes`) or links to sharded `cards/cards_NN.md` files;
-    * `abilities/<group>_NN.md` — related abilities grouped by kind/family and
-      packed so no file exceeds `max_file_bytes` (default 120,000 bytes), listing
-      each file's used templates (pattern + raw IR) once at the top of the file;
-    * `cards/cards_NN.md` — (when card index exceeds `max_file_bytes`) every
+      non-compiling and unknown cards, and either an inline card index (when it
+      fits within `max_file_bytes`) or links to sharded `cards/cards_NN.md`
+      files;
+    * `abilities/<group>_NN.md` — related abilities grouped into 11 ability
+      families and packed under `max_file_bytes` (default `120_000` bytes),
+      listing each file's referenced templates (pattern and raw IR) once at the
+      top of the file;
+    * `cards/cards_NN.md` — (when the card index exceeds `max_file_bytes`) every
       requested card with its Foundations flag, full Oracle text, rulings,
-      CR 607.2a warnings, CR 305.6 intrinsic land abilities, and the stable entry
-      IDs (`ab_<12hex>`) of its abilities.
+      CR 607.2a warnings, CR 305.6 intrinsic land abilities, and the stable
+      entry IDs (`ab_<12hex>`) of its abilities.
 
   Emits zero timestamps, zero elapsed durations, and zero absolute paths so two
   runs on the same input always produce byte-for-byte identical output.
@@ -57,6 +59,7 @@ defmodule Preme.Templates.MeaningDump.ByAbility do
     "other" => 10
   }
 
+  @typedoc "A deduplicated `{normalized_text, semantic_ir}` review entry with stable ID `ab_<12hex>`."
   @type ability_entry :: %{
           id: String.t(),
           group: String.t(),
@@ -78,6 +81,7 @@ defmodule Preme.Templates.MeaningDump.ByAbility do
           ability_count: non_neg_integer()
         }
 
+  @typedoc "One rendered `abilities/<group>[_NN].md` output shard packed under `max_file_bytes`."
   @type ability_file :: %{
           filename: String.t(),
           rel_path: String.t(),
@@ -90,6 +94,7 @@ defmodule Preme.Templates.MeaningDump.ByAbility do
           bytes: non_neg_integer()
         }
 
+  @typedoc "One rendered `cards/cards_NN.md` card-index shard generated when the card index does not fit inline."
   @type card_index_file :: %{
           filename: String.t(),
           rel_path: String.t(),
@@ -102,6 +107,7 @@ defmodule Preme.Templates.MeaningDump.ByAbility do
           bytes: non_neg_integer()
         }
 
+  @typedoc "Complete `--by-ability` dump bundle returned by `build/4`."
   @type dump :: %{
           mode: :by_ability,
           library_version: String.t(),

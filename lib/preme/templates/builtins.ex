@@ -1,5 +1,15 @@
 defmodule Preme.Templates.Builtins do
-  @moduledoc false
+  @moduledoc """
+  Metadata registry of template tags implemented directly in
+  `Preme.Templates.Matcher` rather than in YAML template files.
+
+  Covers parameterized keyword abilities (such as ward, protection,
+  hexproof-from, bushido, soulshift, bloodthirst, toxic, and backup), modal
+  spell headers, optional-cost and post-move wrappers, and activation or
+  trigger timing restrictions. Consumed by `Preme.Templates.Loader` for
+  template-ID validation and collision checks, and by `Preme.Templates.Matcher`
+  for manifest and coverage metadata.
+  """
   @builtin_template_tags %{
     "keyword:ward" => %{
       pattern: "Ward {cost} / Ward—{cost}.",
@@ -99,5 +109,9 @@ defmodule Preme.Templates.Builtins do
     }
   }
 
+  @doc """
+  Returns the map of built-in template tag IDs to `%{pattern, description}`
+  metadata maps.
+  """
   def builtin_template_tags, do: @builtin_template_tags
 end

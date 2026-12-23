@@ -1,11 +1,29 @@
 defmodule Preme.CardLoader do
   @moduledoc """
-  Loads Scryfall bulk Oracle card files (`data/scryfall/oracle-cards-*.jsonl.gz`)
-  at run time into `%Preme.CardStore{}` with zero hardcoded card data (D18).
+  Loads Scryfall bulk Oracle card files (`data/scryfall/oracle-cards-*.jsonl.gz`
+  or uncompressed `.jsonl`) at run time into `%Preme.CardStore{}` with no
+  hardcoded card data.
 
-  Parsing is strictly non-raising across all ~39k Scryfall records and never
-  mints atoms at run time: `supertypes`, `types`, and `colors` use fixed
-  compile-time tables, and `subtypes` stay strings.
+  Card-record parsing is non-raising across valid Scryfall JSON records and
+  never mints atoms at run time: `supertypes`, `types`, and `colors` use fixed
+  compile-time lookup maps, while `subtypes` remain strings.
+
+  ## Compilation pipeline
+
+    * Supported single-face layouts (`"normal"`, `"token"`, `"emblem"`) and
+      multi-face layouts (`"adventure"`, `"modal_dfc"`, `"split"`) are compiled
+      against `Preme.Templates`. Scryfall records for Omen (CR 721) and Room
+      (CR 709.5) cards share the `"adventure"` and `"split"` layouts and are
+      explicitly rejected as unsupported.
+    * Station cards (CR 722.1–722.4, CR 702.184a) relocate printed power and
+      toughness into `station_pt` and fold each `N+` striation into a single
+      charge-counter-gated `:static` ability.
+    * Compiled faces are checked for dynamic `*`/`1+*` power/toughness CDA
+      coverage (CR 208.2a), `:sacrificed_cost_object` spell cost coverage
+      (CR 118.8, CR 608.2h), and spell target budgets (`Preme.IR.Validator`).
+    * Even when compilation fails, printed types/supertypes/subtypes and
+      deck-construction copy-limit rules (CR 100.2a) are recovered from the raw
+      record so `Preme.Deck` can judge legality across the full card pool.
   """
 
   alias Preme.CardDefinition
@@ -20,6 +38,7 @@ defmodule Preme.CardLoader do
   @single_layouts ["normal", "token", "emblem"]
   @multi_layouts ["adventure", "modal_dfc", "split"]
 
+  # Shared with `Preme.Templates.PoolCoverage` to decide whether a Scryfall layout is compiled.
   @doc false
   def supported_layout?(layout), do: layout in @single_layouts or layout in @multi_layouts
 
@@ -61,9 +80,12 @@ defmodule Preme.CardLoader do
   @color_order Preme.ManaTypes.colors()
 
   @doc """
-  Finds and loads the Scryfall `oracle-cards-*.jsonl.gz` snapshot under `root`
-  (defaults to the current working directory), compiling card, token, and emblem
+  Finds and loads the latest Scryfall `oracle-cards-*.jsonl.gz` snapshot under
+  `root` (defaults to `File.cwd!/0`), compiling card, token, and emblem
   abilities against `<root>/templates`.
+
+  Returns `{:ok, %Preme.CardStore{}}`, `{:error, {:scryfall_file_not_found, pattern}}`,
+  or any template-loading error.
   """
   @spec load_default(Path.t()) :: {:ok, CardStore.t()} | {:error, term()}
   def load_default(root \\ File.cwd!()) do
@@ -78,7 +100,11 @@ defmodule Preme.CardLoader do
   end
 
   @doc """
-  Streams a `.jsonl` or `.jsonl.gz` Scryfall Oracle file into `%Preme.CardStore{}`.
+  Streams a `.jsonl` or `.jsonl.gz` Scryfall bulk file into `%Preme.CardStore{}`.
+
+  When `library` is `nil`, loads the default template library via
+  `Preme.Templates.load/0`. Returns `{:ok, store}`,
+  `{:error, {:file_not_found, path}}`, or a template-loading error.
   """
   @spec load_file(Path.t(), Library.t() | nil) :: {:ok, CardStore.t()} | {:error, term()}
   def load_file(path, library \\ nil) when is_binary(path) do
@@ -112,6 +138,7 @@ defmodule Preme.CardLoader do
     end
   end
 
+  # Decodes one JSONL line into `{card_def, valid_card_names}`, or `nil` for blank lines.
   @doc false
   @spec parse_jsonl_line(String.t(), Library.t()) :: {CardDefinition.t(), [String.t()]} | nil
   def parse_jsonl_line(line, %Library{} = lib) when is_binary(line) do
@@ -121,6 +148,8 @@ defmodule Preme.CardLoader do
     end
   end
 
+  # Decodes one JSONL line into `{card_def, valid_card_names, valid_oracle_ids, low_priority?}`,
+  # or `nil` for blank lines. Shared by streaming ingestion and test loaders.
   @doc false
   @spec parse_jsonl_line_with_priority(String.t(), Library.t()) ::
           {CardDefinition.t(), [String.t()], [String.t()], boolean()} | nil
@@ -138,6 +167,8 @@ defmodule Preme.CardLoader do
     end
   end
 
+  # Non-Vintage-legal `"funny"` and `"memorabilia"` printings take lower priority in
+  # `CardStore.by_name` so they never displace regular cards of the same name.
   defp low_priority_scryfall_record?(raw) when is_map(raw) do
     set_type = Map.get(raw, "set_type")
     vintage = get_in(raw, ["legalities", "vintage"])
@@ -146,6 +177,11 @@ defmodule Preme.CardLoader do
 
   @doc """
   Converts a decoded Scryfall JSON map into a `%Preme.CardDefinition{}`.
+
+  Pass a preloaded `%Preme.Templates.Loader.Library{}` when parsing multiple
+  cards; omitting `library` (or passing `nil`) calls `Preme.Templates.load!/0`
+  on each invocation. Always recovers printed types/supertypes/subtypes and
+  extracts CR 100.2a `deck_rules` even when ability compilation fails.
   """
   @spec parse_card(map(), Library.t() | nil) :: CardDefinition.t()
   def parse_card(raw, library \\ nil) when is_map(raw) do
@@ -311,6 +347,7 @@ defmodule Preme.CardLoader do
     end
   end
 
+  # Shared with `Preme.Templates.PoolCoverage` to classify a raw Scryfall record's face layout.
   @doc false
   def face_input(%{"layout" => layout} = raw) when layout in @multi_layouts do
     case Map.get(raw, "card_faces") do
@@ -490,6 +527,8 @@ defmodule Preme.CardLoader do
     end
   end
 
+  # Shifts 1-based `:line` fields and `{:line, ...}` ability IDs (including nested `:statics`
+  # and `:abilities`) by `offset` so second-face abilities keep unique line-based identities.
   @doc false
   @spec offset_ability_lines([map()], non_neg_integer()) :: [map()]
   def offset_ability_lines(abilities, 0), do: abilities
@@ -618,6 +657,7 @@ defmodule Preme.CardLoader do
     {stats, abilities, Enum.reject(issues, &is_nil/1)}
   end
 
+  # Test/helper wrapper around station folding for pre-parsed ability lists.
   @doc false
   @spec maybe_fold_station_abilities([map()], term(), term()) :: [map()]
   def maybe_fold_station_abilities(abilities, power, toughness) when is_list(abilities) do
@@ -822,7 +862,7 @@ defmodule Preme.CardLoader do
   defp ability_has_spell_sacrifice_cost?(_), do: false
 
   @doc """
-  Removes parenthesized reminder text (CR 207.2) and trims whitespace.
+  Removes CR 207.2 parenthesized reminder text and normalizes whitespace.
   """
   @spec strip_reminder_text(String.t()) :: String.t()
   def strip_reminder_text(text) when is_binary(text) do
@@ -969,6 +1009,9 @@ defmodule Preme.CardLoader do
 
   defp parse_mana_cost(other, _), do: {:unsupported, {:invalid_mana_cost, other}}
 
+  # Parses a Scryfall type line (`"<Supertypes> <Types> — <Subtypes>"`) into typed atoms and
+  # subtype strings, clearing emblem types/subtypes (CR 114.3, 114.5) and merging multi-word
+  # creature types (CR 205.3m). Shared with `PoolCoverage` and `MeaningDump.Analysis`.
   @doc false
   @spec parse_type_line(String.t(), String.t()) ::
           {:ok, [CardDefinition.supertype()], [CardDefinition.card_type()], [String.t()]}
@@ -1005,6 +1048,7 @@ defmodule Preme.CardLoader do
     end
   end
 
+  # Splits a Scryfall type line on the spaced em-dash separator into `{types_part, subtypes_part}`.
   @doc false
   @spec split_type_line(String.t()) :: {String.t(), String.t()}
   def split_type_line(type_line) do
@@ -1052,6 +1096,8 @@ defmodule Preme.CardLoader do
 
   defp parse_colors(_), do: []
 
+  # Parses a printed stat field (`power`, `toughness`, `loyalty`, `defense`) into an integer,
+  # `{:dynamic, raw_string}`, or `nil`. Shared with `PoolCoverage`.
   @doc false
   @spec parse_stat(term()) :: CardDefinition.stat_value()
   def parse_stat(nil), do: nil

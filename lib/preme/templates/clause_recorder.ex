@@ -1,15 +1,33 @@
 defmodule Preme.Templates.ClauseRecorder do
   @moduledoc """
   Compile-time `@on_definition` / `@before_compile` hook that records normalized
-  function-clause signatures (heads, guards, and body-dispatched regexes, option
-  keys, and `case`/`cond` patterns) directly from the Elixir AST into a module's
-  `__manifest_clauses__/0` function (Batch H, `docs/TEMPLATES.md` §19.3.1).
+  function-clause signatures directly from the Elixir AST into a module's
+  `__manifest_clauses__/0` function.
 
-  Zero runtime source-file reads and zero hand-maintained parallel lists: adding
-  or changing a decoder, slot parser, validator, or runtime clause automatically
-  updates the recorded manifest and ratchet snapshot at compile time.
+  Each recorded clause captures normalized parameter heads, guards, and (when
+  `:record_body?` is enabled) body-level dispatch signals: regex literals and
+  `Regex.compile*` calls, map key allowlists, literal `Map.*`/`Access.get` key
+  reads, and discriminating `case`/`cond`/`fn`/`if` patterns.
+
+  Because clauses are extracted at compile time with zero runtime source-file
+  reads and no hand-maintained parallel lists, adding or changing a decoder,
+  slot parser, validator, or runtime handler automatically updates the manifest
+  consumed by `Preme.Templates.Manifest` and `Preme.Templates.Checker`.
   """
 
+  @typedoc """
+  Normalized compile-time signature captured for a single `def` or `defp` clause.
+
+    * `:head` — formatted argument patterns from the clause head.
+    * `:guards` — formatted guard expressions.
+    * `:regexes` — unique regex literals and `Regex.compile`/`Regex.compile!` calls.
+    * `:allowed_keys` — unique literal or module-attribute key allowlists checked
+      in the clause body.
+    * `:opt_reads` — sorted unique literal map keys read via `Map.get/2`,
+      `Map.fetch/2`, `Map.fetch!/2`, `Map.has_key?/2`, or `Access.get/2`.
+    * `:body_patterns` — unique discriminating patterns from `case`, `cond`,
+      anonymous `fn`, and `if` expressions in the body.
+  """
   @type clause_record :: %{
           head: [String.t()],
           guards: [String.t()],
@@ -19,6 +37,21 @@ defmodule Preme.Templates.ClauseRecorder do
           body_patterns: [String.t()]
         }
 
+  @doc """
+  Installs compile-time clause recording on the calling module and defines a
+  `__manifest_clauses__/0` callback via `@before_compile`.
+
+  ## Options
+
+    * `:functions` — list of function names (`atom`) or `{name, arity}` tuples to
+      record. Defaults to `[]`.
+    * `:prefixes` — list of function-name string prefixes to record. Defaults to `[]`.
+    * `:record_body?` — whether to walk each matching clause body for regexes,
+      key allowlists, option reads, and branch patterns. Defaults to `true`.
+    * `:include` — list of other modules using `ClauseRecorder` whose
+      `__manifest_clauses__/0` maps are merged into the calling module's output
+      (raising on duplicate `"name/arity"` keys). Defaults to `[]`.
+  """
   defmacro __using__(opts) do
     functions = Keyword.get(opts, :functions, [])
     prefixes = Keyword.get(opts, :prefixes, [])
@@ -39,6 +72,7 @@ defmodule Preme.Templates.ClauseRecorder do
     end
   end
 
+  # Elixir `@on_definition` callback; records matching `def`/`defp` clauses into `@__cr_clauses__`.
   @doc false
   def __on_definition__(env, kind, name, args, guards, body) when kind in [:def, :defp] do
     cfg = Module.get_attribute(env.module, :__cr_config__)
@@ -55,6 +89,8 @@ defmodule Preme.Templates.ClauseRecorder do
 
   def __on_definition__(_env, _kind, _name, _args, _guards, _body), do: :ok
 
+  # Elixir `@before_compile` callback; emits `__manifest_clauses__/0` for manifest introspection.
+  @doc false
   defmacro __before_compile__(env) do
     grouped =
       env.module
@@ -87,6 +123,8 @@ defmodule Preme.Templates.ClauseRecorder do
       Enum.any?(prefixes, &String.starts_with?(name_str, &1))
   end
 
+  # Drop catch-all clauses whose heads are plain variables with no guards or
+  # body-level dispatch signals; they carry no structural signature.
   defp keep_record?(args, guards, record) do
     not all_plain_vars?(args) or
       guards != [] or
@@ -136,6 +174,7 @@ defmodule Preme.Templates.ClauseRecorder do
 
   defp collapse_ws(str), do: str |> String.replace(~r/\s+/, " ") |> String.trim()
 
+  # Bodyless function heads (e.g. default-argument declarations) have a `nil` AST body.
   defp inspect_body(nil) do
     %{regexes: [], allowed_keys: [], opt_reads: [], body_patterns: []}
   end
@@ -155,6 +194,8 @@ defmodule Preme.Templates.ClauseRecorder do
     Map.delete(acc, :local_lists)
   end
 
+  # Pre-collect local `var = [...]` literal key lists so subsequent allowlist
+  # checks (`Map.keys(map) -- var`, `check_allowed_keys/3`, etc.) resolve their keys.
   defp collect_local_literal_lists(body) do
     {_ast, acc} =
       Macro.prewalk(body, %{}, fn

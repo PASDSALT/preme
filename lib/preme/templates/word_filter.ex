@@ -1,18 +1,23 @@
 defmodule Preme.Templates.WordFilter do
   @moduledoc """
-  Rules out the templates that cannot match a text, before their regexes run.
+  Fast literal-word prefilter that rules out template patterns unable to match
+  a normalized text before running their regexes.
 
-  A library has hundreds of patterns, and almost none of them match a given line. A pattern's
-  literal words ("destroy", "instead") must all be in any text it matches. So the text is split
-  into words once, and a pattern with a word that is not among them is skipped. What is left is
-  tried as before: the filter never decides that a pattern matches.
+  Every literal word in a pattern (such as `"destroy"` or `"instead"`) must
+  appear in any text the pattern matches. `Preme.Templates.Slots.compile_pattern/4`
+  precomputes each pattern's required words at load time via `required_words/2`,
+  and `Preme.Templates.Matcher` splits candidate text into words once via
+  `words/1` / `candidates/2` to skip impossible entries. The filter is strictly
+  sound (it may allow false positives that the regex then rejects, but never
+  discards a real match).
 
-  Words are runs of ASCII letters, in lower case.
+  Words are contiguous runs of lowercased ASCII letters (`[a-z]+`).
   """
 
+  @typedoc "Set of lowercased ASCII letter runs extracted from a text."
   @type words :: MapSet.t(String.t())
 
-  @doc "The words of `text`."
+  @doc "Extracts the `MapSet` of lowercased ASCII letter runs (`[a-z]+`) from `text`."
   @spec words(String.t()) :: words()
   def words(text) when is_binary(text) do
     text
@@ -22,11 +27,13 @@ defmodule Preme.Templates.WordFilter do
   end
 
   @doc """
-  The words every match of a pattern must contain, longest first.
+  Computes the deduplicated list of lowercased ASCII words (ordered longest
+  first by byte size) that any start-anchored match of `parts` must contain.
 
-  `parts` is the pattern in order, each part `{:literal, text}` or `:slot`. A word that touches a
-  slot is left out, since the slot's text could extend it ("{n:number}th"). So is one that ends
-  the pattern, unless `anchor_end?` says that the match ends there too.
+  `parts` is the parsed pattern sequence of `{:literal, text}` and `:slot`
+  elements. Any word touching a `:slot` boundary is omitted because slot text
+  could extend it (such as `"{n:number}th"`), and a word at the end of the
+  final literal is omitted unless `anchor_end?` is `true`.
   """
   @spec required_words([{:literal, String.t()} | :slot], boolean()) :: [String.t()]
   def required_words(parts, anchor_end?) when is_list(parts) do
@@ -52,7 +59,11 @@ defmodule Preme.Templates.WordFilter do
         do: binary_part(text, start, len)
   end
 
-  @doc "False if a pattern from `Slots.compile_pattern/4` cannot match a text with these words."
+  @doc """
+  Returns `false` if a compiled pattern map carries `:required_words` with any
+  word absent from `words`, and `true` otherwise (including when
+  `:required_words` is omitted).
+  """
   @spec may_match?(map(), words()) :: boolean()
   def may_match?(%{required_words: required}, words),
     do: Enum.all?(required, &MapSet.member?(words, &1))
@@ -60,8 +71,9 @@ defmodule Preme.Templates.WordFilter do
   def may_match?(_compiled, _words), do: true
 
   @doc """
-  The entries (clauses, abilities or prefixes) of which some pattern may match `text`, or the
-  start of it, in their own order.
+  Filters template `entries` (clauses, abilities, or prefixes) to those whose
+  `:compiled`, `:compiled_no_dot`, or `:compiled_alts` patterns may match
+  `text`, preserving the original entry order.
   """
   @spec candidates([map()], String.t()) :: [map()]
   def candidates(entries, text) when is_list(entries) and is_binary(text) do

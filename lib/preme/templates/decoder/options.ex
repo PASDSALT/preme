@@ -1,5 +1,15 @@
 defmodule Preme.Templates.Decoder.Options do
-  @moduledoc false
+  @moduledoc """
+  Decodes structured option maps, durations, token specifications, layer 4
+  type-change specs, and auxiliary scalar/list fields for effect instructions.
+
+  Called by `Preme.Templates.Decoder.Instructions` when decoding options for
+  ops such as `look_top_and_pick`, `choose_and_move`, `search_library`,
+  `cast_from_objects`, `create_token`, `manifest`, `create_delayed_trigger`,
+  and continuous/prevention `register_effect` instructions. Clauses are
+  recorded at compile time via `Preme.Templates.ClauseRecorder` for
+  `Preme.Templates.Loader.__manifest_clauses__/0`.
+  """
   use Preme.Templates.ClauseRecorder, prefixes: ["decode_", "do_decode_"]
 
   alias Preme.Subtypes
@@ -30,6 +40,12 @@ defmodule Preme.Templates.Decoder.Options do
       maybe_put_true: 3
     ]
 
+  @doc """
+  Decodes the options map for a `look_top_and_pick` instruction.
+
+  Defaults `max` to `1`, `destination` to `:hand`, `reveal` and `reveal_all` to
+  `false`, `up_to` to `true`, and `rest_destination` to `:bottom_random`.
+  """
   def decode_look_pick_opts(opts_raw) when is_map(opts_raw) do
     allowed = [
       "max",
@@ -56,6 +72,7 @@ defmodule Preme.Templates.Decoder.Options do
          {:ok, max_mv} <- decode_optional_map_field(opts_raw, "max_mv", &decode_value_ir/1),
          {:ok, lib_owner} <-
            decode_optional_map_field(opts_raw, "library_owner", &decode_subject_ir/1) do
+      # Runtime defaults :up_to? to true, so emit it only when explicitly false.
       base =
         %{max: max, destination: dest, reveal?: reveal?, rest_destination: rest_dest}
         |> maybe_put_true(:reveal_all?, reveal_all?)
@@ -88,6 +105,11 @@ defmodule Preme.Templates.Decoder.Options do
   defp decode_rest_destination("bottom_any_order"), do: {:ok, :bottom_any_order}
   defp decode_rest_destination(other), do: {:error, {:unknown_rest_destination, other}}
 
+  @doc """
+  Decodes a continuous- or replacement-effect duration into a `$slot` reference
+  or a closed atom from `Preme.Templates.Decoder.Tables.duration_atoms/0`
+  (CR 611.2a).
+  """
   def decode_duration_ir(str) when is_binary(str) do
     case decode_slot_ref(str) do
       {:ok, ref} -> {:ok, ref}
@@ -97,6 +119,13 @@ defmodule Preme.Templates.Decoder.Options do
 
   def decode_duration_ir(other), do: {:error, {:invalid_duration_ir, other}}
 
+  @doc """
+  Decodes the options map for a `choose_and_move` instruction.
+
+  Rejects combining `"min"` and `"up_to"`. When `"up_to"` is `true`, `:min` is
+  set to `0`; when `"up_to"` is `false`, `:min` is locked to the decoded `:max`
+  (defaulting to `1`) after all keys are processed.
+  """
   def decode_choose_and_move_opts(opts_raw) do
     if Map.has_key?(opts_raw, "min") and Map.has_key?(opts_raw, "up_to") do
       {:error, {:conflicting_choose_and_move_opts, opts_raw}}
@@ -167,12 +196,23 @@ defmodule Preme.Templates.Decoder.Options do
     "opponent" => :opponent
   }
 
+  @doc """
+  Decodes the turn-owner filter for a step-based delayed trigger (`"any"`,
+  `"you"`, `"controller"`, or `"opponent"`).
+  """
   def decode_delayed_step_filter(f),
     do: fetch_closed(@delayed_step_filter_atoms, f, :invalid_delayed_step_filter)
 
+  @doc """
+  Decodes an optional subject expression, returning `{:ok, nil}` for `nil`.
+  """
   def decode_optional_subject_ir(nil), do: {:ok, nil}
   def decode_optional_subject_ir(raw), do: decode_subject_ir(raw)
 
+  @doc """
+  Decodes an optional positive integer `min_turn_offset` for delayed triggers
+  that wait past the current turn (e.g., "at the beginning of your next upkeep").
+  """
   def decode_optional_min_turn_offset(nil), do: {:ok, nil}
 
   def decode_optional_min_turn_offset(n) when is_integer(n) and n > 0, do: {:ok, n}
@@ -180,6 +220,10 @@ defmodule Preme.Templates.Decoder.Options do
   def decode_optional_min_turn_offset(other),
     do: {:error, {:invalid_min_turn_offset, other}}
 
+  @doc """
+  Decodes a combat-damage filter flag (`"any"`, a boolean, or a `$slot`
+  reference) for prevention shields.
+  """
   def decode_combat_flag_or_ref("any"), do: {:ok, :any}
   def decode_combat_flag_or_ref(true), do: {:ok, true}
   def decode_combat_flag_or_ref(false), do: {:ok, false}
@@ -190,6 +234,10 @@ defmodule Preme.Templates.Decoder.Options do
 
   def decode_combat_flag_or_ref(other), do: {:error, {:invalid_combat_flag, other}}
 
+  @doc """
+  Decodes the mutually exclusive `"to"` (recipient) or `"from"` (source) party
+  of a finite prevention shield (CR 615.7), returning `{:ok, :to | :from, subj}`.
+  """
   def decode_prevention_party(%{"to" => _, "from" => _} = raw),
     do: {:error, {:ambiguous_prevention_party, raw}}
 
@@ -203,10 +251,17 @@ defmodule Preme.Templates.Decoder.Options do
 
   def decode_prevention_party(raw), do: {:error, {:missing_prevention_party, raw}}
 
+  @doc """
+  Decodes a delayed trigger expiry policy (`"end_of_turn"` or `"never"`).
+  """
   def decode_expiry("end_of_turn"), do: {:ok, :end_of_turn}
   def decode_expiry("never"), do: {:ok, :never}
   def decode_expiry(other), do: {:error, {:invalid_expiry, other}}
 
+  @doc """
+  Decodes a list of `[counter_kind, count]` pairs into `[{kind_ir, value_ir}]`
+  tuples (e.g., counters placed when moving an object onto the battlefield).
+  """
   def decode_counter_pairs(list) when is_list(list) do
     Enum.reduce_while(list, {:ok, []}, fn
       [kind_raw, count_raw], {:ok, acc} ->
@@ -224,6 +279,10 @@ defmodule Preme.Templates.Decoder.Options do
 
   def decode_counter_pairs(other), do: {:error, {:invalid_counter_pairs, other}}
 
+  @doc """
+  Decodes a list of supertype strings via
+  `Preme.Templates.Decoder.Tables.supertype_atoms/0`.
+  """
   def decode_supertypes_ir(list) when is_list(list) do
     Enum.reduce_while(list, {:ok, []}, fn st, {:ok, acc} ->
       case fetch_closed(Tables.supertype_atoms(), st, :unknown_supertype) do
@@ -233,6 +292,10 @@ defmodule Preme.Templates.Decoder.Options do
     end)
   end
 
+  @doc """
+  Decodes a keyword list (`[]`, a `$slot` reference, or a list of keyword
+  entries decoded via `Preme.Templates.Decoder.Costs.decode_keyword_entry_ir/1`).
+  """
   def decode_keywords_ir([]), do: {:ok, []}
 
   def decode_keywords_ir(str) when is_binary(str) do
@@ -250,6 +313,12 @@ defmodule Preme.Templates.Decoder.Options do
 
   def decode_keywords_ir(other), do: {:error, {:invalid_keywords_ir, other}}
 
+  @doc """
+  Decodes the options map for a `search_library` instruction (CR 701.23).
+
+  Requires `"max"` and `"destination"`. Defaults `up_to`, `tapped`, `reveal`,
+  and `link_to_source` to `false`, and `shuffle` to `true`.
+  """
   def decode_search_opts(opts_raw) when is_map(opts_raw) do
     allowed = ["max", "up_to", "destination", "tapped", "reveal", "shuffle", "link_to_source"]
     extra = Map.keys(opts_raw) -- allowed
@@ -287,6 +356,11 @@ defmodule Preme.Templates.Decoder.Options do
     end
   end
 
+  @doc """
+  Decodes the options map for a `cast_from_objects` instruction (`without_paying`,
+  `any_number`, and optional `from_zone`, `max_casts`, `spell_filter`, and
+  `max_mana_value`). Allowed keys are validated by the caller.
+  """
   def decode_cast_from_objects_opts(opts_raw) do
     wp? = Map.get(opts_raw, "without_paying", false)
     an? = Map.get(opts_raw, "any_number", false)
@@ -324,6 +398,15 @@ defmodule Preme.Templates.Decoder.Options do
 
   defp decode_max_mv_opt(other), do: {:error, {:invalid_max_mana_value, other}}
 
+  @doc """
+  Decodes a custom token specification (`"$slot"` or a map of token
+  characteristics, CR 111.3).
+
+  Requires `"colors"`, `"types"`, and `"subtypes"`. Enforces that creature and
+  Vehicle tokens provide both `"power"` and `"toughness"`, rejects partial P/T
+  pairs, rejects duplicate card types, and verifies literal subtypes are
+  correlated with the token's card types (CR 205.3).
+  """
   def decode_custom_token_spec_ir(str) when is_binary(str),
     do: decode_slot_ref_only(str, :invalid_token_spec_ref)
 
@@ -367,6 +450,8 @@ defmodule Preme.Templates.Decoder.Options do
 
   def decode_custom_token_spec_ir(other), do: {:error, {:invalid_token_spec_ref, other}}
 
+  # CR 111.3 / CR 302.4a: Creature and Vehicle tokens must define both power
+  # and toughness; partial P/T pairs are invalid for any token.
   defp validate_literal_token_pt_pair(nil, nil, types, subtypes, raw) do
     if :creature in types or "Vehicle" in subtypes do
       {:error, {:missing_creature_token_pt, raw}}
@@ -416,6 +501,8 @@ defmodule Preme.Templates.Decoder.Options do
 
   defp decode_token_subtypes_ir(other, _types), do: {:error, {:invalid_token_subtypes_ir, other}}
 
+  # CR 205.3: Every literal subtype on a token must be a permanent subtype that
+  # belongs to at least one of the token's card types.
   defp decode_token_subtype_elem(str, types) when is_binary(str) do
     case decode_slot_ref(str) do
       {:ok, ref} ->
@@ -432,6 +519,10 @@ defmodule Preme.Templates.Decoder.Options do
 
   defp decode_token_subtype_elem(other, _types), do: {:error, {:invalid_token_subtype, other}}
 
+  @doc """
+  Decodes a non-empty token name string into either a `$slot` reference or a
+  literal name string.
+  """
   def decode_token_name_ir(str) when is_binary(str) and str != "" do
     case decode_slot_ref(str) do
       {:ok, ref} -> {:ok, ref}
@@ -441,6 +532,10 @@ defmodule Preme.Templates.Decoder.Options do
 
   def decode_token_name_ir(other), do: {:error, {:invalid_token_name_ir, other}}
 
+  @doc """
+  Decodes a `$slot` reference or a list of permanent subtypes, `$slot`
+  references, and `["chosen", "creature_type"]` entries.
+  """
   def decode_permanent_subtypes_or_ref(str) when is_binary(str),
     do: decode_slot_ref_only(str, :invalid_subtypes_ir)
 
@@ -472,9 +567,19 @@ defmodule Preme.Templates.Decoder.Options do
 
   defp decode_permanent_subtype_elem(other), do: {:error, {:unknown_subtype, other}}
 
+  @doc """
+  Decodes the boolean `once` flag on a delayed triggered ability specification.
+  """
   def decode_once_flag(b) when is_boolean(b), do: {:ok, b}
   def decode_once_flag(other), do: {:error, {:invalid_delayed_trigger_once, other}}
 
+  @doc """
+  Decodes a layer 4 `type_change` specification map (CR 613.1d, CR 205.1).
+
+  Supports `"card_types"` (`"keep"` or `["set" | "add", types]`), `"subtypes"`
+  (`"keep"` or `["set" | "add", subtypes_or_ref]`), and `"all_creature_types"`
+  (boolean). Rejects no-op specs that perform no actual type change.
+  """
   def decode_type_change_spec_ir(%{} = raw) when not is_struct(raw) do
     allowed = ["card_types", "subtypes", "all_creature_types"]
 
@@ -553,6 +658,10 @@ defmodule Preme.Templates.Decoder.Options do
 
   defp decode_type_change_subtypes(other), do: {:error, {:invalid_type_change_subtypes, other}}
 
+  @doc """
+  Decodes a `$slot` reference or a deduplicated list of color atoms (from
+  `Preme.Templates.Decoder.Tables.card_color_atoms/0`) and `$slot` references.
+  """
   def decode_colors_list_or_ref(str) when is_binary(str),
     do: decode_slot_ref_only(str, :invalid_colors_ir)
 
@@ -588,6 +697,10 @@ defmodule Preme.Templates.Decoder.Options do
 
   defp decode_color_or_ref(other), do: {:error, {:unknown_card_color, other}}
 
+  @doc """
+  Decodes a card-type string into a `$slot` reference or a closed atom from
+  `Preme.Templates.Decoder.Tables.card_type_atoms/0`.
+  """
   def decode_card_type_ref(raw) when is_binary(raw) do
     case decode_slot_ref(raw) do
       {:ok, ref} -> {:ok, ref}
@@ -597,6 +710,10 @@ defmodule Preme.Templates.Decoder.Options do
 
   def decode_card_type_ref(other), do: {:error, {:invalid_card_type, other}}
 
+  @doc """
+  Decodes the card source for a `manifest` or `cloak` instruction (`"hand"` or
+  `["library_top", count]`, CR 701.40 / CR 701.58).
+  """
   def decode_manifest_source_ir("hand"), do: {:ok, :hand}
 
   def decode_manifest_source_ir(["library_top", count_raw]) do
@@ -607,6 +724,10 @@ defmodule Preme.Templates.Decoder.Options do
 
   def decode_manifest_source_ir(other), do: {:error, {:invalid_manifest_source, other}}
 
+  @doc """
+  Decodes the options map for a `manifest` instruction (empty map or
+  `%{"then_put_counters" => [kind, count]}`).
+  """
   def decode_manifest_opts_ir(opts_raw) when map_size(opts_raw) == 0, do: {:ok, %{}}
 
   def decode_manifest_opts_ir(%{"then_put_counters" => [kind_raw, count_raw]}) do

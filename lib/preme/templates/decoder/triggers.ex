@@ -1,5 +1,15 @@
 defmodule Preme.Templates.Decoder.Triggers do
-  @moduledoc false
+  @moduledoc """
+  Decodes YAML activated and triggered ability prefix envelopes, trigger events,
+  trigger filters, and optional triggered-ability qualifiers into IR maps/tuples.
+
+  Called by `Preme.Templates.Loader` when decoding `prefixes.yaml` envelopes
+  (`decode_envelope/1`) and by `Preme.Templates.Decoder.Instructions` when
+  decoding full triggered abilities in `abilities.yaml` (`decode_trigger_event/1`,
+  `decode_trigger_filter/1`, and `decode_triggered_envelope_extras/1`). Clauses
+  are recorded at compile time via `Preme.Templates.ClauseRecorder` for
+  `Preme.Templates.Loader.__manifest_clauses__/0`.
+  """
   use Preme.Templates.ClauseRecorder, prefixes: ["decode_", "do_decode_"]
 
   alias Preme.Templates.Decoder.Tables
@@ -28,6 +38,15 @@ defmodule Preme.Templates.Decoder.Triggers do
       maybe_put_true: 3
     ]
 
+  @doc """
+  Decodes a `prefixes.yaml` ability envelope for either an activated ability
+  (CR 602.2: cost, source zones, optional timing, activation condition, mode
+  count, and per-turn activation cap) or a triggered ability (CR 603.1: event,
+  filter, optional intervening-if condition, source zones, and extra qualifiers).
+
+  Both forms default `source_zones` to `[:battlefield]` and initialize
+  `targets: []` to be populated when the prefix is paired with a clause body.
+  """
   def decode_envelope(%{"kind" => "activated", "cost" => raw_cost} = raw) do
     raw_zones = Map.get(raw, "source_zones", ["battlefield"])
     raw_timing = Map.get(raw, "timing")
@@ -106,6 +125,15 @@ defmodule Preme.Templates.Decoder.Triggers do
 
   def decode_envelope(other), do: {:error, {:invalid_prefix_envelope, other}}
 
+  @doc """
+  Decodes a trigger event specification from YAML into canonical trigger-event IR
+  (CR 603.6).
+
+  Supports bare event atoms from `Preme.Templates.Decoder.Tables.trigger_event_atoms/0`,
+  `["damage", status, recipient]` (delegated to `Preme.IR.DamageTrigger.decode/2`),
+  `["step_begins", step_or_ref]`, `["nth_card_drawn", n]`,
+  `["attacks_with_count", n]`, and composite `["any_of", events]`.
+  """
   def decode_trigger_event(str) when is_binary(str) do
     fetch_closed(Tables.trigger_event_atoms(), str, :unknown_trigger_event)
   end
@@ -147,6 +175,11 @@ defmodule Preme.Templates.Decoder.Triggers do
 
   def decode_trigger_event(other), do: {:error, {:unknown_trigger_event, other}}
 
+  @doc """
+  Decodes a trigger event filter into a `$slot` reference, a closed atom from
+  `Preme.Templates.Decoder.Tables.trigger_filter_atoms/0`, or
+  `{:predicate, pred_ir}`.
+  """
   def decode_trigger_filter(str) when is_binary(str) do
     case decode_slot_ref(str) do
       {:ok, ref} -> {:ok, ref}
@@ -165,6 +198,16 @@ defmodule Preme.Templates.Decoder.Triggers do
   @source_controller_atoms %{"opponent" => :opponent, "you" => :you}
   @sacrificer_atoms %{"controller" => :controller, "opponent" => :opponent, "any" => :any}
 
+  @doc """
+  Decodes optional triggered-ability qualifier fields from a YAML envelope or
+  ability map (such as `trigger_condition`, `source_controller`, `caster`,
+  `sacrificer`, `during`, `counter_kind`, `other_filter`, and boolean flags
+  `by_you`, `first_time_each_turn`, `other_card`, `echo`, and
+  `cumulative_upkeep`).
+
+  Only non-nil fields and `true` flags are emitted in the returned map. Callers
+  are responsible for validating allowed keys before invoking this helper.
+  """
   def decode_triggered_envelope_extras(raw) do
     with {:ok, trigger_condition} <- decode_optional_cond_ir(Map.get(raw, "trigger_condition")),
          {:ok, source_controller} <-

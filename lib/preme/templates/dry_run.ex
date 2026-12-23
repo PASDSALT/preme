@@ -1,13 +1,26 @@
 defmodule Preme.Templates.DryRun do
   @moduledoc """
-  Dry-run verifier for proposed template additions kept in a YAML file outside
-  `templates/` (Batch H, `docs/TEMPLATES.md` §19.4).
+  Dry-run verifier for proposed template additions kept in a YAML file strictly
+  outside `templates/`.
 
-  Never writes to `templates/`. Loads additions in memory with the base library,
-  reports decode and D18/D19 check errors per proposed entry (including pool-wide
-  card-name and zero-ambiguity checks), compiles the pool in parallel comparing
-  base vs. merged libraries, fails on any Foundations card/token/emblem change,
-  and prints reviewer-friendly grouped newly matched abilities with their IR.
+  Never writes to `templates/`. The pipeline:
+    1. Rejects any proposed file located inside `templates_dir`.
+    2. Loads the base library merged in memory with the proposed additions,
+       capturing per-entry decode errors.
+    3. Runs `Preme.Templates.Checker.check_all/2` against Foundations and
+       pool-wide card-name checks against the target `%Preme.CardPool{}`.
+    4. Compiles the pool in parallel comparing base vs. merged libraries,
+       collecting newly matched abilities, changed/lost abilities, card status
+       diffs, unused proposed IDs, and CR 607.2a/607.2b advisory linked-exile
+       warnings.
+    5. Checks pool-wide top-level, slot, modal-bullet, nested-body, and
+       proposed-subject ambiguity across deduplicated abilities.
+    6. Enforces Foundations invariance across all 517 cards, 30 tokens, and 2
+       emblems in `data/derived/fdn.json`.
+
+  A dry run passes (`ok?: true`) only when decode errors, template check errors,
+  pool ambiguity errors, Foundations changes, and `no_longer_compiling` cards
+  are all empty.
   """
 
   alias Preme.CardPool
@@ -23,6 +36,12 @@ defmodule Preme.Templates.DryRun do
   @chunk_size 250
   @exile_link_ref_re ~r/\b(?:exiled (?:with|by)|(?:the|an|that|each|any|those) exiled cards?)\b/i
 
+  @typedoc """
+  Structured outcome returned inside `{:ok, result}` by `run/3`, including
+  validation errors, ambiguity failures, Foundations invariance results,
+  advisory CR 607.2a/607.2b linked-exile warnings, and per-ability / per-card
+  base-vs-merged diffs.
+  """
   @type result :: %{
           ok?: boolean(),
           proposed_path: Path.t(),
@@ -108,7 +127,16 @@ defmodule Preme.Templates.DryRun do
     end
   end
 
-  @doc "Formats a dry-run result for human review on stdout."
+  @doc """
+  Formats a dry-run `result()` for human review on stdout.
+
+  Options:
+    * `:sample` — maximum example card names printed per grouped text/IR pair
+      (default `5`)
+    * `:ungrouped` — when `true`, list every newly matched ability individually
+      instead of grouping by proposed template ID and semantic IR (default
+      `false`)
+  """
   @spec format(result(), keyword()) :: String.t()
   def format(res, opts \\ []) do
     sample_n = Keyword.get(opts, :sample, 5)
@@ -147,8 +175,9 @@ defmodule Preme.Templates.DryRun do
   end
 
   @doc """
-  Writes machine-readable JSONL of every newly matched and changed ability
-  (with full JSON-serialized IR) plus card diff records to `path`.
+  Writes machine-readable JSONL records to `path` for every newly matched
+  ability (with inspected IR), advisory exile-link warning, changed/lost
+  ability, and card compilation status transition.
   """
   @spec write_jsonl(result(), Path.t()) :: :ok
   def write_jsonl(res, path) when is_binary(path) do

@@ -2,9 +2,10 @@ defmodule Preme.Templates.AbilityWords do
   @moduledoc """
   Closed CR 207.2c ability-word table (2026-11-06 Comprehensive Rules).
 
-  Ability words have no rules meaning (CR 207.2c). `strip_prefix/1` removes a
-  leading `<AbilityWord> — ` prefix strictly when `<AbilityWord>` is in CR
-  207.2c, leaving modal headers like `"Choose one —"` untouched.
+  Ability words have no rules meaning (CR 207.2c). Called by
+  `Preme.Templates.Normalizer` during line normalization to strip a leading
+  `<AbilityWord> — ` prefix strictly when `<AbilityWord>` appears in CR 207.2c,
+  leaving modal headers such as `"Choose one —"` untouched.
   """
 
   use Preme.Templates.ClauseRecorder, functions: [:strip_prefix]
@@ -89,7 +90,10 @@ defmodule Preme.Templates.AbilityWords do
                   Regex.compile!("\\A(?i:" <> alt <> ") — ")
                 )
 
-  @doc "Returns the CR 207.2c ability-word table for the compiler manifest."
+  @doc """
+  Returns the sorted CR 207.2c ability-word list and compiled prefix regex
+  source for the compiler manifest.
+  """
   @spec manifest_tables() :: map()
   def manifest_tables do
     %{
@@ -99,7 +103,8 @@ defmodule Preme.Templates.AbilityWords do
   end
 
   @doc """
-  Strips a leading CR 207.2c `<AbilityWord> — ` prefix from `text`, if present.
+  Strips a leading CR 207.2c `<AbilityWord> — ` prefix (case-insensitive) from
+  `text`, returning `text` unchanged when no recognized ability word leads it.
   """
   @spec strip_prefix(String.t()) :: String.t()
   def strip_prefix(text) when is_binary(text) do

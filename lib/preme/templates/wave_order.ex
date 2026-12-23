@@ -1,21 +1,25 @@
 defmodule Preme.Templates.WaveOrder do
   @moduledoc """
-  Greedy wave-order planner for staged template additions (`data/pass/wave-proposed.yaml`).
+  Greedy wave-order planner for staged template additions kept in a YAML file
+  outside `templates/` (such as `data/pass/wave-proposed.yaml`).
 
-  Given a proposed additions YAML file outside `templates/` and a `%Preme.CardPool{}`,
-  computes:
+  Given a proposed additions file and a `%Preme.CardPool{}`, compares base vs.
+  merged compilation across the pool and computes:
     * `order` — every staged entry (prefixes, clauses, abilities, flat subjects,
-      subject parts, combinators, and keywords) ordered greedily by the number of
-      pool cards completed at each step given the entries chosen before it, with
-      entries that complete no card at any step placed last ordered by matched
-      pool ability count;
+      subject parts, combinators, and keywords) ordered greedily by how many
+      additional pool cards compile immediately when that entry is added after
+      prior entries (breaking ties by cards reduced from two remaining
+      dependencies to one, total remaining dependent cards, pool-wide matched
+      ability count, and ID). Co-required bridge entries appear as needed to
+      unlock multi-entry cards; entries that complete no card at any step are
+      placed last ordered by matched pool ability count.
     * `cards` — every pool card that the staged set makes compile, with the rank
-      at which it completes and the staged entries it needs.
+      at which it completes and the staged entries it requires.
 
-  For each completing step, picks the canonical pool card a template writer should
-  cite under D5: a card that compiles in full with the entries up to that step,
-  uses the entry on a normalized ability line shared by the most pool cards,
-  preferring cards with no ruling of their own (`cards_sharing < 3`).
+  For each completing step, picks a canonical pool card to cite in a template
+  scenario: a card that compiles in full with the entries up to that step, uses
+  the entry on a normalized ability line shared by the most pool cards, and
+  prefers cards with no card-specific ruling (`cards_sharing < 3`).
   """
 
   alias Preme.CardPool
@@ -50,6 +54,10 @@ defmodule Preme.Templates.WaveOrder do
     "needed_entries"
   ]
 
+  @typedoc """
+  One ranked staged template entry in `result.order`, including immediate and
+  cumulative completed-card counts plus the selected citation card (if any).
+  """
   @type entry_row :: %{
           rank: pos_integer(),
           id: String.t(),
@@ -63,6 +71,7 @@ defmodule Preme.Templates.WaveOrder do
           cite_own_rulings: boolean() | nil
         }
 
+  @typedoc "A newly compiling card row in `result.cards` with its completion rank and needed staged entries."
   @type card_row :: %{
           rank: pos_integer(),
           name: String.t(),
@@ -71,6 +80,7 @@ defmodule Preme.Templates.WaveOrder do
           needed_entries: [String.t()]
         }
 
+  @typedoc "Complete greedy wave-order plan returned by `build/3` and `compute/6`."
   @type result :: %{
           proposed_path: Path.t() | nil,
           pool: atom(),
@@ -209,7 +219,8 @@ defmodule Preme.Templates.WaveOrder do
 
   @doc """
   Validates that `out_path` does not target `templates/`, `oracle/`, or `lib/`
-  under `root` (D19).
+  under `root`, preventing planning outputs from overwriting source templates,
+  scenarios, or engine code.
   """
   @spec validate_out_path(Path.t(), Path.t()) :: :ok | {:error, term()}
   def validate_out_path(out_path, root \\ File.cwd!())
@@ -543,6 +554,9 @@ defmodule Preme.Templates.WaveOrder do
 
   defp pick_best_entry(stats, _pool_ability_counts) when map_size(stats) == 0, do: nil
 
+  # Tie-break order: most immediate completions (`c1`), most cards reduced from
+  # 2 remaining needs to 1 (`c2`), most total remaining dependent cards, highest
+  # pool-wide matched ability count, then deterministic entry ID.
   defp pick_best_entry(stats, pool_ability_counts) do
     stats
     |> Enum.min_by(fn {id, {c1, c2, total}} ->

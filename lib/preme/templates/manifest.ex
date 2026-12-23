@@ -1,12 +1,17 @@
 defmodule Preme.Templates.Manifest do
   @moduledoc """
-  Code-generated manifest of everything the PREME template compiler (`Loader`,
-  `Slots`, `Matcher`) accepts (Batch H, `docs/TEMPLATES.md` §19.3).
+  Code-generated manifest of everything the PREME template compiler accepts.
 
-  Reads exclusively from `Loader.manifest_tables/0`, `Slots.manifest_tables/0`,
-  `Matcher.manifest_tables/0`, and their compile-time `ClauseRecorder` AST
-  records (`__manifest_clauses__/0`), so the manifest cannot drift from the
-  implementation.
+  Reads exclusively from the `manifest_tables/0` accessors and compile-time
+  `ClauseRecorder` AST snapshots (`__manifest_clauses__/0`) of `Loader`,
+  `Slots`, `Matcher`, `Normalizer`, `AbilityWords`, `SubjectGrammar`, and
+  `SubjectGrammar.Parser`, together with `CreatureTypes` and `Subtypes`. Because
+  the manifest is derived directly from live code and tables, it cannot drift
+  from the implementation.
+
+  `check_snapshot/1` compares the live manifest against the committed JSON
+  ratchet (`baselines/compiler_manifest.json`) so changes to accepted slots,
+  subjects, predicates, IR terms, or normalization rules are caught explicitly.
   """
 
   alias Preme.Subtypes
@@ -21,6 +26,8 @@ defmodule Preme.Templates.Manifest do
 
   @default_snapshot_path "baselines/compiler_manifest.json"
 
+  # Loader clause keys placed into dedicated manifest sections; any remaining
+  # recorded Loader functions are emitted automatically under `"helper_decoders"`.
   @categorized_loader_clauses MapSet.new([
                                 "decode_subject_ir/1",
                                 "decode_subject_entry_ir/2",
@@ -58,7 +65,13 @@ defmodule Preme.Templates.Manifest do
 
   @doc """
   Builds the complete, deterministic compiler manifest map directly from
-  `Loader`, `Slots`, `Matcher`, `Normalizer`, and `AbilityWords`.
+  `Loader`, `Slots`, `Matcher`, `Normalizer`, `AbilityWords`, `SubjectGrammar`,
+  `SubjectGrammar.Parser`, `CreatureTypes`, and `Subtypes`.
+
+  The returned map is schema version `1` with top-level sections `"slots"`,
+  `"subjects"`, `"subject_grammar"`, `"predicates"`, `"ir_terms"`,
+  `"durations"`, `"trigger_events"`, `"counter_kinds"`, `"cost_elements"`,
+  `"prefixes_and_clauses"`, and `"normalization"`.
   """
   @spec build() :: map()
   def build do
@@ -229,8 +242,13 @@ defmodule Preme.Templates.Manifest do
   end
 
   @doc """
-  Compares `current_manifest` against the committed JSON snapshot at `snapshot_path`.
-  Returns `:ok` or `{:error, diff_summary}`.
+  Compares the live manifest from `build/0` against the committed JSON snapshot
+  at `snapshot_path`.
+
+  Returns `:ok` on byte-identical canonical JSON,
+  `{:error, {:manifest_drift, diff}}` with dot-separated changed/added/removed
+  paths on drift, or `{:error, {:snapshot_read_error, path, reason}}` on I/O
+  failure.
   """
   @spec check_snapshot(Path.t()) :: :ok | {:error, term()}
   def check_snapshot(snapshot_path \\ default_snapshot_path()) do

@@ -1,22 +1,38 @@
 defmodule Preme.CardDefinition do
   @moduledoc """
-  Static printed characteristics and compiled abilities loaded at run time
-  from Scryfall bulk card data (D18).
+  Static printed characteristics and compiled abilities loaded at run time from
+  Scryfall bulk card data.
 
-  `meld_result?` tags the combined back face of a meld pair (CR 713.1b, 713.5a),
-  which Scryfall emits as its own `layout: "meld"` record but is not a standalone
-  card that may be included in a deck (CR 108.2a).
+  A `%Preme.CardDefinition{}` is immutable once constructed by `Preme.CardLoader`
+  and serves as the blueprint for in-game objects and deck-legality checks:
 
-  `deck_rules` and `unreadable_deck_rules` carry the card's deck-construction
-  copy limits (CR 100.2a), read through the template library independently of
-  whether the card's other lines compile, so `Preme.Deck` can judge deck
-  legality for cards the engine cannot play yet.
+    * `oracle_id`, `name`, and `layout` identify the Scryfall record.
+    * `meld_result?` tags the combined back face of a meld pair (CR 713.1b,
+      CR 713.5a), which Scryfall emits as its own `"meld"` layout record but is
+      not a standalone card that may be included in a deck (CR 108.2a).
+    * `faces` holds per-face printed characteristics and line-offset compiled
+      abilities for multi-face layouts (`"adventure"`, `"modal_dfc"`,
+      `"split"`). Top-level fields mirror face 1; use `effective_base/3` to
+      resolve zone- and face-dependent printed characteristics.
+    * `station_pt` stores a station card's printed power and toughness while
+      leaving `power` and `toughness` `nil` off-battlefield and below threshold
+      (CR 722.2c).
+    * `deck_rules` and `unreadable_deck_rules` carry the card's
+      deck-construction copy limits (CR 100.2a), extracted through
+      `Preme.Templates.extract_deck_rules/3` independently of whether the
+      card's other lines compile, so `Preme.Deck` can validate legality for
+      cards the engine cannot play yet.
+    * `supported?` and `unsupported_reason` record whether every ability line
+      compiled cleanly for gameplay.
   """
 
   alias Preme.IR
   alias Preme.ManaCost
 
+  @typedoc "CR 205.4 supertype atom."
   @type supertype :: :basic | :legendary | :snow | :world | :ongoing
+
+  @typedoc "CR 205.2 card type atom (`\"Tribal\"` normalizes to `:kindred`)."
   @type card_type ::
           :artifact
           | :battle
@@ -33,10 +49,17 @@ defmodule Preme.CardDefinition do
           | :scheme
           | :sorcery
           | :vanguard
+
+  @typedoc "Printed numeric stat, dynamic expression string (such as `\"*\"` or `\"1+*\"`), or `nil`."
   @type stat_value :: integer() | {:dynamic, String.t()} | nil
 
+  @typedoc "1-based `{line, normalized_text}` pair for a deck-construction line that could not be read unambiguously."
   @type unreadable_deck_rule :: {pos_integer(), String.t()}
 
+  @typedoc """
+  Printed characteristics and compiled abilities of a single card face,
+  including its `line_offset` and `raw_line_count` within multi-face text.
+  """
   @type face_def :: %{
           required(:name) => String.t(),
           required(:mana_cost) => ManaCost.normalized() | nil,
@@ -57,6 +80,7 @@ defmodule Preme.CardDefinition do
           required(:raw_line_count) => non_neg_integer()
         }
 
+  @typedoc "Immutable card, token, or emblem definition struct."
   @type t :: %__MODULE__{
           oracle_id: String.t(),
           name: String.t(),
@@ -113,8 +137,9 @@ defmodule Preme.CardDefinition do
   @color_order Preme.ManaTypes.colors()
 
   @doc """
-  Returns the 1-based face map for multi-face cards (`1` or `2`), or a face view
-  of a single-faced card when `face == 1`.
+  Returns `{:ok, face_def}` for a 1-based face index (`1` or `2` on multi-face
+  cards), synthesizing a face view from top-level fields when `faces` is empty
+  and `face == 1`. Returns `:error` if the face index is out of range.
   """
   @spec face_at(t(), pos_integer()) :: {:ok, face_def()} | :error
   def face_at(%__MODULE__{faces: [_ | _] = faces}, face) when is_integer(face) and face >= 1 do
@@ -150,9 +175,20 @@ defmodule Preme.CardDefinition do
   def face_at(%__MODULE__{}, _face), do: :error
 
   @doc """
-  CR 709.3–709.4 / CR 712.6 / CR 716.3–716.4: Returns `{face_def, split_names}`
-  representing the printed characteristics of `card` in `zone` with `active_face`.
-  `split_names` is `[f1.name, f2.name]` for off-stack split cards and `nil` otherwise.
+  Returns `{effective_card, split_names}` representing the printed
+  characteristics of `card` in `zone` with `active_face` (CR 709.3–709.4,
+  CR 712.6, CR 716.3–716.4).
+
+    * Single-face cards (`faces: []`) and other layouts return `{card, nil}`.
+    * `"adventure"` cards use face 2 on `:stack` when `active_face == 2` and
+      face 1 everywhere else.
+    * `"modal_dfc"` cards use face 1 or face 2 on `:stack` and `:battlefield`
+      according to `active_face`, and face 1 in all other zones.
+    * `"split"` cards use the cast half on `:stack` when `active_face` is `1`
+      or `2`; off the stack (or on `:stack` with `active_face == :both`, e.g.
+      fused spells under CR 702.102d) they return a merged `%CardDefinition{}`
+      combining mana costs, mana values, types, colors, and abilities, paired
+      with `split_names = [f1.name, f2.name]`.
   """
   @spec effective_base(t(), term(), pos_integer() | :both) :: {t(), [String.t()] | nil}
   def effective_base(%__MODULE__{faces: []} = card, _zone, _active_face), do: {card, nil}
@@ -219,7 +255,9 @@ defmodule Preme.CardDefinition do
   def effective_base(%__MODULE__{} = card, _zone, _active_face), do: {card, nil}
 
   @doc """
-  CR 716.2a: True iff `card` is an adventurer card (has alternative Adventure characteristics).
+  Returns `true` iff `card` is an adventurer card with alternative adventure
+  characteristics on its second face (CR 716.2a). Returns `false` for `nil` and
+  all other layouts.
   """
   @spec has_adventure?(t() | nil) :: boolean()
   def has_adventure?(%__MODULE__{layout: "adventure", faces: [_f1, %{subtypes: sts}]}),
@@ -228,7 +266,8 @@ defmodule Preme.CardDefinition do
   def has_adventure?(_), do: false
 
   @doc """
-  Returns the non-empty Oracle lines of `card` across all faces in face order.
+  Returns the non-empty `oracle_text` lines of `card` across all faces in face
+  order, splitting on `\\r?\\n`.
   """
   @spec all_oracle_lines(t()) :: [String.t()]
   def all_oracle_lines(%__MODULE__{faces: [_ | _] = faces}) do
@@ -238,8 +277,9 @@ defmodule Preme.CardDefinition do
   def all_oracle_lines(%__MODULE__{oracle_text: text}), do: oracle_lines(text)
 
   @doc """
-  Applies a single face's printed characteristics onto a `%CardDefinition{}` while
-  retaining `oracle_id`, `layout`, and `faces`.
+  Copies a single `face_def`'s printed characteristics and compiled abilities
+  onto `card` while retaining `oracle_id`, `layout`, `faces`, `meld_result?`,
+  deck-construction rules, and support status.
   """
   @spec apply_face(t(), face_def()) :: t()
   def apply_face(%__MODULE__{} = card, %{} = face) do

@@ -1,5 +1,18 @@
 defmodule Preme.Templates.Decoder.Tables do
-  @moduledoc false
+  @moduledoc """
+  Closed compile-time lookup tables and guardrail lists for YAML template decoding.
+
+  Consumed by `Preme.Templates.Loader` and all sibling `Preme.Templates.Decoder.*`
+  modules so every string-to-atom conversion during template loading goes through
+  a finite compile-time map instead of minting atoms at runtime.
+
+  `Preme.Templates.Loader.manifest_tables/0` delegates directly to
+  `manifest_tables/0` here so manifest snapshots and gap checks read from the
+  same tables as the decoder.
+  """
+
+  # Required YAML files loaded from a template directory (subject_parts.yaml is
+  # loaded separately depending on manifest schema_version).
   @files [
     "manifest.yaml",
     "keywords.yaml",
@@ -9,6 +22,7 @@ defmodule Preme.Templates.Decoder.Tables do
     "abilities.yaml"
   ]
 
+  # Standalone keywords accepted in keywords.yaml and keyword lists.
   @keyword_atoms %{
     "flying" => :flying,
     "reach" => :reach,
@@ -75,6 +89,8 @@ defmodule Preme.Templates.Decoder.Tables do
     "aftermath" => :aftermath
   }
 
+  # Parameterized or non-bare keywords recognized in predicate `["keyword", k]`
+  # queries even though they are not standalone entries in keywords.yaml.
   @queryable_keyword_atoms %{
     "cycling" => :cycling,
     "echo" => :echo,
@@ -127,6 +143,7 @@ defmodule Preme.Templates.Decoder.Tables do
     "multi_target_object" => :multi_target_object
   }
 
+  # Subject domains whose IR entries decode as predicates rather than subjects.
   @predicate_domains [:static_singular, :static_plural, :enchant, :attached_creature]
   @allowed_subject_slot_types [
     :pos_number,
@@ -138,6 +155,7 @@ defmodule Preme.Templates.Decoder.Tables do
     :counter_kind,
     :keyword
   ]
+  # Named `let` bindings permitted across effect instructions and value/condition IR.
   @let_var_atoms %{
     "destroyed" => :destroyed,
     "milled" => :milled,
@@ -362,6 +380,7 @@ defmodule Preme.Templates.Decoder.Tables do
     "lose" => :lose
   }
 
+  # Static replacement and battlefield-entry event/target/transform vocabularies.
   @replacement_event_atoms %{
     "enters_battlefield" => :enters_battlefield,
     "turned_face_up" => :turned_face_up
@@ -470,6 +489,8 @@ defmodule Preme.Templates.Decoder.Tables do
     "map" => :map
   }
 
+  # Counter-kind strings exported to manifest_tables/0 (runtime decoding in
+  # Expressions.decode_counter_kind_ir/1 validates against Preme.Characteristics).
   @counter_kind_strings MapSet.new([
                           "+1/+1",
                           "-1/-1",
@@ -505,51 +526,93 @@ defmodule Preme.Templates.Decoder.Tables do
     :seq
   ]
 
+  # --- Internal table accessors for Loader and sibling Decoder.* modules ---
+
+  @doc false
   def files, do: @files
+  @doc false
   def keyword_atoms, do: @keyword_atoms
+  @doc false
   def queryable_keyword_atoms, do: @queryable_keyword_atoms
+  @doc false
   def verb_form_atoms, do: @verb_form_atoms
+  @doc false
   def domain_atoms, do: @domain_atoms
+  @doc false
   def predicate_domains, do: @predicate_domains
+  @doc false
   def allowed_subject_slot_types, do: @allowed_subject_slot_types
+  @doc false
   def let_var_atoms, do: @let_var_atoms
+  @doc false
   def slot_id_atoms, do: @slot_id_atoms
+  @doc false
   def timing_atoms, do: @timing_atoms
+  @doc false
   def target_constraint_atoms, do: @target_constraint_atoms
+  @doc false
   def cmp_op_atoms, do: @cmp_op_atoms
+  @doc false
   def caster_atoms, do: @caster_atoms
+  @doc false
   def during_atoms, do: @during_atoms
+  @doc false
   def ability_kind_atoms, do: @ability_kind_atoms
+  @doc false
   def zone_atoms, do: @zone_atoms
+  @doc false
   def zone_dest_atoms, do: @zone_dest_atoms
+  @doc false
   def subject_atoms, do: @subject_atoms
+  @doc false
   def predicate_atoms, do: @predicate_atoms
+  @doc false
   def card_type_atoms, do: @card_type_atoms
+  @doc false
   def supertype_atoms, do: @supertype_atoms
+  @doc false
   def card_color_atoms, do: @card_color_atoms
+  @doc false
   def controller_rel_atoms, do: @controller_rel_atoms
+  @doc false
   def owner_rel_atoms, do: @owner_rel_atoms
+  @doc false
   def duration_atoms, do: @duration_atoms
+  @doc false
   def rule_mod_atoms, do: @rule_mod_atoms
+  @doc false
   def mana_atoms, do: @mana_atoms
+  @doc false
   def life_dir_atoms, do: @life_dir_atoms
+  @doc false
   def replacement_event_atoms, do: @replacement_event_atoms
+  @doc false
   def replacement_applies_atoms, do: @replacement_applies_atoms
+  @doc false
   def replacement_transform_atoms, do: @replacement_transform_atoms
+  @doc false
   def trigger_event_atoms, do: @trigger_event_atoms
+  @doc false
   def step_atoms, do: @step_atoms
+  @doc false
   def trigger_filter_atoms, do: @trigger_filter_atoms
+  @doc false
   def continuation_mode_atoms, do: @continuation_mode_atoms
+  @doc false
   def object_stat_atoms, do: @object_stat_atoms
+  @doc false
   def search_dest_atoms, do: @search_dest_atoms
+  @doc false
   def counter_dir_atoms, do: @counter_dir_atoms
+  @doc false
   def predefined_token_atoms, do: @predefined_token_atoms
+  @doc false
   def no_dot_blocked_tags, do: @no_dot_blocked_tags
 
   @doc """
-  Returns the closed lookup tables used by `Preme.Templates.Loader` so the
-  compiler manifest and mechanical gap checks read directly from the loader's
-  own definitions without drift.
+  Returns the map of closed lookup tables and guardrail lists exposed via
+  `Preme.Templates.Loader.manifest_tables/0` for compiler manifest snapshots
+  and mechanical gap checks.
   """
   @spec manifest_tables() :: map()
   def manifest_tables do

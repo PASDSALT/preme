@@ -1,18 +1,24 @@
 defmodule Preme.Templates.MeaningDump do
   @moduledoc """
-  Deterministic meaning-review dump generator for D5 Tier 1 blind review
-  (`docs/TEMPLATES.md` §21.3).
+  Deterministic meaning-review dump generator for auditing compiled card
+  abilities against their Oracle text, official rulings, and runtime semantics.
 
-  Given a list of card names, a `%Preme.CardPool{}`, and a `%Library{}`, builds
-  and writes:
-    * `index.md` — templates ranked by ability count, CR 607.2a linked-exile
-      warnings (shared with `Preme.Templates.DryRun`), cards that do not
-      compile in full with all unmatched abilities/blockers, and unknown card
-      names;
-    * `templates/<file>.md` — one file per template ID used (own, subject, and
-      nested), containing the template's pattern and raw IR followed by every
-      ability among the input cards that uses it, ordered side by side by
-      normalized text and compiled IR semantics.
+  Given a list of card names, a `%Preme.CardPool{}`, and a
+  `%Preme.Templates.Loader.Library{}`, `build/4` and `write/2` produce a
+  template-grouped Markdown bundle:
+    * `index.md` — templates ranked by ability count, compiling cards with no
+      template abilities (including synthesized CR 305.6 intrinsic land mana
+      abilities), CR 607.2a linked-exile warnings (shared with
+      `Preme.Templates.DryRun`), cards that do not compile in full with all
+      unmatched abilities and blockers, and unknown card names;
+    * `templates/<file>.md` — one file per template ID used (in `:own`,
+      `:subject`, or `:nested` roles), containing the template's pattern and raw
+      IR (plus a distinct-phrases table for subject parts and combinators),
+      followed by every matching ability among the input cards ordered by
+      normalized text and compiled semantic IR.
+
+  `build_by_ability/4` and `write_by_ability/2` expose the ability-deduplicated
+  `--by-ability` format implemented in `Preme.Templates.MeaningDump.ByAbility`.
 
   Emits zero timestamps, zero elapsed durations, and zero absolute paths so two
   runs on the same input always produce identical bytes.
@@ -38,6 +44,7 @@ defmodule Preme.Templates.MeaningDump do
     matcher: 7
   }
 
+  @typedoc "Catalog metadata for a single template, keyword, subject part, or built-in matcher tag."
   @type template_meta :: %{
           id: String.t(),
           section: atom(),
@@ -47,17 +54,20 @@ defmodule Preme.Templates.MeaningDump do
           extra: String.t() | nil
         }
 
+  @typedoc "Normalized official card ruling entry with cross-card sharing count."
   @type ruling_entry :: %{
           id: String.t(),
           text: String.t(),
           cards_sharing: non_neg_integer()
         }
 
+  @typedoc "Per-card pool metadata loaded from `data/derived/pool.json`."
   @type pool_card_meta :: %{
           in_fdn: boolean(),
           rulings: [ruling_entry()]
         }
 
+  @typedoc "A single matched ability occurrence annotated with roles, IR, rulings, and runtime semantics."
   @type ability_use :: %{
           oracle_id: String.t(),
           card_name: String.t(),
@@ -85,6 +95,7 @@ defmodule Preme.Templates.MeaningDump do
           semantic_fp: String.t()
         }
 
+  @typedoc "Aggregated review group for one template ID rendered to `templates/<filename>`."
   @type template_group :: %{
           id: String.t(),
           filename: String.t(),
@@ -100,6 +111,7 @@ defmodule Preme.Templates.MeaningDump do
           }
         }
 
+  @typedoc "Complete template-grouped meaning-review dump returned by `build/4`."
   @type dump :: %{
           library_version: String.t(),
           library_digest: String.t(),
@@ -174,8 +186,14 @@ defmodule Preme.Templates.MeaningDump do
   end
 
   @doc """
-  Builds a deterministic meaning-review dump structure for `card_names` against
-  `pool` and `library`.
+  Builds a deterministic template-grouped meaning-review dump structure for
+  `card_names` against `pool` and `library`.
+
+  Options:
+    * `:foundations_ids` — `MapSet.t(String.t())` of Foundations `oracle_id`s
+      (default empty)
+    * `:pool_meta` — map from `oracle_id` to `pool_card_meta()` loaded via
+      `load_pool_metadata/1` (default `%{}`)
   """
   @spec build([String.t()], CardPool.t(), Library.t(), keyword()) :: dump()
   def build(card_names, %CardPool{} = pool, %Library{} = library, opts \\ [])
@@ -245,6 +263,7 @@ defmodule Preme.Templates.MeaningDump do
     ByAbility.write(dump, out_dir)
   end
 
+  # Internal compatibility shims delegating to Analysis and Markdown helpers.
   @doc false
   @spec template_catalog(Library.t()) :: %{optional(String.t()) => template_meta()}
   def template_catalog(%Library{} = library), do: Analysis.template_catalog(library)
@@ -297,6 +316,9 @@ defmodule Preme.Templates.MeaningDump do
   Writes `index.md` and `templates/<file>.md` under `out_dir`, removing stale
   `templates/*.md` files first so re-running into the same directory stays
   deterministic.
+
+  Returns `{:error, {:filename_collision, collisions}}` if two template IDs map
+  to the same sanitized filename via `safe_filename/1`.
   """
   @spec write(dump(), Path.t()) :: :ok | {:error, term()}
   def write(dump, out_dir) when is_map(dump) and is_binary(out_dir) do
@@ -319,7 +341,7 @@ defmodule Preme.Templates.MeaningDump do
   @doc """
   Validates that `out_dir` does not target `root` itself or `templates/`,
   `oracle/`, or `lib/` under `root` (including via its `templates/` output
-  subdirectory).
+  subdirectory). Returns `:ok` or `{:error, {:forbidden_out_dir, expanded, bad}}`.
   """
   @spec validate_out_dir(Path.t(), Path.t()) :: :ok | {:error, term()}
   def validate_out_dir(out_dir, root \\ File.cwd!()) when is_binary(out_dir) do

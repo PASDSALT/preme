@@ -1,12 +1,34 @@
 defmodule Preme.Templates.SubjectGrammar do
   @moduledoc """
-  Data-driven compositional subject-phrase grammar (Batch L, `docs/TEMPLATES.md` §22).
+  Data-driven compositional subject-phrase grammar backed by
+  `templates/subject_parts.yaml`.
 
-  Words, patterns, IR fragments, and combinator enablements live as pure YAML
-  data in `templates/subject_parts.yaml` (D18); this module and
-  `Preme.Templates.SubjectGrammar.Parser` hold only the pure decoding,
-  combinator-enablement, scope-rule, attribute-derivation, domain-contract, and
-  canonical IR projection logic (zero card names, zero runtime atom minting).
+  Subject vocabulary, patterns, IR fragments, and combinator enablements live
+  as pure YAML data across seven sections:
+
+    * `headers` — targeting or quantification prefixes (`target`, `each`, `all`,
+      or implicit bare-plural / enchant headers).
+    * `pre_modifiers` — leading qualifiers (`nonland`, `tapped`, colors,
+      combat states, negated subtypes) classified by scope class and zone.
+    * `heads` — core entity nouns (card types, subtypes, permanent/card/spell/
+      stack/player heads, compounds, and optional typed `card`/`spell` suffixes).
+    * `controllers` — trailing ownership or control phrases (`you control`, etc.).
+    * `qualifiers` — trailing filter or target-constraint phrases (`with flying`,
+      mana-value/power/toughness bounds, subtype lists, etc.).
+    * `zones` — trailing graveyard zone phrases (`from your graveyard`, etc.).
+    * `combinators` — explicit allowlist entries gating multi-branch scoping and
+      coordinated subject forms.
+
+  This module owns schema decoding (`decode/2`, `merge_proposed/4`), closed
+  string-to-atom lookup tables (`manifest_tables/0`), per-domain acceptance
+  contracts (`contract_for_domain/1`), and bounded precomputed regex fragments
+  (`domain_regex_fragment/2`) used by `Preme.Templates.Slots` to keep template
+  pattern matching fast. Structural parsing, scope resolution, contract
+  verification, and canonical IR projection are delegated to
+  `Preme.Templates.SubjectGrammar.Parser` via `parse_for_domain/3`.
+
+  All closed values are decoded through compile-time tables (zero runtime atom
+  minting, zero card names in code).
   """
 
   alias Preme.Subtypes
@@ -468,6 +490,19 @@ defmodule Preme.Templates.SubjectGrammar do
     }
   }
 
+  @typedoc """
+  Compiled compositional subject grammar decoded from `subject_parts.yaml`.
+
+    * `:headers`, `:pre_modifiers`, `:heads`, `:controllers`, `:qualifiers`,
+      `:zones`, `:combinators` — decoded part lists (peeled sections sorted
+      longest literal first so specific phrases match before shorter prefixes
+      or suffixes).
+    * `:enabled_combinators` — `MapSet` of enabled combinator IDs.
+    * `:by_id` — index of every decoded part and combinator by template ID.
+    * `:regex_by_domain` — precomputed bounded capture regex fragment per
+      compositional domain.
+    * `:keywords` — keyword text map forwarded from template library loading.
+  """
   @type t :: %__MODULE__{
           headers: [map()],
           pre_modifiers: [map()],
@@ -494,7 +529,11 @@ defmodule Preme.Templates.SubjectGrammar do
             regex_by_domain: %{},
             keywords: %{}
 
-  @doc "Returns closed grammar tables for `Preme.Templates.Manifest`."
+  @doc """
+  Returns the closed grammar lookup tables (section names, header modes,
+  pre-modifier scope classes, head kinds, qualifier scope rules, and domain
+  contracts) for `Preme.Templates.Manifest`.
+  """
   @spec manifest_tables() :: map()
   def manifest_tables do
     %{
@@ -507,11 +546,17 @@ defmodule Preme.Templates.SubjectGrammar do
     }
   end
 
-  @doc "Returns the domain acceptance contract map for `domain`, or `nil`."
+  @doc """
+  Returns the acceptance contract map for `domain`, or `nil` if `domain` is not
+  a compositional subject domain.
+  """
   @spec contract_for_domain(atom()) :: map() | nil
   def contract_for_domain(domain) when is_atom(domain), do: Map.get(@domain_contracts, domain)
 
-  @doc "Returns `true` iff `comb_id` is enabled in `grammar`'s `combinators:` table."
+  @doc """
+  Returns `true` if `comb_id` is enabled in `grammar`'s `combinators` table,
+  and `false` otherwise (including when `grammar` is `nil`).
+  """
   @spec combinator_enabled?(t() | nil, String.t()) :: boolean()
   def combinator_enabled?(%__MODULE__{enabled_combinators: %MapSet{} = set}, comb_id)
       when is_binary(comb_id) do
@@ -520,7 +565,10 @@ defmodule Preme.Templates.SubjectGrammar do
 
   def combinator_enabled?(_, _), do: false
 
-  @doc "Returns all part and combinator entries in `grammar` (empty list if `nil`)."
+  @doc """
+  Returns all decoded part and combinator entries across every section of
+  `grammar`, or `[]` when `grammar` is `nil`.
+  """
   @spec all_entries(t() | nil) :: [map()]
   def all_entries(nil), do: []
 
@@ -531,8 +579,8 @@ defmodule Preme.Templates.SubjectGrammar do
   end
 
   @doc """
-  Returns the list of all gated subject part and combinator IDs directly
-  from `grammar` (excluding only empty-pattern implicit headers).
+  Returns the deduplicated list of gated subject-part and combinator IDs in
+  `grammar`, excluding implicit empty-pattern headers.
   """
   @spec checked_ids(t() | nil) :: [String.t()]
   def checked_ids(nil), do: []
@@ -545,7 +593,10 @@ defmodule Preme.Templates.SubjectGrammar do
     |> Enum.uniq()
   end
 
-  @doc "Returns the precomputed bounded grammar regex fragment for `domain`, or `nil`."
+  @doc """
+  Returns the precomputed bounded capture regex fragment for `domain`, or `nil`
+  when `grammar` is `nil` or `domain` has no compositional contract.
+  """
   @spec domain_regex_fragment(atom(), t() | nil) :: String.t() | nil
   def domain_regex_fragment(_domain, nil), do: nil
 
@@ -555,7 +606,13 @@ defmodule Preme.Templates.SubjectGrammar do
 
   @doc """
   Parses `raw` as a compositional subject phrase for `domain` against `grammar`,
-  enforcing all scope rules, combinator enablements, and the domain contract.
+  enforcing scope rules, combinator enablements, and `domain`'s contract via
+  `Preme.Templates.SubjectGrammar.Parser.parse_for_contract/4`.
+
+  Returns `{:ok, ir, %{subject_ids: [...], nested_ids: [...], breakdowns: [...]}}`
+  on success, or `{:error, reason}` when `grammar` is `nil`
+  (`{:no_subject_grammar, raw}`), `domain` is not compositional
+  (`{:non_compositional_domain, domain}`), or parsing/contract verification fails.
   """
   @spec parse_for_domain(atom(), String.t(), t() | nil) ::
           {:ok, term(),
@@ -579,8 +636,12 @@ defmodule Preme.Templates.SubjectGrammar do
   end
 
   @doc """
-  Decodes `subject_parts.yaml` (full map with the 7 sections) against `slot_ctx`
-  (`%{keywords: kw_map}`).
+  Decodes a full `subject_parts.yaml` map (containing any subset of the 7
+  recognized sections) against `slot_ctx` (e.g. `%{keywords: kw_map}`).
+
+  Validates section names, closed enum fields, template IDs, internal ID
+  uniqueness, and part slot patterns, then precomputes per-domain capture
+  regex fragments. Returns `{:ok, grammar}` or `{:error, reason}`.
   """
   @spec decode(map(), map()) :: {:ok, t()} | {:error, term()}
   def decode(raw, slot_ctx \\ %{}) when is_map(raw) and is_map(slot_ctx) do
@@ -602,9 +663,12 @@ defmodule Preme.Templates.SubjectGrammar do
   end
 
   @doc """
-  Validates proposed `"subject_parts"` additions individually against `base` and
-  `global_ids`, returning `{:ok, merged_grammar, decoded_proposed_list, proposed_ids, next_global}`
-  or `{:error, [{section, label, reason}]}`.
+  Validates proposed `"subject_parts"` section additions against `base` and the
+  set of existing `global_ids`, merging them into a rebuilt `t:t/0` grammar.
+
+  Returns `{:ok, merged_grammar, decoded_proposed_list, proposed_ids, next_global}`
+  on success, or `{:error, [{section, label, reason}]}` collecting every
+  section-level or per-entry validation error.
   """
   @spec merge_proposed(t() | nil, map(), MapSet.t(String.t()), map()) ::
           {:ok, t() | nil, [map()], [String.t()], MapSet.t(String.t())}
@@ -745,6 +809,8 @@ defmodule Preme.Templates.SubjectGrammar do
     end
   end
 
+  # Sort peeled part tables longest-literal-first (fewest slots breaking ties)
+  # so specific phrases match before shorter prefixes or suffixes.
   defp sort_headers_longest_first(headers) do
     Enum.sort_by(headers, fn h -> {-h.literal_len, length(h.slots), h.id} end)
   end
@@ -1129,6 +1195,8 @@ defmodule Preme.Templates.SubjectGrammar do
     |> Map.new(fn dom -> {dom, build_domain_regex(dom, g)} end)
   end
 
+  # Return an unsatisfiable regex (`"(?!x)x"`) when no headers are eligible for
+  # a domain so slot compilation still yields a valid non-matching pattern.
   defp build_domain_regex(domain, %__MODULE__{} = g) do
     contract = Map.fetch!(@domain_contracts, domain)
     hdr_frags = build_header_regex_fragments(g.headers, contract)

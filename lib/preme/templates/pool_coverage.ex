@@ -1,9 +1,17 @@
 defmodule Preme.Templates.PoolCoverage do
   @moduledoc """
   Parallel, deterministic, non-short-circuiting coverage and blocker analysis
-  over any `%Preme.CardPool{}` (`:foundations` or `:vintage`), emitting
-  machine-readable JSONL records (one per card, one per ability) plus a
-  human-readable summary (Batch H, `docs/TEMPLATES.md` §19.2).
+  over any `%Preme.CardPool{}` (`:foundations`, `:vintage`, etc.).
+
+  For every card in the pool, checks layout support, multi-face layout rules,
+  per-face type lines, mana costs, creature/planeswalker/battle stats,
+  ability-by-ability template matching, and post-match face finalization via
+  `Preme.CardLoader.finalize_face/2`, computing deterministic IR fingerprints
+  for cards that compile without blockers or unmatched abilities.
+
+  Outputs include an in-memory `report()`, machine-readable JSONL records (one
+  per card, one per ability), directory exports (`cards.jsonl`,
+  `abilities.jsonl`, `summary.json`), and a human-readable stdout summary.
   """
 
   alias Preme.CardLoader
@@ -17,8 +25,21 @@ defmodule Preme.Templates.PoolCoverage do
 
   @chunk_size 250
 
+  @typedoc """
+  Structured non-ability compilation blocker map (string-keyed for direct JSON
+  serialization), tagged by `"kind"` (`"layout"`, `"type_line"`,
+  `"mana_symbol"`, `"stat"`, or a post-match `CardLoader.finalize_face/2`
+  issue).
+  """
   @type blocker :: map()
 
+  @typedoc """
+  Per-ability matching result emitted for every normalized ability line on a
+  card face.
+
+  `:compiled` and `:subject_breakdowns` are populated only when
+  `keep_compiled?: true` is passed to `analyze/3` or `analyze_card/4`.
+  """
   @type ability_result :: %{
           oracle_id: String.t(),
           card_name: String.t(),
@@ -40,6 +61,11 @@ defmodule Preme.Templates.PoolCoverage do
           compiled: map() | nil
         }
 
+  @typedoc """
+  Non-short-circuiting compilation and ability-matching analysis for a single
+  card. `compiles?` is `true` only when both `blockers` and
+  `abilities_unmatched` are zero.
+  """
   @type card_result :: %{
           oracle_id: String.t(),
           name: String.t(),
@@ -55,6 +81,7 @@ defmodule Preme.Templates.PoolCoverage do
           abilities: [ability_result()]
         }
 
+  @typedoc "Full pool-analysis report returned by `analyze/3`."
   @type report :: %{
           pool: atom(),
           pool_stats: CardPool.stats(),
@@ -112,7 +139,11 @@ defmodule Preme.Templates.PoolCoverage do
   end
 
   @doc """
-  Analyzes a single raw Scryfall card map against `library` without short-circuiting.
+  Analyzes a single raw Scryfall card map against `library` without
+  short-circuiting on blockers or unmatched abilities.
+
+  Pass `keep_compiled?: true` to retain compiled IR maps and subject-grammar
+  breakdowns on each returned `ability_result()`.
   """
   @spec analyze_card(map(), Library.t(), MapSet.t(String.t()), boolean()) :: card_result()
   def analyze_card(raw, %Library{} = library, fdn_ids \\ MapSet.new(), keep_compiled? \\ false)
@@ -172,7 +203,9 @@ defmodule Preme.Templates.PoolCoverage do
   end
 
   @doc """
-  Extracts face maps from a single-faced or multi-faced Scryfall card record.
+  Extracts normalized face maps from a single-faced or multi-faced Scryfall
+  card record, falling back to diagnostic face extraction for unsupported
+  layouts so ability text can still be analyzed.
   """
   @spec extract_faces(map()) :: [map()]
   def extract_faces(raw) when is_map(raw) do
@@ -233,7 +266,11 @@ defmodule Preme.Templates.PoolCoverage do
     }
   end
 
-  @doc "Encodes a single ability result as a JSONL object map."
+  @doc """
+  Encodes a single `ability_result()` as a string-keyed JSONL object map
+  (omitting compiled IR maps and subject breakdowns to keep JSONL output
+  compact).
+  """
   @spec ability_to_json_map(ability_result()) :: map()
   def ability_to_json_map(ab) do
     %{
@@ -442,6 +479,8 @@ defmodule Preme.Templates.PoolCoverage do
         {supertypes, types, subtypes, []}
 
       {:unsupported, reason} ->
+        # Extract minimal fallback metadata so normalization and ability matching
+        # can still run on cards with unsupported type lines.
         {left, right} = CardLoader.split_type_line(type_line)
         words = String.split(left, ~r/\s+/, trim: true)
         supertypes = if "Legendary" in words, do: [:legendary], else: []

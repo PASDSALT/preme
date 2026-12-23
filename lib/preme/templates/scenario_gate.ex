@@ -1,19 +1,31 @@
 defmodule Preme.Templates.ScenarioGate do
   @moduledoc """
-  Enforces D5's main-line rule for templates (`docs/TEMPLATES.md` §21.2):
+  Enforces scenario coverage and reference integrity for the template library.
 
-    * Every entry in `abilities.yaml`, `clauses.yaml`, or `prefixes.yaml` that
-      no Foundations card, token, or emblem uses must be named by at least one
-      scenario's `template:` in `oracle/scenarios/templates/*.yaml` (unless
-      listed in the committed shrinking exception list).
-    * Every `template:` named by a template-file scenario (or listed in its
-      `templates:` header) must exist in `templates/`.
-    * Every exception in the committed list must remain valid (exists in
-      `abilities`/`clauses`/`prefixes`, unused by Foundations, and not yet
-      covered by a template-file scenario).
+  Checks four invariants across `templates/` and `oracle/scenarios/templates/*.yaml`:
 
-  Kept separate from `Preme.Templates.Checker.check_all/2` so `DryRun` can
-  validate proposed templates prior to writing oracle scenarios.
+    * **Coverage:** Every template ID in `abilities.yaml` (except `:deck_rule`
+      copy-limit templates per CR 100.2a), `clauses.yaml`, `prefixes.yaml`,
+      `keywords.yaml`, parameterized matcher keywords, checked subject-grammar
+      entries, and `subjects.yaml` that is not exercised by any Foundations
+      card (517), token (30), or emblem (2) must be named by at least one
+      scenario's `template:` field in `oracle/scenarios/templates/*.yaml`,
+      unless listed in the committed shrinking exception list
+      (`baselines/template_scenario_exceptions.txt`).
+    * **File schema:** Each template scenario file must declare a `family:`
+      matching its filename stem, a non-empty `templates:` map of
+      `id => %{"pattern" => non_empty_string}`, and a non-empty `scenarios:`
+      list whose `template:` IDs appear in the file's `templates:` header.
+    * **Reference validity:** Every template ID referenced by a scenario or
+      `templates:` header must exist in the template library, unless exempted by
+      `:pending` entries for uncompiled cards.
+    * **No stale exceptions:** Every entry in the exception list must still be
+      a checked library template ID that is neither used by Foundations nor
+      already covered by a template scenario.
+
+  Kept separate from `Preme.Templates.Checker.check_all/2` so
+  `Preme.Templates.DryRun` can validate proposed templates before scenarios are
+  authored.
   """
 
   alias Preme.Templates.Checker
@@ -25,6 +37,19 @@ defmodule Preme.Templates.ScenarioGate do
   @default_exceptions_rel "baselines/template_scenario_exceptions.txt"
   @default_scenarios_rel Path.join(["oracle", "scenarios", "templates"])
 
+  @typedoc """
+  Structured error tuple returned by `check/5`:
+
+    * `{:invalid_template_scenario_file, {rel_path, reason}}` — malformed YAML
+      file, missing/mismatched `family:`, invalid `templates:` header, or a
+      scenario missing/unlisted `template:`
+    * `{:missing_template_scenario, template_id}` — checked template ID unused
+      by Foundations, uncovered by any template scenario, and not in exceptions
+    * `{:unknown_scenario_template, {rel_path, where, template_id}}` — template
+      ID named in a file header or scenario that does not exist in `library`
+    * `{:stale_template_exception, {template_id, reason}}` — exception entry
+      that is `:not_in_library`, `:used_by_foundations`, or `:covered_by_scenario`
+  """
   @type gate_error ::
           {:invalid_template_scenario_file, {String.t(), term()}}
           | {:missing_template_scenario, String.t()}
@@ -35,7 +60,7 @@ defmodule Preme.Templates.ScenarioGate do
   @spec default_exceptions_path(Path.t()) :: Path.t()
   def default_exceptions_path(root \\ File.cwd!()), do: Path.join(root, @default_exceptions_rel)
 
-  @doc "Default directory containing oracle template scenario YAML files."
+  @doc "Default directory containing template scenario YAML files."
   @spec default_scenarios_dir(Path.t()) :: Path.t()
   def default_scenarios_dir(root \\ File.cwd!()), do: Path.join(root, @default_scenarios_rel)
 
@@ -83,9 +108,9 @@ defmodule Preme.Templates.ScenarioGate do
   Options:
     * `:pending` — map of `"<rel_path>#<id>" => {:card, name} | :challenge`
       (parsed from `baselines/oracle_pending.tsv`). Unknown template IDs
-      referenced ONLY by scenarios marked pending for an uncompiled future-wave
-      card (`{:card, _}`) are exempted so oracle-first template files written
-      ahead of the engine do not fail the gate before their wave lands.
+      referenced only by scenarios marked pending for an uncompiled card
+      (`{:card, _}`) are exempted so scenarios authored ahead of template
+      support do not fail the gate prematurely.
   """
   @spec check(Library.t(), map(), Path.t() | [{String.t(), term()}], Enumerable.t(), keyword()) ::
           :ok | {:error, [gate_error()]}
@@ -103,9 +128,9 @@ defmodule Preme.Templates.ScenarioGate do
         SubjectGrammar.checked_ids(library.subject_parts) ++
         Enum.map(library.subjects, & &1.id)
 
-    # D14: a `:deck_rule` template states a deck-construction copy limit (CR 100.2a), which is
-    # checked before a game starts and read by no game stage (`source_zones: []`). It therefore
-    # needs no gameplay scenario; it stays in `all_template_ids` so a scenario may still name it.
+    # CR 100.2a: `:deck_rule` templates state deck-construction copy limits,
+    # checked before a game starts and read by no game stage (`source_zones: []`).
+    # They require no gameplay scenario, while remaining valid in `all_template_ids`.
     deck_rule_ids =
       library.abilities
       |> Enum.filter(&(&1.kind == :deck_rule))

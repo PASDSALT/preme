@@ -1,10 +1,106 @@
 defmodule Preme.Templates.Slots do
   @moduledoc """
   Closed typed-slot registry, pattern compiler, value parser, and sample
-  generator for the PREME template library (D18 #2, `docs/TEMPLATES.md` §4).
+  generator for the PREME template library.
 
-  Placeholder syntax: `{name:type}` where `name` is `[a-z][a-z0-9_]*` and `type`
-  is in `@slot_types`. `{SELF}` has no `:type` and is treated as a literal token.
+  Template rules patterns in `priv/templates/` mix literal rules text with typed
+  slot placeholders. This module validates placeholder declarations, compiles
+  patterns into anchored or prefix-matching regular expressions, decodes captured
+  substrings into canonical IR terms (with optional provenance tracing), and
+  synthesizes type-valid samples for static template validation.
+
+  ## Placeholder and literal syntax
+
+    * `{name:type}` — declares a typed capture slot where `name` matches
+      `[a-z][a-z0-9_]*` and `type` is a member of `slot_types/0`. Duplicate slot
+      names and unknown types are rejected by `extract_slots/1`.
+    * `{=name}` — matches a case-insensitive backreference to an earlier declared
+      slot in the same pattern (`(?i:\\k<slot_name>)`).
+    * Untyped brace tokens — `{SELF}`, `{GRANTOR}`, `{T}`, `{W}`–`{C}`, `{S}`,
+      `{X}`, `{E}`, numeric generic mana symbols, and hybrid mana symbols are
+      treated as literal rules tokens rather than slots; any other brace sequence
+      is rejected as malformed.
+
+  ## Compilation and decoding pipeline
+
+    1. **Validation & reference extraction** (`extract_slots/1`, `extract_refs/1`) —
+       ensures declared pattern slots and `"$slot_name"` references in YAML IR,
+       envelopes, and target specs stay in sync.
+    2. **Pattern compilation** (`compile_pattern/4`) — compiles each `{name:type}`
+       to a named capture group `(?<slot_name>...)` using `slot_regex_fragment/2`
+       (joining flat subject patterns with `Preme.Templates.SubjectGrammar`
+       fragments for subject-domain slots) and extracts literal filter words for
+       `Preme.Templates.WordFilter`.
+    3. **Value decoding** (`parse_value/3`, `parse_value_with_trace/3`) — parses
+       captured substrings into IR expressions or intermediate descriptors
+       consumed by `Preme.Templates.Matcher`, enforcing closed vocabularies,
+       mana-cost canonicality, subtype correlation (CR 205.3d), duplicate-cost
+       limits (`Preme.CostLimits`), and recursive ability validity rules (emblems
+       under CR 114.4–114.5, granted abilities under CR 613.1f, copy exceptions
+       under CR 707.9, delayed bodies under CR 603.7, and reflexive bodies under
+       CR 603.12).
+    4. **Static checking samples** (`sample_value/2`) — produces valid IR values
+       for every slot type so `Preme.Templates.Checker` can validate each
+       template against `Preme.IR.Validator`.
+
+  ## Supported slot families
+
+    * **Numbers, stats, and dynamic values:** `:pos_number`, `:number`,
+      `:singular_one`, `:plural_number`, `:mode_count`, `:ordinal`, `:pt_mod`,
+      `:pt_set`, `:dynamic_pt_mod`, `:signed_x_pt_mod`, `:energy_amount`,
+      `:dynamic_value`, and `:for_each_value`.
+    * **Mana, costs, and payment actions:** `:mana_symbol`, `:mana_symbols`,
+      `:mana_cost`, `:cycling_mana_cost`, `:x_mana_cost`, `:mana_restriction`,
+      `:cost_list`, `:ward_cost_list`, `:loyalty_cost`, `:additional_cost`, and
+      `:unless_action`.
+    * **Colors, types, subtypes, counters, tokens, names, and timing:** `:color`,
+      `:creature_type`, `:basic_land_type`, `:permanent_subtype`,
+      `:planeswalker_subtype`, `:plural_subtype`, `:spell_subtype`,
+      `:subtype_list`, `:living_swap_type`, `:cycling_type`, `:type_phrase`,
+      `:creature_token_spec`, `:predefined_token`, `:counter_kind`,
+      `:proper_name`, `:choice_kind`, `:step_name`, `:duration`,
+      `:sentence_duration`, and `:turn_timing`.
+    * **Keywords and protection:** `:keyword`, `:keyword_list`,
+      `:player_keyword`, `:landwalk_keyword`, and `:protection_quality_list`.
+    * **Subject-domain slots:** player, battlefield, stack, damage, static,
+      enchant, mass, and graveyard subject slots backed by flat subject entries
+      and `Preme.Templates.SubjectGrammar` (`:player_subject`, `:object_subject`,
+      `:damage_subject`, `:static_singular`, `:static_plural`, `:enchant_filter`,
+      `:gy_return_subject`, `:gy_exile_subject`, and related domain variants).
+    * **Anaphoric, divided, and specialized targets:** `:anaphoric_subject`,
+      `:plural_anaphoric_subject`, `:possessive_anaphoric_subject`,
+      `:player_controlled_mass_subject`, `:divide_targets`,
+      `:divide_creature_targets`, and `:prevention_target`.
+    * **Conditions:** `:if_condition`, `:sentence_if_condition`,
+      `:while_condition`, `:self_dies_condition`, `:static_condition`,
+      `:self_condition`, `:self_as_long_as_condition`, `:activation_condition`,
+      `:unless_condition`, and `:opponent_hand_condition`.
+    * **Trigger, spell, card, permanent, damage, and zone filters:**
+      `:permanent_trigger_filter`, `:sacrifice_trigger_filter`,
+      `:sacrifice_plural_filter`, `:legendary_trigger_filter`, `:cast_player`,
+      `:cast_spell_filter`, `:spell_filter`, `:spell_cost_filter`,
+      `:hand_cast_spell_filter`, `:next_spell_cascade_filter`,
+      `:sacrifice_player`, `:ability_source_filter`, `:card_filter`,
+      `:hand_card_filter`, `:hand_cycling_card_filter`, `:hand_reveal_card`,
+      `:search_card_filter`, `:look_reveal_card_filter`, `:choose_hand_card`,
+      `:choose_hand_cards_plural`, `:gy_unearth_filter`, `:gy_encore_filter`,
+      `:gy_card_types_scope`, `:sac_permanent_filter`, `:choose_own_permanent`,
+      `:combat_creature_filter`, `:blocker_attacker_filter`,
+      `:delayed_dies_filter`, `:copy_permanent_filter`, `:return_dest`,
+      `:self_graveyard_redirect`, `:damage_source`, `:damage_recipient`,
+      `:damage_kind`, `:prevention_subject`, `:prevention_damage_source`, and
+      `:prevention_damage_recipient`.
+    * **Recursive abilities and copy exceptions:** `:quoted_ability`,
+      `:granted_ability`, `:token_ability`, `:station_body`, `:delayed_body`,
+      `:reflexive_body`, and `:copy_exceptions`.
+
+  ## Manifest introspection
+
+  Uses `Preme.Templates.ClauseRecorder` to record parser and regex-fragment
+  clauses at compile time and exports `manifest_tables/0` so
+  `Preme.Templates.Manifest`, `Preme.Templates.ManifestGaps`,
+  `Preme.Templates.Checker`, and `Preme.Templates.SubjectGrammar` read closed
+  vocabularies directly from this module.
   """
 
   alias Preme.Characteristics
@@ -18,6 +114,8 @@ defmodule Preme.Templates.Slots do
   alias Preme.Templates.SubjectGrammar
   alias Preme.Templates.WordFilter
 
+  # Record parser, validator, and regex-fragment clauses at compile time for
+  # `Preme.Templates.Manifest` and `Preme.Templates.ManifestGaps` coverage checks.
   use Preme.Templates.ClauseRecorder,
     prefixes: ["parse_", "valid_"],
     functions: [
@@ -712,17 +810,27 @@ defmodule Preme.Templates.Slots do
     :prevention
   ]
 
+  # Literal brace tokens allowed in template patterns alongside `{name:type}` and `{=name}`,
+  # plus canonical mana-cost ordering regexes (generic before colored/hybrid, CR 202.1).
   @known_literal_brace_re ~r/\{(?:SELF|GRANTOR|[TWUBRGCSXE]|0|[1-9][0-9]*|2\/[WUBRG]|W\/[UBRG]|U\/[WBRG]|B\/[WURG]|R\/[WUBG]|G\/[WUBR])\}/
   @canonical_mana_cost_re ~r/\A(?:\{[1-9][0-9]*\})?(?:\{(?:[WUBRGCS]|2\/[WUBRG]|W\/[UBRG]|U\/[WBRG]|B\/[WURG]|R\/[WUBG]|G\/[WUBR])\})*\z/
   @canonical_mana_cost_x_re ~r/\A(?:\{X\})*(?:\{[1-9][0-9]*\})?(?:\{(?:[WUBRGCS]|2\/[WUBRG]|W\/[UBRG]|U\/[WBRG]|B\/[WURG]|R\/[WUBG]|G\/[WUBR])\})*\z/
 
-  @doc "Returns the closed list of supported slot type atoms."
+  @doc """
+  Returns the closed list of supported slot type atoms accepted in `{name:type}`
+  template placeholders.
+  """
   @spec slot_types() :: [atom()]
   def slot_types, do: @slot_types
 
   @doc """
-  Returns the closed value tables used by `Preme.Templates.Slots` so the
-  compiler manifest reads directly from the slot parser's own tables.
+  Returns the closed lookup tables, keyword/filter vocabularies, and canonical
+  brace/mana regex sources used by `Preme.Templates.Slots`.
+
+  Merges `@closed_tables` with the explicit vocabulary maps so
+  `Preme.Templates.Manifest`, `Preme.Templates.ManifestGaps`,
+  `Preme.Templates.Checker`, and `Preme.Templates.SubjectGrammar` inspect the
+  slot parser's own tables directly.
   """
   @spec manifest_tables() :: map()
   def manifest_tables do
@@ -769,8 +877,17 @@ defmodule Preme.Templates.Slots do
   end
 
   @doc """
-  Extracts declared `{name:type}` slots from `pattern`, validating slot type
-  names and rejecting duplicate slot names or malformed braces.
+  Extracts declared `{name:type}` slots from `pattern` in declaration order.
+
+  Known literal brace tokens (`{SELF}`, `{GRANTOR}`, `{T}`, mana symbols, and
+  `{E}`) and `{=name}` backreferences are permitted; any other brace sequence is
+  rejected.
+
+  Returns `{:ok, [{name, type_atom}]}` or an error tuple:
+    * `{:error, {:malformed_slot_placeholder, bad}}` — unrecognized braces remain
+    * `{:error, {:duplicate_slot_name, name}}` — a slot name is declared twice
+    * `{:error, {:unknown_slot_type, type_str}}` — `type_str` is not in `slot_types/0`
+    * `{:error, {:unknown_backref_slot, name}}` — `{=name}` has no earlier `{name:type}`
   """
   @spec extract_slots(String.t()) :: {:ok, [{String.t(), atom()}]} | {:error, term()}
   def extract_slots(pattern) when is_binary(pattern) do
@@ -822,7 +939,12 @@ defmodule Preme.Templates.Slots do
   end
 
   @doc """
-  Extracts all `"$slot_name"` reference names from a raw YAML IR template structure.
+  Extracts all unique `"$slot_name"` reference names from a raw YAML template
+  structure (nested lists, maps, and strings).
+
+  Bare `"$"` strings are ignored. Used by `Preme.Templates.Loader` and
+  `Preme.Templates.Checker` to verify parity between pattern slot declarations
+  and template IR, envelope, and target references.
   """
   @spec extract_refs(term()) :: [String.t()]
   def extract_refs(term) do
@@ -844,11 +966,30 @@ defmodule Preme.Templates.Slots do
   defp do_extract_refs(_other, acc), do: acc
 
   @doc """
-  Compiles a template `pattern` into
-  `{:ok, %{regex, required_words, slots, literal_len, slot_count}}`.
-  When `anchor_end?` is `true`, anchors the full string (`^...$`); when `false`
-  (prefixes / incremental clauses), anchors at the start (`^...`) and captures
-  the remaining suffix in the final capture group. `required_words` are for `WordFilter`.
+  Compiles a template `pattern` into a regex and slot metadata map.
+
+  Each `{name:type}` placeholder becomes a named capture group `(?<slot_name>...)`
+  built from `slot_regex_fragment/2`, and each `{=name}` becomes a case-insensitive
+  backreference `(?i:\\k<slot_name>)`.
+
+  ## Arguments
+
+    * `pattern` — template pattern string containing literal text and slot tokens.
+    * `subjects_by_domain` — either a bare `%{domain => entries}` subject map or a
+      full `slot_ctx` map (`%{subjects: ..., keywords: ..., subject_parts: ...}`)
+      used to expand subject-domain and keyword slot fragments.
+    * `anchor_end?` — when `true` (default), anchors the full string (`\\A...\\z`);
+      when `false` (prefixes and incremental clauses), anchors at the start and
+      captures the remaining suffix in a trailing `(.*)` group.
+    * `opts` — supports `:case_insensitive_initial?` (default `false`), which lets
+      the first literal character of `pattern` match either case.
+
+  ## Returns
+
+    * `{:ok, %{regex: Regex.t(), required_words: [String.t()], slots: [{String.t(), atom()}], literal_len: non_neg_integer(), slot_count: non_neg_integer()}}`
+      where `required_words` are extracted for `Preme.Templates.WordFilter`.
+    * `{:error, reason}` if `extract_slots/1` fails or regex compilation fails
+      (`{:regex_compile_error, pattern, reason}`).
   """
   @spec compile_pattern(String.t(), map(), boolean(), keyword()) ::
           {:ok, map()} | {:error, term()}
@@ -917,8 +1058,27 @@ defmodule Preme.Templates.Slots do
   defp escape_pattern_literal(part, false), do: Regex.escape(part)
 
   @doc """
-  Parses and validates a captured string for slot `type`, returning `{:ok, ir_value}`
-  or `{:error, reason}`.
+  Parses and validates a captured string `raw` for slot `type`, returning
+  `{:ok, ir_value}` or `{:error, reason}`.
+
+  The third argument (`slot_ctx`) supplies optional lookup context required by
+  domain-backed and recursive slots:
+
+    * `:subjects` (or a bare `%{domain => entries}` map) and `:subject_parts` —
+      used to resolve subject-domain slots against flat entries and
+      `Preme.Templates.SubjectGrammar`, rejecting unmatched or ambiguous phrases.
+    * `:keywords` — optional keyword vocabulary overriding `@keyword_text_map`.
+    * `:library` — compiled template library required for recursive ability slots
+      (`:quoted_ability`, `:granted_ability`, `:token_ability`, `:station_body`,
+      `:delayed_body`, `:reflexive_body`, and ability-bearing `:copy_exceptions`).
+    * `:delayed_trigger_event` and `:delayed_trigger_filter` — trigger scope
+      forwarded to `Preme.Templates.Matcher.match_delayed_body/4` for
+      `:delayed_body`.
+
+  Some slots return intermediate descriptors rather than final IR terms (for
+  example, target-allocating subject slots, `:divide_targets`, and
+  `:player_controlled_mass_subject`), which `Preme.Templates.Matcher` rewrites
+  when allocating positional target slots.
   """
   @spec parse_value(atom(), String.t(), map()) :: {:ok, term()} | {:error, term()}
   def parse_value(:pos_number, raw, _subjects) when is_binary(raw) do
@@ -1167,9 +1327,12 @@ defmodule Preme.Templates.Slots do
   end
 
   def parse_value(:keyword_list, raw, slot_ctx) when is_binary(raw) do
+    # CR 702.88a: Rebound is a spell-only keyword and cannot be granted to permanents.
     kw_lookup = Map.delete(keyword_lookup_map(slot_ctx), "rebound")
     trimmed = String.trim(raw)
 
+    # Try a standalone "protection from ..." phrase first so internal "and" in qualities
+    # like "instant and sorcery spells" is not split as a keyword-list conjunction.
     with [_, qual_raw] <- Regex.run(~r/\Aprotection from (.+)\z/i, trimmed),
          {:ok, preds} <- parse_value(:protection_quality_list, qual_raw, %{}) do
       {:ok, Enum.map(preds, &{:protection, &1})}
@@ -1384,8 +1547,9 @@ defmodule Preme.Templates.Slots do
     end
   end
 
-  # A type phrase: "a black Skeleton creature", "a colorless land", "a 3/3 creature",
-  # "a Werewolf". Parts it leaves out are absent (`nil` colors, `[]` lists).
+  # A type phrase such as "a black Skeleton creature", "a colorless land", "a 3/3 creature",
+  # or "a Werewolf". Omitted components stay absent (`nil` colors/P/T, `[]` lists) so
+  # continuous effects leave unspecified characteristics unchanged.
   def parse_value(:type_phrase, raw, _slot_ctx) when is_binary(raw) do
     rx =
       Regex.compile!(
@@ -1424,7 +1588,7 @@ defmodule Preme.Templates.Slots do
     end
   end
 
-  # A quoted ability granted to a permanent (CR 613.1f), matched recursively. Oracle
+  # A quoted ability granted to a permanent (CR 613.1f), matched recursively. Rules
   # text omits the final period inside such quotes ("{T}: Add {C}"), so it is added.
   # Bracketed loyalty costs ("[0]: ...", "[−12]: ...") are normalized to "0: ...".
   def parse_value(:granted_ability, raw, %{library: library}) when is_binary(raw) do
@@ -2166,6 +2330,8 @@ defmodule Preme.Templates.Slots do
     end
   end
 
+  # Splits comma/"and" English keyword lists while leaving internal "from ..." clauses
+  # and "instant and sorcery spells" inside "protection from ..." intact.
   defp split_keyword_english_list(""), do: :error
 
   defp split_keyword_english_list(trimmed) do
@@ -3728,6 +3894,8 @@ defmodule Preme.Templates.Slots do
 
   defp valid_grantable_ability?(_), do: false
 
+  # Tokens may carry characteristic-defining static abilities (CR 604.3) whose
+  # `source_zones` extend beyond `:battlefield` (e.g., */* power/toughness or changeling).
   defp valid_token_ability?(ab) when is_map(ab) do
     Map.get(ab, :kind) in @grantable_ability_kinds and
       not loyalty_ability?(ab) and
@@ -3910,9 +4078,19 @@ defmodule Preme.Templates.Slots do
   end
 
   @doc """
-  Returns a type-valid synthetic IR sample for `type` (using `idx` to produce
-  distinct valid samples when a pattern declares multiple slots of the same type),
-  used by `Preme.Templates.Checker` to validate every template against `Preme.IR.Validator`.
+  Returns a type-valid synthetic IR sample for `type`, used by
+  `Preme.Templates.Checker` to validate every template against
+  `Preme.IR.Validator`.
+
+  `idx` (default `0`) varies generated values when a single pattern declares
+  multiple slots of the same type (for example, distinct positive integers, mana
+  symbols, predefined tokens, counter kinds, or turn steps).
+
+  For target-allocating slots (such as `:spell_subject`, `:damage_subject`,
+  `:divide_targets`, and `:player_controlled_mass_subject`), returns the
+  post-allocation IR shape expected by `Preme.IR.Validator` (e.g. `{:slot, :t1}`
+  or `{{:type, :land}, :controller}`) rather than the pre-allocation descriptor
+  emitted by `parse_value/3`.
   """
   @spec sample_value(atom(), non_neg_integer()) :: term()
   def sample_value(type, idx \\ 0)
@@ -4192,7 +4370,7 @@ defmodule Preme.Templates.Slots do
 
   defp append_controller_you(pred), do: {:and, [pred, {:controller, :you}]}
 
-  # --- Helpers ---
+  # --- Regex fragment generation ---
 
   defp slot_regex_fragment(:pos_number, _subs) do
     words =
@@ -4879,6 +5057,8 @@ defmodule Preme.Templates.Slots do
     "(?:" <> pq <> "(?:(?:, from " <> pq <> ")+, and from " <> pq <> "| and from " <> pq <> ")?)"
   end
 
+  # --- Slot context extraction and English list splitting ---
+
   defp keyword_lookup_map(slot_ctx) do
     {_subs, kw_map} = extract_slot_ctx(slot_ctx)
 
@@ -4963,6 +5143,8 @@ defmodule Preme.Templates.Slots do
     end
   end
 
+  # --- Subject-domain regexes and phrase matching ---
+
   defp subject_regex_union(entries, slot_ctx) do
     entries
     |> Enum.sort_by(fn e ->
@@ -5016,6 +5198,8 @@ defmodule Preme.Templates.Slots do
     end
   end
 
+  # Identifies ambiguity errors from subject or recursive-ability decoding so
+  # `Preme.Templates.Matcher` surfaces them rather than treating them as non-matches.
   @doc false
   @spec ambiguity_error?(term()) :: boolean()
   def ambiguity_error?({tag, _, _})
@@ -5031,12 +5215,15 @@ defmodule Preme.Templates.Slots do
 
   def ambiguity_error?(_), do: false
 
+  # Flat-entry-only subject phrase check against a single subject list without grammar lookup.
   @doc false
   @spec check_subject_phrase(String.t(), [map()], map()) :: {:ok, term()} | {:error, term()}
   def check_subject_phrase(raw, entries, slot_ctx) when is_binary(raw) and is_list(entries) do
     match_subject_domain(raw, entries, slot_ctx)
   end
 
+  # Used by `Preme.Templates.Checker` to detect ambiguous overlap between flat subject
+  # entries and `Preme.Templates.SubjectGrammar` rules within a single domain.
   @doc false
   @spec check_subject_phrase_for_domain(atom(), String.t(), [map()], map()) ::
           {:ok, term()} | {:error, term()}
@@ -5083,6 +5270,8 @@ defmodule Preme.Templates.Slots do
     |> Enum.uniq()
   end
 
+  # Builds a word-boundary scan regex for a single subject entry so
+  # `Preme.Templates.Checker` can locate subject phrases hardcoded inside patterns.
   @doc false
   @spec subject_scan_regex(map(), map()) :: Regex.t()
   def subject_scan_regex(entry, slot_ctx) when is_map(entry) do
@@ -5090,6 +5279,8 @@ defmodule Preme.Templates.Slots do
     Regex.compile!("(?<![A-Za-z0-9])(" <> body <> ")(?![A-Za-z0-9])", "u")
   end
 
+  # Instantiates a subject entry's inner slot placeholders with concrete English
+  # sample tokens for `Preme.Templates.Loader` and `Preme.Templates.Checker` overlap checks.
   @doc false
   @spec sample_subject_phrase(map()) :: String.t()
   def sample_subject_phrase(%{slots: [], pattern: pat}), do: pat
@@ -5203,6 +5394,8 @@ defmodule Preme.Templates.Slots do
   defp stamp_command_source_zones(ab) when is_map(ab) do
     Map.put(ab, :source_zones, [:command])
   end
+
+  # --- Activated and ward cost element decoders ---
 
   defp parse_cost_element("{T}"), do: {:ok, :tap}
   defp parse_cost_element("Tap {GRANTOR}"), do: {:ok, {:tap_object, :grantor}}
@@ -5366,7 +5559,7 @@ defmodule Preme.Templates.Slots do
     end
   end
 
-  # --- Batch J Helpers: Token Extra Types, Activation Conditions, Costs, Trace ---
+  # --- Creature token specs and activation/existential conditions ---
 
   @token_extra_card_types %{
     "artifact" => :artifact,
@@ -5442,8 +5635,9 @@ defmodule Preme.Templates.Slots do
   defp merge_time_lord_tokens([h | t]), do: [h | merge_time_lord_tokens(t)]
   defp merge_time_lord_tokens([]), do: []
 
-  # Share the condition expressions with intervening-if triggers. Activated
-  # abilities check them when announced, before payment, never on resolution.
+  # Shares condition expressions with intervening-if triggers (CR 603.4). Activated
+  # ability restrictions (CR 602.5b) are checked at activation time before cost payment,
+  # never re-checked on resolution.
   defp parse_activation_condition(condition, raw)
        when condition in ["you attacked this turn", "a creature died this turn"],
        do: parse_if_condition("if " <> condition, raw)
@@ -5508,8 +5702,8 @@ defmodule Preme.Templates.Slots do
     end
   end
 
-  # Excludes `"an opponent controls a {color} permanent"` which is already handled by
-  # `static_singular_pt_as_long_as_opponent_color_perm`.
+  # Excludes `"an opponent controls a {color} permanent"` so static-condition templates
+  # do not overlap ambiguously with the dedicated opponent-colored-permanent static template.
   defp parse_static_existential_player_condition(rest) do
     if Regex.match?(~r/\Aan opponent controls a (?:white|blue|black|red|green) permanent\z/, rest) do
       nil
@@ -5862,6 +6056,8 @@ defmodule Preme.Templates.Slots do
       {:ok, %{option: :sacrifice, kind: :sacrifice, filter: filter, count: n}}
     end
   end
+
+  # --- Discard, sacrifice, and tap cost phrase decoders ---
 
   defp parse_discard_cost_phrase(phrase, seg) do
     trimmed = String.trim(phrase)
@@ -6263,6 +6459,8 @@ defmodule Preme.Templates.Slots do
     {:and, [:permanent] ++ preds ++ [{:controller, :you}]}
   end
 
+  # --- Subject-domain dispatch and provenance tracing ---
+
   @subject_domains_by_slot_type %{
     player_subject: [:player],
     player_plural_subject: [:player_plural],
@@ -6325,6 +6523,9 @@ defmodule Preme.Templates.Slots do
     damageable_creature_subject: [:damageable_creature]
   }
 
+  # Variant of `parse_value/3` used by `Preme.Templates.Matcher` that also returns
+  # subject and nested template provenance (`subject_ids`, `nested_ids`, `breakdowns`)
+  # for meaning dumps and template coverage attribution.
   @doc false
   @spec parse_value_with_trace(atom(), String.t(), map()) ::
           {:ok, term(),
@@ -6618,6 +6819,8 @@ defmodule Preme.Templates.Slots do
       breakdowns: Map.get(meta, :subject_breakdowns, [])
     }
   end
+
+  # --- Prevention recipients, sentence conditions, and trigger/copy filters ---
 
   defp parse_prevention_damage_recipient("you", _raw), do: {:ok, :controller}
 

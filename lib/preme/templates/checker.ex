@@ -1,18 +1,34 @@
 defmodule Preme.Templates.Checker do
   @moduledoc """
-  Static and corpus-level verification checks required for every template in
-  `templates/` (D18 #5, D19 #2, `docs/TEMPLATES.md` §7):
+  Static and corpus-level verification checks enforced on every template library
+  under `templates/`.
 
-    1. Schema, unique IDs, and closed slot types.
-    2. IR validity against `Preme.IR.Validator` using type-valid slot samples
-       (including domain checks for `subjects.yaml` and sample effect for
-       `prefixes.yaml`).
-    3. Zero card names (all 517 Foundations card names and 19 shortened legend
-       names from `data/derived/fdn.json`).
-    4. Exact slot declaration/usage parity (every `{name:type}` referenced via
-       `"$name"`, no unbound `"$name"`).
-    5. Zero ambiguity across all Foundations cards (517), tokens (30), and
-       emblems (2) via exhaustive `Matcher.all_matches/2`.
+  `check_all/2` runs five verification gates against a loaded
+  `Preme.Templates.Loader.Library` and the decoded Foundations baseline corpus
+  (`data/derived/fdn.json`):
+
+    1. **Schema, ID namespace, and closed slot types** — valid unique template
+       IDs across all sections, no collisions with reserved built-in IDs, and no
+       overlap between flat `subjects.yaml` entries and `subject_parts.yaml`.
+    2. **IR validity** — instantiates every keyword, compositional subject part,
+       flat subject, prefix, clause, and ability with type-valid sample bindings
+       and validates the resulting IR via `Preme.IR.Validator` (plus CR 109.5
+       graveyard-return wording checks on `{:move_zone, :self, _, %{from: :graveyard}}`).
+    3. **Zero card names** — rejects any card name, proper token name, or
+       shortened legendary name appearing in template IDs, patterns, or raw IR
+       strings (with case-sensitive handling for single-word names that also
+       occur as lowercase rules words).
+    4. **Exact slot declaration/usage parity** — every `{name:type}` declared in
+       a pattern must be referenced via `"$name"`, and every `"$name"` reference
+       must match a declared slot.
+    5. **Zero ambiguity** — runs exhaustive `Preme.Templates.Matcher.diagnose_ambiguities/3`
+       across every Foundations card (517), token (30), and emblem (2), catching
+       top-level, slot-level, modal-bullet, and nested inner-body ambiguities.
+
+  Additional pool-wide entry points (`check_proposed_card_names/2`,
+  `check_pool_ambiguity/3`, `check_pool_subject_ambiguity/4`, and
+  `check_pool_inner_ambiguity/3`) support dry-run validation of proposed
+  templates against larger card pools without hardcoding card names.
   """
 
   alias Preme.IR.Validator
@@ -26,11 +42,19 @@ defmodule Preme.Templates.Checker do
   @basic_land_types MapSet.new(["Plains", "Island", "Swamp", "Mountain", "Forest"])
   @sample_effect {:add_mana, %{G: 1}, 1}
 
+  @typedoc """
+  Verification failure returned as `{error_tag, detail}`, where `error_tag`
+  identifies the failed check (e.g. `:invalid_ability_ir`, `:unused_slots`,
+  `:card_name_in_template`, `:ambiguous_match`).
+  """
   @type check_error :: {atom(), term()}
 
   @doc """
-  Runs all five checks against `library` and the decoded `fdn` corpus map
-  (from `data/derived/fdn.json`). Returns `:ok` or `{:error, [check_error()]}`.
+  Runs all static and corpus-level verification checks against `library` and the
+  decoded `fdn` corpus map (from `data/derived/fdn.json`).
+
+  Returns `:ok` when every check passes, or `{:error, errors}` containing all
+  accumulated `t:check_error/0` tuples.
   """
   @spec check_all(Library.t(), map()) :: :ok | {:error, [check_error()]}
   def check_all(%Library{} = library, fdn) when is_map(fdn) do
@@ -59,8 +83,11 @@ defmodule Preme.Templates.Checker do
   end
 
   @doc """
-  Classifies `fdn["tokens"]` into `{tokens, emblems, placeholders}` per D1
-  (30 tokens, 2 emblems, 1 `Copy` placeholder).
+  Partitions `fdn["tokens"]` into `{tokens, emblems, placeholders}` by inspecting
+  each entry's `"type_line"` and `"name"`.
+
+  For the Foundations dataset (`data/derived/fdn.json`), this yields 30 playable
+  tokens, 2 emblems (`"Emblem..."` type line), and 1 `"Copy"` placeholder token.
   """
   @spec classify_fdn_tokens([map()]) :: {[map()], [map()], [map()]}
   def classify_fdn_tokens(entries) when is_list(entries) do
@@ -342,6 +369,8 @@ defmodule Preme.Templates.Checker do
     end
   end
 
+  # Clause-only anaphoric placeholders are resolved during full ability assembly;
+  # substitute a concrete IR player expression here so isolated clause validation passes.
   defp substitute_clause_anaphoric({:anaphoric, :triggering_creatures_controller}),
     do: {:controller_of, :triggering_object}
 
@@ -579,6 +608,8 @@ defmodule Preme.Templates.Checker do
   defp validate_subject_for_domain(domain, expr),
     do: {:error, {:invalid_subject_for_domain, domain, expr}}
 
+  # Subject-level anaphoric placeholders are resolved once bound into an ability;
+  # substitute concrete sample IR predicates so standalone validation succeeds.
   defp substitute_attached_to_anaphoric({:attached_to_anaphoric, _}), do: {:attached_to_slot, :t1}
 
   defp substitute_attached_to_anaphoric({:controller_anaphoric, _}),
@@ -620,6 +651,8 @@ defmodule Preme.Templates.Checker do
 
   defp creature_predicate?(_), do: false
 
+  # Build type-valid sample slot bindings; counter-kind slots used inside
+  # `:modify_player_counters` must sample a player counter kind ("poison").
   defp sample_bindings(slots, ir \\ nil) do
     base =
       slots
@@ -648,7 +681,7 @@ defmodule Preme.Templates.Checker do
 
   defp collect_player_counter_slot_refs(_), do: []
 
-  # --- Check 3: No Card Names (D18 #5) ---
+  # --- Check 3: No Card Names ---
 
   # Single-word card names that also appear in lowercase inside some card's rules
   # text are derived from the corpus and matched case-sensitively so lowercase
@@ -794,7 +827,7 @@ defmodule Preme.Templates.Checker do
 
   defp collect_strings(_), do: []
 
-  # --- Check 5: Zero Ambiguity Across Foundations (D19 #2) ---
+  # --- Check 5: Zero Ambiguity Across Foundations Corpus ---
 
   defp check_zero_ambiguity(%Library{} = library, fdn) do
     cards = Map.get(fdn, "cards", [])
@@ -810,8 +843,9 @@ defmodule Preme.Templates.Checker do
   end
 
   @doc """
-  `Enum.flat_map/2` over independent records, in parallel: results keep the records' order.
-  For the Foundations-wide checks, a few hundred records that each take milliseconds.
+  Runs `fun` over `records` like `Enum.flat_map/2`, processing independent
+  40-record chunks concurrently via `Task.async_stream/3` while preserving
+  record order.
   """
   @spec flat_map_in_chunks([record], (record -> [result])) :: [result]
         when record: term(), result: term()
@@ -865,13 +899,19 @@ defmodule Preme.Templates.Checker do
     {:ambiguous_inner_match, {kind, name, norm_ab.line, norm_ab.text, other}}
   end
 
-  # --- Pool-Wide Checks for Dry Run (D18 #5 & D19 #2) ---
+  # --- Pool-Wide Checks for Proposed Templates ---
 
   @doc """
-  Checks proposed template entries against all card names and shortened legend
-  names in `pool_cards` (e.g. the full Vintage pool), excluding single-word
-  names that occur as genuine rules words in other cards' Oracle text and
-  CR 305.6 basic land types (zero hardcoded card names in `lib/`, D18).
+  Checks proposed template entries against all card names and shortened legendary
+  names derived dynamically from `pool_cards` (such as a full Vintage pool).
+
+  `proposed_entries` is a map with optional keys `:subject_parts`, `:subjects`,
+  `:prefixes`, `:clauses`, `:abilities`, and `:keywords`. Template placeholders
+  and closed IR tags from `Preme.Templates.Loader` are excluded before matching,
+  as are CR 305.6 basic land types, single-word names that appear as genuine
+  rules words in other cards' text, and printed multi-word keywords in `:keywords`.
+
+  Returns a list of `t:check_error/0` tuples (empty when clean).
   """
   @spec check_proposed_card_names(map(), [map()]) :: [check_error()]
   def check_proposed_card_names(proposed_entries, pool_cards)
@@ -937,11 +977,16 @@ defmodule Preme.Templates.Checker do
   end
 
   @doc """
-  Runs exhaustive `Matcher.diagnose_ambiguities/3` across a deduplicated list of
-  `{spell_card?, %NormalizedAbility{}, card_name}` entries (both matched and
-  unmatched), catching top-level shadowing, slot-level ambiguity (`:ambiguous_subject`,
-  etc.), modal-bullet ambiguity, and every occurrence of library-derived inner
-  quoted/reflexive/delayed bodies across any pool (D19 #2).
+  Runs exhaustive `Preme.Templates.Matcher.diagnose_ambiguities/3` across a
+  deduplicated list of `{spell_card?, %NormalizedAbility{}, card_name}` tuples
+  (both matched and unmatched), detecting top-level shadowing, slot-level
+  ambiguity (`:ambiguous_subject`, etc.), modal-bullet ambiguity, and nested
+  inner quoted/reflexive/delayed body ambiguity.
+
+  ## Options
+
+    * `:concurrency` — maximum parallel worker chunks. Defaults to
+      `System.schedulers_online/0`.
   """
   @spec check_pool_ambiguity(
           Library.t(),
@@ -971,7 +1016,12 @@ defmodule Preme.Templates.Checker do
   @doc """
   Scans unique pool abilities for any phrase matched by a proposed `subjects.yaml`
   entry that becomes ambiguous within its domain in `library`, catching subject
-  overlaps even inside unmatched abilities where no clause matches yet (D19 #2).
+  overlaps even inside unmatched abilities where no clause matches yet.
+
+  ## Options
+
+    * `:concurrency` — maximum parallel worker chunks. Defaults to
+      `System.schedulers_online/0`.
   """
   @spec check_pool_subject_ambiguity(
           Library.t(),
@@ -1043,8 +1093,9 @@ defmodule Preme.Templates.Checker do
   end
 
   @doc """
-  Runs inner quoted/reflexive/delayed ambiguity checks across deduplicated
-  pool abilities using extractors derived from `library` (D19 #2).
+  Convenience wrapper over `check_pool_ambiguity/3` for deduplicated
+  `{%NormalizedAbility{}, card_name}` pairs, running ambiguity diagnosis
+  (including library-derived inner-body extractors) with `spell_card?: false`.
   """
   @spec check_pool_inner_ambiguity(
           Library.t(),
@@ -1212,6 +1263,8 @@ defmodule Preme.Templates.Checker do
     String.starts_with?(str, "$") or MapSet.member?(closed_ir_tags, str)
   end
 
+  # Collect closed IR tag strings from Loader's manifest tables and recorded
+  # clauses so engine IR vocabulary is never flagged as a card-name hit.
   defp loader_closed_ir_tags do
     table_strings =
       Loader.manifest_tables()

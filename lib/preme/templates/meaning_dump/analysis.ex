@@ -1,5 +1,9 @@
 defmodule Preme.Templates.MeaningDump.Analysis do
-  @moduledoc false
+  @moduledoc """
+  Shared card-preparation, ruling-normalization, IR metadata-stripping, and
+  template-catalog helpers used by `Preme.Templates.MeaningDump` and
+  `Preme.Templates.MeaningDump.ByAbility`.
+  """
 
   alias Preme.CardLoader
   alias Preme.Templates.DryRun
@@ -8,6 +12,11 @@ defmodule Preme.Templates.MeaningDump.Analysis do
   alias Preme.Templates.PoolCoverage
   alias Preme.Templates.SubjectGrammar
 
+  @doc """
+  Normalizes and deduplicates `card_names`, analyzes every matching card in
+  `pool` against `library` (retaining compiled IR), builds the template catalog,
+  and collects CR 607.2a linked-exile warnings across the matched abilities.
+  """
   def prepare(card_names, pool, library, fdn_ids, pool_meta) do
     sorted_names =
       card_names
@@ -71,6 +80,11 @@ defmodule Preme.Templates.MeaningDump.Analysis do
     end
   end
 
+  @doc """
+  Normalizes raw ruling maps (with string or atom keys) into
+  `%{id: String.t(), text: String.t(), cards_sharing: non_neg_integer()}`
+  entries sorted by `:id`. Returns `[]` for non-list inputs.
+  """
   def normalize_rulings(rulings) when is_list(rulings) do
     rulings
     |> Enum.map(fn r ->
@@ -90,6 +104,10 @@ defmodule Preme.Templates.MeaningDump.Analysis do
     DryRun.detect_exile_link_warnings(matched, res.abilities)
   end
 
+  @doc """
+  Parses a face's `"type_line"` via `Preme.CardLoader.parse_type_line/2`,
+  returning `{types, subtypes}` or `{[], []}` when the type line is unsupported.
+  """
   def parse_face_types_and_subtypes(face, layout) do
     type_line = Map.get(face, "type_line") || ""
 
@@ -99,12 +117,21 @@ defmodule Preme.Templates.MeaningDump.Analysis do
     end
   end
 
+  @doc """
+  Sums `{abilities_total, abilities_matched, abilities_unmatched}` across
+  prepared card records.
+  """
   def sum_ability_counts(found_cards) do
     Enum.reduce(found_cards, {0, 0, 0}, fn %{result: r}, {tot, mat, unm} ->
       {tot + r.abilities_total, mat + r.abilities_matched, unm + r.abilities_unmatched}
     end)
   end
 
+  @doc """
+  Strips positional metadata (`:id`, `:line`, and optionally `:text` when
+  `drop_text?` is `true`) from a compiled ability map and any nested `:statics`
+  entries so semantic IR fingerprints ignore line numbers.
+  """
   def strip_line_metadata(compiled, drop_text?) when is_map(compiled) do
     keys = if drop_text?, do: [:id, :line, :text], else: [:id, :line]
     base = Map.drop(compiled, keys)
@@ -118,6 +145,12 @@ defmodule Preme.Templates.MeaningDump.Analysis do
     end
   end
 
+  @doc """
+  Builds a unified `%{template_id => meta}` lookup catalog spanning every
+  section of `library` (`abilities`, `prefixes`, `clauses`, `subjects`,
+  `subject_parts`, `subject_combinators`, and `keywords`) plus built-in
+  `Preme.Templates.Matcher` tags.
+  """
   def template_catalog(%Library{} = library) do
     entries =
       Enum.map(library.abilities, fn e ->

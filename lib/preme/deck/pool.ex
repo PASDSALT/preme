@@ -1,21 +1,23 @@
 defmodule Preme.Deck.Pool do
   @moduledoc """
-  Immutable pool of traditional Magic cards indexed by exact English Oracle name for
-  constructed deck validation (`Preme.Deck`, CR 100.2, 100.2d, 108.2a–b, 114.5, 205.2a,
-  713.1b, 713.5a, 718.1, D14).
+  Immutable pool of traditional Magic cards indexed by exact English name for
+  constructed deck validation (`Preme.Deck`, CR 100.2, CR 100.2d, CR 108.2a–b,
+  CR 114.5, CR 205.2a, CR 713.1b, CR 713.5a, CR 718.1).
 
-  Two distinct predicates live here:
+  Two distinct predicates separate deck legality from gameplay readiness:
 
-    * `eligible_card?/1` — deck-legality scope: the definition is a traditional Magic card
-      that may appear in a constructed deck list. Under D14 (2026-12-10) the scope is
-      membership in the Vintage card pool (`data/derived/pool.json`), so a card the engine
-      cannot compile or play yet is still in scope.
-    * `playable_card?/1` — gameplay playability: eligible, compiled (`supported?: true`),
-      and on a layout `Preme.CardLoader` compiles. `Preme.Engine.new_game/1` and
-      `from_supported/1` require this.
+    * `eligible_card?/1` — deck-legality scope: the definition is a traditional
+      card that may appear in a constructed deck list, regardless of whether
+      the engine can compile or play it yet.
+    * `playable_card?/1` — gameplay readiness: eligible, compiled
+      (`supported?: true`), and using a layout `Preme.CardLoader` compiles
+      (`"normal"`, `"adventure"`, `"modal_dfc"`, `"split"`). Required by
+      `Preme.Engine.new_game/1` and `from_supported/1`.
 
-  Both filter out tokens, emblems, nontraditional cards, combined meld back faces
-  (CR 713.1b, 713.5a), and malformed definitions (D18).
+  Both predicates exclude tokens, emblems, nontraditional card types and
+  subtypes (`"Attraction"`, `"Contraption"`), combined meld back faces
+  (`meld_result?: true`, CR 713.1b, CR 713.5a), and structurally malformed
+  definitions.
   """
 
   alias Preme.CardDefinition
@@ -57,6 +59,7 @@ defmodule Preme.Deck.Pool do
   ]
   @nontraditional_subtypes ["Attraction", "Contraption"]
 
+  @typedoc "Pool of eligible `%Preme.CardDefinition{}` structs keyed by exact English card name."
   @type t :: %__MODULE__{
           cards: %{optional(String.t()) => CardDefinition.t()}
         }
@@ -64,9 +67,9 @@ defmodule Preme.Deck.Pool do
   defstruct cards: %{}
 
   @doc """
-  Returns `true` iff `defn` is a traditional Magic card that may appear in a player's main
-  deck (CR 100.2, 100.2d, 108.2a–b, 114.5, 205.2a, 713.1b, 713.5a, 718.1, D14), whether or not
-  the engine can compile it yet.
+  Returns `true` iff `defn` is a traditional card that may appear in a player's
+  main deck (CR 100.2, CR 100.2d, CR 108.2a–b, CR 114.5, CR 205.2a, CR 713.1b,
+  CR 713.5a, CR 718.1), whether or not the engine can compile it yet.
   """
   @spec eligible_card?(term()) :: boolean()
   def eligible_card?(%CardDefinition{
@@ -118,19 +121,25 @@ defmodule Preme.Deck.Pool do
   end
 
   @doc """
-  Builds a pool containing every gameplay-ready traditional Magic card in `store`
+  Builds a pool containing every gameplay-ready traditional card in `store`
   (`playable_card?/1`).
 
-  When the store was loaded from Scryfall bulk data, a card must be a printed Magic card
-  (CR 201.4a): `store.valid_oracle_ids` — the `oracle_id`s of the loaded records that pass the
-  same test `Preme.CardLoader` applies to `valid_card_names` (any vintage legality, a type line
-  that is not a Conspiracy card) — decides it, so the separate halves of a multi-face record
-  cannot admit a record that is not itself a card. `store.valid_card_names` is the fallback when
-  only names were supplied; it is face-aware, because `CardStore` indexes a multi-face card under
-  its combined `"Face1 // Face2"` name while `Preme.CardLoader` records each face's own name and
-  CR 201.4a–d makes every face name choosable. Neither set is the Vintage format's legality list:
-  deck scope is a list of `oracle_id`s from the format's own pool (`from_oracle_ids/2`, D1, D14),
-  and this store-side test only excludes records that are not cards at all.
+  When `store` was loaded from Scryfall bulk data, a record must also represent
+  a printed traditional card (CR 201.4a):
+
+    * When `store.valid_oracle_ids` is non-empty, it decides membership at the
+      whole-record level (any Vintage legality status and a non-Conspiracy type
+      line), preventing the separate halves of a multi-face record from
+      admitting a non-card record by name collision.
+    * When only `store.valid_card_names` is populated, membership falls back to
+      face-aware name checking because `CardStore` indexes multi-face cards
+      under `"Face1 // Face2"` while `Preme.CardLoader` records each face name
+      individually (CR 201.4a–d).
+    * When neither set is populated, every `playable_card?/1` entry in
+      `store.by_name` is included.
+
+  Neither set is a format legality list: format deck scope is supplied
+  separately as a list of `oracle_id`s via `from_oracle_ids/2`.
   """
   @spec from_supported(CardStore.t()) :: t()
   def from_supported(%CardStore{
@@ -175,8 +184,9 @@ defmodule Preme.Deck.Pool do
   end
 
   @doc """
-  Builds a pool from `store` restricted to the given `oracle_ids`, keeping only traditional
-  Magic cards (`eligible_card?/1`) whether or not they compile.
+  Builds a pool from `store` restricted to the given `oracle_ids`, keeping only
+  traditional cards (`eligible_card?/1`) whether or not they compile. When
+  multiple IDs share an English card name, the first seen wins.
   """
   @spec from_oracle_ids(CardStore.t(), Enumerable.t(String.t())) :: t()
   def from_oracle_ids(%CardStore{} = store, oracle_ids) do
@@ -192,8 +202,9 @@ defmodule Preme.Deck.Pool do
   end
 
   @doc """
-  Builds a pool directly from a list of `%Preme.CardDefinition{}` records, keeping only
-  traditional Magic cards (`eligible_card?/1`).
+  Builds a pool directly from a list of `%Preme.CardDefinition{}` structs,
+  keeping only traditional cards (`eligible_card?/1`). When multiple
+  definitions share an English card name, the first seen wins.
   """
   @spec from_definitions([CardDefinition.t()]) :: t()
   def from_definitions(defs) when is_list(defs) do

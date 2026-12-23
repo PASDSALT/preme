@@ -1,5 +1,15 @@
 defmodule Preme.Templates.Decoder.Expressions do
-  @moduledoc false
+  @moduledoc """
+  Decodes YAML expression IR for subjects, target counts, object and player
+  predicates, boolean conditions, numeric value expressions, predefined tokens,
+  counter kinds, and scalar option helpers.
+
+  Called by `Preme.Templates.Loader` (for `subjects.yaml`, `clauses.yaml`, and
+  `abilities.yaml`), `Preme.Templates.SubjectGrammar` (for `subject_parts.yaml`
+  predicates and counts), and all sibling `Preme.Templates.Decoder.*` modules.
+  Clauses are recorded at compile time via `Preme.Templates.ClauseRecorder` for
+  `Preme.Templates.Loader.__manifest_clauses__/0`.
+  """
   use Preme.Templates.ClauseRecorder, prefixes: ["decode_", "do_decode_"]
 
   alias Preme.Characteristics
@@ -8,6 +18,14 @@ defmodule Preme.Templates.Decoder.Expressions do
 
   @predicate_domains Tables.predicate_domains()
 
+  @doc """
+  Decodes a `subjects.yaml` entry's IR according to its `domain`.
+
+  Predicate domains (`:static_singular`, `:static_plural`, `:enchant`,
+  `:attached_creature`) decode directly as predicate IR; `:object` and `:player`
+  additionally permit anaphoric pronouns; other domains accept `["target_spec", ...]`
+  forms or delegate to `decode_subject_ir/1`.
+  """
   def decode_subject_entry_ir(domain, raw_ir) when domain in @predicate_domains do
     decode_predicate_ir(raw_ir)
   end
@@ -95,6 +113,13 @@ defmodule Preme.Templates.Decoder.Expressions do
     decode_subject_ir(raw_ir)
   end
 
+  @doc """
+  Decodes a target-count specification for `Preme.TargetSpec` (CR 115.1).
+
+  Accepts a positive integer, a `$slot` reference, `["up_to", n_or_ref]`,
+  `["range", min, max_or_infinity]`, or `["if_kicked", kicked_count, base_count]`
+  (where at least one branch must be non-zero).
+  """
   def decode_target_count_ir(n) when is_integer(n) and n > 0, do: {:ok, n}
 
   def decode_target_count_ir(str) when is_binary(str) do
@@ -134,6 +159,15 @@ defmodule Preme.Templates.Decoder.Expressions do
   defp decode_kicker_target_count_ir(0), do: {:ok, 0}
   defp decode_kicker_target_count_ir(raw), do: decode_target_count_ir(raw)
 
+  @doc """
+  Decodes a subject expression identifying objects or players at execution time.
+
+  Supports `$slot` references, closed atoms from
+  `Preme.Templates.Decoder.Tables.subject_atoms/0`, target slots (`["slot", id]`),
+  zone queries (`objects_in`), controller/owner projections, `let`-bound
+  variables (`var`, `exclude_var`, `created_tokens`), delayed-trigger tracked
+  references (`tracked`), and linked exiled cards (`linked_exiled`).
+  """
   def decode_subject_ir(str) when is_binary(str) do
     case decode_slot_ref(str) do
       {:ok, ref} -> {:ok, ref}
@@ -207,6 +241,16 @@ defmodule Preme.Templates.Decoder.Expressions do
 
   def decode_subject_ir(other), do: {:error, {:invalid_subject_ir, other}}
 
+  @doc """
+  Decodes a predicate IR expression matching game objects or players.
+
+  Supports `$slot` references, closed atoms from
+  `Preme.Templates.Decoder.Tables.predicate_atoms/0`, characteristic checks
+  (`type`, `subtype`, `supertype`, `color`, `keyword`, `has_counter`, `name`),
+  numeric comparisons (`stat_cmp`, `mana_value_cmp`, `mana_value_eq`),
+  zone/ownership/controller/attachment relations, spell-casting checks, and
+  boolean combinators (`and`, `or`, `not`, `source_matches`).
+  """
   def decode_predicate_ir(str) when is_binary(str) do
     case decode_slot_ref(str) do
       {:ok, ref} -> {:ok, ref}
@@ -415,6 +459,8 @@ defmodule Preme.Templates.Decoder.Expressions do
 
   def decode_predicate_ir(other), do: {:error, {:invalid_predicate_ir, other}}
 
+  # Check bare keywords first, then parameterized/queryable keywords so
+  # `["keyword", k]` predicates can test keywords like cycling or madness.
   defp decode_keyword_atom_ir(k) do
     case Map.fetch(Tables.keyword_atoms(), k) do
       {:ok, atom} ->
@@ -427,6 +473,11 @@ defmodule Preme.Templates.Decoder.Expressions do
     end
   end
 
+  @doc """
+  Decodes a boolean condition IR expression used in `if` instructions,
+  intervening-if trigger clauses (CR 603.4), activation conditions, and
+  conditional static/replacement/cost abilities.
+  """
   def decode_cond_ir(b) when is_boolean(b), do: {:ok, b}
   def decode_cond_ir(["paid_cost?", "kicker"]), do: {:ok, {:paid_cost?, :kicker}}
 
@@ -540,9 +591,15 @@ defmodule Preme.Templates.Decoder.Expressions do
 
   def decode_cond_ir(other), do: {:error, {:invalid_cond_ir, other}}
 
+  @doc """
+  Decodes an optional condition IR expression, returning `{:ok, nil}` for `nil`.
+  """
   def decode_optional_cond_ir(nil), do: {:ok, nil}
   def decode_optional_cond_ir(raw), do: decode_cond_ir(raw)
 
+  @doc """
+  Decodes a predicate IR expression or `$slot` reference.
+  """
   def decode_predicate_ref_any(str) when is_binary(str) do
     case decode_slot_ref(str) do
       {:ok, ref} -> {:ok, ref}
@@ -552,9 +609,17 @@ defmodule Preme.Templates.Decoder.Expressions do
 
   def decode_predicate_ref_any(raw), do: decode_predicate_ir(raw)
 
+  @doc """
+  Decodes an optional predicate IR expression or `$slot` reference, returning
+  `{:ok, nil}` for `nil`.
+  """
   def decode_optional_predicate_ref_any(nil), do: {:ok, nil}
   def decode_optional_predicate_ref_any(raw), do: decode_predicate_ref_any(raw)
 
+  @doc """
+  Requires `str` to be a valid `$slot` reference, returning
+  `{:ok, {:slot_ref, name}}` or `{:error, {err_tag, value}}`.
+  """
   def decode_slot_ref_only(str, err_tag) when is_binary(str) do
     case decode_slot_ref(str) do
       {:ok, ref} -> {:ok, ref}
@@ -564,6 +629,18 @@ defmodule Preme.Templates.Decoder.Expressions do
 
   def decode_slot_ref_only(other, err_tag), do: {:error, {err_tag, other}}
 
+  @doc """
+  Decodes an integer value expression IR node.
+
+  Supports integer literals, `$slot` references, dynamic runtime atoms (such as
+  `:x` and triggering event amounts), arithmetic (`add`, `sub`, `mul`, `neg`,
+  `max`, `divided`), counts and aggregations (`count`, `count_distinct`,
+  `count_destroyed`, `count_moved`, `count_card_types`, `sum_stat`, `max_stat`,
+  `sum_moved_stat`, `sum_excess_damage`, `sum_life_lost`), object/player stats
+  (`object_stat`, `lki_counter_count`, `life_total`, `starting_life`,
+  `life_gained_this_turn`, `spells_cast_before_this_turn`), `var_int`, and
+  conditional `if` expressions.
+  """
   def decode_value_ir(n) when is_integer(n), do: {:ok, n}
 
   def decode_value_ir(str) when is_binary(str) do
@@ -758,6 +835,10 @@ defmodule Preme.Templates.Decoder.Expressions do
   defp decode_value_atom_ir("triggering_event_amount"), do: {:ok, :triggering_event_amount}
   defp decode_value_atom_ir(str), do: {:error, {:invalid_value_ir, str}}
 
+  @doc """
+  Decodes a predefined token kind (`"$slot"` or a closed atom from
+  `Preme.Templates.Decoder.Tables.predefined_token_atoms/0`, CR 111.10).
+  """
   def decode_predefined_token_ir(str) when is_binary(str) do
     case decode_slot_ref(str) do
       {:ok, ref} -> {:ok, ref}
@@ -767,6 +848,11 @@ defmodule Preme.Templates.Decoder.Expressions do
 
   def decode_predefined_token_ir(other), do: {:error, {:invalid_predefined_token_ir, other}}
 
+  @doc """
+  Decodes a counter kind string (`"$slot"` or a counter name recognized by
+  `Preme.Characteristics.valid_counter_kind_slot?/1` or
+  `Preme.Characteristics.valid_player_counter_kind?/1`, CR 122.1).
+  """
   def decode_counter_kind_ir(str) when is_binary(str) do
     case decode_slot_ref(str) do
       {:ok, ref} ->
@@ -782,17 +868,31 @@ defmodule Preme.Templates.Decoder.Expressions do
 
   def decode_counter_kind_ir(other), do: {:error, {:invalid_counter_kind_ir, other}}
 
+  @doc """
+  Decodes an optional counter kind, returning `{:ok, nil}` for `nil`.
+  """
   def decode_optional_counter_kind(nil), do: {:ok, nil}
   def decode_optional_counter_kind(raw), do: decode_counter_kind_ir(raw)
 
+  @doc """
+  Reads an optional boolean key from `raw` (defaulting to `false`), returning
+  `{:error, {err_tag, val}}` if a non-boolean value is supplied.
+  """
   def decode_bool_opt(raw, key, err_tag) do
     val = Map.get(raw, key, false)
     if is_boolean(val), do: {:ok, val}, else: {:error, {err_tag, val}}
   end
 
+  @doc """
+  Decodes an optional positive integer or `$slot` reference, returning
+  `{:ok, nil}` for `nil`.
+  """
   def decode_optional_pos_int_or_ref(nil), do: {:ok, nil}
   def decode_optional_pos_int_or_ref(raw), do: decode_pos_int_or_ref(raw)
 
+  @doc """
+  Decodes a positive integer (`n > 0`) or a `$slot` reference.
+  """
   def decode_pos_int_or_ref(n) when is_integer(n) and n > 0, do: {:ok, n}
 
   def decode_pos_int_or_ref(str) when is_binary(str),
@@ -800,6 +900,10 @@ defmodule Preme.Templates.Decoder.Expressions do
 
   def decode_pos_int_or_ref(other), do: {:error, {:invalid_pos_int_or_ref, other}}
 
+  @doc """
+  Decodes an optional non-negative integer (`n >= 0`) or `$slot` reference,
+  returning `{:ok, nil}` for `nil`.
+  """
   def decode_optional_non_neg_int_or_ref(nil), do: {:ok, nil}
   def decode_optional_non_neg_int_or_ref(n) when is_integer(n) and n >= 0, do: {:ok, n}
 

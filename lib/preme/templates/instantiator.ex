@@ -1,10 +1,66 @@
 defmodule Preme.Templates.Instantiator do
-  @moduledoc false
+  @moduledoc """
+  Instantiates decoded YAML template IR blueprints against runtime slot bindings.
+
+  Called by `Preme.Templates.Matcher`, `Preme.Templates.Slots`, and
+  `Preme.Templates.SubjectGrammar.Parser` (and delegated from
+  `Preme.Templates.Loader`) to turn parameterized IR structures produced by
+  `Preme.Templates.Decoder.*` into concrete runtime IR terms:
+
+    * substitutes `{:slot_ref, name}` placeholders from `bindings`;
+    * expands decoder macro nodes for additional/appended costs, custom tokens,
+      copy exceptions (flattening nested `:static_group` entries), and
+      battlefield predicate unwrapping;
+    * splices list-level layer modification macros (`:expand_layer6_keywords`,
+      `:expand_type_phrase`, and `:expand_signed_x_pt` with CR 107.1b clamping);
+    * post-normalizes instantiated self-flash static abilities to function on
+      the stack (CR 113.6, CR 113.6e).
+  """
   alias Preme.TargetSpec
 
   @doc """
-  Instantiates a template's decoded IR blueprint by substituting `{:slot_ref, name}`
-  nodes with values from `bindings` (`%{name => ir_value}`).
+  Recursively instantiates a decoded IR blueprint by substituting `{:slot_ref, name}`
+  nodes with values from `bindings` (`%{slot_name => ir_value}`).
+
+  Traverses plain maps, lists, tuples, and `%Preme.TargetSpec{}` (`:filter` and
+  `:count` fields); other structs and scalar values pass through unchanged.
+
+  Special blueprint nodes expanded during traversal:
+
+    * `{:slot_ref, name}` — looks up `name` in `bindings` (returns
+      `{:error, {:unbound_slot_ref, name}}` if absent).
+    * `{:extract_additional_cost, inner}` — extracts the `:cost` list from an
+      instantiated additional-cost map.
+    * `{:append_cost, list_ref, extra_elem}` — appends an instantiated cost term
+      to an instantiated cost list.
+    * `{:custom_with_abilities, spec_ref, kws_raw, abs_ref}`,
+      `{:custom_named, name_ref, supertypes, spec_ref, kws_raw}`, and
+      `{:custom_named_with_abilities, name_ref, supertypes, spec_ref, kws_raw, abs_ref}`
+      — builds `{:custom, full_spec, keywords}` token descriptors, flattening
+      any nested `:static_group` abilities into a flat list.
+    * `{:copy_of_exceptions, exc_map}` — instantiates a copy-exception map and
+      flattens any `:add_abilities` entry.
+    * `{:unwrap_bf_predicate, inner}` — extracts `pred` from an instantiated
+      `{:objects_in, :battlefield, pred}` term.
+
+  When appearing as direct elements of a list (typically a continuous effect's
+  `modifications` list), the following macro tuples splice zero or more layer
+  modifications into the enclosing list:
+
+    * `{:expand_layer6_keywords, inner}` — maps each keyword atom to
+      `{:layer6, {:grant_keyword, kw}}`.
+    * `{:expand_type_phrase, mode, inner}` — splices `type_phrase_mods/2`.
+    * `{:expand_signed_x_pt, pt_inner, val_inner}` — substitutes signed `X`
+      power/toughness offsets into a `{:layer7c, {:modify_pt, {dp, dt}}}`
+      modification, flooring potentially negative value expressions to `0`
+      per CR 107.1b.
+
+  Instantiated static ability maps targeting `:self` from `[:battlefield]` are
+  post-normalized so `:flash` grants operate on `[:stack]` (splitting mixed
+  modifications into a `:static_group` per CR 113.6 and CR 113.6e).
+
+  Returns `{:ok, instantiated_ir}` or `{:error, reason}` when a slot reference
+  is unbound or a macro binding does not match its expected shape.
   """
   @spec instantiate(term(), map()) :: {:ok, term()} | {:error, term()}
   def instantiate({:extract_additional_cost, inner}, bindings) do
@@ -169,6 +225,8 @@ defmodule Preme.Templates.Instantiator do
 
   defp normalize_instantiated_map(map), do: map
 
+  # Splices list-level modification macros (`:expand_*`) into the enclosing list
+  # while recursively instantiating all other elements in order.
   defp instantiate_list(list, bindings) do
     Enum.reduce_while(list, {:ok, []}, fn
       {:expand_layer6_keywords, inner}, {:ok, acc} ->
@@ -212,12 +270,19 @@ defmodule Preme.Templates.Instantiator do
   end
 
   @doc """
-  Expands a parsed type phrase into layer modifications (CR 205.1, 613.1d–e, 613.4b).
-  `mode` is `:set` (CR 205.1a/b: replaces named parts, retaining prior card types for
-  `"artifact creature"`), `:replace` (explicit `"loses all other card types"`, always
-  replacing card types without CR 205.1b retention), or `:add` (CR 205.1b: "in addition
-  to its other types", "It's still a land"). A part the phrase leaves out is `:keep`,
-  never an empty set.
+  Expands a parsed type phrase map into layer modifications (CR 205.1a–b,
+  CR 613.1d–e, CR 613.4b).
+
+  Supported modes:
+
+    * `:set` — replaces named card types and subtypes, except `[:artifact, :creature]`
+      retains prior card types per CR 205.1b.
+    * `:replace` — explicit `"loses all other card types"` wording; always
+      replaces card types without CR 205.1b retention.
+    * `:add` — additive `"in addition to its other types"` wording (CR 205.1b).
+
+  Omitted type or subtype lists produce `:keep` rather than an empty set, and
+  optional `:colors` and `:pt` keys emit Layer 5 and Layer 7b modifications.
   """
   @spec type_phrase_mods(map(), :set | :replace | :add) :: [term()]
   def type_phrase_mods(%{} = phrase, mode) when mode in [:set, :replace, :add] do
@@ -226,12 +291,10 @@ defmodule Preme.Templates.Instantiator do
       pt_change_mods(Map.get(phrase, :pt))
   end
 
-  # CR 205.1b: "becomes an [creature type(s)] artifact creature" retains prior card
-  # types and non-creature subtypes (unless the effect explicitly removes other card
-  # types via `:replace`), while replacing existing creature types if any are named.
-  # CR 107.1b: Floor X to 0 in +X/+X / -X/-X effects when the underlying value
-  # expression can be negative (power, toughness, life total, subtraction, negation),
-  # while leaving provably non-negative counts untouched so their IR stays unchanged.
+  # CR 107.1b: Floor X to 0 in +X/+X and -X/-X effects when the underlying value
+  # expression can evaluate to a negative number (power, toughness, life total,
+  # subtraction, negation), while leaving provably non-negative counts untouched
+  # so their IR stays unchanged.
   defp maybe_floor_signed_x_val(val_expr) do
     if value_expr_can_be_negative?(val_expr), do: {:max, val_expr, 0}, else: val_expr
   end
@@ -279,6 +342,9 @@ defmodule Preme.Templates.Instantiator do
     [{:layer4, {:type_change, %{card_types: ct, subtypes: st}}}]
   end
 
+  # CR 205.1b: "becomes an [creature type(s)] artifact creature" retains prior
+  # card types unless the effect explicitly removes other card types (`:replace`),
+  # while named creature subtypes still replace existing creature subtypes.
   defp card_type_change([], _mode), do: :keep
   defp card_type_change(cts, :replace), do: {:set, cts}
   defp card_type_change([:artifact, :creature] = cts, :set), do: {:add, cts}
@@ -294,6 +360,11 @@ defmodule Preme.Templates.Instantiator do
   defp pt_change_mods(nil), do: []
   defp pt_change_mods(pt), do: [{:layer7b, {:set_base_pt, pt}}]
 
+  @doc """
+  Attaches `supertypes` to a custom token specification map when non-empty.
+
+  Shared with `Preme.Templates.Decoder.Options` when assembling custom token IR.
+  """
   def maybe_put_supertypes(spec, []), do: spec
   def maybe_put_supertypes(spec, supertypes), do: Map.put(spec, :supertypes, supertypes)
 

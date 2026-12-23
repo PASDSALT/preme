@@ -1,11 +1,44 @@
 defmodule Preme.Templates.Loader do
   @moduledoc """
-  Loads the pure YAML template library from `templates/` at run time (D18,
-  `docs/TEMPLATES.md` §3).
+  Runtime loader, validator, and pre-compiler for the declarative YAML template
+  library (`templates/`), producing `%Preme.Templates.Loader.Library{}` snapshots.
 
-  Computes a deterministic `sha256` content digest over the sorted template
-  files, decodes IR tags strictly through closed compile-time lookup tables
-  (zero runtime `String.to_atom/1`), and pre-compiles pattern regexes.
+  ## Loading pipeline
+
+  `load/1` reads the required YAML files (`manifest.yaml`, `keywords.yaml`,
+  `subjects.yaml`, `prefixes.yaml`, `clauses.yaml`, `abilities.yaml`) plus
+  `subject_parts.yaml` (optional in schema version 1, required in schema
+  version 2), then runs:
+
+    1. **Generated-file freshness verification** — when `.yaml.in` or `.sha256`
+       generation artifacts exist for `abilities.yaml` or `clauses.yaml`, their
+       SHA-256 stamp must match; standalone directories without either artifact
+       are loaded directly.
+    2. **Deterministic content digest** — computes `"sha256:<hex>"` over the
+       sorted filenames and raw file bytes.
+    3. **Closed-table IR decoding** — decodes all YAML IR nodes strictly through
+       compile-time lookup tables in `Preme.Templates.Decoder.Tables` (zero
+       runtime `String.to_atom/1`).
+    4. **Subject indexing and overlap checks** — builds derived subject domain
+       indexes (`:damage`, `:damageable_creature`, `:player_plural`,
+       `:player_singular`, `:single_player_singular`) and rejects any flat
+       subject phrase that also parses through `Preme.Templates.SubjectGrammar`.
+    5. **Pattern compilation and specificity sorting** — pre-compiles prefix,
+       clause (including `alt_patterns` and period-stripped compound forms), and
+       whole-ability regexes via `Preme.Templates.Slots`, sorting each list by
+       `{-literal_len, slot_count, id}`.
+    6. **Global ID namespace validation** — enforces identifier syntax and
+       uniqueness across all template sections and
+       `Preme.Templates.Builtins.builtin_template_tags/0`.
+
+  `load_with_additions/2` overlays a proposed additions YAML file entirely in
+  memory without mutating disk, validating each proposed entry individually and
+  recompiling prefixes, clauses, and abilities against any newly proposed
+  keywords, subject parts, or subjects.
+
+  This module also aggregates compile-time clause signatures from all
+  `Preme.Templates.Decoder.*` modules via `Preme.Templates.ClauseRecorder` for
+  manifest introspection.
   """
 
   alias Preme.Templates.Builtins
@@ -39,10 +72,19 @@ defmodule Preme.Templates.Loader do
       Preme.Templates.Decoder.Triggers
     ]
 
+  @doc """
+  Returns the closed compile-time decoder lookup tables for the compiler manifest.
+  """
   defdelegate manifest_tables(), to: Preme.Templates.Decoder.Tables
 
   @doc """
-  Loads all template files from `dir` (defaulting to `<cwd>/templates`).
+  Loads, validates, and pre-compiles all template YAML files from `dir`
+  (defaulting to `<cwd>/templates`).
+
+  Returns `{:ok, %Preme.Templates.Loader.Library{}}` on success, or
+  `{:error, reason}` if a file cannot be read, a generated YAML stamp is stale,
+  YAML parsing or closed-table IR decoding fails, a flat subject overlaps the
+  compositional subject grammar, or any template ID is invalid or duplicated.
   """
   @spec load(Path.t()) :: {:ok, Library.t()} | {:error, term()}
   def load(dir \\ Path.join(File.cwd!(), "templates")) when is_binary(dir) do
@@ -58,9 +100,18 @@ defmodule Preme.Templates.Loader do
   Loads the base template library from `dir` together with proposed additions
   from `proposed_path` entirely in memory (never writing to `dir`).
 
-  Validates every proposed entry individually so all decode errors are reported
-  per proposed entry (`{section, key, reason}`), and recompiles base prefixes,
-  clauses, and abilities against any newly proposed keywords or subjects.
+  The proposed YAML root may contain any subset of `"keywords"`, `"subject_parts"`,
+  `"subjects"`, `"prefixes"`, `"clauses"`, and `"abilities"`. Each proposed entry
+  is validated individually so decode and duplicate-ID failures are collected
+  together under `{:error, {:proposed_entry_errors, [{section, label, reason}]}}`.
+  When all entries succeed, base prefixes, clauses, and abilities are recompiled
+  against the merged keywords, subject parts, and subjects, returning:
+
+    * `:base` — the unmodified base `Library.t()`
+    * `:merged` — the overlaid `Library.t()` with `"+proposed"` appended to
+      `:library_version` and `:digest`
+    * `:proposed_entries` — map of decoded proposed entries by section atom
+    * `:proposed_ids` — `MapSet` of all proposed template IDs
   """
   @spec load_with_additions(Path.t(), Path.t()) ::
           {:ok,
@@ -123,6 +174,7 @@ defmodule Preme.Templates.Loader do
     end
   end
 
+  # Schema version 2 requires `subject_parts.yaml`; schema version 1 treats it as optional.
   defp decode_optional_subject_parts(2, dir, parsed, slot_ctx) do
     case Map.fetch(parsed, "subject_parts.yaml") do
       {:ok, raw} -> SubjectGrammar.decode(raw, slot_ctx)
@@ -137,7 +189,15 @@ defmodule Preme.Templates.Loader do
     end
   end
 
-  @doc false
+  @doc """
+  Verifies that no flat entry in `subjects` generates a sample phrase that also
+  parses through `subject_parts` (`Preme.Templates.SubjectGrammar`) in an
+  overlapping domain.
+
+  Returns `:ok` when `subject_parts` is `nil` or no overlap exists, or
+  `{:error, {:subject_flat_grammar_overlap, subject_id, domain, sample, part_ids}}`
+  for the first conflicting entry.
+  """
   @spec check_subject_flat_grammar_overlap([map()], SubjectGrammar.t() | nil) ::
           :ok | {:error, term()}
   def check_subject_flat_grammar_overlap(_subjects, nil), do: :ok
@@ -157,6 +217,8 @@ defmodule Preme.Templates.Loader do
     end)
   end
 
+  # Expands flat subject domains to the compositional grammar domains where an
+  # overlapping parse would cause ambiguity; `:attached_creature` has no grammar rule.
   defp grammar_overlap_domains(:any), do: [:any, :damage]
   defp grammar_overlap_domains(:player), do: [:player, :player_singular, :single_player_singular]
   defp grammar_overlap_domains(:mass_creature), do: [:mass_creature, :mass_object]
@@ -172,12 +234,19 @@ defmodule Preme.Templates.Loader do
     end)
   end
 
+  @doc """
+  Returns `true` if `id` conforms to the template identifier syntax enforced
+  across all library sections.
+  """
   defdelegate valid_template_id?(id), to: Fields
 
   @doc """
-  Checks global ID uniqueness and ID format across all sections of `library`
-  (`keywords`, `subjects`, `prefixes`, `clauses`, `abilities`) and
-  `Builtins.builtin_template_tags/0`. Returns a list of error tuples (empty when valid).
+  Checks global ID uniqueness and identifier format across all sections of
+  `library` (`keywords`, `subject_parts`, `subject_combinators`, `subjects`,
+  `prefixes`, `clauses`, `abilities`) and
+  `Preme.Templates.Builtins.builtin_template_tags/0`.
+
+  Returns a list of error tuples (empty when the namespace is valid).
   """
   @spec check_library_id_namespace(Library.t()) :: [term()]
   def check_library_id_namespace(%Library{} = lib) do
@@ -234,6 +303,7 @@ defmodule Preme.Templates.Loader do
           {:ok, :matcher} ->
             {seen, [{:reserved_builtin_id, section, full_id} | fmt_errs ++ errs]}
 
+          # Distinct keyword text aliases may map to the same keyword atom.
           {:ok, :keywords} when section == :keywords ->
             {seen, fmt_errs ++ errs}
 
@@ -538,9 +608,21 @@ defmodule Preme.Templates.Loader do
   defp proposed_entry_label(%{"id" => id}, _idx) when is_binary(id) and id != "", do: id
   defp proposed_entry_label(_entry, idx), do: "##{idx}"
 
+  @doc """
+  Instantiates a decoded template IR blueprint with slot `bindings`.
+
+  Delegates to `Preme.Templates.Instantiator.instantiate/2`.
+  """
   defdelegate instantiate(ir, bindings), to: Preme.Templates.Instantiator
+
+  @doc """
+  Expands a parsed type phrase map into layer modifications.
+
+  Delegates to `Preme.Templates.Instantiator.type_phrase_mods/2`.
+  """
   defdelegate type_phrase_mods(phrase, mode), to: Preme.Templates.Instantiator
-  # --- File Loading & Digest ---
+
+  # --- File loading and digest ---
 
   defp read_all_files(dir) do
     with {:ok, required} <- read_required_files(dir),
@@ -550,6 +632,8 @@ defmodule Preme.Templates.Loader do
     end
   end
 
+  # Computes the lowercase hex SHA-256 stamp stored in `<file>.sha256` from the
+  # `.yaml.in` recipe and generated YAML bytes separated by a null byte.
   @doc false
   def generated_stamp(source, yaml) do
     :crypto.hash(:sha256, [source, 0, yaml]) |> Base.encode16(case: :lower)
@@ -638,7 +722,7 @@ defmodule Preme.Templates.Loader do
     end)
   end
 
-  # --- Section Decoders ---
+  # --- Section decoders ---
 
   defp decode_manifest(%{"schema_version" => sv, "library_version" => lv} = raw)
        when sv in [1, 2] and is_binary(lv) and lv != "" do
@@ -689,8 +773,10 @@ defmodule Preme.Templates.Loader do
       by_domain = Enum.group_by(subjects, & &1.domain)
       player_entries = Map.get(by_domain, :player, [])
 
-      # CR 120.1a: damage_subject union includes :any, :player, and damageable
-      # :object/:mass_object/:mass_creature entries.
+      # CR 120.1a: The `:damage` union includes `:any`, `:player`, and damageable
+      # `:object`/`:mass_object`/`:mass_creature` entries; player entries are also
+      # indexed by grammatical verb form (`:plural` vs `:singular`) and single-player
+      # restriction for subject-verb agreement in clause patterns.
       damage_entries =
         Enum.filter(subjects, fn s ->
           s.domain in [:any, :player] or
@@ -884,6 +970,10 @@ defmodule Preme.Templates.Loader do
   defp decode_optional_spell_targets(nil), do: {:ok, nil}
   defp decode_optional_spell_targets(raw), do: decode_ability_targets(raw)
 
+  # Pre-compiles a period-stripped variant so `Matcher` can chain compound
+  # `"<clause> and ..."`, `"<clause>, then ..."`, and trailing `" if <cond>."`
+  # forms; skipped for multi-sentence clauses, `"You may "` clauses, and IR tags
+  # listed in `@no_dot_blocked_tags`.
   defp compile_clause_no_dot(_pat, ir, _slot_ctx)
        when is_tuple(ir) and tuple_size(ir) >= 1 and elem(ir, 0) in @no_dot_blocked_tags,
        do: {:ok, nil}
@@ -898,6 +988,9 @@ defmodule Preme.Templates.Loader do
     end
   end
 
+  # Flags clauses whose subject is hardcoded to `:controller` and whose pattern
+  # begins with a literal letter (or whose mode is `:and_controller_only`), so
+  # `Matcher` rejects them after non-controller `" and "` continuations.
   defp bare_verb_controller_clause?(_pat, _ir, :and_controller_only), do: true
 
   defp bare_verb_controller_clause?(pat, ir, _mode) do
@@ -1048,6 +1141,7 @@ defmodule Preme.Templates.Loader do
   defp ability_kind_matches_ir?(:static, :static_group), do: true
   defp ability_kind_matches_ir?(_, _), do: false
 
+  # Internal decoder accessors exposing `Decoder.Expressions` helpers.
   @doc false
   @spec decode_predicate_ir_public(term()) :: {:ok, term()} | {:error, term()}
   def decode_predicate_ir_public(raw), do: decode_predicate_ir(raw)
@@ -1056,8 +1150,12 @@ defmodule Preme.Templates.Loader do
   @spec decode_target_count_ir_public(term()) :: {:ok, term()} | {:error, term()}
   def decode_target_count_ir_public(raw), do: decode_target_count_ir(raw)
 
+  # Internal delegate collecting `{:slot_ref, name}` references from decoded IR.
+  @doc false
   defdelegate collect_slot_refs(term), to: Fields
 
+  # Deterministic specificity order: longer literal text first, then fewer slots,
+  # then lexicographic ID as a stable tie-breaker.
   defp sort_by_specificity(items) do
     Enum.sort_by(items, fn item ->
       {-item.compiled.literal_len, item.compiled.slot_count, item.id}

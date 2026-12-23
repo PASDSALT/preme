@@ -1,11 +1,21 @@
 defmodule Preme.Templates do
   @moduledoc """
-  Public facade for the PREME template library (D18, `docs/TEMPLATES.md`).
+  Public facade for the PREME YAML template library.
 
-  Loads pure YAML templates from `templates/` (never `lib/`), normalizes raw
-  Oracle text into 1-based line-numbered abilities, compiles every ability
-  deterministically into validated `Preme.IR` fragments, and fails loudly
+  Loads pure YAML templates from `templates/` (keeping card-text patterns out
+  of `lib/`), normalizes raw `oracle_text` into 1-based line-numbered abilities
+  (`Preme.Templates.Normalizer`), compiles every ability deterministically into
+  validated `Preme.IR` fragments (`Preme.Templates.Matcher`), and fails loudly
   whenever any ability on a card or token is unmatched.
+
+  Also exposes independent CR 100.2a deck-construction rule extraction
+  (`extract_deck_rules/3`), template-library integrity checks (`check/2`), and
+  *Foundations* corpus coverage reporting (`coverage/3`).
+
+  ## Example
+
+      lib = Preme.Templates.load!()
+      {:ok, abilities} = Preme.Templates.compile(oracle_text, card_info, lib)
   """
 
   alias Preme.CardDefinition
@@ -17,15 +27,21 @@ defmodule Preme.Templates do
   alias Preme.Templates.Matcher
   alias Preme.Templates.Normalizer
 
-  @doc "Default directory containing the YAML template library (`<root>/templates`)."
+  @doc "Returns the default directory containing the YAML template library (`<root>/templates`)."
   @spec default_dir(Path.t()) :: Path.t()
   def default_dir(root \\ File.cwd!()), do: Path.join(root, "templates")
 
-  @doc "Loads the template library from `dir` (defaults to `<cwd>/templates`)."
+  @doc """
+  Loads and pre-compiles the YAML template library from `dir` (defaults to
+  `default_dir/0`). Returns `{:ok, library}` or `{:error, reason}`.
+  """
   @spec load(Path.t()) :: {:ok, Library.t()} | {:error, term()}
   def load(dir \\ default_dir()), do: Loader.load(dir)
 
-  @doc "Loads the template library, raising on error."
+  @doc """
+  Loads and pre-compiles the YAML template library from `dir` (defaults to
+  `default_dir/0`), raising `RuntimeError` on failure.
+  """
   @spec load!(Path.t()) :: Library.t()
   def load!(dir \\ default_dir()) do
     case load(dir) do
@@ -34,7 +50,10 @@ defmodule Preme.Templates do
     end
   end
 
-  @doc "Returns the version metadata (`schema_version`, `library_version`, `digest`)."
+  @doc """
+  Returns version and content-digest metadata (`%{schema_version, library_version, digest}`)
+  for a loaded `%Preme.Templates.Loader.Library{}`.
+  """
   @spec version(Library.t()) :: map()
   def version(%Library{} = lib) do
     %{
@@ -45,10 +64,10 @@ defmodule Preme.Templates do
   end
 
   @doc """
-  Normalizes and compiles a card/token's raw `oracle_text` against `library`.
+  Normalizes and compiles a card or token's raw `oracle_text` against `library`.
 
-  Returns `{:ok, compiled_abilities}` iff EVERY normalized ability matches
-  completely; otherwise fails loudly with
+  Returns `{:ok, compiled_abilities}` iff every normalized ability matches
+  completely; otherwise halts on the first unmatched ability with
   `{:unsupported, {:unmatched_ability, line, normalized_text}}`.
   """
   @spec compile(String.t() | nil, CardDefinition.t() | map(), Library.t()) ::
@@ -159,11 +178,18 @@ defmodule Preme.Templates do
 
   def deck_rule_candidate?(_), do: false
 
-  @doc "Runs all D18/D19 template checks against `library` and decoded `fdn` JSON."
+  @doc """
+  Runs all template-library integrity, validation, and hygiene checks via
+  `Preme.Templates.Checker.check_all/2` against `library` and the decoded
+  *Foundations* `fdn.json` dataset.
+  """
   @spec check(Library.t(), map()) :: :ok | {:error, [Checker.check_error()]}
   def check(%Library{} = library, fdn), do: Checker.check_all(library, fdn)
 
-  @doc "Computes the Foundations coverage report for `library`."
+  @doc """
+  Computes the *Foundations* coverage report for `library` against the decoded
+  `fdn.json` dataset (delegates to `Preme.Templates.Coverage.report/3`).
+  """
   @spec coverage(Library.t(), map(), keyword()) :: map()
   def coverage(%Library{} = library, fdn, opts \\ []), do: Coverage.report(library, fdn, opts)
 end

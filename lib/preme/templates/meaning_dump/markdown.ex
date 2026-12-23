@@ -1,6 +1,11 @@
 defmodule Preme.Templates.MeaningDump.Markdown do
-  @moduledoc false
+  @moduledoc """
+  Shared deterministic Markdown rendering and sorted-map term inspection helpers
+  used by `Preme.Templates.MeaningDump` and
+  `Preme.Templates.MeaningDump.ByAbility`.
+  """
 
+  @doc "Renders the CR 607.2a linked-exile warnings Markdown section."
   def render_exile_warnings_section([]) do
     "## CR 607.2a Linked-Exile Warnings\n\nNone."
   end
@@ -23,6 +28,7 @@ defmodule Preme.Templates.MeaningDump.Markdown do
     |> Enum.join("\n")
   end
 
+  @doc "Renders the unknown card names Markdown section, or `\"\"` when empty."
   def render_unknown_cards_section([]), do: ""
 
   def render_unknown_cards_section(unknown) do
@@ -30,9 +36,11 @@ defmodule Preme.Templates.MeaningDump.Markdown do
     (["## Unknown Card Names (#{length(unknown)})", ""] ++ lines) |> Enum.join("\n")
   end
 
+  @doc "Formats a card's `in_fdn` boolean as a review-dump badge string."
   def format_fdn_flag(true), do: "yes (`in_fdn: true`; untiered)"
   def format_fdn_flag(false), do: "no (`in_fdn: false`)"
 
+  @doc "Formats normalized official rulings as Markdown bullet lines."
   def format_rulings_lines([]), do: ["- **Official rulings:** (none)"]
 
   def format_rulings_lines(rulings) do
@@ -46,19 +54,23 @@ defmodule Preme.Templates.MeaningDump.Markdown do
     ["- **Official rulings (#{length(rulings)}):**" | items]
   end
 
+  @doc "Collapses multi-line text onto a single line separated by `\" / \"`."
   def collapse_newlines(text) when is_binary(text) do
     text
     |> String.split(~r/\r?\n/, trim: true)
     |> Enum.join(" / ")
   end
 
+  @doc "Renders a labeled Markdown metadata bullet, or `nil` when `val` is empty."
   def optional_meta_line(_label, nil, _fmt), do: nil
   def optional_meta_line(_label, "", _fmt), do: nil
   def optional_meta_line(label, val, fmt), do: "- **#{label}:** #{fmt.(val)}"
 
+  @doc "Renders a labeled Markdown metadata bullet of template IDs, or `nil` when empty."
   def optional_id_meta_line(_label, []), do: nil
   def optional_id_meta_line(label, ids), do: "- **#{label}:** #{format_id_list(ids)}"
 
+  @doc "Formats single-face or multi-face Oracle text with 1-based line numbers."
   def format_full_oracle_text([single]) do
     format_numbered_lines(Map.get(single, "oracle_text") || "")
   end
@@ -79,6 +91,7 @@ defmodule Preme.Templates.MeaningDump.Markdown do
     end
   end
 
+  @doc "Formats a face's power/toughness or planeswalker loyalty, or `nil` if absent."
   def format_face_stats(face) do
     p = Map.get(face, "power")
     t = Map.get(face, "toughness")
@@ -91,9 +104,11 @@ defmodule Preme.Templates.MeaningDump.Markdown do
     end
   end
 
+  @doc "Formats a list of template IDs as backtick-quoted Markdown, or `\"(none)\"`."
   def format_id_list([]), do: "(none)"
   def format_id_list(ids), do: Enum.map_join(ids, ", ", &"`#{&1}`")
 
+  @doc "Maps a catalog section atom to its human-readable source filename label."
   def section_label(:abilities), do: "abilities.yaml"
   def section_label(:prefixes), do: "prefixes.yaml"
   def section_label(:clauses), do: "clauses.yaml"
@@ -103,12 +118,17 @@ defmodule Preme.Templates.MeaningDump.Markdown do
   def section_label(:keywords), do: "keywords.yaml"
   def section_label(:matcher), do: "matcher (built-in)"
 
-  # Small maps otherwise follow VM atom creation order, including nested IR.
+  # Sort map keys deterministically so small maps do not depend on BEAM atom
+  # creation order, including inside nested IR terms.
   @term_options [limit: :infinity, printable_limit: :infinity, custom_options: [sort_maps: true]]
 
+  @doc "Pretty-prints an Elixir term with deterministically sorted map keys (width 100)."
   def pretty_term(term), do: inspect(term, [pretty: true, width: 100] ++ @term_options)
+
+  @doc "Formats an Elixir term on a single line with deterministically sorted map keys."
   def compact_term(term), do: inspect(term, @term_options)
 
+  @doc "Formats subject-grammar parse breakdowns as Markdown bullet lines."
   def format_parsed_subjects([]), do: []
 
   def format_parsed_subjects(breakdowns) when is_list(breakdowns) do

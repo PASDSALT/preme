@@ -1,26 +1,32 @@
 defmodule Preme.CardPool do
   @moduledoc """
-  Pure snapshot card pools loaded from Scryfall bulk files (`data/scryfall/`)
-  or the derived Foundations corpus (`data/derived/fdn.json`), independent of
-  whether every ability compiles (D1 revised 2026-12-03, D7, D18).
+  Snapshot card pools loaded from Scryfall bulk files (`data/scryfall/`) or the
+  derived 517-card *Foundations* corpus (`data/derived/fdn.json`), independent
+  of whether every ability compiles.
 
-  Unlike `Preme.Deck.Pool` (the D14 constructed deck-validation pool, whose scope is
-  membership in the card pool whatever the engine can compile), `%Preme.CardPool{}` retains raw
-  Scryfall card records
-  (including unsupported and multi-face cards) for pool-wide coverage,
-  baseline diffing, and proposed-template dry runs.
+  Unlike `Preme.Deck.Pool` (which indexes eligible `%Preme.CardDefinition{}`
+  structs by English name for constructed deck validation), `%Preme.CardPool{}`
+  retains raw Scryfall card maps (including unsupported and multi-face cards)
+  for pool-wide coverage analysis, baseline diffing, and proposed-template dry
+  runs.
   """
 
   alias Preme.Templates.Checker
 
+  @typedoc "Supported snapshot pool identifier."
   @type pool_name :: :foundations | :vintage
 
+  @typedoc """
+  Metadata for a Vintage-legal or -restricted card detected as an Un-card
+  (every printing in `default-cards` belongs to a set of type `\"funny\"`).
+  """
   @type excluded_entry :: %{
           oracle_id: String.t(),
           name: String.t(),
           sets: [%{set: String.t(), set_type: String.t()}]
         }
 
+  @typedoc "Summary counts captured when constructing a `%Preme.CardPool{}`."
   @type stats :: %{
           vintage_legal_or_restricted: non_neg_integer(),
           detected_un_cards: non_neg_integer(),
@@ -29,6 +35,7 @@ defmodule Preme.CardPool do
           total: non_neg_integer()
         }
 
+  @typedoc "Snapshot pool of raw Scryfall card maps plus source paths and statistics."
   @type t :: %__MODULE__{
           name: pool_name(),
           source_files: [Path.t()],
@@ -43,12 +50,16 @@ defmodule Preme.CardPool do
   @doc """
   Loads the named card pool (`:foundations` or `:vintage`).
 
-  Options:
+  Returns `{:ok, %Preme.CardPool{}}` or `{:error, reason}` (including
+  `{:unknown_pool, other}` for unrecognized pool names).
+
+  ## Options
+
     * `:root` — repository root (defaults to `File.cwd!/0`)
     * `:oracle_path` — override path to `oracle-cards-*.jsonl[.gz]`
     * `:default_path` — override path to `default-cards-*.jsonl[.gz]`
     * `:fdn_path` — override path to `data/derived/fdn.json`
-    * `:include_un?` — for `:vintage`, include Un-cards instead of excluding them (default `false`)
+    * `:include_un?` — for `:vintage`, keep Un-cards instead of excluding them (default `false`)
   """
   @spec load(pool_name(), keyword()) :: {:ok, t()} | {:error, term()}
   def load(pool_name, opts \\ [])
@@ -57,10 +68,13 @@ defmodule Preme.CardPool do
   def load(other, _opts), do: {:error, {:unknown_pool, other}}
 
   @doc """
-  Loads the post-Foundations Vintage pool from `data/scryfall/`: every card
-  (by `oracle_id`) legal or restricted in Vintage, minus Un-cards defined as
-  cards whose every printing in `default-cards` is in a set of type `"funny"`
-  (D1 revised 2026-12-03).
+  Loads the Vintage card pool from `data/scryfall/`: every card (deduplicated
+  by `"oracle_id"`) whose Vintage legality is `"legal"` or `"restricted"`,
+  excluding Un-cards (cards whose every printing in `default-cards` belongs to
+  a set with `set_type == "funny"`, unless `:include_un?` is `true`).
+
+  Cards are sorted deterministically by `"oracle_id"`. Accepts the `:root`,
+  `:oracle_path`, `:default_path`, and `:include_un?` options from `load/2`.
   """
   @spec vintage(keyword()) :: {:ok, t()} | {:error, term()}
   def vintage(opts \\ []) do
@@ -78,9 +92,11 @@ defmodule Preme.CardPool do
   end
 
   @doc """
-  Loads the 517 Foundations cards from `data/derived/fdn.json` in uniform
-  Scryfall card map shape (`"layout" => "normal"`, `"oracle_text"` joined from
+  Loads the 517 *Foundations* cards from `data/derived/fdn.json` in uniform
+  Scryfall card-map shape (`"layout" => "normal"`, `"oracle_text"` joined from
   `"lines"`), sorted deterministically by `"oracle_id"`.
+
+  Accepts the `:root` and `:fdn_path` options from `load/2`.
   """
   @spec foundations(keyword()) :: {:ok, t()} | {:error, term()}
   def foundations(opts \\ []) do
@@ -111,7 +127,8 @@ defmodule Preme.CardPool do
   end
 
   @doc """
-  Returns the `MapSet` of the 517 Foundations `oracle_id`s from `data/derived/fdn.json`.
+  Returns the `MapSet` of the 517 *Foundations* `oracle_id`s from
+  `data/derived/fdn.json`.
   """
   @spec foundations_oracle_ids(keyword()) :: {:ok, MapSet.t(String.t())} | {:error, term()}
   def foundations_oracle_ids(opts \\ []) do
@@ -129,7 +146,7 @@ defmodule Preme.CardPool do
 
   @doc """
   Returns `{tokens, emblems, placeholders}` from `data/derived/fdn.json` in
-  Scryfall-shaped card maps (30 tokens, 2 emblems, 1 `Copy` placeholder).
+  Scryfall-shaped card maps (30 tokens, 2 emblems, and 1 copy placeholder).
   """
   @spec foundations_tokens_and_emblems(keyword()) ::
           {:ok, {[map()], [map()], [map()]}} | {:error, term()}
@@ -288,6 +305,7 @@ defmodule Preme.CardPool do
       :has_non_funny ->
         {exc, [raw | keep], missing}
 
+      # Keep cards absent from `default-cards` rather than misclassifying them as Un-cards.
       nil ->
         {exc, [raw | keep], missing + 1}
     end

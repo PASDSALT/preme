@@ -1,5 +1,17 @@
 defmodule Preme.Templates.Decoder.Instructions do
-  @moduledoc false
+  @moduledoc """
+  Decodes YAML effect instructions, ability definitions, target-spec lists,
+  continuous-effect modifications (CR 613), and self-replacement transforms
+  (CR 614.1c-d) into canonical `Preme.IR` terms.
+
+  Imported by `Preme.Templates.Loader` when decoding `clauses.yaml`
+  (`decode_op_ir/1`) and `abilities.yaml` (`decode_ability_ir/1`,
+  `decode_ability_targets/1`). Delegates sub-expressions, costs, option maps,
+  replacement patterns, trigger events, and field validation to the sibling
+  `Preme.Templates.Decoder.*` modules. Clauses are recorded at compile time via
+  `Preme.Templates.ClauseRecorder` for
+  `Preme.Templates.Loader.__manifest_clauses__/0`.
+  """
   use Preme.Templates.ClauseRecorder, prefixes: ["decode_", "do_decode_"]
 
   alias Preme.TargetSpec
@@ -85,6 +97,19 @@ defmodule Preme.Templates.Decoder.Instructions do
   import Preme.Templates.Decoder.Triggers,
     only: [decode_trigger_event: 1, decode_trigger_filter: 1, decode_triggered_envelope_extras: 1]
 
+  # --- Effect instruction decoding ---
+
+  @doc """
+  Decodes a YAML effect instruction (from `clauses.yaml`, `abilities.yaml`, or
+  nested control-flow / delayed-trigger bodies) into a canonical `Preme.IR`
+  instruction tuple.
+
+  Covers mana production, life and damage, card/library manipulation, token and
+  emblem creation, counter actions, destruction/sacrifice/zone moves, tapping
+  and combat actions, face-down actions (manifest, manifest dread, cloak,
+  plot), spell/stack operations, continuous/replacement/prevention/delayed
+  effect registration, optional-cost branches, `let` bindings, and `seq`.
+  """
   def decode_op_ir(["add_mana", mana_spec, mult]) do
     with {:ok, dm} <- decode_mana_spec(mana_spec),
          {:ok, dv} <- decode_value_ir(mult) do
@@ -475,7 +500,8 @@ defmodule Preme.Templates.Decoder.Instructions do
     end
   end
 
-  # CR 603.7a: create a delayed triggered ability (cast_spell or next end step).
+  # CR 603.7a: Create a delayed triggered ability for cast_spell, dies, or
+  # step_begins (with tracked_source, tracked_var, or a general step filter).
   def decode_op_ir(["create_delayed_trigger", %{"event" => "cast_spell"} = spec]) do
     with [] <- Map.keys(spec) -- ["event", "filter", "expires", "once", "body"],
          {:ok, raw_filter} <- fetch_required_key(spec, "filter", :missing_delayed_trigger_key),
@@ -1195,7 +1221,8 @@ defmodule Preme.Templates.Decoder.Instructions do
     end
   end
 
-  # CR 614.1 / CR 615.1: a floating replacement or prevention effect locked to objects.
+  # CR 614.1 / CR 615.1: Floating replacement or prevention effect scoped to
+  # affected objects or globally.
   def decode_op_ir([
         "register_effect",
         "replacement",
@@ -1275,6 +1302,20 @@ defmodule Preme.Templates.Decoder.Instructions do
 
   def decode_op_ir(other), do: {:error, {:invalid_op_ir, other}}
 
+  # --- Ability definition decoding ---
+
+  @doc """
+  Decodes a YAML ability map (from `abilities.yaml` or inline granted, token,
+  or station-striation abilities) into canonical ability IR.
+
+  Supports self-replacement and static replacement/prevention abilities,
+  cost-modifying and alternative-cast keyword abilities (kicker, flashback,
+  bestow, buyback, dash, morph/megamorph, disguise, madness, suspend, foretell,
+  plot, conditional flash, cost reduction, additional/alternative cost, cast
+  permission/restriction), parameterized keyword abilities, static abilities
+  and static groups, enchant, activated abilities, triggered abilities,
+  opening-hand actions, deck rules, and station striations.
+  """
   def decode_ability_ir(
         %{
           "kind" => "replacement",
@@ -1306,8 +1347,8 @@ defmodule Preme.Templates.Decoder.Instructions do
     end
   end
 
-  # CR 614.1 / CR 615.1: A static replacement or prevention ability: an event pattern and
-  # a modification (`docs/TEMPLATES.md` §11.1).
+  # CR 614.1 / CR 615.1: Static replacement or prevention ability pairing an
+  # event pattern with a modification.
   def decode_ability_ir(
         %{"kind" => kind_str, "pattern" => raw_pattern, "modification" => raw_mod} = raw
       )
@@ -1821,9 +1862,9 @@ defmodule Preme.Templates.Decoder.Instructions do
     {:ok, %{kind: :opening_hand, action: :begin_on_battlefield}}
   end
 
-  # CR 100.2a: A `:deck_rule` ability's card name is always a slot binding, never a literal in
-  # the template's IR (D18 #5: a template must contain no card name, and `Checker` only knows
-  # Foundations names), so the name is decoded with `decode_slot_ref_only/2`.
+  # CR 100.2a: Templates must remain card-name-free, so a :deck_rule card name
+  # is always bound via a $slot reference (`decode_slot_ref_only/2`) rather than
+  # hard-coded as a literal string.
   def decode_ability_ir(
         %{"kind" => "deck_rule", "rule" => ["any_number_in_deck", name_raw]} = raw
       )
@@ -1855,6 +1896,13 @@ defmodule Preme.Templates.Decoder.Instructions do
 
   def decode_ability_ir(other), do: {:error, {:invalid_ability_ir, other}}
 
+  @doc """
+  Decodes an ability's YAML `"targets"` list into `%Preme.TargetSpec{}` structs
+  (CR 115.1).
+
+  Each entry requires `"id"` (from `Preme.Templates.Decoder.Tables.slot_id_atoms/0`)
+  and `"filter"` (predicate IR), with optional `"count"` defaulting to `1`.
+  """
   def decode_ability_targets(list) when is_list(list) do
     Enum.reduce_while(list, {:ok, []}, fn entry, {:ok, acc} ->
       with %{"id" => id_str, "filter" => raw_filter} <- entry,
@@ -1872,6 +1920,8 @@ defmodule Preme.Templates.Decoder.Instructions do
   end
 
   def decode_ability_targets(other), do: {:error, {:invalid_ability_targets, other}}
+
+  # --- Continuous-effect modifications (CR 613) and rule modifications ---
 
   defp decode_replacement_scope("global"), do: {:ok, :global}
   defp decode_replacement_scope(raw), do: decode_subject_ir(raw)
@@ -2286,6 +2336,8 @@ defmodule Preme.Templates.Decoder.Instructions do
 
   defp decode_modification_ir(other), do: {:error, {:invalid_modification_ir, other}}
 
+  # --- Zone-move options, delayed bodies, and self-replacement transforms ---
+
   defp decode_zone_dest_or_ref(str) when is_binary(str) do
     case decode_slot_ref(str) do
       {:ok, ref} -> {:ok, ref}
@@ -2348,7 +2400,8 @@ defmodule Preme.Templates.Decoder.Instructions do
          do: {:ok, {:optional, c, y, n}}
   end
 
-  # Turning face up is a separate event.
+  # CR 614.1c-d / CR 708.8: Counter-placement transform used by :turned_face_up
+  # self-replacement abilities (a separate event from entering the battlefield).
   defp decode_replacement_transform(["enters_with_counters", kind, count]) do
     with {:ok, k} <- decode_counter_kind_ir(kind),
          {:ok, n} <- decode_value_ir(count),
@@ -2394,6 +2447,8 @@ defmodule Preme.Templates.Decoder.Instructions do
   end
 
   defp decode_entry_cost(other), do: {:error, {:invalid_entry_cost, other}}
+
+  # --- Mana-option, token-ability, and copy-exception helpers ---
 
   defp decode_on_spend_effect_ir(
          %{"filter" => f_raw, "duration" => dur_raw, "modifications" => mods_raw} = raw

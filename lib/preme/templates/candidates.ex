@@ -1,13 +1,50 @@
 defmodule Preme.Templates.Candidates do
   @moduledoc """
-  Rank reusable fragments of unmatched paragraphs by distinct Oracle IDs.
+  Diagnostic fragment ranker for unmatched abilities and proposal-impact
+  attribution for dry runs.
 
-  Substitutions are diagnostics only. A successful probe says the surrounding
-  grammar matched, not that the replacement implements the original rules.
+  `rank/2` scans unmatched normalized ability records from a coverage JSONL
+  report, extracts recurring syntactic fragments (`:trigger`, `:condition`,
+  `:cost`, `:effect`, `:subject`, `:restriction`, and `:wording`), and probes
+  whether replacing each fragment with a neutral stand-in allows
+  `Preme.Templates.Matcher.all_matches/3` to produce a unique match.
+
+  Substitutions are diagnostics only: a successful probe shows that the
+  surrounding grammar already matches, not that the stand-in implements the
+  original rules.
+
+  `confirmed/1` complements `rank/2` after templates are authored by grouping
+  actual newly matched and newly compiling cards from a passing
+  `Preme.Templates.DryRun` result under the exact combination of proposed
+  template IDs they depend on.
   """
   alias Preme.Templates.{Matcher, Slots}
   alias Preme.Templates.Normalizer.NormalizedAbility
 
+  @doc """
+  Ranks recurring unmatched fragments across coverage JSONL `records` against
+  `library` in chunked parallel workers.
+
+  Expects decoded `"card"` and `"ability"` JSON maps produced by
+  `Preme.Templates.PoolCoverage` (each unmatched `"ability"` map must include a
+  boolean `"spell_card"` field, and the unmatched ability count on each
+  `"card"` record must match the number of unmatched `"ability"` records for
+  that `oracle_id`; otherwise raises `ArgumentError`).
+
+  Returns rows sorted descending by ready card count, then affected card count,
+  then `{kind, component}`. Each row has:
+    * `:kind` — fragment category (`:trigger`, `:condition`, `:cost`, `:effect`,
+      `:subject`, `:restriction`, or `:wording`)
+    * `:component` — extracted unmatched fragment text
+    * `:predicates` — existing condition slot types that already parse the
+      fragment in another execution context
+    * `:cards` — sorted `oracle_id`s with no blockers where substituting this
+      fragment makes every unmatched ability on the card match uniquely
+    * `:affected` — sorted `oracle_id`s whose unmatched abilities yielded at
+      least one probe for this fragment
+    * `:templates` — sorted non-synthetic template IDs observed in successful
+      probes for this fragment
+  """
   def rank(records, library) do
     {cards, gaps} = Enum.reduce(records, {%{}, %{}}, &collect/2)
 
@@ -39,7 +76,8 @@ defmodule Preme.Templates.Candidates do
     |> sort()
   end
 
-  # Hide template IDs introduced solely by the diagnostic stand-in.
+  # Stand-in template IDs injected solely by diagnostic probes are excluded from
+  # surrounding-grammar evidence.
   defp synthetic(:effect), do: ["scry"]
   defp synthetic(:trigger), do: ["trigger_self_enters", "trigger_permanent_enters"]
   defp synthetic(:cost), do: ["activated_cost_colon"]
@@ -199,8 +237,13 @@ defmodule Preme.Templates.Candidates do
   end
 
   @doc """
-  Group actual completions by the full set of proposed templates they use.
-  Joint dependencies get their own row, so totals do not double count cards.
+  Groups actual newly matched and newly compiling cards from a passing
+  `Preme.Templates.DryRun` result (`%{ok?: true}`) by the exact sorted set of
+  proposed template IDs they use.
+
+  Joint dependencies receive their own row (`"id_a + id_b"`), preventing cards
+  that require multiple proposed templates from being double-counted across
+  rows. Returns the same row map shape as `rank/2` with `kind: :proposal`.
   """
   def confirmed(%{ok?: true} = result) do
     completed = MapSet.new(result.newly_compiling, & &1.oracle_id)

@@ -29,6 +29,23 @@ defmodule Preme.DamageGridTest do
     {%{s | replacement_effects: effects}, ids, hits}
   end
 
+  test "a face-down blocker exposes only its public id to the attacker" do
+    {s, ids} =
+      game(
+        %{
+          alice: %{battlefield: [a: "Hill Giant"]},
+          bob: %{battlefield: [b: "Bear Cub"]}
+        },
+        [:alice, :bob]
+      )
+
+    s = put_in(s.objects[ids.b].face_down?, true)
+    event = %Events.DeclareBlockers{player_id: :bob, blockers: %{ids.b => [ids.a]}}
+    assert [%{blockers: [pair]}] = Projection.filter_events([event], s, s, :alice)
+    assert pair.blocker == %{object_id: ids.b, name: nil}
+    assert pair.attacker == %{object_id: ids.a, name: "Hill Giant"}
+  end
+
   test "excess prevention leaves a choice of shield" do
     {s, _, hits} = simultaneous([{9001, 3}, {9002, 3}], [], 2)
     assert {:choose, :bob, :choose_replacement, _, _} = Preme.Replacements.plan_batch(s, hits)

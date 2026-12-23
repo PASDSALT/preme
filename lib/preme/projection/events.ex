@@ -1144,7 +1144,7 @@ defmodule Preme.Projection.Events do
       for {bid, aids} <- Enum.sort_by(blockers, &elem(&1, 0)),
           aid <- aids do
         %{
-          blocker: make_card_ref(visible_oid(ctx, bid), resolve_name(ctx, bid, nil, nil)),
+          blocker: blocker_ref(ctx, bid),
           attacker: make_card_ref(visible_oid(ctx, aid), resolve_name(ctx, aid, nil, nil))
         }
       end
@@ -1573,6 +1573,13 @@ defmodule Preme.Projection.Events do
   end
 
   defp visible_oid(_ctx, _oid), do: nil
+
+  defp blocker_ref(ctx, bid) do
+    case {visible_oid(ctx, bid), resolve_name(ctx, bid, nil, nil)} do
+      {id, nil} when is_integer(id) -> %{object_id: id, name: nil}
+      {id, name} -> make_card_ref(id, name)
+    end
+  end
 
   defp make_card_ref(oid, name) when is_binary(name) and name != "" do
     %{object_id: oid, name: name}

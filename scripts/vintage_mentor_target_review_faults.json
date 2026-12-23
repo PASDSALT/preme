@@ -9,9 +9,9 @@
       }
     },
     {
-      "find": "      {:ok, %Characteristics{power: power}, _lki} -> normalize_power(power)",
+      "find": "      %{characteristics: %{power: power}} -> normalize_power(power)",
       "replace": {
-        "require_live_mentor": "      {:ok, %Characteristics{}, _lki} -> nil"
+        "require_live_mentor": "      %{characteristics: %{}} -> nil"
       }
     },
     {

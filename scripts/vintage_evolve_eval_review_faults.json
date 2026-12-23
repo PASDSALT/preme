@@ -12,16 +12,16 @@
       }
     },
     {
-      "find": "source = lookup_chars_or_lki(state, chars, ctx.source_object_id, ctx)\n    entrant = triggering_object_id(ctx.triggering_subject, ctx.triggering_event)",
+      "find": "source = Preme.ObjectInfo.characteristics(state, ctx.source_object_id, chars)\n    entrant = triggering_object_id(ctx.triggering_subject, ctx.triggering_event)",
       "replace": {
-        "evolve_printed_source_on_entry": "source = if Map.has_key?(ctx, :stack_object_id), do: lookup_chars_or_lki(state, chars, ctx.source_object_id, ctx), else: state.objects[ctx.source_object_id].base\n    entrant = triggering_object_id(ctx.triggering_subject, ctx.triggering_event)"
+        "evolve_printed_source_on_entry": "source = if Map.has_key?(ctx, :stack_object_id), do: Preme.ObjectInfo.characteristics(state, ctx.source_object_id, chars), else: state.objects[ctx.source_object_id].base\n    entrant = triggering_object_id(ctx.triggering_subject, ctx.triggering_event)"
       }
     },
     {
-      "find": "other = lookup_chars_or_lki(state, chars, entrant, ctx)",
+      "find": "other = Preme.ObjectInfo.characteristics(state, entrant, chars)",
       "replace": {
-        "evolve_printed_live_entrant": "other = lookup_chars_or_lki(state, chars, entrant, ctx)\n    other = if Map.has_key?(ctx, :stack_object_id) and state.objects[entrant] != nil, do: state.objects[entrant].base, else: other",
-        "evolve_require_same_axis": "other = lookup_chars_or_lki(state, chars, entrant, ctx)\n    other =\n      if Map.has_key?(ctx, :stack_object_id) and state.objects[ctx.source_object_id] != nil and other != nil and state.objects[entrant] != nil do\n        initial = state.objects[entrant].base\n        before = state.objects[ctx.source_object_id].base\n        %{other | power: if(initial.power > before.power, do: other.power, else: source.power),\n                  toughness: if(initial.toughness > before.toughness, do: other.toughness, else: source.toughness)}\n      else\n        other\n      end",
+        "evolve_printed_live_entrant": "other = Preme.ObjectInfo.characteristics(state, entrant, chars)\n    other = if Map.has_key?(ctx, :stack_object_id) and state.objects[entrant] != nil, do: state.objects[entrant].base, else: other",
+        "evolve_require_same_axis": "other = Preme.ObjectInfo.characteristics(state, entrant, chars)\n    other =\n      if Map.has_key?(ctx, :stack_object_id) and state.objects[ctx.source_object_id] != nil and other != nil and state.objects[entrant] != nil do\n        initial = state.objects[entrant].base\n        before = state.objects[ctx.source_object_id].base\n        %{other | power: if(initial.power > before.power, do: other.power, else: source.power),\n                  toughness: if(initial.toughness > before.toughness, do: other.toughness, else: source.toughness)}\n      else\n        other\n      end",
         "evolve_ignore_lki": "other = Map.get(chars, entrant)"
       }
     }

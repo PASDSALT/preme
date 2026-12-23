@@ -119,6 +119,8 @@ defmodule Mix.Tasks.Preme.Mutate do
 
     # The combined tap and choice mutation targets one shared decision site.
     expected = Map.replace!(expected, "enters-tapped-and-choose-untapped", {1, "ready"})
+    # Departed copy sources now have a single lookup in Layers.
+    expected = Map.replace!(expected, "copy-from-lki-off", {1, "ready"})
 
     for %{"name" => name, "file" => file, "old" => old, "all" => all} <- bugs do
       hits = length(:binary.matches(File.read!(file), old))

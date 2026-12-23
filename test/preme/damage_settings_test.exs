@@ -95,6 +95,8 @@ defmodule Preme.DamageSettingsTest do
     assert length(accepted) == 28
     initial = board(accepted)
 
+    assert length(boards) == 64
+
     for [left, combat, hits, predictions] <- boards do
       s = put_in(initial.players.c.lost?, left)
 
@@ -109,6 +111,11 @@ defmodule Preme.DamageSettingsTest do
 
       {out, _} = Triggers.collect(s, events, s)
       actual = Enum.group_by(out.pending_triggers, & &1.ability_id, &observation/1)
+      # In the same three-seat game a departed observer cannot queue
+      # triggers, even if the source is still in the observation snapshot.
+      departed = put_in(initial.players.a.lost?, true)
+      {after_loss, _} = Triggers.collect(departed, events, departed)
+      assert after_loss.pending_triggers == []
       assert length(predictions) == length(accepted)
 
       for {ab, expected} <- Enum.zip(accepted, predictions) do
@@ -118,6 +125,29 @@ defmodule Preme.DamageSettingsTest do
                  {ab.event, ab.filter, hits, Enum.sort(want)}
       end
     end
+  end
+
+  test "the decoder and validator reject unknown or inapplicable settings" do
+    for {status, recipient} <- [unknown: :player, combat: :unknown, noncombat: :self] do
+      event = {:damage, {status, recipient}}
+
+      assert {:error, {:invalid_damage_trigger, ^event}} =
+               Validator.validate_ability(ability(event, :self, 1))
+
+      assert {:error, _} =
+               Preme.Templates.Decoder.Triggers.decode_trigger_event([
+                 "damage",
+                 Atom.to_string(status),
+                 Atom.to_string(recipient)
+               ])
+    end
+
+    assert {:ok, {:damage, {:combat, :opponent}}} =
+             Preme.Templates.Decoder.Triggers.decode_trigger_event([
+               "damage",
+               "combat",
+               "opponent"
+             ])
   end
 
   test "combat damage to an opponent composes and overlapping arms count once" do

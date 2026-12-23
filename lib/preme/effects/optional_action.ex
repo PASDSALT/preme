@@ -154,7 +154,8 @@ defmodule Preme.Effects.OptionalAction do
     end
   end
 
-  defp guard_legal?(state, {:discard_cards, subj, count_expr}, ctx, env) do
+  defp guard_legal?(state, {kind, subj, count_expr}, ctx, env)
+       when kind in [:discard_cards, :discard_cards_random] do
     case Eval.eval_int_checked(state, count_expr, ctx, env) do
       :no_information ->
         false

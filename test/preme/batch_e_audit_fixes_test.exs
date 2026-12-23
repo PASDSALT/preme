@@ -722,6 +722,11 @@ defmodule Preme.BatchEAuditFixesTest do
       secret_obj = %{state.objects[secret_oid] | choices: %{creature_type: "Goblin"}}
       state = %{state | objects: Map.put(state.objects, secret_oid, secret_obj)}
 
+      # Give the hidden source a distinctive recorded power so the fallback
+      # would expose it if the viewer visibility check were bypassed.
+      chars = %{Characteristics.get!(state, secret_oid) | power: 7}
+      state = put_in(state.lki[secret_oid], Preme.LKI.from_object(secret_obj, chars))
+
       spec = %TargetSpec{
         id: :t1,
         filter:
@@ -784,6 +789,44 @@ defmodule Preme.BatchEAuditFixesTest do
       refute pr.options.spec.description =~ "7"
       assert pr.options.spec.description =~ "chosen type"
       assert pr.options.spec.description =~ "this creature's power"
+    end
+
+    test "Fiendish Panda's death trigger shows its final power in the target prompt", %{
+      store: store
+    } do
+      {state, labels} =
+        build_state(
+          %{
+            "step" => "precombat_main",
+            "alice" => %{
+              "battlefield" => [
+                %{"panda" => %{"card" => "Fiendish Panda", "counters" => %{"+1/+1" => 3}}},
+                %{"card" => "Swamp", "count" => 3}
+              ],
+              "hand" => [%{"murder" => "Murder"}],
+              "graveyard" => [%{"bear" => "Bear Cub"}, %{"other" => "Hill Giant"}]
+            },
+            "bob" => %{}
+          },
+          store
+        )
+
+      panda = obj_id(state, labels, "panda")
+      murder = obj_id(state, labels, "murder")
+
+      {:awaiting_input, :alice, target, choosing, _} =
+        Engine.handle_action(state, :alice, {:cast_spell, murder})
+
+      {:awaiting_input, :alice, cost, paying, _} =
+        Engine.handle_action(choosing, :alice, {:respond, target.id, [{:object, panda}]})
+
+      {:ok, stacked, _} = Engine.handle_action(paying, :alice, {:respond, cost.id, :auto_pay})
+
+      {_, {:awaiting_input, :alice, %Prompt{kind: :choose_targets}, waiting, _}} =
+        pass_both(stacked)
+
+      prompt = Projection.for_player(waiting, :alice).pending_prompt
+      assert prompt.options.spec.description =~ "mana value 6 or less"
     end
 
     test "F7: real-game :retarget_stack_object via Bolt Bend driven through Engine.handle_action/3",

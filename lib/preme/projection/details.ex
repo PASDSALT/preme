@@ -1911,7 +1911,7 @@ defmodule Preme.Projection.Details do
     else
       base = add_object_ctx(state, cm, rules, viewer_id, trig.source_object_id, base)
 
-      case Map.get(Preme.ObjectInfo.records(state), trig.source_object_id) do
+      case Preme.ObjectInfo.record(state, trig.source_object_id) do
         %{characteristics: %{power: p}} when is_integer(p) ->
           Map.put_new(base, :source_power, p)
 
@@ -1951,7 +1951,7 @@ defmodule Preme.Projection.Details do
   defp add_stack_data_source_ctx(base, state, cm, rules, viewer_id, sd) when is_map(sd) do
     base = add_object_ctx(state, cm, rules, viewer_id, Map.get(sd, :source_object_id), base)
 
-    case Map.get(Preme.ObjectInfo.records(state), Map.get(sd, :source_object_id)) do
+    case Preme.ObjectInfo.record(state, Map.get(sd, :source_object_id)) do
       %{characteristics: %{power: p}} when is_integer(p) ->
         Map.put_new(base, :source_power, p)
 

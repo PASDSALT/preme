@@ -3,6 +3,7 @@ defmodule Preme.CostSpendingTest do
   alias Preme.{CardDefinition, Engine, Events, Stack, Zones}
 
   @costs [
+    {:mana, %{generic: 1}},
     :tap,
     {:pay_life, 1},
     {:pay_energy, 1},
@@ -28,6 +29,40 @@ defmodule Preme.CostSpendingTest do
     test "stack.ex pays #{inspect(cost)} for #{if mana, do: "mana", else: "ordinary"} activation" do
       check(unquote(Macro.escape(cost)), unquote(mana))
     end
+  end
+
+  test "stack/cost_events.ex reserves selected and random discards before discarding the hand" do
+    alias Preme.Stack.CostEvents
+    cost = [{:discard, :any, 1}, {:discard_random, :any, 1}, :discard_hand]
+
+    card = %CardDefinition{
+      oracle_id: "c",
+      name: "Card",
+      types: [:artifact],
+      layout: "normal",
+      supported?: true
+    }
+
+    {:ok, s, _} =
+      Engine.from_setup(%{
+        turn_order: [:alice, :bob],
+        active_player_id: :alice,
+        step: :precombat_main,
+        seed: 9,
+        players: %{
+          alice: %{hand: List.duplicate(%{card_def: card}, 3), battlefield: [%{card_def: card}]},
+          bob: %{}
+        }
+      })
+
+    ids = Zones.ids(s, {:hand, :alice})
+    selected = CostEvents.discards([hd(ids)], :alice, false)
+    source = s.objects[hd(s.zones.battlefield)]
+
+    {_, [], events} =
+      CostEvents.activation(s, :alice, source, %{cost: cost}, selected, fn _, _, _, _, _ -> [] end)
+
+    assert Enum.sort(Enum.map(events, & &1.object_id)) == Enum.sort(ids)
   end
 
   defp check(cost, mana) do
@@ -79,6 +114,8 @@ defmodule Preme.CostSpendingTest do
     s = put_in(s.players.alice.counters, %{"energy" => 1})
     s = put_in(s.objects[id].counters, %{"+1/+1" => 1})
 
+    s = update_in(s.players.alice.mana_pool, &Preme.ManaPool.add(&1, :G, 1))
+
     {next, events} =
       finish(Engine.handle_action(s, :alice, {:activate_ability, id, ability.id}), [])
 
@@ -89,6 +126,7 @@ defmodule Preme.CostSpendingTest do
     end
 
     case cost do
+      {:mana, _} -> assert Map.get(next.players.alice.mana_pool.mana, :G, 0) == 0
       :tap -> assert next.objects[id].tapped?
       {:pay_life, _} -> assert next.players.alice.life == 19
       {:pay_energy, _} -> assert Map.get(next.players.alice.counters, "energy", 0) == 0
@@ -117,6 +155,10 @@ defmodule Preme.CostSpendingTest do
   end
 
   defp finish({:ok, state, events}, prior), do: {state, prior ++ events}
+
+  defp finish({:awaiting_input, :alice, %{kind: :pay_mana}, state, events}, prior) do
+    finish(Engine.handle_action(state, :alice, {:respond, :auto_pay}), prior ++ events)
+  end
 
   defp finish({:awaiting_input, :alice, prompt, state, events}, prior) do
     assert {:ok, answer} = Stack.solve_pending_cost_prompt(state, prompt)

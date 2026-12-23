@@ -729,6 +729,7 @@ defmodule Preme.Oracle.ChoicePool do
   """
   @spec check_all_used(t()) :: :ok | {:error, String.t()}
   def check_all_used(%__MODULE__{
+        replacement_rest: replacements,
         legal: legal,
         illegal: illegal,
         used_legal: used_legal,
@@ -756,7 +757,12 @@ defmodule Preme.Oracle.ChoicePool do
         "#{pid}.trigger_targets.divide(#{inspect(div)})"
       end
 
-    case unused_legal ++ unused_illegal ++ unused_tt ++ unused_divide do
+    unused_replacements =
+      for {pid, %{rest: [_ | _] = rest}} <- replacements do
+        "#{pid}.replacement_order(remaining: #{inspect(rest)})"
+      end
+
+    case unused_replacements ++ unused_legal ++ unused_illegal ++ unused_tt ++ unused_divide do
       [] -> :ok
       unused -> {:error, "unused choices: #{Enum.join(unused, ", ")}"}
     end

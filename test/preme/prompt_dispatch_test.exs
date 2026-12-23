@@ -1,45 +1,13 @@
 defmodule Preme.PromptDispatchTest do
   use ExUnit.Case, async: true
-  alias Preme.Effects.{VM, LibraryActions}
 
-  # Single decisions have no remaining player loop to advance when the chooser leaves.
-  @resume ~w(handle_choose_attach_host handle_choose_cast_from_exile handle_choose_color_for_protection handle_choose_exile_and_plot handle_choose_objects_to_play handle_choose_opponent_for_control handle_explore_may_graveyard handle_myriad handle_new_targets handle_proliferate handle_retarget_stack_object)a
-
-  # These answers concern the active player's cards, mana or a fixed payment.
-  @keep ~w(handle_choose_exile_and_plot handle_choose_mana handle_explore_may_graveyard handle_may_pay_branch handle_may_pay_cost handle_owner_library_position handle_scry)a
-  @keep_library ~w(handle_discard handle_search_library handle_separate_piles handle_surveil)a
-
-  test "effect prompts decide both kinds of departure" do
-    for {mod, path, count, owner, other} <- [
-          {VM, "effects/vm", 30, @resume, @keep},
-          {LibraryActions, "effects/library_actions", 9, [], @keep_library}
-        ] do
-      handlers =
-        for {fun, 4} <- mod.__info__(:functions),
-            String.starts_with?(Atom.to_string(fun), "handle_"),
-            into: MapSet.new(),
-            do: fun
-
-      asked = heads(path, [:handle_player_departed], &handler/1)
-
-      remaining =
-        heads(path, [:handle_other_player_departed, :refresh_after_departure], &handler/1)
-
-      asked =
-        if mod == VM,
-          do: MapSet.union(asked, heads("effects/departure", [:skip], &handler/1)),
-          else: asked
-
-      partition(
-        handlers,
-        asked,
-        owner,
-        "#{path}.ex and effects/departure.ex for the departing chooser"
-      )
-
-      partition(handlers, remaining, other, "#{path}.ex for another player's departure")
-      assert MapSet.size(handlers) == count
+  test "unreviewed prompts, actions and event names fail at dispatch" do
+    assert_raise ArgumentError, fn ->
+      Preme.Prompt.check_departure!(Preme.Effects.VM, :handle_unknown)
     end
+
+    assert_raise KeyError, fn -> Preme.Projection.Descriptions.describe_may_action(:unknown) end
+    assert_raise KeyError, fn -> Preme.Projection.Descriptions.normalize_event_kind(:unknown) end
   end
 
   # Nonstandard answer payloads use the kind-specific driver.
@@ -98,14 +66,6 @@ defmodule Preme.PromptDispatchTest do
            "review #{path}: #{inspect(MapSet.symmetric_difference(all, MapSet.union(handled, explicit)))}"
   end
 
-  defp handler(atom) when is_atom(atom) do
-    if String.starts_with?(Atom.to_string(atom), "handle_") and
-         atom not in [:handle_player_departed, :handle_other_player_departed],
-       do: [atom],
-       else: []
-  end
-
-  defp handler(_), do: []
   defp ast(path), do: File.read!("lib/preme/#{path}.ex") |> Code.string_to_quoted!()
 
   defp heads(path, functions, extract) do

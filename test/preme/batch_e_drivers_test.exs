@@ -1406,7 +1406,7 @@ defmodule Preme.BatchEDriversTest do
       assert Descriptions.normalize_event_kind(Events.MoveZone) == :move_zone
       assert Descriptions.normalize_event_kind(Events.DrawCard) == :draw_card
       assert Descriptions.normalize_event_kind(:damage) == :damage
-      assert Descriptions.normalize_event_kind(Elixir.SomeUnknownModule) == :event
+      assert_raise KeyError, fn -> Descriptions.normalize_event_kind(Elixir.SomeUnknownModule) end
     end
   end
 end

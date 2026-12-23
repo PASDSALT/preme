@@ -98,7 +98,17 @@ defmodule Preme.Effects.Departure do
   defp skip(_, :handle_choose_manifest_dread, %{more_pids: pids, opts: opts}),
     do: {:manifest_dread, pids, opts}
 
-  defp skip(_, _, _), do: :resume
+  # Single decisions have no player loop to advance.
+  defp skip(_, fun, _)
+       when fun in ~w(handle_choose_attach_host handle_choose_cast_from_exile handle_choose_color_for_protection handle_choose_exile_and_plot handle_choose_objects_to_play handle_choose_opponent_for_control handle_explore_may_graveyard handle_myriad handle_new_targets handle_proliferate handle_retarget_stack_object)a,
+       do: :resume
+
+  defp skip(_, fun, _),
+    do:
+      raise(
+        ArgumentError,
+        "unhandled chooser departure in effects/departure.ex for #{inspect(fun)}"
+      )
 
   @doc """
   Filters `pids` to live players other than `departed`.

@@ -550,6 +550,8 @@ defmodule Preme.Engine do
          departed_pid,
          events
        ) do
+    Prompt.check_departure!(mod, fun)
+
     if Code.ensure_loaded?(mod) and function_exported?(mod, :handle_other_player_departed, 5) do
       mod.handle_other_player_departed(state, prompt, fun, {departed_pid, ctx}, events)
     else

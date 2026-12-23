@@ -617,6 +617,8 @@ defmodule Preme.ArchitectureRatchetsTest do
         assert handlers != [], "#{inspect(mod)} has no handle_*/4 callbacks"
 
         for fun <- handlers do
+          assert :ok = Prompt.check_departure!(mod, fun)
+
           {probe_kind, probe_ctx} =
             case fun do
               :handle_scry ->

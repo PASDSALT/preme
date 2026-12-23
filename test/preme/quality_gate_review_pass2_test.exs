@@ -423,6 +423,10 @@ defmodule Preme.QualityGateReviewPass2Test do
         continuation:
           {VM, :handle_choose_and_untap,
            %{
+             rest_pids: [],
+             pred: :any,
+             orig_max: 1,
+             chosen_pairs: [],
              candidates: [b_oid],
              min: 0,
              max: 1,

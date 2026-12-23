@@ -312,17 +312,12 @@ defmodule Preme.Effects.LibraryActions do
     end
   end
 
-  def handle_player_departed(
-        %GameState{} = state,
-        %Prompt{},
-        _fun,
-        %{frames: rest_frames, ctx: ctx, env: env, on_complete: on_complete},
-        events
-      ) do
-    VM.resume(state, rest_frames, ctx, env, events, on_complete)
-  end
-
-  def handle_player_departed(_state, _prompt, _fun, _ctx, _events), do: :fallback
+  def handle_player_departed(_, _, fun, _, _),
+    do:
+      raise(
+        ArgumentError,
+        "unhandled chooser departure in effects/library_actions.ex for #{inspect(fun)}"
+      )
 
   # `Preme.Engine` departure callback invoked when another player leaves the game
   # while a prompt owned by this module is pending (CR 800.4a). Prunes departed
@@ -557,7 +552,8 @@ defmodule Preme.Effects.LibraryActions do
     end
   end
 
-  def handle_other_player_departed(state, %Prompt{} = prompt, _fun, _info, events) do
+  def handle_other_player_departed(state, %Prompt{} = prompt, fun, _info, events)
+      when fun in ~w(handle_discard handle_search_library handle_separate_piles handle_surveil)a do
     {:awaiting_input, prompt.player_id, prompt,
      %{state | priority_player_id: nil, pending_prompt: prompt}, events}
   end
@@ -1707,7 +1703,7 @@ defmodule Preme.Effects.LibraryActions do
   defp look_pick_destination(:battlefield, _, _), do: "onto the battlefield"
   defp look_pick_destination(:library_top, pid, pid), do: "back on top of your library"
   defp look_pick_destination(:library_top, _, _), do: "back on top of that player's library"
-  defp look_pick_destination(_, _, _), do: "into your hand"
+  defp look_pick_destination(:hand, _, _), do: "into your hand"
 
   defp forced_all_revealed_look_pick?(plan, opts) do
     eff = effective_look_top_and_pick_opts(:any, opts)
@@ -2003,7 +1999,7 @@ defmodule Preme.Effects.LibraryActions do
     build_library_rest_events(lib_owner, still_in_lib, rest_dest)
   end
 
-  defp build_library_rest_events(_pid, [], _rest_dest), do: []
+  defp build_library_rest_events(_pid, [], rest) when rest in [:bottom_random, :graveyard], do: []
 
   defp build_library_rest_events(pid, oids, :graveyard) do
     Enum.map(oids, fn oid ->
@@ -2017,12 +2013,12 @@ defmodule Preme.Effects.LibraryActions do
     end)
   end
 
-  defp build_library_rest_events(pid, oids, rest_dest) do
+  defp build_library_rest_events(pid, oids, :bottom_random) do
     [
       %Events.LibraryBottomPut{
         player_id: pid,
         object_ids: oids,
-        random?: rest_dest == :bottom_random
+        random?: true
       }
     ]
   end

@@ -1050,7 +1050,7 @@ defmodule Preme.Stack do
       |> Enum.map(fn {opt, idx} ->
         %{
           index: idx,
-          id: Map.get(opt, :id, additional_cost_option_id(opt.cost)),
+          id: Map.get_lazy(opt, :id, fn -> additional_cost_option_id(opt.cost) end),
           cost: opt.cost,
           trigger_id: Map.get(opt, :trigger_id)
         }
@@ -2382,7 +2382,7 @@ defmodule Preme.Stack do
   end
 
   defp additional_cost_option_id(cost_elems) when is_list(cost_elems) do
-    Enum.find_value(cost_elems, :option, &cost_element_option_id/1)
+    cost_elems |> Enum.map(&cost_element_option_id/1) |> hd()
   end
 
   defp cost_element_option_id({:sacrifice, _, _}), do: :sacrifice
@@ -2395,7 +2395,11 @@ defmodule Preme.Stack do
   defp cost_element_option_id({:return_to_hand, _, _}), do: :return
   defp cost_element_option_id({:add_counters_other, _, _, _}), do: :put_counter
   defp cost_element_option_id({:mana, _}), do: :pay
-  defp cost_element_option_id(_), do: nil
+  defp cost_element_option_id({:tap_objects, _, _}), do: :tap
+  defp cost_element_option_id({:remove_counters_among, _, _, _}), do: :remove_counters
+
+  defp cost_element_option_id(other),
+    do: raise(ArgumentError, "missing additional cost label in stack.ex for #{inspect(other)}")
 
   # --- CR 602 & CR 605: Activating abilities ---
 

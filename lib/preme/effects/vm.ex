@@ -805,7 +805,13 @@ defmodule Preme.Effects.VM do
     {:refresh, prompt, %{meta | more_pids: live_more}}
   end
 
-  defp refresh_after_departure(_, prompt, _, _, _), do: prompt
+  # Fixed payments and choices belonging to the remaining player.
+  defp refresh_after_departure(_, prompt, fun, _, _)
+       when fun in ~w(handle_pay_optional_cost handle_choose_exile_and_plot handle_choose_mana handle_explore_may_graveyard handle_may_pay_branch handle_may_pay_cost handle_owner_library_position handle_scry)a,
+       do: prompt
+
+  defp refresh_after_departure(_, _, fun, _, _),
+    do: raise(ArgumentError, "unhandled other departure in effects/vm.ex for #{inspect(fun)}")
 
   defp resume_departure(_state, _meta, _events, :fallback), do: :fallback
 
@@ -7664,12 +7670,19 @@ defmodule Preme.Effects.VM do
         if OptionalAction.may_option_legal?(state, pid, inner_op, bind_players?, ctx, env) do
           {prompt_id, state} = GameState.allocate_prompt_id(state)
 
+          options = OptionalAction.prompt_options(inner_op)
+
+          description =
+            Preme.Projection.Descriptions.describe_may_action(
+              Map.get(options, :action_steps, options.action)
+            )
+
           prompt = %Prompt{
             id: prompt_id,
             player_id: pid,
             kind: :confirm_may,
-            message: "#{player.name}: Choose whether to perform optional action.",
-            options: OptionalAction.prompt_options(inner_op),
+            message: "#{player.name}: Choose whether to #{description}.",
+            options: options,
             continuation:
               {__MODULE__, :handle_confirm_may,
                %{

@@ -3672,7 +3672,7 @@ defmodule Preme.Replacements do
     end
   end
 
-  defp affected_player(_state, _sctx, _kind, _ev), do: nil
+  defp affected_player(_state, _sctx, :none, _ev), do: nil
 
   defp interchangeable?([first | rest]) do
     not is_nil(first.text) and
@@ -3754,7 +3754,7 @@ defmodule Preme.Replacements do
   defp event_summary(%Events.TurnedFaceUp{} = ev),
     do: %{kind: :turn_face_up, object_id: ev.object_id}
 
-  defp event_summary(other), do: %{kind: other.__struct__}
+  defp event_summary(%Events.UntapPermanent{} = ev), do: %{kind: :untap, object_id: ev.object_id}
 
   defp prospective_face_up(state, %Events.TurnedFaceUp{object_id: oid}) do
     case Map.get(state.objects, oid) do

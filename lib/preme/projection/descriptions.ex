@@ -118,6 +118,7 @@ defmodule Preme.Projection.Descriptions do
     destroy: "destroy permanent",
     discard: "discard cards",
     discard_cards: "discard cards",
+    discard_cards_random: "discard cards at random",
     discard_hand: "discard your hand",
     choose_and_sacrifice: "choose permanents to sacrifice",
     double_power: "double creature's power",
@@ -284,7 +285,7 @@ defmodule Preme.Projection.Descriptions do
 
   Accepts a non-empty list of step descriptors (joined with `", then "`), a
   `{:move_all, from, pred, to}` tuple, an IR action tag atom, or a non-empty
-  string. Unknown forms fall back to `"perform optional action"`.
+  string. Unknown forms raise.
   """
   @spec describe_may_action(term()) :: String.t()
   def describe_may_action([_ | _] = steps),
@@ -315,15 +316,18 @@ defmodule Preme.Projection.Descriptions do
   end
 
   def describe_may_action(tag) when is_atom(tag) do
-    Map.get(@may_action_descriptions, tag, "perform optional action")
+    Map.fetch!(@may_action_descriptions, tag)
   end
 
   def describe_may_action(text) when is_binary(text) and text != "", do: text
-  def describe_may_action(_other), do: "perform optional action"
+
+  def describe_may_action(other),
+    do: raise(ArgumentError, "missing may wording for #{inspect(other)}")
 
   # Maps `%Preme.Events.*{}` struct modules to plain snake_case event-kind atoms
   # for projected replacement-event summaries.
   @event_kind_names %{
+    Preme.Events.MoveCounter => :move_counter,
     Preme.Events.StartingPlayerChosen => :starting_player_chosen,
     Preme.Events.MulliganDecision => :mulligan_decision,
     Preme.Events.TurnStarted => :turn_started,
@@ -403,24 +407,9 @@ defmodule Preme.Projection.Descriptions do
   Normalizes an event kind or `%Preme.Events.*{}` module atom into a plain
   snake_case atom for projected event summaries.
 
-  Known event struct modules map to their canonical kind atom (e.g.
-  `Preme.Events.DealDamage` -> `:deal_damage`), plain non-module atoms pass
-  through unchanged, and unknown module atoms or non-atoms fall back to
-  `:event`.
+  Unknown summaries raise so the replacement chooser never sees a placeholder.
   """
-  @spec normalize_event_kind(term()) :: atom()
-  def normalize_event_kind(kind) when is_atom(kind) do
-    case Map.fetch(@event_kind_names, kind) do
-      {:ok, normalized} ->
-        normalized
-
-      :error ->
-        case Atom.to_string(kind) do
-          "Elixir." <> _rest -> :event
-          _ -> kind
-        end
-    end
-  end
-
-  def normalize_event_kind(_other), do: :event
+  @summary_kinds ~w(move_zone damage zone_move life_gain create_tokens counters player_counters destroy explore turn_face_up untap)a
+  def normalize_event_kind(kind) when kind in @summary_kinds, do: kind
+  def normalize_event_kind(kind), do: Map.fetch!(@event_kind_names, kind)
 end

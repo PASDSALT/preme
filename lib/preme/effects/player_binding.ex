@@ -85,6 +85,9 @@ defmodule Preme.Effects.PlayerBinding do
   defp do_bind_may_players({:draw_cards, p, amt}, subj, orig, rebind_ctrl),
     do: {:draw_cards, rebind_player_param(p, subj, orig, rebind_ctrl), amt}
 
+  defp do_bind_may_players({:discard_cards_random, p, amt}, subj, orig, rebind_ctrl),
+    do: {:discard_cards_random, rebind_player_param(p, subj, orig, rebind_ctrl), amt}
+
   defp do_bind_may_players({:discard_cards, p, amt}, subj, orig, rebind_ctrl),
     do: {:discard_cards, rebind_player_param(p, subj, orig, rebind_ctrl), amt}
 

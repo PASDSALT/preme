@@ -1,5 +1,54 @@
 defmodule Preme.Projection.View do
-  @moduledoc false
+  @moduledoc """
+  Per-viewer and omniscient plain-map projections of `%Preme.GameState{}` plus
+  object face-visibility queries.
+
+  Coordinates `Preme.Projection.Details`, `Preme.Projection.Descriptions`, and
+  `Preme.Projection.Facts` behind the `Preme.Projection` facade, and supplies a
+  lightweight visibility snapshot (`event_context_info/3`) to
+  `Preme.Projection.Events`.
+
+  ## Per-viewer vs. omniscient projection
+
+  - `for_player/2` (and `for_player_with_snapshot/3`) produces a viewer-scoped
+    map for a player ID or `:spectator`, redacting hidden zones, stripping
+    internal identifiers (`entity_id`, `stack_data`, compiled predicates/costs),
+    enriching stack entries via `Preme.Projection.Details`, and attaching
+    derived battlefield facts via `Preme.Projection.Facts`.
+  - `omniscient/1` produces an unredacted plain-map view for drivers and tests,
+    exposing all zone object ID lists, per-object rule/history fields and
+    `visible_to`, last-known information (`lki`), `entity_to_object`,
+    `ceased_token_entities`, `cost_modifiers`, `frozen_library_tops`, and the
+    raw `pending_prompt`.
+
+  ## Visibility and hidden-zone redaction
+
+  `visible_to/2` (and `visible_to_with_rules/3`) determines which players (in
+  `turn_order`) can currently see an object's face:
+
+  - Face-down exiled cards are hidden from all players (`[]`, CR 406.3) unless
+    foretold (`face_down_kind: :foretold`), in which case only the owner may
+    look at them (CR 702.143a).
+  - Face-down spells and permanents on the stack or battlefield are visible
+    only to their controller (CR 708.5); player projections keep public
+    Layer 1 characteristics nameless (`name: nil, face_down?: true`) while
+    attaching `:face_up` only for the controller.
+  - Cards revealed by a stack ability (activated from a hidden zone or revealed
+    as a cost, CR 602.2a, CR 701.20a) or currently entering the battlefield
+    (CR 400.6) are visible to all players.
+  - Opponent hands and libraries collapse to `%{count: n}`, adding `:top` to a
+    library only when top-of-library rules grant visibility and the library top
+    is not frozen (CR 401.2, CR 401.5); `:spectator` sees a library top only
+    when every player in `turn_order` can see it.
+
+  ## Prompt projection
+
+  Only the answering player receives the full projected prompt with rendered
+  placeholders, expanded hidden-zone card maps, plain-data filters/costs/specs,
+  stripped internal IDs, and `:revealed_cards` from
+  `Preme.Projection.Facts.reveals/1`. Other viewers and `:spectator` receive a
+  minimal `%{waiting_for, kind, source}` summary.
+  """
 
   alias Preme.CardDefinition
   alias Preme.Characteristics
@@ -14,15 +63,22 @@ defmodule Preme.Projection.View do
   alias Preme.TurnHistory
   alias Preme.Zones
 
+  # --- Object visibility ---
+
   @doc """
-  CR 400.2 / CR 401.5 / D13: Returns the list of player IDs (in `turn_order`) who can
-  currently see `object_id`'s face.
+  Returns the list of player IDs (in `turn_order`) who can currently see
+  `object_id`'s face (CR 400.2, CR 401.5, CR 406.3, CR 701.20a, CR 708.5).
+
+  Returns `[]` when `object_id` does not exist in `state` or is hidden from all
+  players.
   """
   @spec visible_to(GameState.t(), GameObject.object_id()) :: [Player.id()]
   def visible_to(%GameState{} = state, object_id) do
     visible_to_with_rules(state, object_id, Characteristics.rule_effects(state))
   end
 
+  # Reuses precomputed `%Preme.RuleEffects{}` when callers already hold a
+  # characteristics snapshot (e.g. `omniscient/1` and `Preme.Determinize`).
   @doc false
   def visible_to_with_rules(%GameState{} = state, object_id, %RuleEffects{} = rules) do
     case GameState.fetch_object(state, object_id) do
@@ -117,15 +173,23 @@ defmodule Preme.Projection.View do
     end)
   end
 
+  # --- Per-viewer state projection ---
+
   @doc """
-  Projects `state` for `viewer_id`, redacting hidden zones (opponent hands,
-  all libraries), hiding internal `entity_id`, and redacting other players' prompts.
+  Projects `state` for `viewer_id` (a player ID or `:spectator`) as plain data.
+
+  Redacts opponent hands and hidden libraries, redacts unauthorized face-down
+  exiled cards, strips internal identifiers such as `entity_id`, summarizes
+  other players' pending prompts, and attaches public battlefield facts and
+  mana-supply counts via `Preme.Projection.Facts`.
   """
   @spec for_player(GameState.t(), Player.id() | :spectator) :: map()
   def for_player(%GameState{} = state, viewer_id) do
     for_player_with_snapshot(state, Characteristics.snapshot(state), viewer_id)
   end
 
+  # Projects `state` for `viewer_id` using a precomputed characteristics
+  # snapshot so multi-viewer projections avoid recomputing layers per viewer.
   @doc false
   @spec for_player_with_snapshot(GameState.t(), map(), Player.id() | :spectator) :: map()
   def for_player_with_snapshot(
@@ -161,11 +225,13 @@ defmodule Preme.Projection.View do
     |> Preme.Projection.Facts.supply()
   end
 
-  @doc false
+  # --- Event context projection ---
+
   # Lightweight projection for `Preme.Projection.Events` returning only the exact
   # viewer-visible object IDs, projected prompt (for prompt-exposed OIDs), and the
   # sparse map of object IDs whose projected display name differs from `chars.name`
   # (authorized face-down exiled cards and stack abilities).
+  @doc false
   @spec event_context_info(GameState.t(), map(), Player.id() | :spectator) :: %{
           visible_oids: MapSet.t(GameObject.object_id()),
           pending_prompt: map() | nil,
@@ -286,10 +352,17 @@ defmodule Preme.Projection.View do
 
   defp maybe_put_nonempty_name(acc, _oid, _name), do: acc
 
+  # --- Omniscient state projection ---
+
   @doc """
-  Full unredacted projection for omniscient drivers and tests, preserving
-  the opaque `%Preme.GameState{}` boundary while exposing hidden zones,
-  `entity_id -> object_id` mappings, and `visible_to` per object.
+  Returns a full unredacted projection of `state` for omniscient drivers and
+  tests, preserving the opaque `%Preme.GameState{}` boundary.
+
+  Exposes all zone object ID lists (including hands and libraries), full
+  per-object maps with internal rule/history fields and `visible_to`,
+  last-known information (`lki`), `entity_to_object` and
+  `ceased_token_entities` indices, `cost_modifiers`, `frozen_library_tops`, and
+  the raw `pending_prompt`.
   """
   @spec omniscient(GameState.t()) :: map()
   def omniscient(%GameState{} = state) do
@@ -393,6 +466,8 @@ defmodule Preme.Projection.View do
       face_down?: Map.get(entry, :face_down?, false)
     }
   end
+
+  # --- Zone and object projection ---
 
   defp project_players_for_viewer(state, chars_map, rules, viewer_id) do
     Map.new(state.players, fn {pid, player} ->
@@ -610,7 +685,7 @@ defmodule Preme.Projection.View do
   defp authorized_exile_chars(_obj, chars), do: chars
 
   defp redacted_exile_projection(obj, chars) do
-    # CR 406.3a / D13: Non-authorized viewers see a nameless face-down exiled card with
+    # CR 406.3a: Non-authorized viewers see a nameless face-down exiled card with
     # zero face-up characteristics.
     %{
       object_id: obj.object_id,
@@ -734,6 +809,8 @@ defmodule Preme.Projection.View do
       viewer_id
     )
   end
+
+  # --- Omniscient internal object fields ---
 
   defp project_internal_fields(state, %GameObject{object_id: oid} = obj, chars, rules) do
     history = state.turn_history
@@ -889,6 +966,8 @@ defmodule Preme.Projection.View do
     for {src, pid} <- pairs, src == oid, do: pid
   end
 
+  # --- Prompt projection ---
+
   defp project_prompt(_state, _chars_map, _rules, nil, _viewer_id), do: nil
 
   defp project_prompt(state, chars_map, rules, %Prompt{player_id: pid} = prompt, viewer_id)
@@ -953,10 +1032,10 @@ defmodule Preme.Projection.View do
     Player.live?(players, pid) and Prompt.cancellable?(prompt)
   end
 
-  # D13 / D16: Resolve hidden-zone card IDs in prompt options to projected card
-  # maps (no entity_id) for the prompted player, render any {SELF}/{GRANTOR}
-  # template placeholders, project structs/compiled terms to plain data, and
-  # strip internal entity/grantor IDs.
+  # Resolve hidden-zone card IDs in prompt options to projected card maps
+  # (without `entity_id`) for the prompted player, render `{SELF}` / `{GRANTOR}`
+  # placeholders, convert structs and compiled terms to plain data, and strip
+  # internal entity and grantor IDs.
   defp project_prompt_options_with_source(
          state,
          chars_map,
@@ -1065,8 +1144,8 @@ defmodule Preme.Projection.View do
     |> Map.delete(:source_entity_id)
   end
 
-  # CR 700.3 / D13: Opponent choosing a pile sees ONLY the face-up cards and the count
-  # of face-down cards; face-down card identities are never included in player projection.
+  # CR 700.3: The player choosing a pile sees only the face-up cards and the count
+  # of face-down cards; face-down card identities are stripped from the projection.
   defp project_prompt_options(
          state,
          chars_map,
@@ -1212,6 +1291,8 @@ defmodule Preme.Projection.View do
     |> Map.delete(:source_entity_id)
   end
 
+  # Sort library and candidate IDs by `object_id` so the search prompt does not
+  # leak the library's top-to-bottom order.
   defp project_prompt_options(
          state,
          chars_map,
@@ -1387,8 +1468,8 @@ defmodule Preme.Projection.View do
     |> Map.delete(:from_entity_id)
   end
 
-  # Review Finding #4: Strip internal `entity_id` from `permission_source`, redact any
-  # hidden-zone `permission_source.object_id`, and replace compiled `non_mana` costs with
+  # Strip internal `entity_id` from permission and flash sources, redact any
+  # hidden-zone source `object_id`, and replace compiled `non_mana` costs with
   # plain-text `non_mana_costs` strings.
   defp project_prompt_options(
          state,
@@ -1628,6 +1709,8 @@ defmodule Preme.Projection.View do
        ),
        do: opts
 
+  # --- Prompt option sanitization helpers ---
+
   defp maybe_replace_filter_with_description(opts, desc_ctx) do
     case Map.pop(opts, :filter) do
       {nil, clean} ->
@@ -1713,6 +1796,8 @@ defmodule Preme.Projection.View do
 
   defp sanitize_event_target_field(ev, _state, _cm, _rules, _viewer_id), do: ev
 
+  # Align `:source_object_id` and `:source_name` keys inside prompt options with
+  # the visibility-checked prompt source so hidden sources are never leaked.
   defp sanitize_prompt_option_source(opts, state, cm, rules, viewer_id, prompt_source)
        when is_map(opts) do
     cond do

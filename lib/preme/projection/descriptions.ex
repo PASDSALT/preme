@@ -1,13 +1,23 @@
 defmodule Preme.Projection.Descriptions do
-  @moduledoc false
-  # Pure, card-name-free (D18) plain-data formatters for `Preme.Projection`
-  # (CORE.md §24.8.2): converts closed engine predicates, `%TargetSpec{}`,
-  # compiled costs, parameterized keywords, may-actions, and fallback event
-  # kinds into player-understandable plain data (strings and simple tuples),
-  # never silently dropping a predicate node or cost element.
+  @moduledoc """
+  Pure, card-name-free plain-data formatters for `Preme.Projection.View`,
+  `Preme.Projection.Details`, and interactive effect prompts.
+
+  Owns keyword projection and redundancy checks (`project_keyword/1`,
+  `redundant_keyword?/1`), card-count range phrases (`format_card_range/2`),
+  optional "may" action descriptions (`describe_may_action/1`), and event-kind
+  normalization (`normalize_event_kind/1`). Delegates rules-text formatting of
+  keyword lists, quality predicates, `%Preme.TargetSpec{}` entries, normalized
+  predicates, and compiled costs to `Preme.RulesText`.
+  """
 
   alias Preme.RulesText
 
+  @typedoc """
+  Plain-data keyword representation emitted in viewer projections: either a
+  keyword atom or a `{kind, value}` tuple carrying a numeric parameter,
+  `:typecycling` subtype, `:everything`, or formatted quality/cost text.
+  """
   @type projected_keyword ::
           atom()
           | {:crew, pos_integer()}
@@ -35,8 +45,11 @@ defmodule Preme.Projection.Descriptions do
           | {:squad, String.t()}
           | {:offspring, String.t()}
 
+  @typedoc "Player-facing projection of a `%Preme.TargetSpec{}` slot; see `Preme.RulesText.projected_target_spec/0`."
   @type projected_target_spec :: RulesText.projected_target_spec()
 
+  # Keyword atoms whose separate instances trigger or function independently
+  # rather than being redundant (CR 113.2c).
   @non_redundant_keyword_atoms MapSet.new([
                                  :prowess,
                                  :evolve,
@@ -83,6 +96,7 @@ defmodule Preme.Projection.Descriptions do
                                  :plot
                                ])
 
+  # Plain-English phrases for IR effect tags shown in `:confirm_may` prompts.
   @may_action_descriptions %{
     myriad: "create an attacking token copy",
     add_mana: "add mana",
@@ -137,9 +151,16 @@ defmodule Preme.Projection.Descriptions do
     untap: "untap permanent"
   }
 
-  # --- Keywords ---
+  # --- Keywords and card ranges ---
 
-  @doc false
+  @doc """
+  Returns `true` when multiple instances of `keyword` on the same object are
+  redundant (CR 113.2c), or `false` when separate instances stack or act
+  independently.
+
+  Used by `Preme.Projection.Details` to deduplicate projected keyword ability
+  entries.
+  """
   @spec redundant_keyword?(term()) :: boolean()
   def redundant_keyword?({:ward, _}), do: false
   def redundant_keyword?({:squad, _}), do: false
@@ -154,7 +175,11 @@ defmodule Preme.Projection.Descriptions do
 
   def redundant_keyword?(_), do: false
 
-  @doc false
+  @doc """
+  Formats an inclusive `(min_n, max_n)` card selection count as an English
+  phrase (e.g. `"1 card"`, `"2 cards"`, `"up to 1 card"`, `"up to 3 cards"`, or
+  `"1 to 3 cards"`).
+  """
   @spec format_card_range(non_neg_integer(), non_neg_integer()) :: String.t()
   def format_card_range(1, 1), do: "1 card"
   def format_card_range(n, n) when is_integer(n) and n >= 0, do: "#{n} cards"
@@ -164,7 +189,11 @@ defmodule Preme.Projection.Descriptions do
   def format_card_range(min_n, max_n) when is_integer(min_n) and is_integer(max_n),
     do: "#{min_n} to #{max_n} cards"
 
-  @doc false
+  @doc """
+  Converts an internal keyword atom or parameterized keyword tuple into a
+  plain-data `t:projected_keyword/0`, rendering compiled quality predicates and
+  cost structures into text strings.
+  """
   @spec project_keyword(term()) :: projected_keyword()
   def project_keyword(kw) when is_atom(kw), do: kw
   def project_keyword({:crew, n}) when is_integer(n) and n > 0, do: {:crew, n}
@@ -212,21 +241,51 @@ defmodule Preme.Projection.Descriptions do
 
   def project_keyword({:ward, text}) when is_binary(text), do: {:ward, text}
 
+  # --- Delegated rules-text formatters ---
+
+  @doc "Delegates to `Preme.RulesText.format_keywords/1`."
   defdelegate format_keywords(kws), to: RulesText
+
+  @doc "Delegates to `Preme.RulesText.describe_hexproof_quality/1`."
   defdelegate describe_hexproof_quality(quality), to: RulesText
+
+  @doc "Delegates to `Preme.RulesText.format_target_spec/3`."
   defdelegate format_target_spec(spec, bounds, ctx \\ %{}), to: RulesText
+
+  @doc "Delegates to `Preme.RulesText.describe_target_spec/3`."
   defdelegate describe_target_spec(spec, bounds, ctx \\ %{}), to: RulesText
+
+  @doc "Delegates to `Preme.RulesText.format_predicate/3`."
   defdelegate format_predicate(pred, ctx \\ %{}, opts \\ []), to: RulesText
+
+  @doc "Delegates to `Preme.RulesText.describe_predicate/2`."
   defdelegate describe_predicate(pred, ctx \\ %{}), to: RulesText
+
+  @doc "Delegates to `Preme.RulesText.describe_predicate_plural/2`."
   defdelegate describe_predicate_plural(pred, ctx \\ %{}), to: RulesText
+
+  @doc "Delegates to `Preme.RulesText.format_cost_list/2`."
   defdelegate format_cost_list(costs, ctx \\ %{}), to: RulesText
+
+  @doc "Delegates to `Preme.RulesText.describe_cost_list/2`."
   defdelegate describe_cost_list(costs, ctx \\ %{}), to: RulesText
+
+  @doc "Delegates to `Preme.RulesText.format_cost_element/2`."
   defdelegate format_cost_element(elem, ctx \\ %{}), to: RulesText
+
+  @doc "Delegates to `Preme.RulesText.describe_cost_element/2`."
   defdelegate describe_cost_element(elem, ctx \\ %{}), to: RulesText
 
-  # --- May Actions & Event Kinds ---
+  # --- Optional may-actions and event kinds ---
 
-  @doc false
+  @doc """
+  Describes an optional `:confirm_may` action descriptor as a plain-English
+  phrase.
+
+  Accepts a non-empty list of step descriptors (joined with `", then "`), a
+  `{:move_all, from, pred, to}` tuple, an IR action tag atom, or a non-empty
+  string. Unknown forms fall back to `"perform optional action"`.
+  """
   @spec describe_may_action(term()) :: String.t()
   def describe_may_action([_ | _] = steps),
     do: Enum.map_join(steps, ", then ", &describe_may_action/1)
@@ -262,6 +321,8 @@ defmodule Preme.Projection.Descriptions do
   def describe_may_action(text) when is_binary(text) and text != "", do: text
   def describe_may_action(_other), do: "perform optional action"
 
+  # Maps `%Preme.Events.*{}` struct modules to plain snake_case event-kind atoms
+  # for projected replacement-event summaries.
   @event_kind_names %{
     Preme.Events.StartingPlayerChosen => :starting_player_chosen,
     Preme.Events.MulliganDecision => :mulligan_decision,
@@ -338,7 +399,15 @@ defmodule Preme.Projection.Descriptions do
     Preme.Events.CardForetold => :card_foretold
   }
 
-  @doc false
+  @doc """
+  Normalizes an event kind or `%Preme.Events.*{}` module atom into a plain
+  snake_case atom for projected event summaries.
+
+  Known event struct modules map to their canonical kind atom (e.g.
+  `Preme.Events.DealDamage` -> `:deal_damage`), plain non-module atoms pass
+  through unchanged, and unknown module atoms or non-atoms fall back to
+  `:event`.
+  """
   @spec normalize_event_kind(term()) :: atom()
   def normalize_event_kind(kind) when is_atom(kind) do
     case Map.fetch(@event_kind_names, kind) do

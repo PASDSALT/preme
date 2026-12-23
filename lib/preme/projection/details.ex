@@ -1,8 +1,30 @@
 defmodule Preme.Projection.Details do
-  @moduledoc false
-  # Internal helpers for `Preme.Projection.for_player/2` (CORE.md §24):
-  # CR 400.2 visibility-filtered object/target refs, stack_info projection,
-  # public combat projection (CR 506–511), and prompt source resolution.
+  @moduledoc """
+  Per-viewer detail projection helpers shared by `Preme.Projection.View` and
+  `Preme.Projection.Events`, plus the projected data types re-exported by
+  `Preme.Projection`.
+
+  This module enforces hidden-information boundaries and formats engine internals
+  into plain maps across five responsibilities:
+
+  - **Visibility checks** (CR 400.2, CR 400.6, CR 401.5, CR 406.3, CR 702.143a):
+    determining whether an object is visible to a player or `:spectator`,
+    including objects pending face-up entry onto `:battlefield`, foretold versus
+    ordinary face-down exiled cards, and action-frozen top-of-library reveals.
+  - **Object and target references** (CR 400.2, CR 400.7, CR 602.2a): projecting
+    live objects and last-known information into viewer-redacted references,
+    revealing hidden-zone activated ability sources while keeping unrevealed
+    hidden triggers redacted.
+  - **Stack, keyword, and ability projection** (CR 113.3, CR 405.1, CR 702,
+    CR 708.2): enriching stack spells and abilities with `:stack_info`,
+    synthesizing missing keyword text, and collapsing redundant static keywords.
+  - **Combat projection** (CR 506–511): projecting live battlefield attackers,
+    attack targets, defending players, and blockers.
+  - **Prompt context and summary rendering**: resolving prompt source references
+    across stack, trigger, effect VM, library-action, and replacement
+    continuations, and rendering trigger summaries, replacement candidates,
+    target specifications, and `{SELF}`/`{GRANTOR}` text templates.
+  """
 
   alias Preme.Characteristics
   alias Preme.CombatState
@@ -28,8 +50,17 @@ defmodule Preme.Projection.Details do
 
   @slot_order [:enchant, :t1, :t2, :t3, :t4]
 
+  @typedoc "Viewer identity for projection: a player ID or `:spectator`."
   @type viewer :: Player.id() | :spectator
 
+  @typedoc """
+  Visibility-filtered reference to a live or last-known game object.
+
+  When `hidden?` is `true`, `object_id` and `name` are `nil` while zone and owner
+  metadata remain populated as public context. When an object is hidden by zone
+  rules but was explicitly shown via `:shown_eids` or ability-source reveal rules,
+  `object_id` remains `nil` while `name` is populated and `hidden?` is `false`.
+  """
   @type projected_object_ref :: %{
           object_id: GameObject.object_id() | nil,
           name: String.t() | nil,
@@ -39,6 +70,13 @@ defmodule Preme.Projection.Details do
           hidden?: boolean()
         }
 
+  @typedoc """
+  Visibility-filtered reference to a spell or ability target, tagged with
+  `kind: :player` or `kind: :object`.
+
+  Object target variants carry the same fields and redaction rules as
+  `t:projected_object_ref/0`.
+  """
   @type projected_target_ref ::
           %{kind: :player, player_id: Player.id()}
           | %{
@@ -51,11 +89,20 @@ defmodule Preme.Projection.Details do
               hidden?: boolean()
             }
 
+  @typedoc """
+  One entry in a projected target division (such as divided damage or counters),
+  pairing a projected target reference with its positive integer allocation.
+  """
   @type projected_division_entry :: %{
           target: projected_target_ref(),
           amount: pos_integer()
         }
 
+  @typedoc """
+  Projected attack target for an attacking creature: a defending player, a live
+  battlefield planeswalker or battle (or fallback permanent), or `nil` when no
+  live attack target is present.
+  """
   @type projected_attack_target ::
           %{kind: :player, player_id: Player.id()}
           | %{
@@ -65,6 +112,11 @@ defmodule Preme.Projection.Details do
             }
           | nil
 
+  @typedoc """
+  Public combat state snapshot (CR 506–511) containing the active damage step,
+  declaration flags, and ID-sorted lists of live battlefield attackers and
+  blockers.
+  """
   @type projected_combat :: %{
           damage_step: CombatState.damage_step(),
           attackers_declared?: boolean(),
@@ -88,9 +140,18 @@ defmodule Preme.Projection.Details do
           ]
         }
 
+  @typedoc "One projected modal choice pairing its 1-based `id` with its rendered `label`."
   @type projected_mode :: %{id: pos_integer(), label: String.t() | nil}
+
+  @typedoc "Rules classification of a projected ability (CR 113.3)."
   @type projected_ability_kind :: :activated | :triggered | :static | :mana | :spell
 
+  @typedoc """
+  Plain-data projection of one effective ability on an object, including its
+  identifier, printed `line` (`nil` when granted), CR `kind`, rendered or
+  synthesized `text`, modal choices, and origin flags (`from_keyword?`,
+  `granted?`).
+  """
   @type projected_ability :: %{
           id: term(),
           line: pos_integer() | nil,
@@ -101,9 +162,21 @@ defmodule Preme.Projection.Details do
           granted?: boolean()
         }
 
+  @typedoc "Plain-data keyword representation delegated to `Preme.Projection.Descriptions`."
   @type projected_keyword :: Descriptions.projected_keyword()
+
+  @typedoc "Plain-data target requirement description delegated to `Preme.Projection.Descriptions`."
   @type projected_target_spec :: Descriptions.projected_target_spec()
 
+  @typedoc """
+  Stack metadata attached under `:stack_info` for projected spells and activated
+  or triggered abilities on the stack (CR 405.1).
+
+  Spell variants report cast method, costs, copy status, targets, divisions,
+  modes, and revealed cost cards. Ability variants report the viewer-filtered
+  `source`, rules text, targets, divisions, modes, and optional public
+  disambiguators (`:squad_count`, `:enlisted_object_id`, `:counter_move`).
+  """
   @type projected_stack_info ::
           %{
             kind: :spell,
@@ -158,14 +231,19 @@ defmodule Preme.Projection.Details do
               hybrid_choice: ManaCost.normalized() | nil
             }
 
-  # --- Visibility Helpers ---
+  # --- Visibility helpers ---
 
-  @doc false
-  # CR 400.6 / CR 305.1 / CR 116.2a / CR 614.12a / CR 303.4f: While Stage 1
-  # replacement choices are pending for one or more objects moving face up onto
-  # `:battlefield` (whether a land played from hand/another hidden zone or a card
-  # put onto `:battlefield` by an effect), every player can see those objects.
-  # Returns live object IDs in deterministic plan order, deduplicated.
+  @doc """
+  Returns live object IDs currently pending face-up entry onto `:battlefield`
+  under an active replacement-choice prompt, deduplicated in deterministic plan
+  order.
+
+  While replacement choices are pending for one or more objects moving face up
+  onto `:battlefield` (such as a land played from a hidden zone or a card put
+  onto `:battlefield` by an effect), every player can see those objects
+  (CR 400.6, CR 305.1, CR 116.2a, CR 614.12a, CR 303.4f). Returns `[]` when no
+  such replacement prompt is active.
+  """
   @spec entering_battlefield_oid_list(GameState.t()) :: [GameObject.object_id()]
   def entering_battlefield_oid_list(%GameState{
         objects: objects,
@@ -195,13 +273,19 @@ defmodule Preme.Projection.Details do
 
   def entering_battlefield_oid_list(_state), do: []
 
-  @doc false
+  @doc """
+  Returns the `MapSet` of live object IDs returned by
+  `entering_battlefield_oid_list/1`.
+  """
   @spec entering_battlefield_oids(GameState.t()) :: MapSet.t(GameObject.object_id())
   def entering_battlefield_oids(%GameState{} = state) do
     state |> entering_battlefield_oid_list() |> MapSet.new()
   end
 
-  @doc false
+  @doc """
+  Returns `true` if `oid` is a live object currently pending face-up entry onto
+  `:battlefield` under an active replacement-choice prompt.
+  """
   @spec entering_battlefield?(GameState.t(), GameObject.object_id()) :: boolean()
   def entering_battlefield?(%GameState{} = state, oid) when is_integer(oid) do
     MapSet.member?(entering_battlefield_oids(state), oid)
@@ -227,6 +311,8 @@ defmodule Preme.Projection.Details do
 
   defp collect_item_entering_battlefield_oids(_item, _objects, acc), do: acc
 
+  # Face-down battlefield entries (morph, cloak, manifest) remain hidden during
+  # replacement choices, so skip MoveZone events flagged `face_down?: true`.
   defp put_entering_battlefield_event_oid(
          %Events.MoveZone{object_id: oid, to: :battlefield} = ev,
          objects,
@@ -266,7 +352,20 @@ defmodule Preme.Projection.Details do
     end
   end
 
-  @doc false
+  @doc """
+  Returns whether `viewer_id` can currently see the live object `oid` in `state`.
+
+  Applies face-down exile rules (CR 406.3, CR 702.143a), pending face-up
+  battlefield entry visibility (CR 400.6), hand ownership (CR 402.3),
+  top-of-library look/reveal rules with action-freeze suppression (CR 401.5), and
+  public zone visibility (CR 400.2). Returns `false` when `oid` is not live in
+  `state.objects`.
+
+  ## Options
+
+  - `:library_allowed_oids` — `:unrestricted` (default) or a `MapSet` limiting
+    which top-of-library object IDs may be treated as visible.
+  """
   @spec object_visible_to_viewer?(
           GameState.t(),
           RuleEffects.t(),
@@ -331,6 +430,8 @@ defmodule Preme.Projection.Details do
       viewers = RuleEffects.top_of_library_viewers(rules, owner_id)
 
       if viewer_id == :spectator do
+        # Spectators only see a library's top card when it is revealed to every player
+        # (CR 401.5), not when a continuous effect lets only one player look at it.
         state.turn_order != [] and Enum.all?(state.turn_order, &MapSet.member?(viewers, &1))
       else
         MapSet.member?(viewers, viewer_id)
@@ -340,8 +441,13 @@ defmodule Preme.Projection.Details do
     end
   end
 
-  # CR 401.5: Suppress look/reveal only if the top changed during the current action.
-  @doc false
+  @doc """
+  Returns `true` when `owner_id`'s top-of-library look/reveal is suppressed
+  because the top card changed mid-action (CR 401.5).
+
+  Checks `state.frozen_library_tops` for `owner_id` and returns `true` only when
+  a snapshot entry exists and `top_oid` differs from the frozen object ID.
+  """
   def library_top_frozen?(%GameState{frozen_library_tops: frozen}, owner_id, top_oid)
       when is_map(frozen) and map_size(frozen) > 0 do
     Map.has_key?(frozen, owner_id) and top_oid != Map.get(frozen, owner_id)
@@ -349,9 +455,33 @@ defmodule Preme.Projection.Details do
 
   def library_top_frozen?(_state, _owner_id, _top_oid), do: false
 
-  # --- CR 400.2 / CR 400.7 Object & Target Reference Projection ---
+  # --- Object and target reference projection (CR 400.2, CR 400.7) ---
 
-  @doc false
+  @doc """
+  Projects a live or last-known object reference for `viewer_id`.
+
+  Enforces CR 400.2 hidden-zone redaction and CR 400.7 last-known information
+  fallbacks:
+
+  - Live stack abilities retain their live `object_id` and `:stack` zone while
+    delegating `name` and `hidden?` to `project_ability_source_ref/7`.
+  - Other live objects visible via `object_visible_to_viewer?/5` expose their
+    live `object_id` and effective name from `chars_map` (which must contain
+    every live object). Objects hidden by zone rules whose `entity_id` appears in
+    `:shown_eids` expose `name` with `object_id: nil` and `hidden?: false`; all
+    other hidden live objects redact both `object_id` and `name` to `nil`.
+  - Non-live or `nil` IDs fall back to `state.lki` or `:fallback_lki`, always
+    returning `object_id: nil`.
+
+  ## Options
+
+  - `:shown_eids` — `MapSet` of entity IDs explicitly revealed to `viewer_id`.
+  - `:library_allowed_oids` — forwarded to `object_visible_to_viewer?/5`.
+  - `:fallback_lki` — fallback last-known snapshot map when `oid` is absent from
+    `state.lki`.
+  - `:fallback_zone`, `:fallback_name`, `:fallback_entity_id` — fallback fields
+    when last-known metadata is partial or absent.
+  """
   @spec project_object_ref(
           GameState.t(),
           %{optional(GameObject.object_id()) => Characteristics.t()},
@@ -411,6 +541,7 @@ defmodule Preme.Projection.Details do
         }
 
       shown_eid?(opts, obj.entity_id) ->
+        # Explicitly shown hidden-zone cards expose their name without leaking live object_id.
         chars = Map.fetch!(chars_map, oid)
 
         %{
@@ -482,7 +613,17 @@ defmodule Preme.Projection.Details do
   defp zone_owner(nil), do: nil
   defp zone_owner(zone), do: Zones.owner_of_zone(zone)
 
-  @doc false
+  @doc """
+  Projects the source object reference for a stack ability from its `stack_data`
+  map `sd`.
+
+  Guards against self-referential `source_object_id` cycles using `exclude_oid`,
+  delegates base projection to `project_object_ref/6`, and applies CR 602.2a /
+  CR 701.20a reveal rules so activated abilities from hidden zones (and explicitly
+  revealed triggers) expose their source name while keeping `object_id: nil`.
+
+  Accepts `:shown_eids` and `:library_allowed_oids` in `opts`.
+  """
   @spec project_ability_source_ref(
           GameState.t(),
           %{optional(GameObject.object_id()) => Characteristics.t()},
@@ -495,6 +636,7 @@ defmodule Preme.Projection.Details do
   def project_ability_source_ref(state, chars_map, rules, sd, viewer_id, exclude_oid, opts \\ []) do
     src_oid = Map.get(sd, :source_object_id)
 
+    # Prevent infinite recursion if an ability's stack_data references itself.
     if is_integer(exclude_oid) and src_oid == exclude_oid do
       %{object_id: nil, name: nil, zone: nil, zone_key: nil, owner_id: nil, hidden?: true}
     else
@@ -545,6 +687,8 @@ defmodule Preme.Projection.Details do
       shown_eid?(opts, Map.get(sd, :source_entity_id))
   end
 
+  # Read live names only from `chars_map` (never `obj.base.name`) so face-down and
+  # Layer 1 copy characteristics are respected.
   defp revealed_source_name(state, chars_map, sd, src_oid) do
     live_source_name(state, chars_map, src_oid) ||
       lki_source_name(state, src_oid) ||
@@ -575,9 +719,24 @@ defmodule Preme.Projection.Details do
 
   defp shown_eid?(_opts, _eid), do: false
 
-  # --- Stack Projection (§24.1) ---
+  # --- Stack object projection (CR 405) ---
 
-  @doc false
+  @doc """
+  Enriches a projected stack object map `base` with viewer-filtered `:stack_info`
+  (`t:projected_stack_info/0`).
+
+  For stack abilities (`kind: :ability`), projects the source reference via
+  `project_ability_source_ref/7`, renders `rules_text` and chosen modes with
+  `{SELF}`/`{GRANTOR}` labels, projects targets, divisions, revealed cost cards,
+  and optional disambiguators (`:counter_move`, `:enlisted_object_id`,
+  `:squad_count`), and updates top-level `:name` to `""` when the source is
+  hidden.
+
+  For spells and spell copies, populates cast method (normalizing `:megamorph` to
+  `:morph` for non-controllers and spectators on face-down spells per
+  CR 702.37b–c / CR 708.2), copy status, targets, divisions, modes, costs,
+  `entry_copy_payments`, and revealed cost cards.
+  """
   @spec enrich_stack_object(
           map(),
           GameState.t(),
@@ -738,6 +897,7 @@ defmodule Preme.Projection.Details do
 
   defp project_slot_division(_state, _cm, _rules, _slot_div, _slot_targets, _viewer_id), do: []
 
+  # Emit divided targets in the slot's declared target order first, then any leftover keys.
   defp ordered_division_refs(slot_div, slot_targets) do
     from_targets = Enum.filter(slot_targets, &Map.has_key?(slot_div, &1))
     seen = MapSet.new(from_targets)
@@ -798,6 +958,8 @@ defmodule Preme.Projection.Details do
     end
   end
 
+  # CR 400.7 / CR 608.2h: Prefer last-known ability definitions over live
+  # characteristics so mode labels reflect the source when the ability was stacked.
   defp ability_fallback_mode_labels(state, cm, sd) do
     ab_id = Map.get(sd, :ability_id)
     src_oid = Map.get(sd, :source_object_id)
@@ -848,7 +1010,13 @@ defmodule Preme.Projection.Details do
 
   defp collect_mode_spec_labels(_modes, acc), do: acc
 
-  @doc false
+  # --- Keyword and ability projection (CR 113.3, CR 702) ---
+
+  @doc """
+  Projects a `MapSet` of internal keyword representations into a deduplicated
+  list of plain `t:projected_keyword/0` values via
+  `Preme.Projection.Descriptions.project_keyword/1`.
+  """
   @spec project_keywords_for_viewer(MapSet.t(term())) :: [projected_keyword()]
   def project_keywords_for_viewer(%MapSet{} = keywords) do
     keywords
@@ -857,14 +1025,20 @@ defmodule Preme.Projection.Details do
     |> Enum.uniq()
   end
 
-  @doc false
-  # CR 113.3 / CR 113.2c / CR 702: Projects an object's effective abilities into
-  # plain 7-key `projected_ability()` maps with their real CR kind, emitting
-  # synthesized keyword abilities (Ward, Prowess, Crew) in place of their parent
-  # `:keyword` entries (exact legal_actions/prompt IDs), splitting multi-keyword
-  # lines, propagating `granted?` (and `line: nil` when granted), and collapsing
-  # redundant static keywords per CR 702 (keeping printed over granted) while
-  # preserving every distinct instance of non-redundant keywords.
+  @doc """
+  Projects an object's list of effective abilities into plain
+  `t:projected_ability/0` maps with their CR ability kind (CR 113.3, CR 113.2c,
+  CR 702).
+
+  Emits synthesized keyword abilities (such as ward, prowess, or crew) in place
+  of their parent `:keyword` entries so ability IDs match legal actions and
+  prompts, suppresses duplicate sibling parts for multi-part keywords and
+  `:suspend`, splits multi-keyword lines into individual entries, propagates
+  `granted?` (setting `line: nil` when granted), and collapses redundant static
+  keywords per CR 702 (preferring printed over granted) while preserving every
+  distinct instance of non-redundant keywords. Returns `[]` when `abilities` is
+  not a list.
+  """
   @spec project_abilities_for_viewer(
           GameState.t(),
           %{optional(GameObject.object_id()) => Characteristics.t()},
@@ -899,6 +1073,9 @@ defmodule Preme.Projection.Details do
   def project_abilities_for_viewer(_state, _cm, _rules, _abilities, _self_name, _viewer_id),
     do: []
 
+  # Multi-part keywords (such as fading, vanishing, graft, and modular) share one
+  # synthesized ID with their primary trigger first; `Map.put_new/3` keeps that
+  # primary entry so sibling parts are skipped via `emitted`.
   defp index_synthesized_keyword_abilities(abilities) do
     Enum.reduce(abilities, %{}, fn
       %{id: {tag, parent_id, kw_idx}} = ab, acc
@@ -954,6 +1131,7 @@ defmodule Preme.Projection.Details do
     else
       proj = project_ability_for_viewer(state, cm, rules, ab, self_name, viewer_id)
 
+      # Suppress the two synthesized suspend triggers so suspend projects once.
       emitted =
         emitted
         |> MapSet.put({:keyword_trigger, ab_id, 0})
@@ -1026,6 +1204,8 @@ defmodule Preme.Projection.Details do
     end
   end
 
+  # CR 702: Collapse redundant static keywords to a single entry, preferring
+  # printed instances over granted ones while keeping non-redundant instances (`nil` key).
   defp dedupe_redundant_keyword_abilities(tagged_abilities) do
     printed_keys =
       Enum.reduce(tagged_abilities, MapSet.new(), fn
@@ -1095,7 +1275,15 @@ defmodule Preme.Projection.Details do
   defp keyword_ability_kind({:typecycling, _}), do: :activated
   defp keyword_ability_kind(_), do: :static
 
-  @doc false
+  @doc """
+  Projects a single ability map `ab` into a `t:projected_ability/0` map for
+  `viewer_id`.
+
+  Resolves the CR ability kind (classifying mana abilities before `:activated`
+  and `:triggered`), renders stored rules text or synthesizes missing keyword
+  text with `{SELF}` and `{GRANTOR}` labels, projects modal choices, and sets
+  `from_keyword?` and `granted?` (clearing `line` to `nil` when granted).
+  """
   @spec project_ability_for_viewer(
           GameState.t(),
           %{optional(GameObject.object_id()) => Characteristics.t()},
@@ -1120,6 +1308,8 @@ defmodule Preme.Projection.Details do
     }
   end
 
+  # CR 605.1: Classify mana abilities first so activated and triggered mana
+  # abilities report `:mana` instead of `:activated` or `:triggered`.
   defp project_ability_kind(ab) do
     cond do
       Characteristics.mana_ability?(ab) -> :mana
@@ -1483,6 +1673,8 @@ defmodule Preme.Projection.Details do
 
   defp synthesize_ability_text(_ab, _self_label, _grantor_label), do: nil
 
+  # Remove the implicit `{:controller, :you}` predicate from affinity filters so
+  # synthesized text reads as "Affinity for <plural type>".
   defp strip_affinity_controller({:and, parts}) when is_list(parts) do
     case strip_affinity_and_parts(parts) do
       [] -> :permanent
@@ -1557,7 +1749,11 @@ defmodule Preme.Projection.Details do
   defp granted_ability_id?({:keyword_entry, inner_id, _}), do: granted_ability_id?(inner_id)
   defp granted_ability_id?(_id), do: false
 
-  @doc false
+  @doc """
+  Projects a list of `%ModeSpec{}` structs or plain mode maps into
+  `t:projected_mode/0` entries with `{SELF}` and `{GRANTOR}` placeholders
+  rendered. Returns `[]` for non-list inputs.
+  """
   @spec project_mode_list(term(), String.t() | nil, String.t() | nil) :: [projected_mode()]
   def project_mode_list(modes, self_label, grantor_label) when is_list(modes) do
     Enum.map(modes, fn
@@ -1574,7 +1770,19 @@ defmodule Preme.Projection.Details do
 
   def project_mode_list(_other, _self_label, _grantor_label), do: []
 
-  @doc false
+  # --- Target description context and retargeting ---
+
+  @doc """
+  Builds the template rendering context map passed to `project_target_spec/3`
+  for an active targeting or retargeting `%Prompt{}`.
+
+  Inspects `prompt.continuation` (spell casting, ability activation, trigger
+  targeting, spell/ability copy new-targets, stack retargeting, or generic
+  prompt options) to attach dynamic fields (`:x_value`, `:kicked?`,
+  `:source_power`, `:choices`) and fallback `:self_label`. Withholds
+  `:source_power`, `:choices`, and fallback names whenever the prompt source is
+  hidden from `viewer_id`.
+  """
   @spec target_description_ctx(
           GameState.t(),
           %{optional(GameObject.object_id()) => Characteristics.t()},
@@ -1807,7 +2015,14 @@ defmodule Preme.Projection.Details do
 
   defp add_object_ctx(_state, _cm, _rules, _viewer_id, _oid, base), do: base
 
-  @doc false
+  @doc """
+  Resolves the preserved division amounts (`[pos_integer()] | nil`) for a
+  retargeting slot (CR 115.7d).
+
+  Returns `slot[:kept_division]` when already populated; otherwise reads
+  existing divisions from the copy or stack object in `prompt.continuation` and
+  delegates to `Preme.Targeting.slot_kept_division/3`.
+  """
   @spec slot_kept_division(GameState.t(), Prompt.t(), map()) :: [pos_integer()] | nil
   def slot_kept_division(state, %Prompt{continuation: cont}, slot) when is_map(slot) do
     case Map.fetch(slot, :kept_division) do
@@ -1837,7 +2052,11 @@ defmodule Preme.Projection.Details do
 
   defp retarget_prompt_divisions(_state, _cont), do: nil
 
-  @doc false
+  @doc """
+  Converts a `%TargetSpec{}` into a plain `t:projected_target_spec/0` map via
+  `Preme.Projection.Descriptions.describe_target_spec/3`, or passes through an
+  already-plain map carrying `:description`.
+  """
   @spec project_target_spec(
           TargetSpec.t() | map(),
           {non_neg_integer(), non_neg_integer()},
@@ -1849,7 +2068,16 @@ defmodule Preme.Projection.Details do
 
   def project_target_spec(%{description: _} = already_plain, _bounds, _ctx), do: already_plain
 
-  @doc false
+  # --- Trigger, replacement, and text rendering ---
+
+  @doc """
+  Renders a pending trigger map `trig` into a viewer-filtered summary for
+  trigger-ordering prompts.
+
+  Redacts hidden source identities, substitutes `{SELF}` and `{GRANTOR}`
+  placeholders in `:text` and `:modes`, and attaches optional public
+  disambiguators (`:counter_move`, `:enlisted_object_id`, `:squad_count`).
+  """
   @spec render_trigger_summary(
           GameState.t(),
           %{optional(GameObject.object_id()) => Characteristics.t()},
@@ -1882,8 +2110,8 @@ defmodule Preme.Projection.Details do
     |> add_squad_count(trig)
   end
 
-  # Identical Squad lines can have different counts. Keep the public
-  # count attached to the same instance during ordering and on the stack.
+  # Identical squad triggers can carry different payment counts; attach the public
+  # count so ordering prompts and stack entries identify the same instance.
   defp add_squad_count(view, %{
          effect: {:create_token, _, _, {:entry_copy_count, id}, _},
          triggering_event: %{meta: %{entry_copy_payments: paid}}
@@ -1892,8 +2120,8 @@ defmodule Preme.Projection.Details do
 
   defp add_squad_count(view, _), do: view
 
-  # Order prompts and the stack must identify the same public payment,
-  # even when one attacker has multiple instances of Enlist.
+  # Ordering prompts and stack entries must identify the same enlisted creature,
+  # even when one attacker has multiple instances of enlist.
   defp add_enlisted_object(view, %{event: :enlist, triggering_object_id: oid}),
     do: Map.put(view, :enlisted_object_id, oid)
 
@@ -1910,9 +2138,16 @@ defmodule Preme.Projection.Details do
 
   defp add_enlisted_object(view, _), do: view
 
-  # Graft has no target. Two otherwise identical triggers can refer to
-  # different entrants. Only expose the original public battlefield IDs.
-  @doc false
+  @doc """
+  Attaches a public `:counter_move` map (`%{from: oid, to: oid, kind: kind}`) to
+  `view` when `source` describes an untargeted counter-moving trigger or
+  `VM.handle_confirm_may` prompt (such as graft).
+
+  For trigger or stack-data maps, only attaches `:counter_move` when both `:from`
+  and `:to` are live objects on `:battlefield`. For `:confirm_may` prompts
+  wrapping `{:move_counter, ...}`, resolves endpoints via
+  `Preme.Effects.CounterMove.resolve/4`. Returns `view` unchanged otherwise.
+  """
   def add_counter_move(view, state, %{
         effect: {:may, :controller, {:move_counter, :self, :triggering_object, kind}},
         source_object_id: from,
@@ -1941,7 +2176,15 @@ defmodule Preme.Projection.Details do
     view
   end
 
-  @doc false
+  @doc """
+  Projects a replacement or damage-prevention candidate map `cand` for
+  `viewer_id`.
+
+  Projects integer `:source_object_id` references via `project_object_ref/6`
+  (honoring optional `shown_eids`), redacts hidden source identities to `nil`
+  and `"this card"`, resolves `:from_object_id` for `{GRANTOR}`, and renders
+  `{SELF}`/`{GRANTOR}` placeholders in `:text`.
+  """
   @spec render_replacement_candidate(
           GameState.t(),
           %{optional(GameObject.object_id()) => Characteristics.t()},
@@ -1984,7 +2227,15 @@ defmodule Preme.Projection.Details do
     }
   end
 
-  @doc false
+  @doc """
+  Resolves the display label substituted for `{GRANTOR}` in granted ability,
+  trigger, or replacement text.
+
+  When `map` contains an integer `:from_object_id`, projects that object for
+  `viewer_id` and returns its name when visible and non-empty, or a generic
+  hidden-zone phrase (such as `"a card in <player>'s hand"` or `"a hidden card"`)
+  when hidden. Returns `fallback_label` when `:from_object_id` is absent.
+  """
   @spec resolve_grantor_label(
           GameState.t(),
           %{optional(GameObject.object_id()) => Characteristics.t()},
@@ -2034,7 +2285,14 @@ defmodule Preme.Projection.Details do
 
   defp format_hidden_zone(_zone, _name), do: "a hidden card"
 
-  @doc false
+  @doc """
+  Substitutes `{SELF}` and `{GRANTOR}` placeholders in `text` using `self_label`
+  (defaulting to `"this card"`) and `grantor_label` (defaulting to the resolved
+  self label).
+
+  Returns `text` unchanged when it contains no `"{"`, and `nil` for non-binary
+  inputs.
+  """
   @spec render_text(String.t() | nil, String.t() | nil, String.t() | nil) :: String.t() | nil
   def render_text(text, self_label, grantor_label) when is_binary(text) do
     if String.contains?(text, "{") do
@@ -2051,9 +2309,18 @@ defmodule Preme.Projection.Details do
 
   def render_text(_text, _self_label, _grantor_label), do: nil
 
-  # --- Combat Projection (§24.3) ---
+  # --- Combat projection (CR 506–511) ---
 
-  @doc false
+  @doc """
+  Projects `state.combat` into a public `t:projected_combat/0` snapshot
+  (CR 506–511), or returns `nil` when combat is inactive.
+
+  Filters attackers, blockers, and cross-references (`blocked_by`, `blocking`)
+  to live `:battlefield` permanents, sorts attackers and blockers by object ID,
+  preserves `blocked?` from `combat.blocked_attackers` even after blockers leave
+  the battlefield (CR 509.1h), and requires `chars_map` to contain entries for
+  live battlefield attack targets.
+  """
   @spec project_combat(GameState.t(), %{optional(GameObject.object_id()) => Characteristics.t()}) ::
           projected_combat() | nil
   def project_combat(%GameState{combat: nil}, _chars_map), do: nil
@@ -2064,6 +2331,7 @@ defmodule Preme.Projection.Details do
       |> Enum.filter(fn {aid, _target} -> live_battlefield?(state, aid) end)
       |> Enum.sort_by(&elem(&1, 0))
       |> Enum.map(fn {aid, target} ->
+        # CR 509.1h: Once blocked, an attacker remains blocked even if all blockers leave.
         blocked? = MapSet.member?(combat.blocked_attackers, aid)
 
         live_blockers =
@@ -2127,9 +2395,18 @@ defmodule Preme.Projection.Details do
     match?(%GameObject{zone: :battlefield}, Map.get(state.objects, oid))
   end
 
-  # --- Prompt Source Projection (§24.5) ---
+  # --- Prompt source projection ---
 
-  @doc false
+  @doc """
+  Resolves a viewer-filtered `t:projected_object_ref/0` identifying the object
+  responsible for an active `%Prompt{}`, or `nil` when the prompt has no source
+  object.
+
+  Dispatches on `prompt.continuation` across stack casting and activation prompts
+  (revealing hidden-zone activated and mana ability sources per CR 602.2a and
+  CR 605.3b), pending trigger prompts, effect VM and library-action prompts,
+  damage-prevention split prompts, and replacement-choice prompts.
+  """
   @spec project_prompt_source(
           GameState.t(),
           %{optional(GameObject.object_id()) => Characteristics.t()},
@@ -2284,6 +2561,8 @@ defmodule Preme.Projection.Details do
     Enum.find_value(paths, &get_in_map(map, &1))
   end
 
+  # Prefer the live stack object while resolving a spell or ability; fall back to
+  # `source_object_id` with explicit `source_revealed?` handling otherwise.
   defp project_vm_prompt_source(state, cm, rules, meta, v) do
     vm_ctx = Map.get(meta, :ctx) || %{}
 
@@ -2452,7 +2731,7 @@ defmodule Preme.Projection.Details do
 
   defp project_replacement_event_source(_state, _cm, _rules, _ev, _v), do: nil
 
-  # --- Misc Helpers ---
+  # --- Internal lookup helpers ---
 
   defp get_in_map(map, [key]) when is_map(map), do: Map.get(map, key)
 

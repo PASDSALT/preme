@@ -1,12 +1,56 @@
 defmodule Preme.Projection.Events do
   @moduledoc """
-  Per-viewer event filtering for player-facing game logs (CR 400.2, CR 701.20,
-  D13, D16).
+  Per-viewer event filtering and hidden-information redaction for player-facing
+  game logs (CR 400.2, CR 401.5, CR 406.3, CR 701.20, CR 708.5).
 
-  Transforms raw `%Preme.Events.*{}` structs from one engine transition into
-  allowlisted plain maps (`%{type: atom(), ...}`) carrying zero structs and zero
-  internal IDs (`entity_id`, `lki_snapshot`, `stack_data`, `definition_id`, etc.),
-  redacting any card identity the viewer is not permitted to see.
+  Transforms raw `%Preme.Events.*{}` structs emitted by a single engine
+  transition (`before_state -> after_state`) into allowlisted plain maps
+  (`%{type: atom(), actor_player_id: Player.id() | nil, ...}`) containing zero
+  structs and zero internal identifiers (`entity_id`, `lki_snapshot`,
+  `stack_data`, `definition_id`, etc.). Internal engine bookkeeping events are
+  omitted.
+
+  ## Pipeline and shared preparation
+
+  Callers projecting one transition for multiple viewers (players plus
+  `:spectator`) should use `prepare/3`, which computes the transition-wide
+  `Preme.Characteristics` snapshots, ceased-object set, event OID-to-entity
+  index, and (when needed) library tracking tables once, returning a closure
+  that builds an isolated visibility context per viewer. `filter/4` is the
+  single-viewer convenience entry point.
+
+  ## Sequential visibility tracking
+
+  Within a single transition, events are folded in emission order so mid-action
+  visibility changes are respected accurately:
+
+    * Initial visibility comes from `Preme.Projection.View.event_context_info/3`
+      on `before_state` and `after_state`. Live `after_state` objects in
+      viewer-visible zones (or entering the battlefield) enter
+      `after_public_oids`, while hidden-zone objects exposed only by
+      `after_state.pending_prompt` are staged until authorized by `CardsShown`.
+    * `CardsShown` expands visible entity and prompt object IDs for authorized
+      viewers (`:spectator` is authorized only when every player in `turn_order`
+      is listed) (CR 701.20a).
+    * `ShuffleLibrary`, `LibraryTopPut`, `LibraryBottomPut`, `ScryCompleted`,
+      `SurveilCompleted`, and library-to-library `MoveZone` revoke prior
+      reveal, look, and top-of-library authorization for affected library cards
+      (CR 701.20d, CR 701.24a).
+    * Mid-transition public zone moves and object creations register transient
+      visible object IDs so later events in the same transition can still
+      reference them, while destination object IDs that immediately cease to
+      exist (`CeaseToExist`) are suppressed (CR 704.5d).
+
+  ## Redaction rules
+
+    * Card references (`t:card_ref/0`) omit hidden identities and redact new
+      hidden-zone object IDs (for example, another player's hand on `DrawCard`).
+    * Face-down spells and permanents expose their face-up identity only to
+      their controller (CR 708.5); foretold cards in exile expose their identity
+      only to their owner (CR 702.143a); other face-down exiled cards hide
+      their identity from all viewers (CR 406.3).
+    * Target references (`t:target_ref/0`) redact both `object_id` and `name`
+      to `nil` whenever the targeted object is not visible to the viewer.
   """
 
   alias Preme.CardDefinition
@@ -19,22 +63,58 @@ defmodule Preme.Projection.Events do
   alias Preme.Projection.View
   alias Preme.Zones
 
+  @typedoc """
+  Viewer perspective for event filtering: a player ID or `:spectator`.
+
+  A player sees public zones, their own hand, their own prompts, cards shown to
+  them, face-down objects they control, and cards they foretold. `:spectator`
+  sees only public zones and information revealed to every player in
+  `turn_order`.
+  """
   @type viewer :: Player.id() | :spectator
 
+  @typedoc """
+  Redaction-safe card reference included in filtered events.
+
+  `object_id` is `nil` when the card's identity is known to the viewer (for
+  example via a reveal) but its object ID in a hidden zone must remain hidden.
+  """
   @type card_ref :: %{
           object_id: GameObject.object_id() | nil,
           name: String.t()
         }
 
+  @typedoc """
+  Redaction-safe target reference for spells, abilities, combat, damage, and
+  attachments.
+
+  Object targets outside the viewer's visible object set have both `object_id`
+  and `name` redacted to `nil`.
+  """
   @type target_ref ::
           %{kind: :object, object_id: GameObject.object_id() | nil, name: String.t() | nil}
           | %{kind: :player, player_id: Player.id()}
 
+  @typedoc """
+  Allowlisted plain map emitted for one player-facing event.
+
+  Every map contains `:type` (snake-case event tag) and `:actor_player_id`
+  (`Player.id() | nil`), along with event-specific plain data fields and no
+  structs or internal engine IDs.
+  """
   @type filtered_event :: %{required(:type) => atom(), optional(atom()) => term()}
 
   @doc """
-  Filters raw `events` from a single transition (`before_state` -> `after_state`)
-  for `viewer` (a player ID or `:spectator`).
+  Filters raw `events` emitted by a single transition
+  (`before_state -> after_state`) for `viewer` (a player ID or `:spectator`).
+
+  Returns a list of allowlisted `t:filtered_event/0` maps in emission order,
+  omitting internal bookkeeping events and redacting any card identities,
+  object IDs, or target references `viewer` is not permitted to see. Returns
+  `[]` immediately when `events` is empty.
+
+  When filtering the same transition for multiple viewers, prefer `prepare/3`
+  so transition-wide snapshots and indexes are computed only once.
   """
   @spec filter([Events.event()], GameState.t(), GameState.t(), viewer()) :: [filtered_event()]
   def filter([], _before_state, _after_state, _viewer), do: []
@@ -45,15 +125,30 @@ defmodule Preme.Projection.Events do
   end
 
   # Events whose `advance_ctx_before/2` clauses consult `before_library_oids` or `library_eids`.
-  # Keep in sync with `advance_ctx_before/2` below (ratcheted by `engine_cache_ratchets_test.exs`).
+  # `prepare/3` skips precomputing those library maps when none of these structs appear in a
+  # transition. Keep in sync with `advance_ctx_before/2` below (ratcheted by
+  # `engine_cache_ratchets_test.exs`).
   @library_tracking_events [Events.ShuffleLibrary, Events.SurveilCompleted]
 
+  # Test-ratchet accessor verifying `@library_tracking_events` covers every library-map reader.
   @doc false
   def library_tracking_events, do: @library_tracking_events
 
-  # Only the immutable transition is shared. A fresh visibility context,
-  # including both projected views, must be built for every viewer.
-  @doc false
+  @doc """
+  Precomputes viewer-independent transition data for `events`
+  (`before_state -> after_state`) and returns a `(viewer -> [filtered_event()])`
+  filter closure.
+
+  Sharing this preparation across all viewers avoids repeating
+  `Preme.Characteristics.snapshot/1`, ceased-object scanning, event
+  OID-to-entity indexing, and library tracking setup once per viewer. Each
+  invocation of the returned closure still builds a fresh visibility context
+  via `Preme.Projection.View.event_context_info/3` so viewer perspectives never
+  bleed across calls.
+
+  Returns a constant empty-list closure without taking snapshots when `events`
+  is empty.
+  """
   @spec prepare([Events.event()], GameState.t(), GameState.t()) :: (viewer() ->
                                                                       [filtered_event()])
   def prepare([], _, _), do: fn _viewer -> [] end
@@ -82,8 +177,17 @@ defmodule Preme.Projection.Events do
     end
   end
 
-  # --- Context & Visibility ---
+  # --- Visibility context construction ---
 
+  # Builds the per-viewer visibility state for one transition fold:
+  # - `before_visible_oids`: OIDs visible in `before_state` (zones, prompts, entering battlefield)
+  # - `after_public_oids`: live `after_state` OIDs in viewer-visible zones or entering battlefield
+  # - `after_hidden_by_eid`: hidden-zone prompt OIDs from `before_state`, staged until `CardsShown`
+  # - `transient_before_oids`: mid-transition public OIDs created or moved before `after_state`
+  # - `shown_after_oids`: `after_hidden_by_eid` OIDs unlocked by an authorized `CardsShown`
+  # - `prev_allowed_oids`: `before_visible_oids U transient_before_oids` (valid pre-move OIDs)
+  # - `allowed_oids`: union of all currently authorized visible OIDs
+  # - `shown_eids` / `authorized_eids`: entity IDs revealed or authorized during the transition
   defp build_context(shared, viewer) do
     %{
       before_state: before_state,
@@ -146,6 +250,8 @@ defmodule Preme.Projection.Events do
     })
   end
 
+  # Collects OIDs that ceased to exist during the transition (CR 704.5d) so `visible_new_oid/3`
+  # does not expose a dangling destination OID for a token or copy that vanished immediately.
   defp collect_ceased_oids(events) do
     Enum.reduce(events, MapSet.new(), fn
       %Events.CeaseToExist{object_id: oid}, acc when is_integer(oid) -> MapSet.put(acc, oid)
@@ -153,6 +259,12 @@ defmodule Preme.Projection.Events do
     end)
   end
 
+  # Partitions `after_visible_oids` so only live objects in viewer-visible zones (or entering the
+  # battlefield) enter `after_public_oids`. Hidden-zone OIDs exposed only via `after_state`'s
+  # pending prompt (and already present in `before_state`) are staged in `after_hidden_by_eid`
+  # so they remain hidden prior to an authorized `CardsShown` and can be invalidated by shuffles.
+  # Non-live OIDs (such as LKI references in prompts) and newly exposed top-of-library OIDs are
+  # intentionally excluded from both sets.
   defp partition_after_visible_oids(after_visible_oids, info) do
     Enum.reduce(after_visible_oids, {MapSet.new(), %{}}, fn oid, acc ->
       partition_one_after_oid(Map.get(info.after_objects, oid), oid, info, acc)
@@ -198,6 +310,13 @@ defmodule Preme.Projection.Events do
     %{base | allowed_oids: MapSet.union(base.allowed_oids, extra_oids)}
   end
 
+  # --- Sequential visibility tracking ---
+
+  # Advances visibility in three phases per event:
+  # 1. `advance_ctx_before/2` applies reveals (`CardsShown`) and library invalidations first.
+  # 2. `current_event_extra_oids/2` exposes the event's own newly created/moved OID for
+  #    `filter_one/2` without adding it to `prev_allowed_oids`.
+  # 3. `advance_ctx_after/2` promotes persistent authorizations and transient OIDs for later events.
   defp step_filter_event(ev, ctx) do
     ctx_before = advance_ctx_before(ev, ctx)
     extra_oids = current_event_extra_oids(ev, ctx_before)
@@ -219,6 +338,8 @@ defmodule Preme.Projection.Events do
 
   defp actor(e), do: e[:player_id] || e[:controller_id]
 
+  # CR 701.20a: Showing or revealing cards authorizes those entity IDs for matching viewers
+  # and unlocks any matching hidden-zone prompt OIDs staged in `after_hidden_by_eid`.
   defp advance_ctx_before(%Events.CardsShown{entity_ids: eids, viewers: viewers}, ctx) do
     if viewer_authorized?(ctx.viewer, viewers, ctx.turn_order) do
       shown = Enum.reduce(eids, ctx.shown_eids, &MapSet.put(&2, &1))
@@ -266,6 +387,10 @@ defmodule Preme.Projection.Events do
     invalidate_library_oids(ctx, List.wrap(top_ids) ++ List.wrap(bottom_ids))
   end
 
+  # CR 701.25a: Surveiled cards kept on top return to hidden library positions. Cards sent to
+  # the graveyard normally had their entity IDs removed from `library_eids` by the preceding
+  # `MoveZone`, so only cards redirected back into the library by a replacement remain in
+  # `library_eids` and need their authorization revoked.
   defp advance_ctx_before(
          %Events.SurveilCompleted{player_id: pid, top: top_ids, graveyard: gy_ids},
          ctx
@@ -309,6 +434,7 @@ defmodule Preme.Projection.Events do
     |> refresh_allowed_oids()
   end
 
+  # Moving a card within or between libraries hides its position and revokes prior authorization.
   defp advance_ctx_after(
          %Events.MoveZone{
            from: {:library, _} = from,
@@ -325,6 +451,8 @@ defmodule Preme.Projection.Events do
     |> invalidate_library_oids(oids)
   end
 
+  # Face-up moves into or out of viewer-visible zones authorize the card's entity ID, while
+  # non-ceased destination OIDs in visible zones enter `transient_before_oids` for later events.
   defp advance_ctx_after(
          %Events.MoveZone{
            from: from,
@@ -422,6 +550,7 @@ defmodule Preme.Projection.Events do
     %{ctx | authorized_eids: maybe_put_eid(ctx.authorized_eids, eid)}
   end
 
+  # CR 708.5: A face-down spell on the stack authorizes its face-up entity ID only for its caster.
   defp advance_ctx_after(
          %Events.CastSpell{object_id: oid, entity_id: eid, player_id: caster_id},
          ctx
@@ -471,6 +600,8 @@ defmodule Preme.Projection.Events do
   end
 
   defp advance_ctx_after(_ev, ctx), do: ctx
+
+  # --- OID-to-entity index and library tracking ---
 
   defp maybe_put_eid(set, eid) when is_integer(eid), do: MapSet.put(set, eid)
   defp maybe_put_eid(set, _), do: set
@@ -602,6 +733,10 @@ defmodule Preme.Projection.Events do
 
   defp remove_library_eid(lib_map, _pid, _eid), do: lib_map
 
+  # --- Projected OID extraction and name lookup ---
+
+  # Test parity helper used to verify `Preme.Projection.View.event_context_info/3` collects
+  # the exact same visible object IDs as a full `Preme.Projection.View.for_player/2` projection.
   @doc false
   @spec collect_projected_oids(map()) :: MapSet.t(GameObject.object_id())
   def collect_projected_oids(proj) do
@@ -762,6 +897,8 @@ defmodule Preme.Projection.Events do
 
   defp lki_display_name(_lki), do: nil
 
+  # Checks whether `viewer` is permitted to see a `CardsShown` event targeting `viewers`.
+  # `:spectator` is authorized only when every player in `turn_order` is included (public reveal).
   @doc false
   @spec viewer_authorized?(viewer(), [Player.id()], [Player.id()]) :: boolean()
   def viewer_authorized?(:spectator, viewers, turn_order) do
@@ -770,6 +907,8 @@ defmodule Preme.Projection.Events do
 
   def viewer_authorized?(viewer, viewers, _turn_order), do: viewer in viewers
 
+  # CR 400.2: Reports whether `zone` is inherently visible to `viewer` (public zones to everyone,
+  # a hand only to its owner, and libraries to no viewer by default).
   @doc false
   @spec zone_visible_to?(Zones.zone_key() | nil, viewer()) :: boolean()
   def zone_visible_to?(nil, _viewer), do: false
@@ -781,7 +920,7 @@ defmodule Preme.Projection.Events do
   def zone_visible_to?({:hand, owner}, viewer), do: owner == viewer
   def zone_visible_to?({:library, _}, _viewer), do: false
 
-  # --- Per-Event Filtering ---
+  # --- Per-event filtering ---
 
   defp filter_one(%Events.StartingPlayerChosen{} = ev, _ctx) do
     [
@@ -835,6 +974,9 @@ defmodule Preme.Projection.Events do
         (is_integer(old_oid) and MapSet.member?(ctx.before_visible_oids, old_oid)) or
         (is_integer(eid) and MapSet.member?(ctx.shown_eids, eid))
 
+    # Even when a non-drawing viewer knows which card was drawn (for example, a revealed top of
+    # library or prior `CardsShown`), redact its new hand `object_id` to `nil` so hidden-zone IDs
+    # cannot be correlated across transitions.
     card =
       if visible? do
         oid = if pid == ctx.viewer, do: visible_oid(ctx, new_oid), else: nil
@@ -897,6 +1039,7 @@ defmodule Preme.Projection.Events do
     ]
   end
 
+  # CR 708.5: Face-down spells expose their face-up card name only to their caster.
   defp filter_one(%Events.CastSpell{} = ev, ctx) do
     oid = visible_oid(ctx, ev.object_id)
 
@@ -941,6 +1084,7 @@ defmodule Preme.Projection.Events do
     ]
   end
 
+  # CR 708.5: Face-down spells resolving from the stack redact their identity from non-casters.
   defp filter_one(%Events.ResolveSpell{} = ev, ctx) do
     oid = visible_oid(ctx, ev.new_object_id) || visible_oid(ctx, ev.object_id)
     fd? = event_oid_face_down?(ctx, ev.object_id) or event_oid_face_down?(ctx, ev.new_object_id)
@@ -1086,6 +1230,8 @@ defmodule Preme.Projection.Events do
     ]
   end
 
+  # CR 701.18 / CR 701.25: Scry, surveil, and library put events expose only counts, never the
+  # ordered object IDs or card identities placed on top or bottom of a library.
   defp filter_one(%Events.ScryCompleted{} = ev, _ctx) do
     [
       %{
@@ -1293,6 +1439,7 @@ defmodule Preme.Projection.Events do
     ]
   end
 
+  # Omitted in favor of `ExploreCompleted`, which reports the final player-facing outcome.
   defp filter_one(%Events.Explore{}, _ctx), do: []
 
   defp filter_one(%Events.ExploreCompleted{} = ev, ctx) do
@@ -1423,7 +1570,8 @@ defmodule Preme.Projection.Events do
     ]
   end
 
-  # CR 702.143a / D13: Foretold card is exiled face down; redact identity from non-owners.
+  # CR 702.143a: A foretold card is exiled face down; redact its card identity from non-owners
+  # while keeping the exiled object's public `object_id` visible.
   defp filter_one(%Events.CardForetold{} = ev, ctx) do
     card =
       if ctx.viewer == ev.player_id do
@@ -1451,6 +1599,8 @@ defmodule Preme.Projection.Events do
   # Internal engine bookkeeping events omitted from player-facing logs.
   defp filter_one(_internal_event, _ctx), do: []
 
+  # --- Zone-move, discard, and ability source redaction ---
+
   defp move_zone_card_ref(ev, ctx, prev_oid, new_oid) do
     if move_zone_card_visible?(ev, ctx, prev_oid, new_oid) do
       oid = new_oid || prev_oid
@@ -1472,6 +1622,9 @@ defmodule Preme.Projection.Events do
     from_vis? or to_vis? or shown?
   end
 
+  # Origin visibility accounts for face-down rules: foretold exiled cards are visible only to
+  # their owner (CR 702.143a), other face-down exiled cards to nobody (CR 406.3), and face-down
+  # stack/battlefield objects only to their controller (CR 708.5).
   defp move_from_visible?(ev, ctx, prev_oid) do
     case ev.lki_snapshot do
       %{face_down?: true, face_down_kind: :foretold} when ev.from == :exile ->
@@ -1497,6 +1650,8 @@ defmodule Preme.Projection.Events do
 
   defp visible_prev_oid(_ctx, _oid), do: nil
 
+  # CR 704.5d: Suppresses a destination OID that immediately ceased to exist in the same
+  # transition (for example, a token entering a graveyard) or entered a hidden zone.
   defp visible_new_oid(ctx, to_zone, new_oid) when is_integer(new_oid) do
     if not MapSet.member?(ctx.ceased_oids, new_oid) and zone_visible_to?(to_zone, ctx.viewer) do
       new_oid
@@ -1566,7 +1721,7 @@ defmodule Preme.Projection.Events do
     end
   end
 
-  # --- Resolution Helpers ---
+  # --- Card, face-down, trigger, and target resolution ---
 
   defp visible_oid(ctx, oid) when is_integer(oid) do
     if MapSet.member?(ctx.allowed_oids, oid), do: oid, else: nil
@@ -1574,6 +1729,8 @@ defmodule Preme.Projection.Events do
 
   defp visible_oid(_ctx, _oid), do: nil
 
+  # Preserves `%{object_id: id, name: nil}` for visible nameless combatants (such as face-down
+  # creatures on the battlefield) rather than collapsing the combatant entry to `nil`.
   defp combatant_ref(ctx, oid) do
     case {visible_oid(ctx, oid), resolve_name(ctx, oid, nil, nil)} do
       {id, nil} when is_integer(id) -> %{object_id: id, name: nil}
@@ -1587,6 +1744,9 @@ defmodule Preme.Projection.Events do
 
   defp make_card_ref(_oid, _name), do: nil
 
+  # Resolves a viewer-safe display name: stack abilities delegate source visibility to
+  # `Details.project_ability_source_ref/7`; other objects fall back through LKI, state name
+  # overrides / characteristics, and entity-ID lookup.
   defp resolve_name(ctx, oid, eid, lki) do
     case find_stack_ability_data(ctx, oid, lki) do
       {:ok, state, snap, sd} ->
@@ -1700,6 +1860,9 @@ defmodule Preme.Projection.Events do
       end)
   end
 
+  # For `CardsShown`, prefers the `before_state` OID when already visible to the viewer,
+  # otherwise falls back to the `after_state` or `before_state` object via `visible_oid/2`.
+  # Face-down cards resolve their underlying face name via `CardDefinition.effective_base/3`.
   defp resolve_shown_card_ref(ctx, eid) do
     before_ref = find_entity_oid_and_name(ctx.before_state, ctx.before_snap, eid)
     after_ref = find_entity_oid_and_name(ctx.after_state, ctx.after_snap, eid)
@@ -1862,6 +2025,8 @@ defmodule Preme.Projection.Events do
 
   defp format_target_map(_ctx, _), do: []
 
+  # Redacts both `object_id` and `name` to `nil` whenever a targeted object is outside
+  # `ctx.allowed_oids`.
   defp format_target_ref(_ctx, {:player, pid}) do
     %{kind: :player, player_id: pid}
   end

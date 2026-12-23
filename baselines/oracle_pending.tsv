@@ -4,6 +4,8 @@
 #   challenge    — contested rule/format issue documented in docs/oracle-challenges.md
 # Tier 1 and Tier 2 card-level checks (<tier1>, <tier2>) are never allowed here.
 scenario	reason
+oracle/scenarios/cards/frenzied-arynx.yaml#riot-forces-haste-when-counters-prevented	card Solemnity
+oracle/scenarios/cards/whisper-of-the-dross.yaml#choosing-nothing-still-triggers-proliferate-ability	card Scheming Aspirant
 oracle/scenarios/cards/lightwielder-paladin.yaml#land-turned-black-can-be-targeted-and-exiled	card Distorting Lens
 oracle/scenarios/cards/rubblebelt-recluse.yaml#not-forced-to-pay-attack-cost	card Ghostly Prison
 oracle/scenarios/cards/toski-bearer-of-secrets.yaml#not-forced-to-pay-attack-cost-for-toski	card Propaganda

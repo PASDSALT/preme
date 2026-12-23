@@ -62,6 +62,7 @@ defmodule Preme.DamageGridTest do
       |> put_in([Access.key(:objects), ids.a1, Access.key(:zone)], {:hand, :alice})
       |> update_in([Access.key(:zones), :battlefield], &List.delete(&1, ids.a1))
       |> put_in([Access.key(:zones), {:hand, :alice}], [ids.a1])
+
     options = Projection.describe_prompt(hidden, :bob).options
     assert [x, y] = Enum.filter(options.candidates, &(&1.source_object_id == ids.f))
     assert x.hit.source_id == nil

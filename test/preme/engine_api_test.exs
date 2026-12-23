@@ -891,7 +891,7 @@ defmodule Preme.EngineApiTest do
           side_done: [],
           side_subs: [],
           subs: [
-            %{applied: MapSet.new(), pending: {:entry_cost, %{controller_id: :bob}, [42]}}
+            %{applied: MapSet.new(), pending: {:entry_offer, %{controller_id: :bob}, [42]}}
           ]
         }
       }

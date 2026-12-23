@@ -3,9 +3,9 @@
   "test": "test/preme/vintage_riot*_test.exs",
   "edits": [
     {
-      "find": "defp handle_modification(_, _, sub, cand, {:entry_cost, kind, opts, ids}) do\n    opts = Map.merge(opts, Map.take(cand, [:source_object_id, :source_entity_id, :source_name]))\n    {:choose, cand.controller_id, kind, opts, %{sub | pending: {:entry_cost, cand, ids}}}",
+      "find": "defp handle_modification(_, _, sub, cand, {:entry_offer, kind, opts, ids}) do\n    opts = Map.merge(opts, Map.take(cand, [:source_object_id, :source_entity_id, :source_name]))\n    {:choose, cand.controller_id, kind, opts, %{sub | pending: {:entry_offer, cand, ids}}}",
       "replace": {
-        "owner_decides": "defp handle_modification(state, _, sub, cand, {:entry_cost, kind, opts, ids}) do\n    opts = Map.merge(opts, Map.take(cand, [:source_object_id, :source_entity_id, :source_name]))\n    chooser = case sub.event do\n      %Events.MoveZone{object_id: oid} -> state.objects[oid].owner_id\n      _ -> cand.controller_id\n    end\n    {:choose, chooser, kind, opts, %{sub | pending: {:entry_cost, cand, ids}}}"
+        "owner_decides": "defp handle_modification(state, _, sub, cand, {:entry_offer, kind, opts, ids}) do\n    opts = Map.merge(opts, Map.take(cand, [:source_object_id, :source_entity_id, :source_name]))\n    chooser = case sub.event do\n      %Events.MoveZone{object_id: oid} -> state.objects[oid].owner_id\n      _ -> cand.controller_id\n    end\n    {:choose, chooser, kind, opts, %{sub | pending: {:entry_offer, cand, ids}}}"
       }
     },
     {

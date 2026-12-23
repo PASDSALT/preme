@@ -644,7 +644,7 @@ defmodule Preme.IR.Op do
           | {:grant, :haste}
           | {:counters, String.t() | :sunburst,
              value_expr() | :colors_spent | {:bloodthirst, pos_integer() | :x}}
-  @type entry_cost ::
+  @type entry_decision ::
           :riot
           | :unleash
           | {:pay_life, pos_integer()}
@@ -652,7 +652,7 @@ defmodule Preme.IR.Op do
           | {:return, Predicate.t()}
   @type replacement_transform ::
           [entry_part(), ...]
-          | {:optional, entry_cost(), [entry_part()], [entry_part()]}
+          | {:optional, entry_decision(), [entry_part()], [entry_part()]}
           | {:enters_with_counters, String.t(), value_expr()}
           | {:devour, pos_integer()}
           | {:look_hand_and_choose_name, Predicate.t()}

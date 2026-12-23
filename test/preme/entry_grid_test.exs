@@ -424,6 +424,154 @@ defmodule Preme.EntryGridTest do
     end
   end
 
+  # Submit a single batch so entrants must share the available payments.
+  defp enter_batch(c, effects, battlefield, extra_hand \\ [], life \\ 20) do
+    entrants = Enum.map(effects, &subject(&1, c))
+
+    {:ok, s, _} =
+      Engine.from_setup(%{
+        step: :precombat_main,
+        turn_order: [:a, :b, :c],
+        players: %{
+          a: %{
+            life: life,
+            hand: entrants ++ Enum.map(extra_hand, &entry/1),
+            battlefield: Enum.map(battlefield, &entry/1)
+          },
+          b: %{},
+          c: %{}
+        }
+      })
+
+    moves =
+      for id <- Enum.take(s.zones[{:hand, :a}], length(entrants)) do
+        %Preme.Events.MoveZone{
+          object_id: id,
+          to: :battlefield,
+          controller_id: :a,
+          reason: :effect
+        }
+      end
+
+    {s, moves}
+  end
+
+  defp start_batch({s, moves}) do
+    case Preme.EventPipeline.apply_all_and_continue(s, moves, {__MODULE__, :done, %{}}, []) do
+      {:ok, n, _} -> n
+      {:awaiting_input, _, _, n, _} -> n
+    end
+  end
+
+  defp respond(s, answer), do: act(s, :a, {:respond, s.pending_prompt.id, answer})
+
+  defp entrants(s) do
+    assert is_nil(s.pending_prompt)
+    for id <- s.zones.battlefield, o = s.objects[id], o.base.name == "Test Scout", do: o
+  end
+
+  test "a pending return restarts only when its object leaves", c do
+    effect =
+      {:optional, {:return, {:type, :creature}}, [{:choose, :color}, {:counters, "+1/+1", 2}],
+       [:tapped]}
+
+    {s, moves} = enter_batch(c, [effect], ["Goblin Piker"])
+    [payment] = s.zones.battlefield
+    s = put_in(s.objects[payment].owner_id, :c)
+    paused = start_batch({s, moves}) |> respond([payment])
+    assert %{kind: :choose_color, id: original} = paused.pending_prompt
+
+    unchanged = act(paused, :b, :concede)
+    assert unchanged.pending_prompt.id == original
+    [paid] = unchanged |> respond(:red) |> entrants()
+    assert paid.choices.color == :red
+    assert paid.counters == %{"+1/+1" => 2}
+    refute paid.tapped?
+
+    restarted = act(paused, :c, :concede)
+    refute Map.has_key?(restarted.objects, payment)
+    [unpaid] = entrants(restarted)
+    assert unpaid.tapped?
+    assert unpaid.counters == %{}
+    assert unpaid.choices == %{}
+  end
+
+  test "controlling an artifact waives the penalty but only a reveal earns the reward", c do
+    effect =
+      {:optional, {:reveal, {:type, :creature}, {:type, :artifact}}, [{:counters, "+1/+1", 2}],
+       [:tapped]}
+
+    for control <- [false, true], reveal <- [:unavailable, :decline, :show] do
+      hand = if reveal == :unavailable, do: [], else: ["Bear Cub"]
+      field = if control, do: ["Coldsteel Heart"], else: []
+      offered = start_batch(enter_batch(c, [effect], field, hand))
+
+      final =
+        case reveal do
+          :unavailable -> offered
+          :decline -> respond(offered, [])
+          :show -> respond(offered, offered.pending_prompt.options.candidates)
+        end
+
+      [o] = entrants(final)
+      assert o.tapped? == (not control and reveal != :show)
+      assert o.counters == if(reveal == :show, do: %{"+1/+1" => 2}, else: %{})
+    end
+  end
+
+  test "another permanent may only tap the entrant or add counters" do
+    alias Preme.IR.Validator
+
+    assert :ok =
+             Validator.validate_replacement_modification([:tapped, {:counters, "charge", 1}], %{})
+
+    for part <- [{:choose, :color}, {:choose, :creature_type}, {:grant, :haste}] do
+      assert {:error, _} = Validator.validate_replacement_modification([:tapped, part], %{})
+    end
+  end
+
+  test "the count sees the type chosen earlier in this paragraph", c do
+    count = {:count, {:objects_in, :battlefield, {:subtype, {:chosen, :creature_type}}}}
+    effect = [{:choose, :creature_type}, {:counters, "charge", count}]
+
+    for {type, n} <- [{"Bear", 2}, {"Goblin", 1}, {"Dragon", 0}] do
+      [o] =
+        enter_batch(c, [effect], ["Bear Cub", "Bear Cub", "Goblin Piker"])
+        |> start_batch()
+        |> respond(type)
+        |> entrants()
+
+      assert o.choices.creature_type == type
+      assert Map.get(o.counters, "charge", 0) == n
+    end
+  end
+
+  test "simultaneous entrants cannot spend the same life twice", c do
+    effect = {:optional, {:pay_life, 2}, [], [:tapped]}
+    s = enter_batch(c, [effect, effect], [], [], 3) |> start_batch() |> respond(%{pay: %{}})
+    assert Enum.sort(Enum.map(entrants(s), & &1.tapped?)) == [false, true]
+    assert s.players.a.life == 1
+  end
+
+  test "simultaneous entrants cannot return the same permanent twice", c do
+    effect = {:optional, {:return, {:type, :creature}}, [{:counters, "charge", 1}], []}
+    {s, moves} = enter_batch(c, [effect, effect], ["Bear Cub"])
+    next = start_batch({s, moves}) |> respond(s.zones.battlefield)
+    assert Enum.sort(Enum.map(entrants(next), & &1.counters)) == [%{}, %{"charge" => 1}]
+  end
+
+  test "zero X cannot compete with a choice for entry order", c do
+    effect = [{:counters, "charge", :x}]
+    {s, [move]} = enter_batch(c, [effect], [])
+    id = move.object_id
+    [choice] = subject([{:choose, :color}], c).card_def.abilities
+    s = update_in(s.objects[id].base.abilities, &(&1 ++ [%{choice | id: {:line, 2}, line: 2}]))
+    paused = start_batch({s, [%{move | x_value: 0}]})
+    assert paused.pending_prompt.kind == :choose_color
+    [o] = paused |> respond(:red) |> entrants()
+    assert o.counters == %{}
+  end
+
   test "adding a type cannot disable an existing Construct bonus", c do
     {s, id} = board(:cast, free("Adaptive Automaton"), {["Metallic Mimic"], [], []}, c)
     [mimic | _] = s.zones.battlefield

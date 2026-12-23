@@ -4259,7 +4259,7 @@ defmodule Preme.EventPipeline do
   defp term_contains_moved_oid?(list, moved) when is_list(list),
     do: Enum.any?(list, &term_contains_moved_oid?(&1, moved))
 
-  defp term_contains_moved_oid?({:entry_cost, _candidate, cands}, moved)
+  defp term_contains_moved_oid?({:entry_offer, _candidate, cands}, moved)
        when is_list(cands),
        do: Enum.any?(cands, &(is_integer(&1) and MapSet.member?(moved, &1)))
 

@@ -3853,7 +3853,7 @@ defmodule Preme.IR.Validator do
 
   defp validate_replacement_transform({:optional, cost, yes, no}, root)
        when is_list(yes) and is_list(no) do
-    with :ok <- validate_entry_cost(cost, root),
+    with :ok <- validate_entry_decision(cost, root),
          :ok <- validate_list(yes, &validate_entry_part(&1, root)) do
       validate_list(no, &validate_entry_part(&1, root))
     end
@@ -3876,16 +3876,16 @@ defmodule Preme.IR.Validator do
   defp validate_replacement_transform(other, root),
     do: {:error, {:unsupported_replacement_transform, other, root}}
 
-  defp validate_entry_cost(choice, _) when choice in [:riot, :unleash], do: :ok
-  defp validate_entry_cost({:pay_life, n}, _) when is_integer(n) and n > 0, do: :ok
-  defp validate_entry_cost({:return, pred}, root), do: validate_predicate(pred, root)
-  defp validate_entry_cost({:reveal, pred, nil}, root), do: validate_predicate(pred, root)
+  defp validate_entry_decision(choice, _) when choice in [:riot, :unleash], do: :ok
+  defp validate_entry_decision({:pay_life, n}, _) when is_integer(n) and n > 0, do: :ok
+  defp validate_entry_decision({:return, pred}, root), do: validate_predicate(pred, root)
+  defp validate_entry_decision({:reveal, pred, nil}, root), do: validate_predicate(pred, root)
 
-  defp validate_entry_cost({:reveal, pred, control}, root) do
+  defp validate_entry_decision({:reveal, pred, control}, root) do
     with :ok <- validate_predicate(pred, root), do: validate_predicate(control, root)
   end
 
-  defp validate_entry_cost(other, root),
+  defp validate_entry_decision(other, root),
     do: {:error, {:unsupported_replacement_transform, other, root}}
 
   defp validate_entry_part(:tapped, _), do: :ok
@@ -4219,8 +4219,13 @@ defmodule Preme.IR.Validator do
 
   def validate_replacement_modification(:prevent, _root), do: :ok
 
-  def validate_replacement_modification([_ | _] = parts, root),
-    do: validate_replacement_transform(parts, root)
+  def validate_replacement_modification([_ | _] = parts, root) do
+    validate_list(parts, fn
+      :tapped -> :ok
+      {:counters, kind, count} -> validate_entry_counters(kind, count, root)
+      other -> {:error, {:unsupported_replacement_modification, other, root}}
+    end)
+  end
 
   def validate_replacement_modification({:redirect, :exile}, _root), do: :ok
 

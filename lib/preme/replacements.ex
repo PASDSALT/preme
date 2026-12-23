@@ -230,18 +230,38 @@ defmodule Preme.Replacements do
   def active_sub_object_departed?(%GameState{} = state, %{pending: idx, items: items})
       when is_integer(idx) do
     case Map.get(items, idx) do
-      %{subs: [%{event: %{object_id: oid}} | _]} when is_integer(oid) ->
-        not Map.has_key?(state.objects, oid)
+      %{subs: [sub | _]} -> active_object_missing?(state, sub)
+      %{subs: [], side_subs: [sub | _]} -> active_object_missing?(state, sub)
+      _ -> false
+    end
+  end
 
-      %{subs: [], side_subs: [%{event: %{object_id: oid}} | _]} when is_integer(oid) ->
-        not Map.has_key?(state.objects, oid)
+  def active_sub_object_departed?(_state, _plan), do: false
+
+  defp active_object_missing?(state, sub) do
+    case sub do
+      %{event: %{object_id: oid}} when is_integer(oid) and not is_map_key(state.objects, oid) ->
+        true
+
+      # CR 800.4a. A later choice still depends on the uncommitted payment.
+      %{pending: {:entry_value, _, %{payment_events: events}, _, _}} ->
+        Enum.any?(events, fn
+          %Events.MoveZone{object_id: oid} ->
+            not Map.has_key?(state.objects, oid)
+
+          %Events.CardsShown{entity_ids: ids} ->
+            Enum.any?(ids, fn id ->
+              not Enum.any?(state.objects, fn {_, o} -> o.entity_id == id end)
+            end)
+
+          _ ->
+            false
+        end)
 
       _ ->
         false
     end
   end
-
-  def active_sub_object_departed?(_state, _plan), do: false
 
   defp sub_event_departed?(
          state,
@@ -1026,6 +1046,8 @@ defmodule Preme.Replacements do
     end
 
     case Preme.Replacements.EntryOrder.independent(
+           # Put the entrant's own type choice before a commuting doubler.
+           # Rechecking subtypes can enable another counter addition.
            Enum.sort_by(many, &cand_order/1),
            newly_enabled
          ) do
@@ -1307,14 +1329,17 @@ defmodule Preme.Replacements do
     end
   end
 
-  defp answer_pending(state, ctx, %{pending: {:entry_cost, cand, ids}} = sub, answer) do
-    {:optional, cost, yes, no} = cand.modification
+  defp answer_pending(state, ctx, %{pending: {:entry_offer, cand, ids}} = sub, answer) do
+    {:optional, decision, yes, no} = cand.modification
 
-    with {:ok, paid?, events} <- pay_entry_cost(state, cand, cost, ids, answer) do
+    with {:ok, paid?, events} <- answer_entry_offer(state, cand, decision, ids, answer) do
       # A choice in the selected branch can still pause or be restarted
       # after a departure. Commit the payment only with the whole paragraph.
       cand = Map.put(cand, :payment_events, events)
       resume_entry(state, ctx, sub, cand, sub.event, if(paid?, do: yes, else: no))
+    else
+      :waived -> resume_entry(state, ctx, sub, cand, sub.event, [])
+      {:error, _} = error -> error
     end
   end
 
@@ -1429,11 +1454,11 @@ defmodule Preme.Replacements do
     {:ok, handle_modification(state, ctx, %{sub | pending: nil}, cand, result)}
   end
 
-  defp pay_entry_cost(_, _, choice, _, answer) when choice in [:riot, :unleash] do
+  defp answer_entry_offer(_, _, choice, _, answer) when choice in [:riot, :unleash] do
     if is_boolean(answer), do: {:ok, answer, []}, else: {:error, {:invalid_may_answer, answer}}
   end
 
-  defp pay_entry_cost(state, %{controller_id: pid}, {:pay_life, n}, _, answer) do
+  defp answer_entry_offer(state, %{controller_id: pid}, {:pay_life, n}, _, answer) do
     cond do
       answer in [false, :decline] ->
         {:ok, false, []}
@@ -1449,14 +1474,15 @@ defmodule Preme.Replacements do
     end
   end
 
-  defp pay_entry_cost(state, cand, {:reveal, _, control}, _, []) do
-    {:ok, controls_matching_permanent?(state, cand.controller_id, control, cand.source_object_id),
-     []}
+  defp answer_entry_offer(state, cand, {:reveal, _, control}, _, []) do
+    if controls_matching_permanent?(state, cand.controller_id, control, cand.source_object_id),
+      do: :waived,
+      else: {:ok, false, []}
   end
 
-  defp pay_entry_cost(_, _, {:return, _}, _, []), do: {:ok, false, []}
+  defp answer_entry_offer(_, _, {:return, _}, _, []), do: {:ok, false, []}
 
-  defp pay_entry_cost(state, _, cost, ids, [oid] = answer) do
+  defp answer_entry_offer(state, _, cost, ids, [oid] = answer) do
     if oid in ids do
       event =
         case cost do
@@ -1478,7 +1504,7 @@ defmodule Preme.Replacements do
     end
   end
 
-  defp pay_entry_cost(_, _, _, _, answer), do: {:error, {:invalid_object_choice, answer}}
+  defp answer_entry_offer(_, _, _, _, answer), do: {:error, {:invalid_object_choice, answer}}
 
   defp accept_optional_life_payment?(%{pay: pay}) when is_map(pay) and map_size(pay) == 0,
     do: true
@@ -1546,9 +1572,9 @@ defmodule Preme.Replacements do
     {:choose, cand.controller_id, value_prompt_kind(kind), opts, %{sub | pending: pending}}
   end
 
-  defp handle_modification(_, _, sub, cand, {:entry_cost, kind, opts, ids}) do
+  defp handle_modification(_, _, sub, cand, {:entry_offer, kind, opts, ids}) do
     opts = Map.merge(opts, Map.take(cand, [:source_object_id, :source_entity_id, :source_name]))
-    {:choose, cand.controller_id, kind, opts, %{sub | pending: {:entry_cost, cand, ids}}}
+    {:choose, cand.controller_id, kind, opts, %{sub | pending: {:entry_offer, cand, ids}}}
   end
 
   defp handle_modification(
@@ -3167,9 +3193,9 @@ defmodule Preme.Replacements do
   defp modify(state, :enter, ev, %{modification: parts} = cand) when is_list(parts),
     do: entry_parts(state, ev, cand, parts)
 
-  defp modify(state, :enter, ev, %{modification: {:optional, cost, yes, no}} = cand) do
-    case entry_offer(state, ev, cand, cost) do
-      :paid -> entry_parts(state, ev, cand, yes)
+  defp modify(state, :enter, ev, %{modification: {:optional, decision, _yes, no}} = cand) do
+    case entry_offer(state, ev, cand, decision) do
+      :waived -> {:event, ev}
       :unpaid -> entry_parts(state, ev, cand, no)
       prompt -> prompt
     end
@@ -3423,7 +3449,7 @@ defmodule Preme.Replacements do
         :unleash -> "have #{name} enter with a +1/+1 counter on it"
       end
 
-    {:entry_cost, :confirm_may, %{action: action}, []}
+    {:entry_offer, :confirm_may, %{action: action}, []}
   end
 
   defp entry_offer(state, _, cand, {:pay_life, n}) do
@@ -3444,7 +3470,7 @@ defmodule Preme.Replacements do
         usable_pool: %{}
       }
 
-      {:entry_cost, :pay_optional_cost, opts, []}
+      {:entry_offer, :pay_optional_cost, opts, []}
     else
       :unpaid
     end
@@ -3477,7 +3503,7 @@ defmodule Preme.Replacements do
 
     cond do
       candidates != [] -> object_offer(:reveal, candidates)
-      controls_matching_permanent?(state, pid, control, src_oid) -> :paid
+      controls_matching_permanent?(state, pid, control, src_oid) -> :waived
       true -> :unpaid
     end
   end
@@ -3512,7 +3538,7 @@ defmodule Preme.Replacements do
   end
 
   defp object_offer(reason, ids) do
-    {:entry_cost, :choose_objects, %{candidates: ids, min: 0, max: 1, reason: reason}, ids}
+    {:entry_offer, :choose_objects, %{candidates: ids, min: 0, max: 1, reason: reason}, ids}
   end
 
   defp event_convoked_by(%Events.MoveZone{} = ev), do: Events.MoveZone.meta(ev, :convoked_by)

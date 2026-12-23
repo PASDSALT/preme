@@ -615,9 +615,10 @@ defmodule Preme.Oracle.FileChecks do
   defp check_full_compilation(%CardDefinition{supported?: true}, _library), do: :ok
 
   defp check_full_compilation(
-         %CardDefinition{unsupported_reason: {:unmatched_ability, _, _}} = defn,
+         %CardDefinition{unsupported_reason: reason} = defn,
          library
-       ) do
+       )
+       when elem(reason, 0) in [:unmatched_ability, :invalid_ability] do
     case match_all_abilities(defn, library) do
       {:error, unmatched} ->
         {:fail,

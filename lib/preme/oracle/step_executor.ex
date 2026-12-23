@@ -574,16 +574,24 @@ defmodule Preme.Oracle.StepExecutor do
 
     outcome =
       case res do
-        {:error, {:unknown_ability, _}} when mode == :illegal and is_nil(from_eid) ->
-          # Losing all abilities and phasing out are legitimate negative probes.
-          # A visible copy exception, however, must resolve to its actual id.
-          if Enum.any?(
-               Map.get(Map.get(view.objects, oid, %{}), :abilities, []),
-               &Map.get(&1, :copy_added?, false)
-             ) do
-            {:fail, "unresolved copy ability at line #{line}"}
-          else
-            handle_action_result(res, ctx, pid, act, pool, mode)
+        {:error, {:unknown_ability, _}} when mode == :illegal ->
+          # Losing printed abilities is a valid negative probe. A grant must resolve
+          # against its named source, even when the recipient has a line of its own.
+          index = Map.get(spec, "ability", 1)
+
+          cond do
+            Enum.any?(
+              Map.get(Map.get(view.objects, oid, %{}), :abilities, []),
+              &Map.get(&1, :copy_added?, false)
+            ) ->
+              {:fail, "unresolved copy ability at line #{line}"}
+
+            is_nil(from_eid) and Projection.printed_activation?(ctx.state, oid, line, index) ->
+              handle_action_result(res, ctx, pid, act, pool, mode)
+
+            true ->
+              {:fail,
+               "unresolved activation #{inspect(Map.take(spec, ~w(card line from ability)))}"}
           end
 
         _ ->

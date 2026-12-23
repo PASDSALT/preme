@@ -9,6 +9,42 @@ defmodule Preme.OracleAdapterTest do
     {:ok, store: store}
   end
 
+  test "illegal activation requires a real line and a real grant", %{store: store} do
+    for spec <- [
+          %{"card" => "prod", "line" => 99},
+          %{"card" => "prod", "line" => 1, "from" => "elves"}
+        ] do
+      scenario = %{
+        "id" => "missing-activation",
+        "setup" => %{
+          "alice" => %{
+            "battlefield" => [%{"prod" => "Prodigal Sorcerer"}, %{"elves" => "Llanowar Elves"}]
+          }
+        },
+        "steps" => [%{"illegal" => %{"activate" => spec}}]
+      }
+
+      assert %{status: :fail, reason: "unresolved activation " <> _} =
+               Runner.run_scenario(scenario, "test.yaml", store)
+    end
+  end
+
+  test "a pending blocker must match exactly" do
+    alias Preme.Oracle.Pending
+
+    row = %{
+      file: "oracle/scenarios/cards/a.yaml",
+      id: "a",
+      kind: :scenario,
+      status: :blocked,
+      reason: "missing format"
+    }
+
+    pending = %{"#{row.file}#a" => {:blocked, row.reason}}
+    assert [%{status: :pending}] = Pending.apply_to_results([row], pending)
+    assert [%{status: :fail}] = Pending.apply_to_results([%{row | reason: "other"}], pending)
+  end
+
   test "illegal cannot manufacture rejection by missing a copy-added line", %{store: store} do
     for {line, reason} <- [{2, "accepted"}, {999, "unresolved copy ability"}] do
       scenario = %{
@@ -296,7 +332,8 @@ defmodule Preme.OracleAdapterTest do
       "steps" => [%{"illegal" => %{"activate" => %{"card" => "i1", "line" => 1, "ability" => 2}}}]
     }
 
-    assert %{status: :pass} = Runner.run_scenario(bad_ability_idx, "test.yaml", store)
+    assert %{status: :fail, reason: "unresolved activation " <> _} =
+             Runner.run_scenario(bad_ability_idx, "test.yaml", store)
 
     # 6. `library_order: { top: [...], bottom: [...] }` map form accepted by Preflight & ChoicePool
     lib_order_map_scen = %{

@@ -23,8 +23,7 @@ defmodule Mix.Tasks.Preme.Oracle do
   Prints one line per non-passing item (`[FAIL]`, `[PENDING]`, `[BLOCKED]`),
   followed by overall totals and a per-kind breakdown (`scenarios`,
   `template scenarios`, `tier1`, `tier2`, and `decks`). Raises non-zero if the
-  runner returns an error or if one or more items finish with status `:fail`
-  (pending and blocked items do not raise on their own).
+  runner returns an error or if one or more items finish with status `:fail` or `:blocked`.
   """
 
   use Mix.Task
@@ -49,7 +48,7 @@ defmodule Mix.Tasks.Preme.Oracle do
 
         Mix.shell().info("\n" <> format_totals(results))
 
-        failed = Enum.count(results, &(&1.status == :fail))
+        failed = Enum.count(results, &(&1.status in [:fail, :blocked]))
 
         if failed > 0 do
           Mix.raise("#{failed} oracle scenario(s) failed")

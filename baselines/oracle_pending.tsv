@@ -1,6 +1,8 @@
 # Checked pending oracle scenarios (Batch N, D5/D19).
-# Each row lists <rel_path>#<id>\t<reason>, where <reason> is either:
+# Each row lists <rel_path>#<id>\t<reason>, where <reason> is one of:
 #   card <name>  — fails ONLY because <name> does not compile yet
+#   unresolved activation <spec> — exact missing activation pending an absence assertion
+#   blocked <reason> — exact blocker only
 #   challenge    — contested rule/format issue documented in docs/oracle-challenges.md
 # Tier 1 and Tier 2 card-level checks (<tier1>, <tier2>) are never allowed here.
 scenario	reason
@@ -166,3 +168,78 @@ oracle/scenarios/templates/subject-combinations-1.yaml#bumi-bash-refuses-basic-n
 oracle/scenarios/templates/suspend-1.yaml#dinosaurs-on-a-spaceship-non-time-counter-removed-while-exiled-does-not-trigger	card Mari, the Killing Quill
 oracle/scenarios/templates/suspend-1.yaml#riftmarked-knight-non-time-counter-removed-while-exiled-does-not-trigger	card Mari, the Killing Quill
 oracle/scenarios/templates/triggers-5.yaml#vanguard-noncreature-elf-permanent-triggers	card Prowess of the Fair
+oracle/scenarios/cards/blood-aspirant.yaml#first-ability-is-triggered-not-activated	unresolved activation %{"card" => "aspirant", "line" => 1}
+oracle/scenarios/cards/bloodbriar.yaml#ability-is-triggered-not-activated	unresolved activation %{"card" => "briar", "line" => 1}
+oracle/scenarios/cards/brass-man.yaml#triggers-once-at-upkeep-not-an-activated-ability	unresolved activation %{"card" => "brass", "line" => 2}
+oracle/scenarios/cards/compassionate-healer.yaml#tapping-to-pay-crew-cost-triggers-ability	unresolved activation %{"card" => "healer", "line" => 1}
+oracle/scenarios/cards/compassionate-healer.yaml#triggered-not-activated-attacking-triggers-lifegain-and-scry	unresolved activation %{"card" => "healer", "line" => 1}
+oracle/scenarios/cards/compulsory-rest.yaml#granted-ability-is-removed-when-creature-loses-all-abilities	unresolved activation %{"card" => "cub", "from" => "rest", "line" => 3}
+oracle/scenarios/cards/copy-land.yaml#copies-printed-values-only-not-status-counters-auras-or-animation	unresolved activation %{"card" => "copy_land", "from" => "horizons", "line" => 3}
+oracle/scenarios/cards/darkheart-sliver.yaml#controller-of-sacrificed-sliver-gains-the-life	unresolved activation %{"card" => "bob_cub", "from" => "darkheart", "line" => 1}
+oracle/scenarios/cards/dunes-of-the-dead.yaml#second-ability-cannot-be-activated-to-sacrifice-itself	unresolved activation %{"card" => "dunes", "line" => 2}
+oracle/scenarios/cards/emmara-soul-of-the-accord.yaml#triggered-not-activated-attacking-taps-and-creates-soldier	unresolved activation %{"card" => "emmara", "line" => 1}
+oracle/scenarios/cards/epiphany-storm.yaml#empty-hand-and-lost-ability-after-aura-destroyed	unresolved activation %{"card" => "lions", "from" => "storm_2", "line" => 2}
+oracle/scenarios/cards/fallowsage.yaml#triggered-not-activated-attacking-taps-and-may-draw	unresolved activation %{"card" => "sage", "line" => 1}
+oracle/scenarios/cards/fire-whip.yaml#opponent-gains-control-of-enchanted-creature-sends-fire-whip-to-graveyard	unresolved activation %{"card" => "scourge", "from" => "whip", "line" => 2}
+oracle/scenarios/cards/fishing-pole.yaml#moving-pole-transfers-granted-ability	unresolved activation %{"card" => "lions", "from" => "pole", "line" => 1}
+oracle/scenarios/cards/frog-butler.yaml#saproling-mana-pays-for-reach-and-type-excludes-badger-grant	unresolved activation %{"card" => "butler", "from" => "badger", "line" => 1}
+oracle/scenarios/cards/furnace-celebration.yaml#cannot-sacrifice-by-itself-triggers-from-other-sacrifice-sources	unresolved activation %{"card" => "celebration", "line" => 1}
+oracle/scenarios/cards/havoc-jester.yaml#triggered-ability-cannot-be-activated-to-sacrifice	unresolved activation %{"card" => "jester", "line" => 1}
+oracle/scenarios/cards/immersturm-predator.yaml#attacking-taps-predator-exiles-card-and-adds-counter	unresolved activation %{"card" => "predator", "line" => 2}
+oracle/scenarios/cards/imprisoned-in-the-moon.yaml#abilities-gained-earlier-are-lost	unresolved activation %{"card" => "forest", "from" => "horizons", "line" => 3}
+oracle/scenarios/cards/imprisoned-in-the-moon.yaml#enchanted-land-keeps-land-types-loses-intrinsic-mana	unresolved activation %{"card" => "plains", "line" => 1}
+oracle/scenarios/cards/joiner-adept.yaml#each-land-you-control-gains-any-color-ability	unresolved activation %{"card" => "bob_island", "from" => "adept", "line" => 1}
+oracle/scenarios/cards/joiner-adept.yaml#lands-lose-granted-ability-when-adept-leaves	unresolved activation %{"card" => "forest_b", "from" => "adept", "line" => 1}
+oracle/scenarios/cards/juri-master-of-the-revue.yaml#first-ability-cannot-be-activated-to-sacrifice	unresolved activation %{"card" => "juri", "line" => 1}
+oracle/scenarios/cards/kels-fight-fixer.yaml#middle-ability-is-triggered-not-activated	unresolved activation %{"card" => "kels", "line" => 2}
+oracle/scenarios/cards/mayhem-devil.yaml#does-not-grant-sacrifice-ability-and-triggers-from-other-sacrifices	unresolved activation %{"card" => "devil", "line" => 1}
+oracle/scenarios/cards/mazirek-kraul-death-priest.yaml#triggered-ability-cannot-be-activated-to-sacrifice	unresolved activation %{"card" => "mazirek", "line" => 2}
+oracle/scenarios/cards/mercurial-pretender.yaml#added-return-ability-is-copiable	unresolved activation %{"card" => "cub", "from" => "pretender", "line" => 1}
+oracle/scenarios/cards/mercurial-pretender.yaml#declining-to-copy-enters-as-printed-zero-zero	unresolved activation %{"card" => "pretender_b", "from" => "pretender_b", "line" => 1}
+oracle/scenarios/cards/molting-snakeskin.yaml#only-enchanted-creatures-controller-can-activate-regenerate	unresolved activation %{"card" => "snakeskin", "line" => 2}
+oracle/scenarios/cards/night-market-lookout.yaml#triggered-not-activated-attacking-triggers	unresolved activation %{"card" => "lookout", "line" => 1}
+oracle/scenarios/cards/quicksilver-dagger.yaml#enchanted-creature-is-source-of-ability	unresolved activation %{"card" => "dagger", "line" => 2}
+oracle/scenarios/cards/reckless-racer.yaml#triggered-not-activated-attacking-triggers-rummage	unresolved activation %{"card" => "racer", "line" => 2}
+oracle/scenarios/cards/renegade-wheelsmith.yaml#triggered-not-activated-attacking-triggers	unresolved activation %{"card" => "wheelsmith", "line" => 1}
+oracle/scenarios/cards/retributive-wand.yaml#last-ability-cannot-be-activated-to-sacrifice-itself	unresolved activation %{"card" => "wand", "line" => 2}
+oracle/scenarios/cards/samite-herbalist.yaml#triggered-not-activated-and-triggers-when-attacking	unresolved activation %{"card" => "herbalist", "line" => 1}
+oracle/scenarios/cards/savage-silhouette.yaml#enchanted-creature-controller-activates-regenerate-not-aura-controller	unresolved activation %{"card" => "silhouette", "line" => 2}
+oracle/scenarios/cards/scaretiller.yaml#triggered-not-activated-attacking-taps-and-triggers	unresolved activation %{"card" => "scaretiller", "line" => 1}
+oracle/scenarios/cards/screaming-shield.yaml#ability-lost-when-moved-summoning-sick-refused-and-short-mill	unresolved activation %{"card" => "turtle", "from" => "shield", "line" => 1}
+oracle/scenarios/cards/singing-bell-strike.yaml#only-enchanted-creatures-controller-can-activate-granted-untap	unresolved activation %{"card" => "strike", "line" => 4}
+oracle/scenarios/cards/slaughter-priest-of-mogis.yaml#first-ability-is-triggered-not-activated-and-responds-to-any-sacrifice	unresolved activation %{"card" => "priest", "line" => 1}
+oracle/scenarios/cards/snowfield-sinkhole.yaml#snow-supertype-and-intrinsic-plains-swamp-mana-abilities	unresolved activation %{"ability" => 3, "card" => "sink_a", "line" => 1}
+oracle/scenarios/cards/sorcerers-broom.yaml#ability-is-triggered-not-activated	unresolved activation %{"card" => "broom", "line" => 1}
+oracle/scenarios/cards/spine-of-ish-sah.yaml#last-ability-cannot-be-activated-to-sacrifice-itself	unresolved activation %{"card" => "spine", "line" => 2}
+oracle/scenarios/cards/spireside-infiltrator.yaml#cannot-activate-to-tap-at-will-but-attacking-triggers-it	unresolved activation %{"card" => "inf", "line" => 1}
+oracle/scenarios/cards/surgespanner.yaml#triggered-not-activated-attacking-taps-and-bounces	unresolved activation %{"card" => "spanner", "line" => 1}
+oracle/scenarios/cards/trollhide.yaml#shield-created-and-persists-after-trollhide-leaves	unresolved activation %{"card" => "cub_a", "from" => "hide_a", "line" => 2}
+oracle/scenarios/cards/ulvenwald-mysteries.yaml#last-ability-is-triggered-not-activated	unresolved activation %{"card" => "mysteries", "line" => 2}
+oracle/scenarios/cards/veteran-of-the-depths.yaml#triggered-not-activated-attacking-taps-and-adds-counter	unresolved activation %{"card" => "veteran", "line" => 1}
+oracle/scenarios/cards/vigilant-sentry.yaml#below-threshold-has-no-bonus-and-cannot-activate-granted-ability	unresolved activation %{"card" => "sentry", "line" => 1}
+oracle/scenarios/core/activated-abilities.yaml#colon-activated-ability-can-be-countered-without-refunding-costs	unresolved activation %{"card" => "firebrand", "line" => 1}
+oracle/scenarios/core/activated-abilities.yaml#equip-keyword-is-an-activated-ability-and-can-be-countered	unresolved activation %{"card" => "pick", "line" => 1}
+oracle/scenarios/core/cycling.yaml#discard-trigger-gives-no-permission-and-triggers-on-normal-discard	unresolved activation %{"card" => "sentinels", "line" => 1}
+oracle/scenarios/core/cycling.yaml#granted-cycling-from-rhet-tomb-mystic-applies-only-to-your-creature-cards	unresolved activation %{"card" => "bolt", "from" => "mystic", "line" => 2}
+oracle/scenarios/core/encore.yaml#wire-surgeons-grants-encore-only-to-your-artifact-creature-cards-at-printed-mana-cost	unresolved activation %{"card" => "cub", "from" => "surgeons", "line" => 2}
+oracle/scenarios/core/modal-dfc.yaml#pathway-front-vs-back-land-face-only-up-face-abilities-and-name	unresolved activation %{"card" => "path_front", "line" => 2}
+oracle/scenarios/core/station.yaml#multi-line-final-striation-activated-ability-locked-below-threshold	unresolved activation %{"card" => "crusher", "line" => 4}
+oracle/scenarios/core/station.yaml#planet-station-unlocks-ability-without-becoming-creature	unresolved activation %{"card" => "kavaron", "line" => 4}
+oracle/scenarios/core/triggered-abilities.yaml#optional-upkeep-counter-trigger-declined-cannot-be-added-later	unresolved activation %{"card" => "vebulid", "line" => 2}
+oracle/scenarios/interactions/layer-dependencies-and-timestamps.yaml#felidar-reevaluates-dependency-after-subdual-then-brave-the-sands	unresolved activation %{"card" => "angel", "from" => "felidar", "line" => 2}
+oracle/scenarios/interactions/layer-dependencies-and-timestamps.yaml#felidar-waits-until-after-brave-the-sands-on-nonvigilant-bear-cub	unresolved activation %{"card" => "cub", "from" => "felidar", "line" => 2}
+oracle/scenarios/interactions/layer-dependencies-and-timestamps.yaml#reprobation-newer-timestamp-removes-ability-granted-by-resplendent-mentor	unresolved activation %{"card" => "lions", "from" => "mentor", "line" => 1}
+oracle/scenarios/interactions/layer-dependencies-and-timestamps.yaml#reprobation-on-resplendent-mentor-creates-layer-six-dependency-removing-granted-ability	unresolved activation %{"card" => "lions", "from" => "mentor", "line" => 1}
+oracle/scenarios/interactions/layer-dependencies-and-timestamps.yaml#subdual-on-felidar-blocks-grant-even-when-brave-the-sands-restores-vigilance	unresolved activation %{"card" => "angel", "from" => "felidar", "line" => 2}
+oracle/scenarios/templates/cycling-1.yaml#rhet-tomb-mystic-inactive-off-battlefield-and-ends-when-removed	unresolved activation %{"card" => "cub", "from" => "mystic", "line" => 2}
+oracle/scenarios/templates/cycling-1.yaml#rhet-tomb-mystic-only-affects-controllers-creature-cards-in-hand	unresolved activation %{"card" => "bolt", "from" => "mystic", "line" => 2}
+oracle/scenarios/templates/damage-3.yaml#psionic-sliver-target-restrictions-and-non-sliver	unresolved activation %{"card" => "cub", "from" => "sliver", "line" => 1}
+oracle/scenarios/templates/echo-unearth-devoid-1.yaml#static-gy-unearth-noncreature-wrong-zone-and-opponent-graveyard-refused	unresolved activation %{"card" => "gear", "from" => "sedris", "line" => 1}
+oracle/scenarios/templates/echo-unearth-devoid-1.yaml#static-gy-unearth-stops-when-sedris-leaves-battlefield	unresolved activation %{"card" => "cub", "from" => "sedris", "line" => 1}
+oracle/scenarios/templates/statics-1.yaml#arcane-teachings-buffs-and-grants-ping-to-enchanted-creature	unresolved activation %{"card" => "lions", "from" => "teachings", "line" => 2}
+oracle/scenarios/templates/statics-1.yaml#arcane-teachings-destroyed-removes-buff-and-granted-ability	unresolved activation %{"card" => "cub", "from" => "teachings", "line" => 2}
+oracle/scenarios/templates/statics-1.yaml#chromatic-lantern-ignores-nonlands-and-opponents-lands	unresolved activation %{"card" => "cub", "from" => "lantern", "line" => 1}
+oracle/scenarios/templates/statics-1.yaml#chromatic-lantern-inactive-off-battlefield-and-ends-when-destroyed	unresolved activation %{"card" => "p4", "from" => "lantern", "line" => 1}
+oracle/scenarios/templates/statics-5.yaml#flood-the-engine-enchants-vehicle-removes-crew-and-prevents-untap	unresolved activation %{"card" => "caravan", "line" => 2}
+oracle/scenarios/templates/upkeep-and-graveyard-keywords-1.yaml#static-gy-encore-filter-zone-controller-and-sorcery-restrictions	unresolved activation %{"card" => "cub", "from" => "surgeons", "line" => 2}
+oracle/scenarios/templates/upkeep-and-graveyard-keywords-1.yaml#static-gy-encore-stops-when-wire-surgeons-leaves-battlefield	unresolved activation %{"card" => "mascot", "from" => "surgeons", "line" => 2}

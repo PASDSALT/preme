@@ -10,12 +10,14 @@ defmodule Preme.Oracle.Pending do
 
     * `card <name>` — the scenario fails only because `<name>` does not compile
       yet;
+    * `unresolved activation <spec>` — exact legacy absence assertion awaiting a format change.
+    * `blocked <reason>` — only the specified blocker is pending.
     * `challenge` — the scenario fails on a contested rule or scenario-format
       issue (never a card-compilation failure, parse/setup error, exception, or
       engine invariant violation).
 
   Pending entries never suppress Tier 1, Tier 2, or deck-level checks
-  (`:tier1`, `:tier2`, `:deck`). Any listed scenario that passes, blocks, fails
+  (`:tier1`, `:tier2`, `:deck`). Any listed scenario that passes, unexpectedly blocks, fails
   for a different reason than recorded, or disappears from a full run fails the
   run so the manifest stays exact.
   """
@@ -23,7 +25,8 @@ defmodule Preme.Oracle.Pending do
   @default_rel Path.join(["baselines", "oracle_pending.tsv"])
 
   @typedoc "Expected failure category recorded for a pending scenario entry."
-  @type reason :: {:card, String.t()} | :challenge
+  @type reason ::
+          {:card, String.t()} | {:activation, String.t()} | {:blocked, String.t()} | :challenge
 
   @typedoc "Map from `<rel_path>#<id>` scenario keys to their expected pending `reason()`."
   @type entries :: %{optional(String.t()) => reason()}
@@ -66,6 +69,8 @@ defmodule Preme.Oracle.Pending do
   @doc "Formats a parsed pending reason back to its TSV string representation."
   @spec format_reason(reason()) :: String.t()
   def format_reason({:card, name}), do: "card #{name}"
+  def format_reason({:activation, spec}), do: "unresolved activation " <> spec
+  def format_reason({:blocked, reason}), do: "blocked " <> reason
   def format_reason(:challenge), do: "challenge"
 
   @doc """
@@ -100,6 +105,9 @@ defmodule Preme.Oracle.Pending do
   Returns `true` iff `actual_reason` matches the expected pending `reason()`.
   """
   @spec failure_matches_reason?(String.t() | nil, reason()) :: boolean()
+  def failure_matches_reason?(actual, {:activation, _} = reason),
+    do: actual == format_reason(reason)
+
   def failure_matches_reason?(actual_reason, {:card, card_name})
       when is_binary(actual_reason) and is_binary(card_name) do
     actual_reason == "card does not compile: #{card_name}" or
@@ -157,6 +165,10 @@ defmodule Preme.Oracle.Pending do
     end
   end
 
+  defp parse_reason("unresolved activation " <> spec, _) when spec != "",
+    do: {:ok, {:activation, spec}}
+
+  defp parse_reason("blocked " <> reason, _) when reason != "", do: {:ok, {:blocked, reason}}
   defp parse_reason("challenge", _line_no), do: {:ok, :challenge}
 
   defp parse_reason("card " <> name, line_no) do
@@ -229,6 +241,14 @@ defmodule Preme.Oracle.Pending do
               "update baselines/oracle_pending.tsv"
       }
     end
+  end
+
+  defp evaluate_pending_match(
+         %{status: :blocked, reason: reason} = res,
+         _,
+         {:blocked, reason} = expected
+       ) do
+    res |> Map.put(:status, :pending) |> Map.put(:pending_reason, format_reason(expected))
   end
 
   defp evaluate_pending_match(%{status: :blocked, reason: actual} = res, _key, expected) do

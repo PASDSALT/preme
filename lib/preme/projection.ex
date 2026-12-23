@@ -187,4 +187,16 @@ defmodule Preme.Projection do
         into: %{},
         do: {eid, oid}
   end
+
+  @doc "Whether the printed face has the indexed activation, even if its abilities were removed."
+  def printed_activation?(state, oid, line, index) when is_integer(index) and index > 0 do
+    case state.objects[oid] do
+      nil ->
+        false
+
+      object ->
+        Enum.count(object.base.abilities, &(&1.kind == :activated and Map.get(&1, :line) == line)) >=
+          index
+    end
+  end
 end

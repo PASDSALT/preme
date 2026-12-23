@@ -1,22 +1,76 @@
 defmodule Preme.Layers do
   @moduledoc """
-  CR 613 Continuous Effect Layer Pipeline (Batch 4: Layer 6, Layer 7c, and
-  post-layer CR 613.11 RuleEffects; pass-through seams preserved for Layers 1–5
-  and 7a/7b/7d).
+  CR 613 continuous-effect layer pipeline and post-layer CR 613.10–613.11
+  rule-effect evaluator.
 
-  Ported and adapted from `Pie.Layers` (D16 / D18 — zero `{:mfa, _}` hooks):
-    * **CR 613.6 multi-layer lock-in (avoiding PIE finding #2):** Effects record
-      their matched `affected_object_ids` in `started` in the earliest layer they
-      enter; subsequent layers reuse that locked set without re-evaluating
-      `filter` or `condition`.
-    * **CR 613.4c / CR 613.7c P/T counters (avoiding PIE findings #4 & #5):**
-      General `±X/±Y` counters on creatures (and creature cards in non-battlefield
-      zones per CR 122.1a) participate directly in Layer 7c with per-kind
-      `counter_timestamps`, gated strictly on `:creature in entry.types` and
-      integer `power`/`toughness`.
-    * **CR 107.1b negative P/T:** Power and toughness are never clamped to 0.
-    * **O(1) fast path:** When `state.continuous_effects == []` and no active
-      object carries a `:static` ability, bypasses layer evaluation completely.
+  Computes effective `%Preme.Characteristics{}` for every live object in a
+  `%Preme.GameState{}` together with `%Preme.RuleEffects{}` in a single cached
+  pass (`evaluate_snapshot/1`), and exposes prospective entry evaluation
+  (`prospective/2`, CR 614.12) plus copiable-value and copy-exception helpers
+  (`copiable_values/2`, `apply_copy_exceptions/3`, CR 707).
+
+  ## Pipeline stages
+
+  1. **Starting values and Layer 1 (CR 613.2):** Built before the layer loop by
+     `Preme.Layers.Base.initial_working_entry/1` (and `fast_characteristics/1`
+     on the fast path), incorporating Layer 1a copy overrides
+     (`meta.copy_base` via `Preme.GameObject.effective_copy_base/1`), face-down
+     status on `:stack`, `:battlefield`, and `:exile` (CR 708.2, CR 406.3a),
+     active face selection (`Preme.CardDefinition.effective_base/3`), bestow
+     Aura transformation (CR 702.103b), and changeling CDA subtypes (CR 702.73a).
+  2. **Layer 2 (`:layer2`, CR 613.1b):** Control-changing effects
+     (`:set_controller`), ignoring players who have left the game (CR 800.4b).
+  3. **Layer 3 (`:layer3`, CR 613.1c):** Text/name-changing effects
+     (`:set_name`, CR 612.8).
+  4. **Layer 4 (`:layer4`, CR 613.1d):** Card-type and subtype-changing effects
+     (`:type_change`, CR 205.1, CR 205.3d, CR 305.7), followed by refreshing
+     CR 305.6 intrinsic basic-land mana abilities, planeswalker loyalty
+     (CR 306.5), battle defense (CR 310.4), and battlefield creature/noncreature
+     power/toughness defaults (CR 208.3, CR 208.5).
+  5. **Layer 5 (`:layer5`, CR 613.1e):** Devoid CDA (CR 702.114a, CR 613.3)
+     followed by color-changing effects (`:set_colors`).
+  6. **Layer 6 (`:layer6`, CR 613.1f):** Ability-adding and ability-removing
+     effects, dashed haste (CR 702.109a), and CR 122.1b keyword counters at
+     their counter timestamps. Re-collects incrementally whenever a Layer 6
+     effect grants a static ability that itself contains `:layer6`
+     modifications.
+  7. **Layer 7a–7c (`:layer7a`, `:layer7b`, `:layer7c`, CR 613.4a–c):**
+     Power/toughness CDAs (`:set_pt_cda`, `:set_pt_cda_pair`,
+     `:set_cda_power`), base P/T setting (`:set_base_pt`), P/T adjustments
+     (`:modify_pt`, `:modify_pt_scaled`), and CR 122.1a `±X/±Y` counters with
+     per-kind counter timestamps (CR 613.7c). Negative power and toughness are
+     never clamped to `0` (CR 107.1b). Layer 7d (P/T switching) is not part of
+     `@layers`.
+  8. **Post-layer rules (CR 613.10–613.11):** Evaluates player keywords
+     (`hexproof`, `shroud`, `protection`), CR 702.98a unleash blocking
+     restrictions, and object- and player-scoped `:rule` modifications into
+     `%Preme.RuleEffects{}`.
+
+  ## Core invariants
+
+    * **Timestamp and dependency ordering (CR 613.7–613.8):** Delegated to
+      `Preme.Layers.Dependency`, which simulates candidate effects and compares
+      snapshots (including per-target Layer 4 subtype and basic-land deltas) to
+      resolve dependencies and cycles before applying timestamp order.
+    * **Multi-layer lock-in (CR 613.6):** Every non-counter effect records its
+      `condition_met?` result and matched `affected_object_ids` in `started` in
+      the earliest layer it enters. Later layers and post-layer rule evaluation
+      reuse that locked set without re-evaluating `filter` or `condition`, even
+      when the source's static ability is removed in Layer 6 or the locked set
+      is empty.
+    * **Single read path:** Only objects on `:battlefield`, `:stack`, `:command`,
+      referenced by floating effects, or carrying active off-board static
+      abilities enter `run_layers/3` (expanding to all objects whenever an active
+      filter can match off-board zones so `evaluate_snapshot/1`,
+      `evaluate_all/1`, and `evaluate_object/2` always agree). Untouched
+      off-board objects retain their `fast_characteristics/1` entries.
+    * **Fast path and process-local caching:** When `state.continuous_effects`
+      is empty and `Preme.Layers.ObjectCache` reports zero active static
+      abilities, layer execution is skipped and `summary.fast_chars` plus
+      `Preme.RuleEffects.empty/0` are returned directly. Snapshots are cached in
+      a 4-entry process-local LRU keyed by pointer identity
+      (`Preme.TermIdentity.same?/2`) across the exhaustive `%Preme.GameState{}`
+      field partition (`@layer_input_fields` / `@ignored_layer_input_fields`).
   """
 
   alias Preme.CardDefinition
@@ -40,16 +94,17 @@ defmodule Preme.Layers do
   alias Preme.Templates.CreatureTypes
   alias Preme.Zones
 
-  # CR 613.1–613.4: Layer 1 has no effects in Foundations (an object's starting values
-  # are its copiable values, `obj.base`; see `copiable_values/2`); 7d stays a seam.
+  # CR 613.1–613.4: Layer 1 starting values (copy overrides via `meta.copy_base`,
+  # face-down status, active face, bestow, and changeling CDA) are built by
+  # `Base.initial_working_entry/1` before this loop runs; Layer 7d is omitted.
   @layers [:layer2, :layer3, :layer4, :layer5, :layer6, :layer7a, :layer7b, :layer7c]
   @snapshot_cache_key :preme_layers_snapshot_cache
   @snapshot_cache_limit 4
 
-  # Exhaustive partition of `%Preme.GameState{}` fields for the process-local snapshot cache,
-  # verified by `test/preme/engine_cache_ratchets_test.exs`. Adding any field to `%GameState{}`
-  # (e.g. `day_night`, `monarch`, `initiative`) requires classifying it here and updating
-  # `layer_inputs_key/1` + `same_layer_inputs?/2` if Layers/IR.Eval can read it.
+  # Exhaustive partition of `%Preme.GameState{}` fields for the process-local snapshot
+  # cache, enforced by `test/preme/engine_cache_ratchets_test.exs`. Adding any field to
+  # `%GameState{}` requires classifying it here and updating `layer_inputs_key/1` plus
+  # `same_layer_inputs?/2` if `Layers` or `IR.Eval` can read it.
   @layer_input_fields [
     :objects,
     :zones,
@@ -88,14 +143,16 @@ defmodule Preme.Layers do
     :turn_schedule
   ]
 
+  # Cache-ratchet accessor listing `%GameState{}` fields checked by snapshot cache keys.
   @doc false
   def layer_input_fields, do: @layer_input_fields
 
+  # Cache-ratchet accessor listing `%GameState{}` fields excluded from snapshot cache keys.
   @doc false
   def ignored_layer_input_fields, do: @ignored_layer_input_fields
 
+  # Clears the process-local snapshot, ObjectCache, and CardMeta caches in the calling process.
   @doc false
-  # Clears all process-local Layers/ObjectCache/CardMeta caches in the calling process.
   @spec clear_process_caches() :: :ok
   def clear_process_caches do
     Process.delete(@snapshot_cache_key)
@@ -104,13 +161,25 @@ defmodule Preme.Layers do
     :ok
   end
 
+  @typedoc """
+  Combined result of a single layer-pipeline pass: effective
+  `%Preme.Characteristics{}` for every live object ID in `state.objects`
+  (`:chars`) paired with the evaluated CR 613.10–613.11 `%Preme.RuleEffects{}`
+  (`:rules`).
+  """
   @type snapshot :: %{
           chars: %{optional(GameObject.object_id()) => Characteristics.t()},
           rules: RuleEffects.t()
         }
 
   @doc """
-  Evaluates all live objects in `state` and CR 613.11 `RuleEffects` in a single pass.
+  Evaluates effective characteristics for all live objects in `state` and all
+  CR 613.10–613.11 `%Preme.RuleEffects{}` in a single pass.
+
+  Returns a `t:snapshot/0` from the 4-entry process-local LRU cache when all
+  `@layer_input_fields` match by term identity; otherwise computes via the fast
+  path (when no floating continuous effects or active static abilities exist) or
+  runs the full layer pipeline and caches the result.
   """
   @spec evaluate_snapshot(GameState.t()) :: snapshot()
   def evaluate_snapshot(%GameState{} = state) do
@@ -140,7 +209,11 @@ defmodule Preme.Layers do
   end
 
   @doc """
-  Evaluates all live objects in `state`, returning `%{object_id => %Characteristics{}}`.
+  Evaluates effective characteristics for every live object in `state`,
+  returning `%{object_id => %Preme.Characteristics{}}`.
+
+  Delegates to `evaluate_snapshot/1` so characteristics share the same cached
+  pass as `rule_effects/1`.
   """
   @spec evaluate_all(GameState.t()) :: %{optional(GameObject.object_id()) => Characteristics.t()}
   def evaluate_all(%GameState{} = state) do
@@ -154,7 +227,13 @@ defmodule Preme.Layers do
   end
 
   @doc """
-  Evaluates effective characteristics for a single `object_id`.
+  Evaluates effective `%Preme.Characteristics{}` for a single live `object_id`
+  in `state`.
+
+  Consults the process-local snapshot cache first, then `Preme.Layers.ObjectCache`
+  fast-path characteristics when no floating continuous effects or active static
+  abilities exist, and falls back to `evaluate_snapshot/1`. Raises `KeyError` if
+  `object_id` is not present in `state.objects`.
   """
   @spec evaluate_object(GameState.t(), GameObject.object_id()) :: Characteristics.t()
   def evaluate_object(%GameState{} = state, object_id) do
@@ -174,7 +253,13 @@ defmodule Preme.Layers do
   end
 
   @doc """
-  Evaluates CR 613.11 rule effects (`:cant_attack`, `:cant_block`).
+  Evaluates post-layer CR 613.10–613.11 `%Preme.RuleEffects{}` for `state`
+  (player keywords, combat restrictions and requirements, permissions, timing
+  overrides, cost modifiers, and other game-rule continuous effects).
+
+  Reuses the process-local snapshot cache when present, returns
+  `Preme.RuleEffects.empty/0` on the fast path, and otherwise delegates to
+  `evaluate_snapshot/1`.
   """
   @spec rule_effects(GameState.t()) :: RuleEffects.t()
   def rule_effects(%GameState{} = state) do
@@ -245,19 +330,42 @@ defmodule Preme.Layers do
   end
 
   @all_colors Preme.ManaTypes.colors()
-  defdelegate apply_bestow_characteristics(chars), to: Base
-  defdelegate fast_characteristics(obj), to: Base
-  defdelegate ability_keywords(ability), to: Base
-  # --- Fast Path Check ---
 
+  @doc """
+  CR 702.103b / CR 702.103d: Transforms `chars` into its bestowed Aura
+  characteristics (removing `:creature` and creature subtypes, adding `"Aura"`
+  and `Enchant creature`). Delegates to
+  `Preme.Layers.Base.apply_bestow_characteristics/1`.
+  """
+  defdelegate apply_bestow_characteristics(chars), to: Base
+
+  @doc """
+  Computes single-object `%Preme.Characteristics{}` directly from `obj` without
+  external continuous effects (incorporating Layer 1a copy base, face-down
+  values, bestow, changeling/devoid CDAs, dashed haste, CR 305.6 intrinsic
+  basic-land abilities, and keyword/P/T counters). Delegates to
+  `Preme.Layers.Base.fast_characteristics/1`.
+  """
+  defdelegate fast_characteristics(obj), to: Base
+
+  @doc """
+  Extracts keyword entries represented by an ability map as a `MapSet`.
+  Delegates to `Preme.Layers.Base.ability_keywords/1`.
+  """
+  defdelegate ability_keywords(ability), to: Base
+
+  # --- Fast path and Layer 2 probes ---
+
+  # True when no floating continuous effect or active static ability exists, so
+  # `fast_characteristics/1` is exact and no continuous effect can alter Layer 2
+  # controllers (used by control reconciliation to skip full evaluation).
   @doc false
-  # True when no continuous effect or static ability exists, so characteristics are
-  # exactly the printed values (used by the control reconciler to skip evaluation).
   @spec fast_path_state?(GameState.t()) :: boolean()
   def fast_path_state?(%GameState{} = state), do: fast_path?(state)
 
+  # True when any live object carries an active Layer 2 static ability or any
+  # floating continuous effect contains a `:layer2` modification.
   @doc false
-  # True when any continuous effect or live object could produce a Layer 2 control change.
   @spec has_layer2_effects?(GameState.t()) :: boolean()
   def has_layer2_effects?(%GameState{} = state) do
     ObjectCache.sync(state.objects).layer2_static_count > 0 or
@@ -275,7 +383,7 @@ defmodule Preme.Layers do
     ObjectCache.sync(objects).active_static_count == 0
   end
 
-  # --- Active Object Collection ---
+  # --- Active object collection ---
 
   defp collect_active_object_ids(%GameState{} = state, summary) do
     bf_ids = Zones.ids(state, :battlefield)
@@ -290,8 +398,8 @@ defmodule Preme.Layers do
 
     off_board_ids = Map.keys(summary.off_board_active_oids)
 
-    # D16 single read path: If any active filter-based effect can target off-battlefield
-    # objects (e.g. `{:in_zone, :graveyard}` / `:exile`), include all objects in those zones
+    # Single read path: if any active filter-based effect can match off-battlefield
+    # objects (e.g. `{:in_zone, :graveyard}` or `:exile`), include all live objects
     # so `evaluate_all/1`, `evaluate_snapshot/1`, and `evaluate_object/2` always agree.
     off_board_filter_ids =
       if any_off_board_filter_effect?(state, summary) do
@@ -323,7 +431,7 @@ defmodule Preme.Layers do
       CardMeta.mods_grant_off_board_filter?(mods)
   end
 
-  # --- Layer Execution ---
+  # --- Layer execution ---
 
   defp run_layers(state, layer_list, active_ids) do
     initial =
@@ -340,6 +448,9 @@ defmodule Preme.Layers do
     effects = collect_layer_effects(state, :layer4, working, started)
     {next_working, next_started} = apply_effect_group(state, :layer4, effects, working, started)
 
+    # Post-Layer 4 refresh: derive CR 305.6 intrinsic basic-land mana abilities,
+    # CR 306.5 loyalty, CR 310.4 defense, and CR 208.3/208.5 battlefield P/T defaults
+    # from the finalized card types and subtypes before Layer 6 and Layer 7 run.
     refreshed =
       Map.new(next_working, fn {oid, entry} ->
         obj = Map.fetch!(state.objects, oid)
@@ -441,8 +552,9 @@ defmodule Preme.Layers do
 
   defp grants_layer6_static?(_), do: false
 
-  # CR 122.1b: Keyword counters on permanents grant their keyword in Layer 6 at the
-  # counter's timestamp (so later lose-all-abilities removes them and later counters survive).
+  # CR 122.1a–b: Keyword counters on permanents (and eligible non-face-down-exile
+  # cards) grant their keyword in Layer 6 at the counter's timestamp, so later
+  # lose-all-abilities removes them and later counters survive.
   defp collect_keyword_counter_effects(state, working) do
     working
     |> Enum.sort_by(&elem(&1, 0))
@@ -577,7 +689,7 @@ defmodule Preme.Layers do
   defp proposed_subtypes({mode, sts}) when mode in [:add, :set] and is_list(sts), do: sts
   defp proposed_subtypes(_), do: []
 
-  # --- Effect Collection ---
+  # --- Effect collection ---
 
   defp collect_layer_effects(state, layer, working, started) do
     static_effects = collect_static_effects(state, layer, working, started)
@@ -658,8 +770,9 @@ defmodule Preme.Layers do
          layer: :layer6,
          started: started
        }) do
-    # CR 702.109a / CR 613.8a: Dash's haste is a Layer 6 static ability on the permanent
-    # so DependencySolver removes it when an ability-removing effect applies in Layer 6.
+    # CR 702.109a / CR 613.8a: Dash's haste is modeled as a Layer 6 static ability on
+    # the permanent so `Preme.Layers.Dependency` removes it when an ability-removing
+    # effect applies in Layer 6.
     ab_id = Map.get(ab, :id)
     key = {:static, oid, ab_id}
 
@@ -723,8 +836,8 @@ defmodule Preme.Layers do
     end
   end
 
-  # CR 613.6 / PIE finding #2: Carry over locked affected_object_ids from earlier layers
-  # without re-evaluating filter or condition. Empty matches stay locked to empty.
+  # CR 613.6: Carry over locked `affected_object_ids` from earlier layers without
+  # re-evaluating `filter` or `condition`; empty matches stay locked to empty.
   defp collect_carryover_effects(layer, working, started, already_collected) do
     existing_keys = MapSet.new(already_collected, & &1.key)
     Enum.flat_map(started, &carryover_effect_entry(&1, layer, working, existing_keys))
@@ -809,9 +922,8 @@ defmodule Preme.Layers do
     end
   end
 
-  # CR 122.1a / CR 613.4c / CR 613.7c (avoiding PIE findings #4 & #5):
-  # Each ±X/±Y counter kind on a creature (or creature card in another zone) is a
-  # first-class Layer 7c effect carrying its counter timestamp.
+  # CR 122.1a / CR 613.4c / CR 613.7c: Each ±X/±Y counter kind on a creature (or
+  # creature card in another zone) participates in Layer 7c with its counter timestamp.
   defp collect_pt_counter_effects(state, working) do
     working
     |> Enum.sort_by(&elem(&1, 0))
@@ -856,7 +968,7 @@ defmodule Preme.Layers do
     end
   end
 
-  # --- Applying One Effect ---
+  # --- Applying effects and modifications ---
 
   defp apply_one_effect(state, layer, eff, working, started) do
     if not Map.has_key?(started, eff.key) and not effect_present?(eff, working) do
@@ -1216,19 +1328,17 @@ defmodule Preme.Layers do
 
   defp granted_ability_line(_ability, eff), do: Map.get(eff, :line, 1)
 
-  # CR 604.2 / CR 611.3a / SCENARIOS.md (2026-12-10): a static ability that grants an
-  # ability to a group its own source belongs to grants it to that source too, and the
-  # self-granted ability keeps its grant provenance (`from_object_id`, `from_entity_id`,
-  # `from_line`) so it stays told apart from the source's own printed abilities and from
-  # grants by other copies of the same permanent.
+  # CR 604.2 / CR 611.3a: A static ability that grants an ability to a group its own
+  # source belongs to grants it to that source too, and the self-granted ability keeps
+  # its grant provenance (`from_object_id`, `from_entity_id`, `from_line`) so it stays
+  # distinct from the source's printed abilities and from grants by other copies.
   #
-  # Provenance is omitted only where an effect has no source object, or grants to its own
-  # source alone: `filter: :self` statics and carryovers (Station striations under
-  # CR 722.2a-b, Threshold and "As long as ..., this creature has ..." statics), keyword
-  # counters (CR 122.1b), and floating effects registered with `filter: :self`
+  # Provenance is omitted only when an effect has no source object or grants to its own
+  # source alone: `filter: :self` statics and carryovers (station striations under
+  # CR 722.2a–b, threshold, and self-conditional statics), keyword counters (CR 122.1b),
+  # and floating effects registered with `filter: :self`
   # (`Preme.Effects.VM.build_continuous_reg_events/4`). Everything else keeps provenance,
-  # floating effects included: a group grant — a mass effect's locked set may hold the source
-  # alone, or nothing but it — grants as a grant, not as a printed ability.
+  # including floating group grants whose locked set happens to contain only the source.
   defp omit_grant_provenance?(eff, target_oid) do
     cond do
       is_nil(eff.source_object_id) -> true
@@ -1346,15 +1456,15 @@ defmodule Preme.Layers do
     {MapSet.union(acc.keywords, ability_keywords(other)), []}
   end
 
-  # CR 611.3a / SCENARIOS.md (2026-12-10): a trigger synthesized from a granted ability
-  # names the granting object unless the grant is self-only.
+  # CR 611.3a: A trigger synthesized from a granted ability records the granting object
+  # unless the grant is self-only.
   defp granted_trigger_provenance(true, _from_oid, _from_eid, _line), do: {nil, []}
 
   defp granted_trigger_provenance(false, from_oid, from_eid, line) do
     {from_oid, [from_entity_id: from_eid, from_line: line]}
   end
 
-  # --- Post-Layer CR 613.11 RuleEffects ---
+  # --- Post-layer CR 613.10–613.11 rule effects ---
 
   defp evaluate_rule_effects(state, working, started) do
     static_rule_effects = collect_static_rule_effects(state, working)
@@ -1362,9 +1472,9 @@ defmodule Preme.Layers do
     carryover_rule_effects = collect_carryover_rule_effects(started, existing_static_keys)
     floating_rule_effects = collect_floating_rule_effects(state)
 
-    # CR 613.6 / PIE finding #2: Look up every effect key directly in `started` (including
-    # floating effects and empty locked sets) so an effect that already started in an
-    # earlier layer never re-evaluates its condition or filter.
+    # CR 613.6: Look up every effect key directly in `started` (including floating
+    # effects and empty locked sets) so an effect that already started in an earlier
+    # layer never re-evaluates its condition or filter.
     all_rule_effects = static_rule_effects ++ carryover_rule_effects ++ floating_rule_effects
 
     base_rules = %{
@@ -1442,7 +1552,7 @@ defmodule Preme.Layers do
 
   defp ability_rule_effect_entries(_ab, _oid, _entry, _zone_kind), do: []
 
-  # CR 613.6 / PIE finding #2: Carry over any non-floating effect with :rule mods that
+  # CR 613.6: Carry over any non-floating effect with `:rule` modifications that
   # started in an earlier layer even if its static ability was removed in Layer 6.
   defp collect_carryover_rule_effects(started, existing_static_keys) do
     Enum.flat_map(started, &carryover_rule_effect_entry(&1, existing_static_keys))
@@ -2094,9 +2204,17 @@ defmodule Preme.Layers do
   end
 
   @doc """
-  CR 614.12: Evaluates an object that is about to enter as it would exist on the
-  battlefield (with the controller, choices and counters given in `template`),
-  taking into account its own static abilities and existing continuous effects.
+  CR 614.12: Evaluates `template` prospectively as it would exist upon entering
+  the battlefield under `state` (with its prospective controller, choices, copy
+  base, and counters), accounting for both its own static abilities and existing
+  continuous effects.
+
+  Assigns `state.counters.next_object_id` and `zone: :battlefield` to the probe
+  object. If `template.object_id` identifies an existing live object in
+  `state.objects`, that origin object is removed from its origin zone so it is
+  not double-counted, and when originating from `:stack`, stack-locked
+  continuous effects are transferred onto the probe ID via
+  `Preme.ContinuousEffect.on_spell_entry/5` in `:prospective` mode.
   """
   @spec prospective(GameState.t(), GameObject.t()) :: Characteristics.t()
   def prospective(%GameState{} = state, %GameObject{} = template) do
@@ -2142,13 +2260,19 @@ defmodule Preme.Layers do
     end
   end
 
-  # --- Batch 7 helpers: resolved modifications, type changes, intrinsic mana ---
+  # --- Copiable values, modification resolution, and type changes ---
 
   @doc """
-  CR 707.2 / CR 613.2c: Returns the copiable values of a live object or `%LKI{}`.
-  No Foundations effect makes an existing object a copy, so an object's copiable
-  values are its starting values: token copies and spell copies are created with
-  the copied object's copiable values (plus copy exceptions, CR 707.9) as `base`.
+  CR 707.2 / CR 613.2c: Returns the copiable `%Preme.CardDefinition{}` for a
+  live object ID (falling back to `state.lki`), `%Preme.GameObject{}`,
+  `%Preme.LKI{}`, or object-like template map, or `nil` if unavailable.
+
+  Honors face-down copiable values on `:stack` and `:battlefield` (CR 708.2),
+  Layer 1a `meta.copy_base` overrides via `effective_copy_base/1`, active face
+  selection via `Preme.CardDefinition.effective_base/3`, and single-face
+  flattening for split spells on `:stack`, adventure spells on `:stack`
+  (face 2), and modal double-faced cards on `:stack` or `:battlefield`
+  (CR 709.3b, CR 712.8e, CR 716.3b).
   """
   @spec copiable_values(GameState.t(), GameObject.object_id() | map()) :: CardDefinition.t() | nil
   def copiable_values(%GameState{} = state, oid) when is_integer(oid) do
@@ -2217,7 +2341,7 @@ defmodule Preme.Layers do
   defp copiable_values_for_object(_), do: nil
 
   # CR 709.3b / CR 712.8e / CR 716.3b: Copies of a split spell on the stack, an
-  # Adventure spell on the stack (face 2), or a modal DFC spell/permanent copy only
+  # adventure spell on the stack (face 2), or a modal DFC spell/permanent copy only
   # the active face's characteristics (`layout: "normal", faces: []`).
   defp flatten_copiable_base(%CardDefinition{layout: "split"} = eff_base, :stack, _face),
     do: %{eff_base | layout: "normal", faces: []}
@@ -2247,9 +2371,13 @@ defmodule Preme.Layers do
   defp increment_extra_block(cur, n), do: cur + n
 
   # Resolves modifications whose values depend on the working state or the source:
-  #   * CR 109.5: a static ability's "you" is its source's current (layer-2) controller;
-  #   * `{:chosen, :creature_type}` reads the source's "as enters" choice (CR 614.12a);
-  #   * granted abilities are stamped with their grantor (`from_*`) and its line.
+  #   * Layer 2 `:set_controller`: resolves `:source_controller` to the source's
+  #     current (Layer 2) controller (CR 109.5) and drops targets who left the game
+  #     (CR 800.4b);
+  #   * Layer 4 `:type_change`: replaces `{:chosen, :creature_type}` with the
+  #     source's "as enters" choice (CR 614.12a);
+  #   * Layer 7a P/T CDAs and Layer 7c `:modify_pt_scaled`: evaluates integer
+  #     expressions against `working` via `Preme.IR.Eval.eval_int/4`.
   defp resolve_mods(mods, eff, working, state) do
     Enum.with_index(mods)
     |> Enum.flat_map(fn
@@ -2340,9 +2468,9 @@ defmodule Preme.Layers do
     end
   end
 
-  # Replaces `{:subtype, {:chosen, kind}}` with the source's choice; with no choice it
-  # becomes `{:unchosen, kind}`, which matches no object (CR 614.12a choices are made
-  # before entering, so a source without one chose nothing).
+  # Replaces `{:subtype, {:chosen, key}}` and `{:color, {:chosen, key}}` inside a
+  # filter with the source's choice; when no choice exists, rewrites to
+  # `{:unchosen, key}`, which matches no object (CR 614.12a).
   defp resolve_chosen_in_filter({:subtype, {:chosen, key}}, state, src_oid) do
     case source_choice(state, src_oid, key) do
       nil -> {:unchosen, key}
@@ -2442,8 +2570,8 @@ defmodule Preme.Layers do
     %{entry | abilities: intrinsic ++ others}
   end
 
-  # CR 613.10 / CR 702.11c / CR 613.6: Keywords static abilities give players, consulting
-  # `started` so multi-layer static abilities that already began in an earlier layer continue.
+  # CR 613.10 / CR 702.11c / CR 613.6: Keywords granted to players by static
+  # abilities (including CR 613.6 carryovers from `started`) and floating effects.
   defp evaluate_player_keywords(state, working, started) do
     {from_statics, seen_keys} = collect_static_player_keywords(state, working, started)
 
@@ -2605,7 +2733,7 @@ defmodule Preme.Layers do
 
   defp affected_players(_filter, _ctrl, _state), do: []
 
-  # --- Helpers ---
+  # --- Target resolution, conditions, and helpers ---
 
   defp resolve_effect_targets(_state, working, _started, %{affected_object_ids: %MapSet{} = oids}) do
     oids
@@ -2700,11 +2828,33 @@ defmodule Preme.Layers do
   defp has_rule_mod?(mods), do: Enum.any?(mods, &(elem(&1, 0) == :rule))
   defp mods_for_layer(mods, layer), do: Enum.filter(mods, &(elem(&1, 0) == layer))
 
+  # --- Copy exceptions ---
+
   @doc """
-  CR 707.9 / CR 707.9d / CR 205.3d / CR 208.3: Applies copy exceptions (`add_types`,
-  `replace_types`, `add_supertypes`, `remove_supertypes`, `nonlegendary?`,
-  `add_subtypes`, `set_pt`, `add_keywords`, `add_abilities`) onto a copied
-  `%CardDefinition{}` (updating `faces` front face when present).
+  CR 707.9 / CR 707.9d / CR 205.3d / CR 208.3: Applies copy exceptions in `exc`
+  onto a copied `%Preme.CardDefinition{}` (updating the front face of
+  `base.faces` when present).
+
+  Supported keys in `exc`:
+
+    * `:replace_types` / `:add_types` - replaces or extends card types
+    * `:add_supertypes` / `:remove_supertypes` / `:nonlegendary?` - updates supertypes
+    * `:add_subtypes` - appends subtypes, then prunes subtypes uncorrelated with
+      the resulting card types (CR 205.3d)
+    * `:set_pt` - `{power, toughness}` integer pair; also strips Layer 7a P/T
+      CDAs from `base.abilities` (CR 707.9d)
+    * `:add_keywords` - appends a `:keyword` ability entry marked `copy_added?: true`
+    * `:add_abilities` - appends ability entries stamped with provenance and
+      `copy_added?: true`
+
+  Clears `loyalty` if `:planeswalker` is no longer in the resulting types and
+  clears `defense` if `:battle` is no longer in the resulting types.
+
+  ## Options
+
+    * `:source_object_id` - object ID stamped onto added copy-exception abilities
+    * `:source_entity_id` - entity ID stamped onto `:add_abilities` entries
+    * `:line` - source line number for added entries (defaults to `1`)
   """
   @spec apply_copy_exceptions(CardDefinition.t(), map(), keyword()) :: CardDefinition.t()
   def apply_copy_exceptions(base, exc, opts \\ [])
@@ -2734,8 +2884,9 @@ defmodule Preme.Layers do
     new_defense = if :battle in new_types, do: base.defense
 
     # CR 707.9d: Only strip CDAs defining a characteristic that the copy exception itself sets.
-    # Noncreature battlefield P/T and Changeling subtypes are already suppressed during layer evaluation
-    # (CR 208.3 / CR 205.3d), so copiable values retain P/T, P/T CDAs, and Changeling unless overridden.
+    # Noncreature battlefield P/T and changeling subtypes are already suppressed during layer
+    # evaluation (CR 208.3 / CR 205.3d), so copiable values retain P/T, P/T CDAs, and
+    # changeling unless overridden.
     existing_abilities = maybe_strip_pt_cdas(base.abilities, strip_pt_cdas?)
 
     base_count = length(existing_abilities)

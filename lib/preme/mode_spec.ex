@@ -1,21 +1,32 @@
 defmodule Preme.ModeSpec do
   @moduledoc """
-  Declarative mode specification for modal spells and triggered abilities
-  (CR 700.2a–d, CR 601.2b, CR 603.3c).
+  Declarative mode specification for modal spells and activated or triggered
+  abilities (CR 700.2a–d, CR 601.2b, CR 603.3c).
 
-  Ported and adapted from `Pie.ModeSpec` (D16 / D18): uses 1-based integer mode
-  IDs matching bullet-list order under CR 700.2 (zero runtime atom minting), canonical
-  `:seq` composition, and sequential `:t1`..`:t4` target-slot remapping.
+  Modes are identified by 1-based positive integers matching printed bullet order
+  under CR 700.2 (avoiding dynamic atom creation). Selected modes are validated,
+  sorted into printed order, composed sequentially via `{:seq, effects}`, and
+  assigned fresh positional target slots (`:t1`..`:t4`) whenever chosen modes
+  declare targets.
   """
 
   alias Preme.TargetSpec
 
+  @typedoc """
+  How many modes a player chooses: `nil` (exactly 1), a positive integer `n`
+  (exactly `n`), `{:up_to, n}` (1 to `n`), or `{:range, min, max}` (`min` to
+  `max`).
+  """
   @type mode_count ::
           pos_integer()
           | {:up_to, pos_integer()}
           | {:range, pos_integer(), pos_integer()}
           | nil
 
+  @typedoc """
+  Specification for a single printed mode, containing its 1-based `id`, display
+  `label`, target slot specifications, and IR `effect`.
+  """
   @type t :: %__MODULE__{
           id: pos_integer(),
           label: String.t(),
@@ -31,7 +42,12 @@ defmodule Preme.ModeSpec do
     targets: []
   ]
 
-  @doc "Returns `{min_modes, max_modes}` bounds for a modal spell or ability."
+  @doc """
+  Returns `{min_modes, max_modes}` bounds for a modal spell or ability.
+
+  When `allow_repeat?` is `false`, bounds are capped at `max(length(modes), 1)`.
+  `nil` defaults to `{1, 1}` and `{:up_to, n}` yields a lower bound of `1`.
+  """
   @spec count_bounds(mode_count(), [t()], boolean()) :: {pos_integer(), pos_integer()}
   def count_bounds(nil, _modes, _allow_repeat?), do: {1, 1}
 
@@ -52,9 +68,13 @@ defmodule Preme.ModeSpec do
   end
 
   @doc """
-  Determines whether a mode prompt has at least one valid answer.
-  Pass each eligible, targetable mode once. Prompt bounds describe the printed
-  modes even when fewer modes are currently legal.
+  Determines whether a mode prompt has at least one valid answer (CR 700.2a).
+
+  Pass each eligible, targetable mode once in `legal_modes`. Returns
+  `{:ok, min_modes, max_modes}` when enough legal modes exist to satisfy the
+  minimum count (or when `allow_repeat?` is `true` and `legal_modes` is
+  non-empty), or `:none` otherwise. Returned bounds describe the printed `modes`
+  even when fewer modes are currently legal.
   """
   @spec offer(mode_count(), [t()], boolean(), [t()]) ::
           :none | {:ok, pos_integer(), pos_integer()}
@@ -66,7 +86,13 @@ defmodule Preme.ModeSpec do
       else: :none
   end
 
-  @doc "Orders chosen mode IDs into canonical printed order matching `mode_specs` (CR 700.2d)."
+  @doc """
+  Orders `chosen_ids` into canonical printed order matching `mode_specs`
+  (CR 700.2d).
+
+  Preserves repeated IDs when modes are chosen more than once, and sorts any
+  ID absent from `mode_specs` to the end.
+  """
   @spec canonical_order([t()], [pos_integer()]) :: [pos_integer()]
   def canonical_order(mode_specs, chosen_ids)
       when is_list(mode_specs) and is_list(chosen_ids) do
@@ -80,9 +106,12 @@ defmodule Preme.ModeSpec do
 
   @doc """
   Validates a player's chosen mode ID(s) against `mode_specs`, `legal_ids`,
-  `mode_count`, and `allow_repeat_modes?`, returning `{:ok, ordered_ids}` or
-  `{:error, :invalid_modes}`. Accepts either a single integer (for 1-mode
-  choices) or a list of integers.
+  `mode_count`, and `allow_repeat?` (CR 700.2a–d).
+
+  Accepts either a single integer or a proper list of integers. Verifies count
+  bounds, legality against `legal_ids`, and uniqueness when `allow_repeat?` is
+  `false`. Returns `{:ok, ordered_ids}` in canonical printed order or
+  `{:error, :invalid_modes}`.
   """
   @spec validate_selection([t()], [pos_integer()], term(), mode_count(), boolean()) ::
           {:ok, [pos_integer()]} | {:error, :invalid_modes}
@@ -114,10 +143,20 @@ defmodule Preme.ModeSpec do
     do: {:error, :invalid_modes}
 
   @doc """
-  Combines the targets and effects of chosen modes in printed order (CR 700.2c–d),
-  remapping target slots sequentially across `:t1`..`:t4` whenever multiple
-  chosen modes declare target slots. Returns `mode_slots` listing
-  `%{mode_id: id, slot_ids: [slot_id, ...]}` per chosen mode occurrence in printed order.
+  Combines the targets and effects of `chosen_ids` in printed order
+  (CR 700.2c–d).
+
+  Target slots across chosen modes are remapped sequentially from
+  `Preme.TargetSpec.slot_ids/0` (`:t1`..`:t4`), rewriting slot references inside
+  both each mode's `effect` and each remapped `%Preme.TargetSpec{}` filter.
+  Returns a map with:
+    * `:targets` — combined list of remapped `%Preme.TargetSpec{}` structs
+    * `:effect` — `nil`, the single mode effect, or `{:seq, effects}` in printed order
+    * `:mode_slots` — list of `%{mode_id: id, slot_ids: [slot_id, ...]}` entries per
+      chosen mode occurrence in printed order
+
+  Raises `ArgumentError` if total target slots across chosen modes exceed the
+  positional slot pool size.
   """
   @spec compile_chosen([t()], [pos_integer()]) :: %{
           targets: [TargetSpec.t()],
@@ -167,6 +206,8 @@ defmodule Preme.ModeSpec do
     end
   end
 
+  # Returns `remapped_targets` in reverse order so `accumulate_mode_spec/3` can
+  # prepend it onto `t_acc` before the single final `Enum.reverse/1`.
   defp remap_mode_targets(mode_targets, slot_pool, slot_idx) do
     {remapped_targets, mapping, next_idx} =
       Enum.reduce(mode_targets, {[], %{}, slot_idx}, fn %TargetSpec{id: old_id} = ts,

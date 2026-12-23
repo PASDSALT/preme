@@ -1,9 +1,13 @@
 defmodule Preme.TargetSpec do
   @moduledoc """
-  Declarative target slot specification for spells and activated/triggered abilities
-  (CR 115, CR 601.2c, CR 602.2b, CR 603.3d, CR 608.2b).
+  Declarative target slot specification for spells and activated or triggered
+  abilities (CR 115, CR 601.2c, CR 602.2b, CR 603.3d, CR 608.2b).
 
-  Ported subset of `Pie.TargetSpec` (D16 / D18 — closed slot atoms, zero `{:mfa, _}`).
+  Each `%Preme.TargetSpec{}` describes one target phrase using a closed set of
+  slot atoms (`:t1`..`:t4` for positional slots, `:enchant` for Aura spells) and
+  a pure `Preme.Predicate` AST filter with no function callbacks. Keeping specs
+  pure data allows serialization, cross-slot dependency inspection, and safe
+  slot remapping when composing modal spells (`Preme.ModeSpec`).
   """
 
   alias Preme.GameObject
@@ -11,17 +15,32 @@ defmodule Preme.TargetSpec do
   alias Preme.Player
   alias Preme.Predicate
 
+  @typedoc "Closed target slot identifier (`:t1`..`:t4` for positional slots, `:enchant` for Auras)."
   @type slot_id :: :t1 | :t2 | :t3 | :t4 | :enchant
+
+  @typedoc "Tagged reference to a targeted game object or player."
   @type target_ref :: {:object, GameObject.object_id()} | {:player, Player.id()}
 
+  @typedoc """
+  Declared target cardinality for a slot: an exact count, `{:up_to, max}`, an
+  inclusive `{:range, min, max | :infinity}`, or a kicker-conditional count
+  `{:if_kicked, kicked_count, base_count}` resolved at cast time (CR 601.2b,
+  CR 702.33d).
+  """
   @type target_count ::
           non_neg_integer()
           | {:up_to, pos_integer()}
           | {:range, non_neg_integer(), pos_integer() | :infinity}
           | {:if_kicked, target_count(), target_count()}
 
+  @typedoc "Optional group constraint across multiple targets chosen for the same slot."
   @type constraint :: nil | :different_controllers | :same_zone
 
+  @typedoc """
+  Specification for a single target slot, pairing its `id` and `filter` with
+  optional `count`, group `constraint`, and CR 601.2d `divide` total (`nil`, a
+  positive integer, or `:x`).
+  """
   @type t :: %__MODULE__{
           id: slot_id(),
           filter: Predicate.t(),
@@ -41,17 +60,30 @@ defmodule Preme.TargetSpec do
     divide: nil
   ]
 
-  @doc "Closed ordered list of positional target slot atoms."
+  @doc "Returns the closed, ordered list of positional target slot atoms (`:t1`..`:t4`)."
   @spec slot_ids() :: [slot_id()]
   def slot_ids, do: @slot_ids
 
-  @doc "Does this target filter depend on a previous slot, optionally one of a given set?"
+  @doc """
+  Returns `true` if `filter` references another target slot via an attachment,
+  exclusion, or slot-controller predicate.
+
+  Pass a `MapSet` as `slots` to restrict the check to a specific set of slot IDs
+  (defaults to `:any`).
+  """
   @spec references_slot?(term(), :any | MapSet.t()) :: boolean()
   def references_slot?(filter, slots \\ :any) do
     find_reference(filter, fn _, id -> slots == :any or MapSet.member?(slots, id) end) || false
   end
 
-  @doc "Visit target filter references in printed order until the visitor returns a truthy value."
+  @doc """
+  Traverses `filter` in printed left-to-right order through `:and`, `:or`, and
+  `:not` combinators, invoking `visit.(kind, slot_id)` for each cross-slot
+  reference until `visit` returns a truthy value (or returning `nil`).
+
+  Reference `kind` is `:attached_to_slot`, `:not_in_slot`, or `:controller_slot`
+  (for `{:controller, {:slot, id}}`).
+  """
   @spec find_reference(term(), (atom(), slot_id() -> term())) :: term()
   def find_reference({tag, id}, visit) when tag in [:attached_to_slot, :not_in_slot],
     do: visit.(tag, id)
@@ -64,11 +96,16 @@ defmodule Preme.TargetSpec do
   def find_reference({:not, inner}, visit), do: find_reference(inner, visit)
   def find_reference(_, _), do: nil
 
-  @doc "All valid closed target slot atoms (including `:enchant` for Aura spells)."
+  @doc "Returns `true` if `id` is a valid closed target slot atom (`:t1`..`:t4` or `:enchant`)."
   @spec valid_slot_id?(term()) :: boolean()
   def valid_slot_id?(id), do: id in [:t1, :t2, :t3, :t4, :enchant]
 
-  @doc "Returns `{min_count, max_count}` bounds for `spec`."
+  @doc """
+  Returns `{min_count, max_count}` bounds for `spec`.
+
+  For an unresolved `{:if_kicked, kicked_c, base_c}` count, returns the bounds
+  of `base_c`; call `resolve_for_kicker/2` first when kicker status is known.
+  """
   @spec count_bounds(t()) :: {non_neg_integer(), non_neg_integer() | :infinity}
   def count_bounds(%__MODULE__{count: 0}), do: {0, 0}
   def count_bounds(%__MODULE__{count: n}) when is_integer(n) and n > 0, do: {n, n}
@@ -88,7 +125,12 @@ defmodule Preme.TargetSpec do
     count_bounds(%{spec | count: base_c})
   end
 
-  @doc "CR 601.2b / CR 702.33d: Resolves any `{:if_kicked, kicked_c, base_c}` count on `spec`."
+  @doc """
+  Resolves a `{:if_kicked, kicked_c, base_c}` target count on `spec` according
+  to whether the spell was kicked (CR 601.2b, CR 702.33d).
+
+  Leaves specs with any other `count` unchanged.
+  """
   @spec resolve_for_kicker(t(), boolean()) :: t()
   def resolve_for_kicker(%__MODULE__{count: {:if_kicked, kicked_c, base_c}} = spec, kicked?) do
     %{spec | count: if(kicked?, do: kicked_c, else: base_c)}
@@ -97,9 +139,13 @@ defmodule Preme.TargetSpec do
   def resolve_for_kicker(%__MODULE__{} = spec, _kicked?), do: spec
 
   @doc """
-  CR 115.3 / CR 601.2c: Rewrites all target slot references (`{:slot, id}`,
-  `{:divided, id}`, `{:not_in_slot, id}`, `{:attached_to_slot, id}`) recursively
-  inside an IR effect or predicate term according to `remap`.
+  Rewrites target slot references recursively inside an IR effect or predicate
+  term according to `remap` (CR 115.3, CR 601.2c).
+
+  Rewrites `{:slot, id}`, `{:divided, id}`, `{:not_in_slot, id}`, and
+  `{:attached_to_slot, id}` references in the outer ability scope via
+  `Preme.IR.EffectScope.map_outer_ability/2`, leaving nested granted or delayed
+  abilities untouched.
   """
   @spec remap_slots(term(), %{optional(slot_id()) => slot_id()}) :: term()
   def remap_slots(term, remap) when map_size(remap) == 0, do: term

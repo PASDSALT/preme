@@ -1,14 +1,31 @@
 defmodule Preme.Targeting do
   @moduledoc """
-  Unified target evaluation, selection validation, CR 608.2b resolution
-  re-validation, and CR 704.5m Aura attachment checking (CR 115, CR 601.2c,
-  CR 602.2b, CR 603.3d, CR 608.2b, CR 303.4).
+  Unified target legality, selection validation, CR 608.2b resolution
+  revalidation, retargeting, divided-target helpers, and Aura attachment checks
+  (CR 115, CR 303.4, CR 601.2c–d, CR 602.2b, CR 603.3d, CR 608.2b, CR 704.5m).
 
-  Ported subset of `Pie.Targeting` (D16 / D18 — zero `{:mfa, _}` filters).
-  Keeps `stack_object_id` (excluded by CR 115.5 self-targeting prohibition)
-  distinct from `source_object_id` (used by `:self`/`:other`) so activated and
-  triggered abilities can legally target their source permanent while excluding
-  themselves on `:stack`.
+  ## Key invariants
+
+  * **Stack object vs. source object:** Keeps `stack_object_id` (excluded by the
+    CR 115.5 self-targeting prohibition) distinct from `source_object_id` (used
+    by `:self`, `:other`, `:attached`, protection/hexproof quality checks, and
+    source power), so activated and triggered abilities can legally target their
+    source permanent while excluding themselves on `:stack`.
+  * **Targeting restrictions vs. attachment:** `can_be_targeted?/4` enforces
+    protection (CR 702.16b, CR 702.16j), shroud (CR 702.18a), and hexproof /
+    hexproof from a quality (CR 702.11b–e). Ward (CR 702.21a) is intentionally
+    not enforced here because ward is a triggered ability that counters unless
+    paid rather than a targeting restriction. For Aura attachment without
+    casting (CR 303.4f) and state-based attachment checks (CR 704.5m), callers
+    invoke `matches_filter?/5` with `attachment?: true`, bypassing shroud and
+    hexproof while still enforcing CR 303.4d self-enchantment exclusion and
+    CR 702.16c–d/j/n protection (respecting self-exempt Auras).
+  * **Cross-slot dependencies and group constraints:** Supports `:different_controllers`
+    and `:same_zone` slot constraints alongside cross-slot filters
+    (`:not_in_slot`, `:attached_to_slot`, `{:controller, {:slot, _}}`) across
+    satisfiability checks, prompt-bound tightening, CR 608.2b revalidation,
+    partial target changes for copies (CR 115.7d–f, CR 707.10c), and full
+    `:change_all` retargeting (CR 115.7a, CR 115.8).
   """
 
   alias Preme.Characteristics
@@ -22,6 +39,17 @@ defmodule Preme.Targeting do
   alias Preme.TargetSpec
   alias Preme.TurnHistory
 
+  @typedoc """
+  Evaluation context describing the targeting spell or ability.
+
+  Includes required `:controller_id` plus optional `:stack_object_id` (for
+  CR 115.5 self-exclusion), source metadata (`:source_object_id`,
+  `:source_entity_id`, `:source_chars`, `:source_lki`, `:choices`),
+  `:attachment?` (switches `matches_filter?/5` into CR 303.4f / CR 704.5m
+  attachment mode), `:triggering_player_id`, `:x_value`, cross-slot target maps
+  (`:chosen_targets`, `:valid_targets`), and `:changed_slots` (for CR 115.7d–e
+  unchanged-target checks).
+  """
   @type context :: %{
           required(:controller_id) => Player.id(),
           optional(:stack_object_id) => GameObject.object_id() | nil,
@@ -38,11 +66,15 @@ defmodule Preme.Targeting do
           optional(:choices) => map()
         }
 
+  @typedoc "Optional precomputed `object_id => %Preme.Characteristics{}` cache (`nil` computes lazily)."
   @type chars_map :: %{optional(GameObject.object_id()) => Characteristics.t()} | nil
 
   @doc """
-  Returns all currently legal `target_ref`s for `spec` in `state` under `ctx`,
-  enforcing CR 115.5 (stack object cannot target itself) and excluding lost players.
+  Returns all currently legal `target_ref`s for `spec` in `state` under `ctx`.
+
+  Narrows candidates by the normalized filter's zone/player scope before testing
+  each active player and sorted object ID via `valid_target?/5`, enforcing
+  CR 115.5 self-exclusion, targeting restrictions, and exclusion of lost players.
   """
   @spec legal_targets(GameState.t(), TargetSpec.t(), context(), chars_map()) ::
           [TargetSpec.target_ref()]
@@ -195,8 +227,10 @@ defmodule Preme.Targeting do
   defp union_zone_scopes(z1, z2), do: Enum.uniq(z1 ++ z2)
 
   @doc """
-  Checks whether a single `target_ref` (`{:object, oid}` | `{:player, pid}`) is a
-  legal target for `spec_or_filter` under `ctx`.
+  Checks whether a single `target_ref` (`{:object, oid}` or `{:player, pid}`) is
+  a legal target for `spec_or_filter` under `ctx`.
+
+  Requires both `matches_filter?/5` and `can_be_targeted?/4` to succeed.
   """
   @spec valid_target?(
           GameState.t(),
@@ -217,9 +251,22 @@ defmodule Preme.Targeting do
   end
 
   @doc """
-  CR 702.11b/d: Checks targeting restrictions (hexproof and hexproof from [quality])
-  that apply when choosing or re-validating targets, but NOT to Aura attachment
-  without being cast (CR 303.4f / CR 704.5m).
+  Checks keyword targeting restrictions on `target_ref` when choosing or
+  revalidating targets (CR 702.11b–e, CR 702.16b, CR 702.16j, CR 702.18a).
+
+  Enforces:
+    * **Protection** (including `{:protection, :everything}`) on battlefield
+      permanents and players, blocking sources of the protected quality
+      regardless of controller.
+    * **Shroud** on battlefield permanents and players, blocking all spells and
+      abilities regardless of controller.
+    * **Hexproof** (and hexproof from a quality on permanents), blocking spells
+      and abilities controlled by opponents.
+
+  Ward (CR 702.21a) is a triggered ability rather than a targeting restriction
+  and is not checked here. Non-battlefield objects return `true` (CR 113.6).
+  For Aura attachment without casting (CR 303.4f / CR 704.5m), call
+  `matches_filter?/5` with `attachment?: true` instead.
   """
   @spec can_be_targeted?(GameState.t(), TargetSpec.target_ref(), context(), chars_map()) ::
           boolean()
@@ -228,7 +275,7 @@ defmodule Preme.Targeting do
   def can_be_targeted?(%GameState{} = state, {:object, oid}, ctx, chars_map)
       when is_integer(oid) do
     case Map.fetch(state.objects, oid) do
-      # CR 113.6: Hexproof on a permanent functions only on the battlefield.
+      # CR 113.6: Protection, shroud, and hexproof on permanents function only on the battlefield.
       {:ok, %GameObject{zone: :battlefield}} ->
         target_chars =
           case chars_map do
@@ -471,9 +518,16 @@ defmodule Preme.Targeting do
   end
 
   @doc """
-  Checks whether `target_ref` satisfies the zone and characteristic filter
-  (shared by targeting and CR 704.5m Aura attachment checks, bypassing future
-  targeting-only restrictions such as hexproof/shroud when `ctx[:attachment?]`).
+  Checks whether `target_ref` satisfies the zone, identity, and characteristic
+  filter of `spec_or_filter` without applying shroud or hexproof checks.
+
+  Shared by targeting (`valid_target?/5`) and Aura attachment checks (CR 303.4f,
+  CR 704.5m). Always rejects lost players, missing objects, and CR 115.5
+  self-targeting (`oid == ctx.stack_object_id`). When `ctx[:attachment?]` is
+  `true`, also enforces CR 303.4d self-enchantment exclusion
+  (`oid == ctx.source_object_id`) and CR 702.16c–d/j/n protection against
+  attachment (for both battlefield permanents and players, honoring self-exempt
+  Auras) while still bypassing shroud and hexproof.
   """
   @spec matches_filter?(
           GameState.t(),
@@ -707,8 +761,14 @@ defmodule Preme.Targeting do
   end
 
   @doc """
-  Returns `true` if every `%TargetSpec{}` in `specs` has enough legal targets
-  to satisfy its minimum count (CR 601.2c / CR 601.2e / CR 603.3d).
+  Returns `true` if every `%Preme.TargetSpec{}` in `specs` can simultaneously
+  meet its minimum target count under `ctx` (CR 601.2c, CR 601.2e, CR 603.3d).
+
+  Respects division-clamped bounds (`effective_count_bounds/2`) and slot-level
+  group constraints (`:different_controllers`, `:same_zone`). When any spec
+  references another slot via `Preme.TargetSpec.references_slot?/1`, performs a
+  joint backtracking search across slots in order; otherwise checks each slot
+  independently.
   """
   @spec satisfiable?(GameState.t(), [TargetSpec.t()], context(), chars_map()) :: boolean()
   def satisfiable?(state, specs, ctx, chars_map \\ nil)
@@ -757,6 +817,8 @@ defmodule Preme.Targeting do
     end
   end
 
+  # Try choosing 0 targets first; only search nonzero counts when a downstream
+  # slot depends on this slot (e.g., an Aura attached to a target chosen here).
   defp satisfiable_optional_joint?(state, spec, max_count, rest, ctx, chosen, cm) do
     satisfiable_joint?(state, rest, ctx, Map.put(chosen, spec.id, []), cm) or
       (slot_referenced_later?(rest, spec.id) and
@@ -809,7 +871,13 @@ defmodule Preme.Targeting do
     end)
   end
 
-  @doc "Lazy CR 601.2c sets of k distinct legal targets satisfying the slot constraint."
+  @doc """
+  Lazily yields all `k`-element combinations of distinct targets from `legal`
+  that satisfy `spec.constraint` (CR 601.2c).
+
+  Returns `[[]]` when `k == 0`, `[]` when `legal` has fewer than `k` entries,
+  and a lazy `Stream` otherwise.
+  """
   def valid_combinations(_state, _spec, _legal, 0, _cm), do: [[]]
 
   def valid_combinations(_state, _spec, legal, k, _cm) when length(legal) < k, do: []
@@ -837,7 +905,8 @@ defmodule Preme.Targeting do
   end
 
   @doc """
-  Returns `true` if any target spec in `specs` can match an object on `:stack`.
+  Returns `true` if any `%Preme.TargetSpec{}` in `specs` can match an object on
+  `:stack` (used during CR 603.3d trigger pre-filtering).
   """
   @spec any_can_target_stack?([TargetSpec.t()]) :: boolean()
   def any_can_target_stack?(specs) when is_list(specs) do
@@ -846,7 +915,20 @@ defmodule Preme.Targeting do
 
   @doc """
   Validates a player's answer to a `:choose_targets` prompt for a single `spec`
-  (CR 115.3 / CR 601.2c).
+  (CR 115.3, CR 601.2c).
+
+  Accepts either a single unwrapped `target_ref` when `spec.count == 1` and
+  `effective_count_bounds(spec, ctx) == {1, 1}`, or a proper list of
+  `target_ref`s. Checks effective count bounds, target uniqueness (CR 115.3),
+  individual target legality (`valid_target?/5`), and any slot group constraint
+  (`:different_controllers`, `:same_zone`).
+
+  Returns `{:ok, targets}` (always a list) or an error tuple such as
+  `{:error, {:illegal_target, answer}}`, `{:error, :invalid_target_selection}`,
+  `{:error, {:invalid_target_count, min: min, max: max, got: len}}`,
+  `{:error, :duplicate_targets_selected}`, `{:error, :illegal_target}`,
+  `{:error, :targets_must_have_different_controllers}`, or
+  `{:error, :targets_must_share_zone}`.
   """
   @spec validate_slot_selection(GameState.t(), TargetSpec.t(), term(), context(), chars_map()) ::
           {:ok, [TargetSpec.target_ref()]} | {:error, term()}
@@ -928,11 +1010,17 @@ defmodule Preme.Targeting do
   end
 
   @doc """
-  CR 608.2b resolution re-validation for a stack object.
+  Performs CR 608.2b resolution revalidation for a spell or ability on `:stack`.
+
+  Revalidates slots in textual `target_specs` order so cross-slot dependency
+  filters (`{:attached_to_slot, s}`, `{:controller, {:slot, s}}`) observe only
+  surviving `valid_targets` from earlier slots while `{:not_in_slot, s}` keeps
+  checking original `chosen_targets`. Also verifies slot group constraints
+  against peer last-known information when a peer has left its zone.
 
   Returns:
-    * `:no_targets` — the spell/ability had zero chosen targets
-    * `:fizzled` — the spell/ability had >= 1 chosen target and ALL are now illegal
+    * `:no_targets` — the spell or ability had zero chosen targets (or lacks `stack_data`)
+    * `:fizzled` — at least one target was chosen and all are now illegal
     * `{:ok, valid_by_slot, illegal_by_slot}` — at least one target remains legal
   """
   @spec revalidate_targets(GameState.t(), GameObject.t()) ::
@@ -1024,9 +1112,12 @@ defmodule Preme.Targeting do
   end
 
   @doc """
-  CR 115.7d–f: Returns `true` iff `final` changes at least one target of `spec`
-  relative to `original`. Undivided multi-target slots are unordered sets (permuting
-  targets changes nothing); divided slots preserve positional share alignment.
+  Returns `true` if `final` changes at least one target of `spec` relative to
+  `original` (CR 115.7d–f).
+
+  Undivided slots (`divide: nil`) compare as unordered sets so permuting targets
+  does not count as a change; divided slots preserve positional share alignment
+  so moving a target to a different position counts as changing it.
   """
   @spec slot_targets_changed?(
           TargetSpec.t(),
@@ -1039,11 +1130,19 @@ defmodule Preme.Targeting do
   end
 
   @doc """
-  CR 115.7d–e: checks a slot's final targets after some were changed (a copy's new
-  targets, CR 707.10c). Only the final set counts: it keeps the slot's count, names no
-  target twice (CR 115.3), each changed target is legal, and no changed target breaks
-  the slot's constraint with any other target (so no unchanged target becomes illegal).
-  Unchanged targets may already be illegal.
+  Validates a slot's `final` targets after a partial target change, such as
+  choosing new targets for a spell or ability copy (CR 115.7d–e, CR 707.10c).
+
+  Preserves the slot's target count, rejects duplicates (CR 115.3), requires
+  every changed target to pass `valid_target?/5` and satisfy `spec.constraint`
+  with all other targets in `final`, and ensures unchanged targets still satisfy
+  cross-slot predicates referencing slots in `ctx[:changed_slots]`. Unchanged
+  targets that were already illegal for unrelated reasons remain permitted.
+
+  Returns `:ok` or an error tuple (`{:invalid_target_count, len}`,
+  `{:duplicate_new_target, final}`, `{:illegal_new_target, final}`,
+  `{:new_target_breaks_constraint, constraint, final}`, or
+  `{:new_target_invalidates_unchanged_target, final}`).
   """
   @spec validate_changed_targets(
           GameState.t(),
@@ -1238,10 +1337,14 @@ defmodule Preme.Targeting do
   end
 
   @doc """
-  CR 115.7a / CR 115.8: Builds retarget prompt options for changing the target(s)
-  of `target_stack_oid` (`:change_all` mode). Returns `:no_other_legal_targets`
-  if no legal changed target assignment exists (leaving targets unchanged with no
-  prompt, even if the original target is already illegal).
+  Builds `:retarget_stack_object` prompt options for changing all targets of
+  `target_stack_oid` (`:change_all` mode; CR 115.7a, CR 115.8).
+
+  Verifies that a complete legal retarget assignment exists (performing a joint
+  search when any active slot references another slot) and attaches
+  `:kept_division` share lists to divided slots. Returns `{:ok, options}` or
+  `:no_other_legal_targets` (in which case targets remain unchanged with no
+  prompt, even if an original target is already illegal).
   """
   @spec build_retarget_options(GameState.t(), GameObject.object_id()) ::
           {:ok, map()} | :no_other_legal_targets
@@ -1311,11 +1414,14 @@ defmodule Preme.Targeting do
   end
 
   @doc """
-  CR 115.7a / CR 115.7d–e / CR 707.10c: Enumerates per-slot candidate targets for
-  `:retarget_stack_object` (`include_current?: false`) and `:choose_new_targets`
-  (`include_current?: true`), relaxing cross-slot predicates (`:not_in_slot`,
-  `:attached_to_slot`, `{:controller, {:slot, _}}`) so swaps and jointly retargeting
-  dependent slots are advertised in prompt options.
+  Enumerates per-slot candidate targets for `:retarget_stack_object`
+  (`include_current?: false`) and `:choose_new_targets` (`include_current?: true`)
+  prompts (CR 115.7a, CR 115.7d–e, CR 707.10c).
+
+  When any active slot references another slot, relaxes `:not_in_slot` while
+  advertising all upstream slot candidates to `:attached_to_slot` and
+  `{:controller, {:slot, _}}` so swaps and jointly retargeted dependent slots
+  appear in the returned `:legal_targets` and `:other_legal_targets` lists.
   """
   @spec enumerate_relaxed_slots(
           GameState.t(),
@@ -1557,9 +1663,18 @@ defmodule Preme.Targeting do
   end
 
   @doc """
-  CR 115.7a / CR 115.8: Validates a `:retarget_stack_object` (`:change_all`) answer.
-  Rejects `:keep`, unchanged targets, duplicate targets, and targets illegal for
-  the target stack object's controller/modes/filters.
+  Validates a `:retarget_stack_object` (`:change_all`) answer for
+  `target_stack_oid` (CR 115.7a, CR 115.8).
+
+  Expects a flat proper list of replacement `target_ref`s concatenated in active
+  slot order. Rejects `:keep`, wrong target counts, duplicate targets within a
+  slot, any target still present in its slot's original set (CR 115.7f), targets
+  illegal under the stack object's controller/modes/filters, and slot constraint
+  violations.
+
+  Returns `{:ok, new_targets_by_slot, truly_new_refs, target_controller_id}` on
+  success — where `truly_new_refs` omits objects/players already targeted by the
+  stack object before retargeting (CR 603.2e) — or `{:error, reason}`.
   """
   @spec validate_retarget(GameState.t(), GameObject.object_id(), term()) ::
           {:ok, map(), [TargetSpec.target_ref()], Player.id()} | {:error, term()}
@@ -1844,6 +1959,8 @@ defmodule Preme.Targeting do
 
   defp ref_zone_with_lki(_state, _other), do: nil
 
+  # CR 608.2b: Check slot group constraints against peers' live zone/controller,
+  # falling back to last-known information for peers that have left their zone.
   defp slot_constraint_satisfied_for?(_state, %TargetSpec{constraint: nil}, _ref, _refs, _cm),
     do: true
 
@@ -1886,8 +2003,13 @@ defmodule Preme.Targeting do
   defp ref_controller_with_lki(state, ref, chars_map), do: ref_controller(state, ref, chars_map)
 
   @doc """
-  CR 601.2d / CR 107.1c: Effective `{min, max}` target bounds for `spec`, clamping `max` to
-  `divide_total` while preserving `spec`'s declared lower bound (`min_c`).
+  Returns effective `{min_count, max_count}` target bounds for `spec` under `ctx`
+  (CR 601.2d, CR 107.1c).
+
+  When `spec.divide` is set, clamps `max_count` to `divide_total(spec, ctx)` so
+  each chosen target can receive at least 1, while preserving `spec`'s declared
+  `min_count` (producing `min > max` when `divide_total < min_count`, which
+  causes `satisfiable?/4` and `validate_slot_selection/5` to reject the slot).
   """
   @spec effective_count_bounds(TargetSpec.t(), context()) ::
           {non_neg_integer(), non_neg_integer() | :infinity}
@@ -1903,9 +2025,14 @@ defmodule Preme.Targeting do
   end
 
   @doc """
-  CR 115.3 / CR 601.2c–d: Exact `{min_targets, max_targets}` bounds accepted by
-  `validate_slot_selection/5` (and remaining-slot satisfiability) for `spec` given
-  the current `legal` targets, as concrete non-negative integers (never `:infinity`).
+  Computes concrete `{min_targets, max_targets}` non-negative integer bounds for
+  prompting `spec` given `legal` targets and remaining `rest_specs` (CR 115.3,
+  CR 601.2c–d).
+
+  Clamps the upper bound to the largest legal subset satisfying `spec.constraint`
+  (never returning `:infinity`). When any spec in `rest_specs` references
+  `spec.id`, tightens both bounds inward to counts for which `rest_specs` remain
+  satisfiable.
   """
   @spec prompt_count_bounds(
           GameState.t(),
@@ -1954,6 +2081,7 @@ defmodule Preme.Targeting do
   defp max_legal_subset_size(state, %{constraint: constraint}, legal, cm),
     do: group_capacity(state, constraint, legal, cm)
 
+  # Scan inward from `min_c` and `max_c` to find the tightest satisfiable endpoints.
   defp tighten_cross_slot_bounds(state, spec, {min_c, max_c}, legal, rest_specs, ctx, chars) do
     chosen = Map.get(ctx, :chosen_targets, %{})
     sat? = fn k -> satisfiable_with_k?(state, spec, k, legal, rest_specs, ctx, chosen, chars) end
@@ -1962,23 +2090,31 @@ defmodule Preme.Targeting do
     {eff_min, eff_max}
   end
 
-  @doc "Resolves `spec.divide` (integer or `:x`) under `ctx`."
+  @doc """
+  Resolves `spec.divide` under `ctx` (CR 601.2d).
+
+  Returns the literal positive integer when `spec.divide` is an integer,
+  `ctx[:x_value] || 0` when `spec.divide == :x`, and `0` otherwise.
+  """
   @spec divide_total(TargetSpec.t(), context()) :: non_neg_integer()
   def divide_total(%TargetSpec{divide: n}, _ctx) when is_integer(n) and n > 0, do: n
   def divide_total(%TargetSpec{divide: :x}, ctx), do: Map.get(ctx, :x_value) || 0
   def divide_total(_spec, _ctx), do: 0
 
   @doc """
-  CR 601.2d: Validates a `:divide_among_targets` answer (`%{target_ref => pos_integer()}`):
-  keys must match `chosen_targets` exactly, every share must be `>= 1`, and shares must sum to `total`.
+  Validates a `:divide_among_targets` answer (`%{target_ref => pos_integer()}`)
+  against `chosen_targets` and `total` (CR 601.2d).
+
+  Delegates to `Preme.Division.validate/3`.
   """
   @spec validate_division([TargetSpec.target_ref()], pos_integer(), term()) ::
           {:ok, %{TargetSpec.target_ref() => pos_integer()}} | {:error, term()}
   defdelegate validate_division(chosen_targets, total, answer), to: Preme.Division, as: :validate
 
   @doc """
-  CR 115.7f: Extracts the kept positional division shares for `slot_id` in the
-  order of `current`, or `nil` when the slot has no division.
+  Extracts the kept positional division shares for `slot_id` in the order of
+  `current`, or `nil` when `slot_id` has no valid positive-integer division
+  (CR 115.7f).
   """
   @spec slot_kept_division(map() | nil, TargetSpec.slot_id(), term()) :: [pos_integer()] | nil
   def slot_kept_division(divisions, slot_id, current)
@@ -1999,8 +2135,11 @@ defmodule Preme.Targeting do
   defp extract_slot_shares(_slot_div, _current), do: nil
 
   @doc """
-  CR 115.7f: Remaps divided amounts positionally from `old_targets` to `new_targets`
-  when a spell or ability is retargeted (preserving each slot's share distribution).
+  Remaps divided amounts positionally from `old_targets` to `new_targets` when a
+  spell or ability is retargeted, preserving each slot's share distribution
+  (CR 115.7f).
+
+  Leaves a slot's division map unchanged if its target counts differ.
   """
   @spec remap_divisions(map() | nil, map(), map()) :: map()
   def remap_divisions(nil, _old_targets, _new_targets), do: %{}

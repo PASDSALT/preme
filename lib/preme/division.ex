@@ -1,10 +1,30 @@
 defmodule Preme.Division do
   @moduledoc """
-  CR 601.2d and 608.2b. Keep shares keyed to the original tagged targets.
-  Resolve recipient eligibility first. Never redistribute an absent share.
+  Validation and resolution filtering for divided target amounts (CR 601.2d,
+  CR 608.2b).
+
+  Divided shares are stored keyed by the original tagged target reference
+  (`{:player, id}` or `{:object, object_id}`). At resolution time, callers
+  determine which recipients remain legal first and pass those to `remaining/2`
+  so an illegal or absent target's share is dropped rather than redistributed.
   """
+
+  @typedoc "Tagged reference to a player or game object receiving a divided share."
   @type target :: {:player, term()} | {:object, integer()}
-  @doc "CR 601.2d. Every chosen target receives a positive integer share of the announced total."
+
+  @doc """
+  Validates a player's division map against `chosen_targets` and `total`
+  (CR 601.2d).
+
+  `answer` must be a plain (non-struct) map whose keys match `chosen_targets`
+  exactly, with every share a positive integer and all shares summing to `total`.
+
+  Returns `{:ok, answer}` on success, or one of:
+    * `{:error, :invalid_division}` — invalid arguments or non-map/struct answer
+    * `{:error, :division_targets_mismatch}` — answer keys do not match `chosen_targets`
+    * `{:error, :division_share_must_be_positive}` — at least one share is not a positive integer
+    * `{:error, {:division_sum_mismatch, expected: total, got: sum}}` — shares do not sum to `total`
+  """
   @spec validate([target()], pos_integer(), term()) :: {:ok, map()} | {:error, term()}
   def validate(chosen_targets, total, answer)
       when is_list(chosen_targets) and is_integer(total) and total > 0 and is_map(answer) and
@@ -36,6 +56,14 @@ defmodule Preme.Division do
 
   defp positive_share?(share), do: is_integer(share) and share >= 1
 
+  @doc """
+  Returns `{target, amount}` pairs for every target in `targets` that has a
+  positive integer share in `shares`, preserving the order of `targets`
+  (CR 608.2b).
+
+  Targets omitted from `targets` or missing a positive share are skipped without
+  redistributing their amounts to remaining recipients.
+  """
   @spec remaining([target()], map()) :: [{target(), pos_integer()}]
   def remaining(targets, shares) do
     for target <- targets,

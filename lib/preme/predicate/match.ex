@@ -1,5 +1,20 @@
 defmodule Preme.Predicate.Match do
-  @moduledoc "Normalizes and evaluates predicates on prepared data without looking up game objects."
+  @moduledoc """
+  Pure normalization and evaluation backend for `Preme.Predicate`.
+
+  Operates strictly on prepared characteristic maps and metadata contexts without
+  querying `Preme.GameState`. Expands predicate shorthands idempotently, evaluates
+  object and player predicates, and classifies whether a predicate can match
+  objects on `:stack`.
+
+  During CR 608.2b revalidation and effect resolution, cross-slot dependency
+  predicates (`{:attached_to_slot, slot_id}` and `{:controller, {:slot, slot_id}}`)
+  consult `ctx[:valid_targets]` or `ctx[:targets]` strictly and never fall back
+  to `ctx[:chosen_targets]` once either live-target map is present, ensuring an
+  illegal upstream target cannot satisfy a dependent slot. By contrast,
+  `{:not_in_slot, slot_id}` always checks `ctx[:chosen_targets]` to preserve
+  CR 115.3 distinctness against the originally chosen targets.
+  """
   @card_colors Preme.ManaTypes.colors()
   alias Preme.CardDefinition
   alias Preme.Player
@@ -31,6 +46,12 @@ defmodule Preme.Predicate.Match do
   @doc """
   Idempotently normalizes predicate shorthands into canonical `Preme.Predicate.t()`
   AST nodes (`normalize(normalize(p)) == normalize(p)`).
+
+  Expands `:any_target` (CR 115.4), `:nonland_permanent`, `:creature_spell`,
+  `:noncreature_spell`, bare card-type atoms (`:artifact`, `:creature`,
+  `:enchantment`, `:instant`, `:land`, `:planeswalker`, `:sorcery`), and
+  `{:controlled_by, :you | :opponent}`, recursing through proper `:and` / `:or`
+  lists, `:not`, and `:source_matches`.
   """
   @spec normalize(term()) :: term()
   def normalize(:any_target), do: @any_target
@@ -54,7 +75,11 @@ defmodule Preme.Predicate.Match do
 
   @doc """
   Evaluates whether an object with effective characteristics `chars` matches
-  `predicate` under `ctx` (with observer/source controller in `ctx.controller_id`).
+  `pred` under `ctx` (with observer/source controller in `ctx.controller_id`).
+
+  Reads candidate controller strictly from `chars.controller_id` (Layer 2
+  effective control) and returns `false` for unrecognized predicate shapes or
+  missing required context fields.
   """
   @spec matches_object?(map(), term(), Preme.Predicate.context()) :: boolean()
   def matches_object?(_chars, :any, _ctx), do: true
@@ -68,6 +93,8 @@ defmodule Preme.Predicate.Match do
     not is_nil(oid) and oid == src
   end
 
+  # CR 400.7: Exclude the source object itself; off the battlefield, also exclude
+  # the same physical card (`entity_id`) after a zone change.
   def matches_object?(_chars, :other, ctx) do
     oid = Map.get(ctx, :object_id)
     src = Map.get(ctx, :source_object_id)
@@ -202,7 +229,9 @@ defmodule Preme.Predicate.Match do
     not Map.get(ctx, :face_down?, false) and CardDefinition.has_adventure?(Map.get(ctx, :base))
   end
 
-  # CR 115.3 / CR 601.2c: Cross-slot distinctness ("other targets").
+  # CR 115.3 / CR 601.2c: Cross-slot distinctness ("another target ...").
+  # Always reads `chosen_targets` so CR 608.2b revalidation preserves distinctness
+  # relative to the originally chosen targets.
   def matches_object?(_chars, {:not_in_slot, slot_id}, ctx) when is_atom(slot_id) do
     oid = Map.get(ctx, :object_id)
     prior_refs = ctx |> Map.get(:chosen_targets, %{}) |> Map.get(slot_id, []) |> List.wrap()
@@ -210,7 +239,9 @@ defmodule Preme.Predicate.Match do
   end
 
   # CR 601.2c / CR 608.2b: Cross-slot attachment ("attached to that creature").
-  # Uses `valid_targets` during 608.2b revalidation (falling back to `chosen_targets` during 601.2c/115.7d).
+  # Prefers `valid_targets` (CR 608.2b revalidation) then `targets` (effect resolution)
+  # without falling back to `chosen_targets`, so an upstream target that became illegal
+  # cannot satisfy this slot; falls back to `chosen_targets` only during target selection.
   def matches_object?(_chars, {:attached_to_slot, slot_id}, ctx) when is_atom(slot_id) do
     attached_to = Map.get(ctx, :attached_to)
 
@@ -450,7 +481,8 @@ defmodule Preme.Predicate.Match do
     has_keyword_entry?(keywords, kw)
   end
 
-  # Targeting supplies the current source power or its last known value.
+  # CR 608.2h: Caller supplies the source's current power (or last-known power if
+  # departed) in `ctx.source_power`.
   def matches_object?(chars, {:stat_cmp, :power, :lt, {:source_stat, :power}}, ctx) do
     case Map.get(ctx, :source_power) do
       n when is_integer(n) -> matches_object?(chars, {:stat_cmp, :power, :lt, n}, ctx)
@@ -471,7 +503,7 @@ defmodule Preme.Predicate.Match do
     end
   end
 
-  # D16: Read candidate controller strictly from effective Characteristics.
+  # CR 613.1b: Read candidate controller strictly from effective Characteristics.
   def matches_object?(%{controller_id: ctrl}, {:controller, :you}, %{controller_id: you}) do
     not is_nil(you) and not is_nil(ctrl) and ctrl == you
   end
@@ -485,13 +517,14 @@ defmodule Preme.Predicate.Match do
     not is_nil(tp) and not is_nil(ctrl) and ctrl == tp
   end
 
-  # CR 608.2b (avoiding PIE #11): During resolution (`ctx[:targets]` or `ctx[:valid_targets]`),
-  # read strictly from valid targets and never fall back to `ctx[:chosen_targets]`; use
-  # `ctx[:chosen_targets]` only during CR 601.2c / 603.3d target selection.
   def matches_object?(%{controller_id: ctrl}, {:controller, {:player, pid}}, _ctx) do
     not is_nil(ctrl) and ctrl == pid
   end
 
+  # CR 608.2b: During revalidation (`ctx[:valid_targets]`) or effect execution
+  # (`ctx[:targets]`), read strictly from live valid targets and never fall back
+  # to `ctx[:chosen_targets]` when an upstream slot has no surviving targets.
+  # Consult `ctx[:chosen_targets]` only during CR 601.2c / CR 603.3d selection.
   def matches_object?(%{controller_id: ctrl}, {:controller, {:slot, slot_id}}, ctx)
       when is_atom(slot_id) and not is_nil(ctrl) do
     slot_map =
@@ -530,7 +563,12 @@ defmodule Preme.Predicate.Match do
   defp object_names(_), do: []
 
   @doc """
-  Evaluates whether player `pid` matches `predicate` under `ctx`.
+  Evaluates whether player `pid` matches `pred` under `ctx`.
+
+  Supports `:any`, `:player`, `:opponent`, `:controller`, `:any_target`,
+  `{:not_in_slot, slot_id}` (checked against `ctx[:chosen_targets]`),
+  `{:or, preds}`, and non-empty `{:and, preds}`. Returns `false` for object-only
+  or unrecognized predicates.
   """
   @spec matches_player?(Player.id(), term(), Preme.Predicate.context()) :: boolean()
   def matches_player?(_pid, :any, _ctx), do: true
@@ -564,8 +602,9 @@ defmodule Preme.Predicate.Match do
   def matches_player?(_pid, _other, _ctx), do: false
 
   @doc """
-  Returns `true` if `predicate` can match an object on `:stack` (used by
-  CR 603.3d pre-removal before `:order_triggers`).
+  Returns `true` if `pred` (after normalization) can match an object on `:stack`.
+
+  Used during CR 603.3d trigger pre-filtering before `:order_triggers`.
   """
   @spec can_match_stack?(term()) :: boolean()
   def can_match_stack?(pred) do
@@ -586,7 +625,8 @@ defmodule Preme.Predicate.Match do
 
   defp do_can_match_stack?(_), do: false
 
-  # CR 702.11e: "Hexproof from [quality]" is a hexproof ability.
+  # Parameterized keyword families match both bare atoms and their tagged tuple
+  # forms (e.g. CR 702.11e: hexproof from a quality is still a hexproof ability).
   defp has_keyword_entry?(keywords, :hexproof) do
     Enum.any?(keywords, fn
       :hexproof -> true

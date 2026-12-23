@@ -1,20 +1,26 @@
 defmodule Preme.Layers.ControlReconciler do
   @moduledoc """
-  Detects control changes produced by layer-2 effects (CR 613.1b) after each event
-  batch and turns them into `%Preme.Events.ControlChanged{}` events (from the idea
-  of `Pie.Layers.ControlReconciler`, D16, but pure and event-based).
+  Detects control changes produced by layer-2 continuous effects (CR 613.1b) after each
+  event batch and returns pure `%Preme.Events.ControlChanged{}` events for
+  `Preme.EventPipeline` to execute.
 
-  `obj.controller_id` stays the default controller set as the object entered
-  (CR 110.2); the effective controller is `Characteristics` layer-2 output. Each
-  battlefield permanent remembers the controller the last reconciliation saw
-  (`observed_controller_id`). A difference is a control change. This module only
-  detects changes; `EventPipeline` executes each `ControlChanged` (all mutations go
-  through events), which:
-    * resets continuous control for summoning sickness (CR 302.6), so control lost
-      and regained in one turn still leaves a creature sick until its controller's
+  `obj.controller_id` stays the default controller set when the permanent entered the
+  battlefield (CR 110.2), while the effective controller is the layer-2 output of
+  `Preme.Characteristics`. Each battlefield permanent records the last reconciled
+  controller in `observed_controller_id` (falling back to `controller_id` when `nil`).
+  Any mismatch produces a `%Preme.Events.ControlChanged{}` event.
+
+  This module performs pure detection only; `Preme.EventPipeline` applies every state
+  mutation by executing each event, which:
+
+    * updates `observed_controller_id` and resets continuous control for summoning
+      sickness (CR 302.6), so losing and regaining control in one turn still leaves a
+      creature unable to attack or use tap abilities without haste until its controller's
       next turn;
     * removes the permanent from combat (CR 506.4);
-    * leaves attachments alone (CR 303.4e, CR 301.5).
+    * expires floating `{:until_control_changes, _}` continuous effects locked onto the
+      permanent;
+    * leaves attachments undisturbed (CR 303.4e, CR 301.5).
   """
 
   alias Preme.Characteristics
@@ -25,8 +31,12 @@ defmodule Preme.Layers.ControlReconciler do
   alias Preme.Zones
 
   @doc """
-  Returns a `%Events.ControlChanged{}` for every battlefield permanent whose
-  effective (layer-2) controller differs from the one last observed.
+  Returns a `%Preme.Events.ControlChanged{}` event for every battlefield permanent whose
+  effective layer-2 controller differs from its last observed controller.
+
+  Skips full characteristic evaluation when the battlefield is empty or when no layer-2
+  effects are active and every battlefield permanent's observed controller already equals
+  its default `controller_id`.
   """
   @spec detect(GameState.t()) :: [Events.event()]
   def detect(%GameState{} = state) do

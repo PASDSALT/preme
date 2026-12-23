@@ -1,7 +1,31 @@
 defmodule Preme.RuleEffects.SpecialRules do
-  @moduledoc false
+  @moduledoc """
+  Sub-struct embedded in `%Preme.RuleEffects{special_rules: ...}` grouping specialized
+  combat restrictions, block-capacity modifiers, and keyword/special-action cost and
+  timing rules so the top-level `%Preme.RuleEffects{}` struct remains compact.
+  """
+
   alias Preme.GameObject
 
+  @typedoc """
+  Specialized CR 613.11 rule-effect aggregates.
+
+  * `:cant_attack_alone`, `:cant_block_alone` — attacker/blocker object IDs that cannot
+    attack or block without at least one other creature.
+  * `:max_one_blocker` — attacker object IDs that can be blocked by at most one creature.
+  * `:extra_blocks` — map of blocker object ID to additional attackers it may block
+    (`non_neg_integer()` or `:infinity`).
+  * `:morph_cost_increases` — global mana cost increases applied to morph/megamorph
+    turn-face-up costs.
+  * `:foretell_cost_reductions` — per-player mana reductions for the `{2}` foretell
+    exile action.
+  * `:foretell_any_turn` — players allowed to foretell cards on any player's turn.
+  * `:ability_cost_reductions` — mana reductions keyed by
+    `{:cycling | :ninjutsu | :buyback | :dash, player_id | :all}`.
+  * `:cant_attack_player` — map of attacker object ID to forbidden defending player IDs.
+  * `:cant_attack_planeswalkers_of` — map of attacker object ID to player IDs whose
+    planeswalkers it cannot attack.
+  """
   @type t :: %__MODULE__{
           cant_attack_alone: MapSet.t(GameObject.object_id()),
           cant_block_alone: MapSet.t(GameObject.object_id()),
@@ -33,9 +57,14 @@ end
 
 defmodule Preme.RuleEffects do
   @moduledoc """
-  Typed CR 613.10–613.11 game-rule continuous effects evaluated once per
-  `Preme.Layers.evaluate_snapshot/1` pass, with an O(1) empty constant on
-  vanilla boards (ported subset of `Pie.RuleEffects`, D16).
+  Typed container for CR 613.10 (player-affecting) and CR 613.11 (game-rule-modifying)
+  continuous effects evaluated once per `Preme.Layers.evaluate_snapshot/1` pass.
+
+  When no static or floating rule effects are active, `Preme.Layers` returns `empty/0`
+  directly in O(1). Callers query combat restrictions and requirements, player keywords
+  and win/loss/life/hand-size rules, spell and ability cost/timing/play permissions,
+  counterability and regeneration locks, and top-of-library visibility through the helper
+  functions in this module.
   """
 
   alias Preme.GameObject
@@ -44,6 +73,24 @@ defmodule Preme.RuleEffects do
 
   alias Preme.RuleEffects.SpecialRules
 
+  @typedoc """
+  Aggregated CR 613.10 and CR 613.11 rule effects for a single game state snapshot.
+
+  Groups include:
+
+  * Combat attack/block restrictions and requirements (`:cant_attack`, `:cant_block`,
+    `:must_attack`, `:must_attack_player`, `:must_be_blocked`, `:cant_be_blocked_by`,
+    `:can_block_shadow_as_shadow`, `:can_block_shadow_ignore`, `:can_block_only`,
+    `:cant_block_attackers`, `:cant_block_objects`, `:ignored_landwalks`).
+  * Player properties and game-rule limits (`:player_keywords`, `:cant_lose`, `:cant_win`,
+    `:cant_gain_life`, `:no_max_hand_size`, `:extra_land_plays`, `:cant_cycle`,
+    `:top_of_library_viewers`).
+  * Casting, activation, untap, and resolution modifiers (`:cost_modifiers`,
+    `:alt_cost_permissions`, `:play_permissions`, `:conditional_flash`,
+    `:mana_of_any_type_spells`, `:blocked_non_mana_names`, `:doesnt_untap_in_untap_step`,
+    `:cant_be_countered_ids`, `:cant_be_countered_filters`, `:cant_be_regenerated`).
+  * `:special_rules` — embedded `t:Preme.RuleEffects.SpecialRules.t/0` sub-struct.
+  """
   @type t :: %__MODULE__{
           cant_attack: MapSet.t(GameObject.object_id()),
           cant_block: MapSet.t(GameObject.object_id()),
@@ -171,7 +218,11 @@ defmodule Preme.RuleEffects do
     Map.get(map, object_id, MapSet.new())
   end
 
-  @doc "CR 613.10 / CR 702.11c: Returns `true` if player `pid` has keyword `kw` (e.g. hexproof)."
+  @doc """
+  Returns `true` if player `pid` has keyword entry `kw` (such as `:hexproof`, `:shroud`,
+  or `{:protection, pred}`) from a CR 613.10 player-affecting continuous effect
+  (CR 702.11c).
+  """
   @spec player_has_keyword?(t(), term(), atom()) :: boolean()
   def player_has_keyword?(%__MODULE__{player_keywords: map}, pid, kw) do
     case Map.get(map, pid) do
@@ -186,7 +237,7 @@ defmodule Preme.RuleEffects do
     MapSet.member?(set, kw)
   end
 
-  @doc "CR 509.1b limits the number of declared blockers for this attacker to one."
+  @doc "CR 509.1b / CR 613.11: Returns `true` if `id` can be blocked by at most one creature."
   @spec max_one_blocker?(t(), GameObject.object_id()) :: boolean()
   def max_one_blocker?(%__MODULE__{special_rules: %{max_one_blocker: set}}, id),
     do: MapSet.member?(set, id)
@@ -205,8 +256,9 @@ defmodule Preme.RuleEffects do
 
   @doc """
   CR 702.29a / CR 118.7a–d: Applies all cycling cost reductions controlled by `player_id`
-  to `mana_cost` (reducing matching colored/colorless mana first and excess generic mana).
-  Must be called after CR 601.2b X and hybrid choices are resolved.
+  to `cost`, reducing matching colored or colorless mana first and excess generic mana.
+
+  Must be called after CR 601.2b X and hybrid mana choices are resolved.
   """
   @spec apply_cycling_cost_reductions(t(), term(), Preme.ManaCost.normalized()) ::
           Preme.ManaCost.normalized()
@@ -229,8 +281,10 @@ defmodule Preme.RuleEffects do
 
   @doc """
   CR 702.49a / CR 118.7a–d: Applies all ninjutsu cost reductions controlled by `player_id`
-  to `mana_cost` (reducing generic mana only unless a colored reduction is present).
-  Must be called after CR 601.2b X and hybrid choices are resolved.
+  to `cost` via `Preme.ManaCost.apply_reduction/2` (reducing generic mana unless a
+  colored/colorless reduction is present).
+
+  Must be called after CR 601.2b X and hybrid mana choices are resolved.
   """
   @spec apply_ninjutsu_cost_reductions(t(), term(), Preme.ManaCost.normalized()) ::
           Preme.ManaCost.normalized()
@@ -261,8 +315,8 @@ defmodule Preme.RuleEffects do
   end
 
   @doc """
-  CR 702.27a / CR 118.7: Applies all buyback cost reductions to the mana portion of
-  a buyback cost (reducing generic mana, floored at `{0}`).
+  CR 702.27a / CR 118.7: Applies all global buyback cost reductions (`{:buyback, :all}`)
+  to `cost` via `Preme.ManaCost.apply_reduction/2`.
   """
   @spec apply_buyback_cost_reductions(t(), Preme.ManaCost.normalized()) ::
           Preme.ManaCost.normalized()
@@ -276,7 +330,7 @@ defmodule Preme.RuleEffects do
 
   @doc """
   CR 702.109a / CR 118.7: Applies all dash cost reductions controlled by `player_id`
-  to `mana_cost` (reducing generic mana unless colored reduction is specified).
+  to `cost` via `Preme.ManaCost.apply_reduction/2`.
   """
   @spec apply_dash_cost_reductions(t(), term(), Preme.ManaCost.normalized()) ::
           Preme.ManaCost.normalized()
@@ -424,9 +478,13 @@ defmodule Preme.RuleEffects do
   end
 
   @doc """
-  CR 509.1b / CR 613.11: Returns `false` if any continuous evasion restriction on
-  `attacker_id` forbids `blocker_id` (with `blocker_chars` and `blocker_ctx`) from
-  blocking it.
+  CR 509.1b / CR 613.11: Returns `false` if any attacker-side evasion restriction in
+  `cant_be_blocked_by` on `attacker_id` forbids a blocker with `blocker_chars` and
+  `blocker_ctx` from blocking it.
+
+  When `chars_map` is provided, supplies the restriction source's post-layer power as
+  `:source_power` in the predicate context for power-comparing evasion filters.
+  For blocker-side restrictions, see `blocker_can_block_attacker?/5`.
   """
   @spec can_block_attacker?(
           t(),
@@ -464,8 +522,12 @@ defmodule Preme.RuleEffects do
   end
 
   @doc """
-  CR 601.3 / CR 305.2: Returns all active `play_permissions` that allow `player_id`
-  to play or cast `obj` (with `chars`) from its current zone in `state`.
+  CR 601.3 / CR 305.2: Returns all active `play_permissions` allowing `player_id` to
+  play or cast `obj` (with `chars`) from its current zone in `state`.
+
+  Filters by allowed players, `:only_on_your_turn?`, supported `:from` zones
+  (`:your_graveyard`, `:graveyard`, `:exile`, `:your_top_of_library`), and either locked
+  `:affected` object IDs or the permission's object predicate `:filter`.
   """
   @spec matching_play_permissions(t(), map(), term(), GameObject.t(), map()) :: [map()]
   def matching_play_permissions(%__MODULE__{play_permissions: []}, _state, _pid, _obj, _chars),
@@ -610,6 +672,7 @@ defmodule Preme.RuleEffects do
       ) do
     entries
     |> Enum.filter(fn entry ->
+      # Evaluate pre-cast cards as if on `:stack` so spell-oriented filters match.
       MapSet.member?(entry.players, player_id) and
         Predicate.matches_object?(
           chars,
@@ -669,6 +732,7 @@ defmodule Preme.RuleEffects do
         chars
       ) do
     Enum.any?(entries, fn entry ->
+      # Evaluate pre-cast cards as if on `:stack` so spell-oriented filters match.
       MapSet.member?(entry.players, player_id) and
         Predicate.matches_object?(
           chars,

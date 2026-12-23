@@ -1,17 +1,34 @@
 defmodule Preme.Characteristics do
   @moduledoc """
-  Single read boundary for querying an object's effective characteristics (D16).
+  Single read boundary for querying effective object characteristics and active
+  game-rule continuous effects.
 
-  All rules logic, combat calculations, state-based actions, and projections
-  query effective characteristics through this module rather than reading
-  `obj.base` or `obj.controller_id` directly.
+  Rules logic, combat calculations, targeting, state-based actions, and
+  projections query effective values through this module rather than inspecting
+  `obj.base` or `obj.controller_id` directly:
 
-  Computes CR 305.6 intrinsic basic-land mana abilities dynamically for objects
-  with the land card type and a basic land type in every zone (functioning only
-  on `:battlefield` per CR 113.6), derives CR 605.1a mana-ability status structurally from cost,
-  target, and effect data (avoiding PIE finding #8), applies general CR 122.1a
-  `±X/±Y` P/T counters in any zone (avoiding PIE finding #5), and serves as the
-  seam where CR 613 Layers 1–7 plug in.
+    * **Effective evaluation:** `get/2`, `get!/2`, `all/1`, `snapshot/1`,
+      `rule_effects/1`, and `battlefield_for/2` delegate to `Preme.Layers`,
+      which applies CR 613 continuous-effect layers (Layers 1–7), CR 613.10–613.11
+      rule effects, and process-local snapshot caching.
+    * **Characteristic and keyword queries:** `summoning_sick?/2`,
+      `summoning_sick_for?/2`, `suspended?/2`, `has_keyword?/3`,
+      `keyword_in_set?/2`, `landwalk_keywords/0`, `matches_landwalk?/2`,
+      `total_toxic_value/1`, `has_protection_keyword?/1`, `protected_from?/4`,
+      and `unattachable?/1`.
+    * **Structural ability classification:** derives CR 113.6 functioning zones
+      (`source_zones/2`, `functions_in_zone?/3`, plus CR 113.6e / 601.3d
+      self-flash helpers), CR 606.2 loyalty-ability status (`loyalty_ability?/1`),
+      and CR 605.1a activated mana-ability status (`mana_ability?/1`) directly
+      from ability IR rather than stored boolean flags.
+    * **Intrinsic and synthesized abilities:** builds CR 305.6 intrinsic
+      basic-land mana abilities (`basic_land_mana_map/0` and internal layer
+      helpers) and expands keyword abilities into per-instance triggered,
+      replacement, and activated abilities for `Preme.Layers`.
+    * **Counter-kind validation (CR 122.1):** parses general `±X/±Y` P/T
+      counters for layer evaluation and validates supported permanent and player
+      counter kinds (`valid_permanent_counter_kind?/1`,
+      `valid_player_counter_kind?/1`, `valid_counter_kind_slot?/1`).
   """
 
   alias Preme.CardDefinition
@@ -54,8 +71,11 @@ defmodule Preme.Characteristics do
   def landwalk_keywords, do: @landwalk_keywords
 
   @doc """
-  CR 702.62b: A card is suspended iff it is in `:exile`, has a `:suspend` ability,
-  and has at least one `"time"` counter on it.
+  CR 702.62b: Returns `true` iff the object is a face-up card in `:exile` with a
+  `:suspend` ability and at least one `"time"` counter on it.
+
+  Accepts either `(state, object_id)` or a pre-evaluated `(obj, chars)` pair.
+  Returns `false` for unknown object IDs.
   """
   @spec suspended?(GameState.t() | GameObject.t(), GameObject.object_id() | t()) :: boolean()
   def suspended?(%GameState{} = state, object_id) when is_integer(object_id) do
@@ -78,7 +98,10 @@ defmodule Preme.Characteristics do
   def suspended?(_obj, _chars), do: false
 
   @doc """
-  CR 702.14c: Returns `true` when `chars` is a land matching landwalk keyword `kw`.
+  CR 702.14c: Returns `true` when `chars` has the `:land` card type and matches
+  the quality required by landwalk keyword `kw` (basic land subtype, `:artifact`
+  type, non-`:basic` or `:legendary` supertype, or `:snow` with `"Forest"` or
+  `"Swamp"`).
   """
   @spec matches_landwalk?(t(), atom()) :: boolean()
   def matches_landwalk?(%__MODULE__{types: types} = chars, kw) do
@@ -124,6 +147,12 @@ defmodule Preme.Characteristics do
 
   @all_zone_kinds [:battlefield, :hand, :graveyard, :exile, :stack, :library, :command]
 
+  @typedoc """
+  An ability map carried by a card definition, object, or evaluated
+  `t:Preme.Characteristics.t/0` (printed, granted, intrinsic basic-land, or
+  synthesized from a keyword ability). `:id` and `:kind` are required; remaining
+  fields depend on `:kind`.
+  """
   @type ability :: %{
           required(:id) => term(),
           required(:kind) =>
@@ -186,6 +215,24 @@ defmodule Preme.Characteristics do
           optional(:granted?) => boolean()
         }
 
+  @typedoc """
+  Effective characteristics of a `Preme.GameObject` after continuous effects
+  (CR 613).
+
+    * `name` — primary object name (`""` for nameless face-down objects).
+    * `names` — `nil` for standard single-named objects, `[]` for nameless
+      face-down objects, or the list of half names for split cards.
+    * `mana_cost` / `mana_value` — effective mana cost (or `nil`) and derived
+      integer mana value (CR 202.3).
+    * `supertypes` / `types` / `subtypes` / `colors` — effective type line and
+      color set.
+    * `power` / `toughness` / `loyalty` / `defense` — effective numeric or
+      unmodified stat values (`nil` when inapplicable to the object's types).
+    * `keywords` — `MapSet` of effective keyword entries.
+    * `abilities` — effective ability maps, including printed, granted,
+      intrinsic basic-land, and synthesized keyword abilities.
+    * `controller_id` — effective controller after Layer 2 control effects.
+  """
   @type t :: %__MODULE__{
           name: String.t(),
           names: [String.t()] | nil,
@@ -228,20 +275,56 @@ defmodule Preme.Characteristics do
                       elem(keyword, 0) == :casualty)
 
   @doc """
-  CR 113.6: Derives the zone kind(s) in which `ability` functions structurally from
-  its IR rather than per-card metadata (mirroring CR 605.1a `mana_ability?/1`):
-    * CR 113.6p: Emblems carry explicit `source_zones: [:command]`.
-    * CR 113.6a / 604.3: CDAs (`{:layer7a, {:set_pt_cda, _}}`, `:changeling`) function in all zones.
-    * CR 113.6d–f / 702.33a / 601.2b: `:cast_permission` functions in all zones;
-      `:flashback` in `[:graveyard]`; `:kicker`, `:cost_reduction`, `:additional_cost`,
-      and `:alternative_cost` function on `[:stack]` (CR 702.33a, 113.6d);
-      `:cast_restriction` and `:conditional_flash_cost` function on `:stack` and castable zones (CR 113.6e).
-    * CR 113.6j / 113.6m: Activated abilities with `{:exile_from_graveyard, :self}` cost, or
-      activated/triggered abilities whose reachable effect moves `:self` out of `:graveyard`
-      (`{:move_zone, :self, _, %{from: :graveyard}}`)—except triggers whose own condition puts
-      `:self` into a graveyard (`:dies` or Aura attached-creature `:dies`)—function only in
-      `[:graveyard]`.
-    * Default (CR 113.6): `:spell` on `[:stack]`, everything else on `[:battlefield]`.
+  CR 113.6: Derives the zone kind(s) in which `ability` functions structurally
+  from its IR rather than per-card zone annotations (mirroring `mana_ability?/1`).
+
+    * **Emblems (CR 113.6p):** explicit `source_zones: [:command]` takes
+      precedence and returns `[:command]`.
+    * **Pre-game / opening-hand:** `:opening_hand` functions in `[:hand]`
+      (CR 103.6 / CR 113.6i); `:deck_rule` returns `[]`.
+    * **Casting / alternative-cost / special-action abilities:**
+      `:cast_permission`, `:bestow`, `:dash`, `:morph`, and `:disguise` function
+      in all zones; `:flashback` in `[:graveyard]` (CR 702.34a); `:madness` in
+      `[:hand]` (CR 702.35a); `:foretell`, `:plot`, and `:suspend` in
+      `[:hand, :exile]`; `:spell`, `:kicker` (CR 702.33a), `:buyback`
+      (CR 702.27a), `:cost_reduction`, `:additional_cost`, and `:alternative_cost`
+      on `[:stack]` (CR 113.6d, CR 601.2b); `:cast_restriction`,
+      `:conditional_flash_cost`, and `:conditional_flash_sacrifice` on `:stack`
+      and castable zones `[:stack, :hand, :graveyard, :exile, :library]`
+      (CR 113.6e).
+    * **Keyword abilities:** `:changeling` and `:devoid` function in all zones
+      (CR 113.6a / CR 604.3); `:conspire` and `{:casualty, _}` on `[:stack]`;
+      `:jump_start` in `[:graveyard, :stack]`; `:retrace` and `{:dredge, _}` in
+      `[:graveyard]`; `:aftermath` in all zones; `:fuse` in `[:hand, :stack]`;
+      `{:squad, _}`, `{:offspring, _}`, `:cascade`, `:storm`, `:rebound`,
+      `:convoke`, `:improvise`, `:delve`, and `:split_second` in
+      `[:stack, :battlefield]`; other keywords on `[:battlefield]`.
+    * **Static abilities:** P/T characteristic-defining abilities function in
+      all zones (CR 113.6a / CR 604.3); `{:rule, :cant_be_countered}` and pure
+      self-flash static abilities (`pure_self_flash_static?/1`) function on
+      `[:stack]` (CR 113.6e); otherwise explicit `:source_zones` or
+      `[:battlefield]`.
+    * **Replacement effects (CR 113.6b / CR 614.1a):** self-to-graveyard-from-anywhere
+      replacements function in all zones; self-discard replacements function in
+      `[:hand]`.
+    * **Activated abilities (CR 113.6j / CR 113.6m):** `unearth?: true` and
+      `encore?: true` function in `[:graveyard]`; `ninjutsu?: true` functions in
+      `[:hand]`; otherwise ordered cost elements and reachable effect ops are
+      analyzed to detect moving `:self` out of `:graveyard` or `:hand` before any
+      earlier cost or op places `:self` there.
+    * **Triggered abilities (CR 113.6m):** self-`:cycled` triggers function in
+      all zones (CR 702.29a); triggers whose own event puts `:self` into a
+      graveyard (`:dies` on `:self`, or an Aura's `:dies` / `:leaves_battlefield`
+      trigger referencing `:attached`) fall back to explicit `:source_zones` or
+      `[:battlefield]`; otherwise effect ops are inspected for moving `:self` out
+      of `:graveyard` or `:hand`.
+    * **Default (CR 113.6):** explicit non-empty `:source_zones` if present,
+      otherwise `[:battlefield]`.
+
+  ## Options
+
+    * `:subtypes` — the source object's subtypes (used to detect Aura triggers).
+    * `:aura?` — boolean shortcut equivalent to `"Aura" in subtypes`.
   """
   @spec source_zones(map(), keyword()) :: [atom()]
   def source_zones(ability, opts \\ [])
@@ -386,9 +469,12 @@ defmodule Preme.Characteristics do
   def self_flash_granting_static?(_), do: false
 
   @doc """
-  CR 601.3d: Returns `true` iff any of `abilities` is an object's own static
-  ability granting itself `:flash` whose condition is currently met for
-  `player_id` casting `obj`.
+  CR 601.3d: Returns `true` iff any ability in `abilities` (including members of
+  a `:static_group`) is a self-flash-granting static ability whose condition is
+  `nil` (unconditional) or evaluates to `true` for `player_id` casting `obj`.
+
+  Reuses `snapshot.chars` when `snapshot` is supplied; otherwise evaluates all
+  effective characteristics via `Preme.Layers.evaluate_all/1`.
   """
   @spec self_conditional_flash_met?(
           GameState.t(),
@@ -494,7 +580,10 @@ defmodule Preme.Characteristics do
   defp self_cycled_trigger?({:any_of, evs}, :self) when is_list(evs), do: :cycled in evs
   defp self_cycled_trigger?(_, _), do: false
 
-  @doc "CR 113.6: Returns `true` iff `ability` functions while its object is in `zone_kind`."
+  @doc """
+  CR 113.6: Returns `true` iff `ability` functions while its object is in
+  `zone_kind`. Passes `opts` (`:subtypes` / `:aura?`) through to `source_zones/2`.
+  """
   @spec functions_in_zone?(map(), atom(), keyword()) :: boolean()
   def functions_in_zone?(ability, zone_kind, opts \\ [])
       when is_map(ability) and is_atom(zone_kind) and is_list(opts) do
@@ -545,6 +634,8 @@ defmodule Preme.Characteristics do
     walk_hand_effect(Map.get(ab, :effect), false) == :from_hand
   end
 
+  # CR 113.6m: Walk the effect AST tracking whether an earlier op already moved
+  # :self into :hand; sibling branches do not leak `put_in_hand?` across branches.
   defp walk_hand_effect(nil, put_in_hand?), do: {:ok, put_in_hand?}
 
   defp walk_hand_effect({:seq, ops}, put_in_hand?) when is_list(ops) do
@@ -778,8 +869,9 @@ defmodule Preme.Characteristics do
   defp pred_requires_attached?(_), do: false
 
   @doc """
-  CR 606.2 / PIE finding #8: Derives loyalty-ability status structurally from the
-  presence of a `{:loyalty, _}` cost element (never a trusted boolean flag).
+  CR 606.2: Derives loyalty-ability status structurally from the presence of a
+  `{:loyalty, _}` cost element on an `:activated` ability rather than from a
+  stored boolean flag.
   """
   @spec loyalty_ability?(ability()) :: boolean()
   def loyalty_ability?(%{kind: :activated} = ability) do
@@ -790,13 +882,18 @@ defmodule Preme.Characteristics do
 
   @doc """
   CR 605.1a (2026-11-06): Derives activated mana-ability status structurally
-  from `kind`, `targets`, `cost`, and `effect` (never a trusted boolean flag),
-  ignoring non-self replacement effects:
-    1. does not require a target (`targets` empty);
-    2. could add mana to a player's mana pool when it resolves;
-    3. is not a loyalty ability (no `{:loyalty, _}` cost);
-    4. neither its cost nor its effect moves any card to or from a library (the body of
-       a delayed trigger it creates is another ability's, CR 603.7, and is not read).
+  from `kind`, `targets`, `cost`, and `effect` rather than from a stored boolean
+  flag, ignoring non-self replacement effects.
+
+  Returns `true` iff `ability` is `:activated` and:
+    1. does not require a target (`targets` is empty);
+    2. is not a loyalty ability (no `{:loyalty, _}` cost);
+    3. has a reachable op that could add mana to a player's mana pool;
+    4. neither its cost nor its effect moves any card to or from a library
+       (nested abilities such as delayed/reflexive triggers, granted abilities,
+       emblems, custom token specs, and copy exceptions are separate abilities
+       per CR 603.7, CR 603.12, and CR 114 and are excluded via
+       `Preme.IR.EffectScope`).
   """
   @spec mana_ability?(ability()) :: boolean()
   def mana_ability?(%{kind: :activated} = ability) do
@@ -820,9 +917,19 @@ defmodule Preme.Characteristics do
   @spec unattachable?([atom()]) :: boolean()
   def unattachable?(types), do: :creature in types or :battle in types
 
+  @doc """
+  CR 305.6: Returns the mapping from the five basic land subtypes (`"Plains"`,
+  `"Island"`, `"Swamp"`, `"Mountain"`, `"Forest"`) to their intrinsic mana color
+  atoms.
+  """
   @spec basic_land_mana_map() :: %{required(String.t()) => ManaCost.mana_type()}
   def basic_land_mana_map, do: @basic_land_mana
 
+  @doc """
+  Returns `{:ok, chars}` with the effective characteristics of `object_id` in
+  `state` (evaluated through `Preme.Layers.evaluate_object/2`), or
+  `{:error, {:unknown_object, object_id}}` if `object_id` is not present.
+  """
   @spec get(GameState.t(), GameObject.object_id()) ::
           {:ok, t()} | {:error, {:unknown_object, GameObject.object_id()}}
   def get(%GameState{} = state, object_id) do
@@ -831,29 +938,49 @@ defmodule Preme.Characteristics do
     end
   end
 
+  @doc """
+  Bang variant of `get/2`; returns effective characteristics for `object_id`
+  and raises `MatchError` if `object_id` is unknown.
+  """
   @spec get!(GameState.t(), GameObject.object_id()) :: t()
   def get!(%GameState{} = state, object_id) do
     {:ok, chars} = get(state, object_id)
     chars
   end
 
+  @doc """
+  Evaluates effective characteristics for every live object in `state` via
+  `Preme.Layers.evaluate_all/1`, returning `%{object_id => chars}`.
+  """
   @spec all(GameState.t()) :: %{optional(GameObject.object_id()) => t()}
   def all(%GameState{} = state) do
     Layers.evaluate_all(state)
   end
 
-  @doc "Evaluates all object characteristics and CR 613.11 rule effects in a single pass."
+  @doc """
+  Evaluates all effective object characteristics and CR 613.10–613.11 rule
+  effects in a single pass via `Preme.Layers.evaluate_snapshot/1` (using the
+  process-local snapshot cache).
+  """
   @spec snapshot(GameState.t()) :: Layers.snapshot()
   def snapshot(%GameState{} = state) do
     Layers.evaluate_snapshot(state)
   end
 
-  @doc "Evaluates active CR 613.11 rule effects (`:cant_attack`, `:cant_block`)."
+  @doc """
+  Evaluates active CR 613.10–613.11 game-rule continuous effects
+  (`Preme.RuleEffects.t()`) via `Preme.Layers.rule_effects/1`.
+  """
   @spec rule_effects(GameState.t()) :: RuleEffects.t()
   def rule_effects(%GameState{} = state) do
     Layers.rule_effects(state)
   end
 
+  @doc """
+  Returns all battlefield `%Preme.GameObject{}` structs controlled by
+  `player_id` according to effective `controller_id` (CR 613.1b Layer 2), in
+  battlefield zone order.
+  """
   @spec battlefield_for(GameState.t(), Player.id()) :: [GameObject.t()]
   def battlefield_for(%GameState{} = state, player_id) do
     case Zones.objects(state, :battlefield) do
@@ -869,7 +996,8 @@ defmodule Preme.Characteristics do
   @doc """
   CR 302.6 / CR 602.5a: Returns `true` if `object_id` is a creature on
   `:battlefield` without haste that has not been continuously controlled by its
-  effective controller since their most recent turn began.
+  effective controller since their most recent turn began. Returns `false` for
+  unknown object IDs.
   """
   @spec summoning_sick?(GameState.t(), GameObject.object_id()) :: boolean()
   def summoning_sick?(%GameState{} = state, object_id) do
@@ -881,6 +1009,10 @@ defmodule Preme.Characteristics do
     end
   end
 
+  @doc """
+  CR 302.6 / CR 602.5a: Pre-evaluated variant of `summoning_sick?/2` operating
+  directly on `(obj, chars)`.
+  """
   @spec summoning_sick_for?(GameObject.t(), t()) :: boolean()
   def summoning_sick_for?(%GameObject{zone: :battlefield} = obj, %__MODULE__{} = chars) do
     :creature in chars.types and
@@ -890,6 +1022,10 @@ defmodule Preme.Characteristics do
 
   def summoning_sick_for?(_obj, _chars), do: false
 
+  @doc """
+  Returns `true` if `object_id` has effective `keyword` (via `keyword_in_set?/2`),
+  or `false` if `object_id` is unknown.
+  """
   @spec has_keyword?(GameState.t(), GameObject.object_id(), atom()) :: boolean()
   def has_keyword?(%GameState{} = state, object_id, keyword) do
     case get(state, object_id) do
@@ -898,7 +1034,23 @@ defmodule Preme.Characteristics do
     end
   end
 
-  @doc "Checks keyword membership, honoring CR 702.11e (`{:hexproof_from, _}` as `:hexproof`) and `{:ward, _}` as `:ward`."
+  @doc """
+  Checks keyword membership in `kw_set`, matching both bare and parameterized
+  variants for the following keyword families:
+
+    * `:hexproof` — `:hexproof`, `{:hexproof_from, _}` (CR 702.11e)
+    * `:ward` — `:ward`, `{:ward, _}` (CR 702.21a)
+    * `:crew` — `:crew`, `{:crew, _}` (CR 702.122a)
+    * `:bushido` — `:bushido`, `{:bushido, _}` (CR 702.45a)
+    * `:soulshift` — `:soulshift`, `{:soulshift, _}` (CR 702.46a)
+    * `:protection` — `:protection`, `{:protection, _}`, `{:protection, _, _}` (CR 702.16)
+    * `:bloodthirst` — `:bloodthirst`, `:bloodthirst_x`, `{:bloodthirst, _}` (CR 702.54a–b)
+    * `:toxic` — `:toxic`, `{:toxic, _}` (CR 702.164a)
+    * `:backup` — `:backup`, `{:backup, _}` (CR 702.165a)
+    * `:cycling` — `:cycling`, `{:typecycling, _}` (CR 702.29f)
+
+  All other keywords fall back to exact `MapSet.member?/2` lookup.
+  """
   @spec keyword_in_set?(MapSet.t(term()), atom()) :: boolean()
   def keyword_in_set?(kw_set, :hexproof) do
     Enum.any?(kw_set, fn
@@ -1013,7 +1165,11 @@ defmodule Preme.Characteristics do
 
   def total_toxic_value(_), do: 0
 
-  @doc "CR 702.16: Returns `true` if `keywords` contains any protection entry."
+  @doc """
+  CR 702.16: Returns `true` if `keywords` contains any parameterized protection
+  entry (`{:protection, _}` or `{:protection, _, _}`). Used as a fast-path guard
+  before evaluating `protected_from?/4`.
+  """
   @spec has_protection_keyword?(MapSet.t(term()) | [term()]) :: boolean()
   def has_protection_keyword?(keywords) do
     Enum.any?(keywords, fn
@@ -1026,8 +1182,11 @@ defmodule Preme.Characteristics do
   @doc """
   CR 702.16a–j / CR 702.16n: Returns `true` when any protection keyword in
   `keywords` protects against the source described by `source_chars` and
-  `source_ctx`. An exempt Aura (`{:protection, pred, {:exempt, aura_oid}}`)
-  is excluded ONLY for attachment checks (`exempt_attachment_oid == aura_oid`);
+  `source_ctx`.
+
+  `{:protection, :everything}` matches unconditionally (even if `source_chars`
+  is `nil`). An exempt Aura (`{:protection, pred, {:exempt, aura_oid}}`) is
+  excluded only for attachment checks where `exempt_attachment_oid == aura_oid`;
   for targeting, damage, blocking, and non-Aura attachments, callers pass `nil`
   so CR 702.16b/e/f still apply.
   """
@@ -1055,9 +1214,11 @@ defmodule Preme.Characteristics do
   end
 
   @doc false
-  # CR 702.21a / CR 702.108a–b: Synthesizes explicit per-instance `:triggered`
-  # abilities from `:prowess` and `{:ward, cost}` entries so multiple instances
-  # trigger separately and preserve Oracle `line` / `from` metadata.
+  # Synthesizes explicit per-instance `:triggered`, `:replacement`, and
+  # `:activated` abilities from printed `:keyword` and `:suspend` entries (called
+  # by `Preme.Layers.Base`, `Preme.Layers.CardMeta`, and
+  # `Preme.Templates.RuntimeSemantics`) so multiple instances trigger or apply
+  # independently and preserve card-text `line` metadata.
   @spec synthesize_keyword_triggers([ability()]) :: [ability()]
   def synthesize_keyword_triggers(abilities) when is_list(abilities) do
     Enum.flat_map(abilities, fn
@@ -1084,6 +1245,9 @@ defmodule Preme.Characteristics do
   def synthesize_keyword_triggers(_), do: []
 
   @doc false
+  # CR 702.62a: Synthesizes the two `:exile` triggered abilities for `:suspend`
+  # (upkeep time-counter removal and cast-on-last-counter-removed), stamping
+  # provenance when granted by another object (`from_oid`, `from_opts`).
   @spec synthesize_suspend_triggers(term(), pos_integer(), term(), keyword()) :: [ability()]
   def synthesize_suspend_triggers(ab_id, line, from_oid, from_opts \\ []) do
     [
@@ -1117,10 +1281,15 @@ defmodule Preme.Characteristics do
   end
 
   @doc false
+  # Synthesizes the runtime `:triggered`, `:replacement`, or `:activated` ability
+  # map(s) for a single keyword entry, stamping provenance (`from_object_id`,
+  # `from_entity_id`, `from_line`) when granted by a continuous effect in
+  # `Preme.Layers`.
   @spec synthesize_single_keyword_trigger(term(), term(), pos_integer(), term(), keyword()) ::
           [ability()]
   def synthesize_single_keyword_trigger(kw, trig_id, line, from_oid, from_opts \\ [])
 
+  # CR 702.108a–b: Prowess triggers whenever its controller casts a noncreature spell.
   def synthesize_single_keyword_trigger(:prowess, trig_id, line, from_oid, from_opts) do
     base = %{
       id: trig_id,
@@ -1333,6 +1502,8 @@ defmodule Preme.Characteristics do
     [stamp_keyword_provenance(base, from_oid, from_opts)]
   end
 
+  # CR 702.21a: Ward triggers whenever this permanent becomes the target of a
+  # spell or ability an opponent controls.
   def synthesize_single_keyword_trigger({:ward, costs}, trig_id, line, from_oid, from_opts)
       when is_list(costs) and costs != [] do
     base = %{
@@ -1350,8 +1521,8 @@ defmodule Preme.Characteristics do
     [stamp_keyword_provenance(base, from_oid, from_opts)]
   end
 
-  # CR 702.122a: Crew N synthesizes an activated ability on `:battlefield`, retaining
-  # Oracle `line` and removed by Layer 6 `:lose_all_abilities`.
+  # CR 702.122a: Crew N synthesizes an activated ability on `:battlefield`,
+  # retaining card-text `line` and removed by Layer 6 `:lose_all_abilities`.
   def synthesize_single_keyword_trigger({:crew, n}, trig_id, line, from_oid, from_opts)
       when is_integer(n) and n > 0 do
     base = %{
@@ -1402,9 +1573,9 @@ defmodule Preme.Characteristics do
     [stamp_keyword_provenance(base, from_oid, from_opts)]
   end
 
-  # CR 702.54a–c / CR 614.1c: Bloodthirst N / Bloodthirst X synthesizes one self-ETB
-  # replacement per keyword instance so multiple instances (including granted instances via
-  # CR 400.7a) apply separately and Layer 6 ability removal strips them.
+  # CR 702.54a / CR 702.54c / CR 614.1c: Bloodthirst N synthesizes one self-ETB
+  # replacement per keyword instance so multiple instances (including granted
+  # instances via CR 400.7a) apply separately and Layer 6 ability removal strips them.
   def synthesize_single_keyword_trigger({:bloodthirst, n}, trig_id, line, from_oid, from_opts)
       when is_integer(n) and n > 0 do
     base = %{
@@ -1480,6 +1651,8 @@ defmodule Preme.Characteristics do
     [stamp_keyword_provenance(base, from_oid, from_opts)]
   end
 
+  # CR 702.54b–c / CR 614.1c: Bloodthirst X synthesizes a self-ETB replacement
+  # placing X +1/+1 counters based on opponent life loss this turn.
   def synthesize_single_keyword_trigger(:bloodthirst_x, trig_id, line, from_oid, from_opts) do
     base = %{
       id: trig_id,
@@ -1900,7 +2073,8 @@ defmodule Preme.Characteristics do
     [stamp_keyword_provenance(base, from_oid, from_opts)]
   end
 
-  # CR 702.98a / CR 614.1c: Unleash's optional ETB +1/+1 counter replacement.
+  # CR 702.98a / CR 614.1c: Unleash's optional ETB +1/+1 counter replacement
+  # (its blocking restriction while a +1/+1 counter is present is enforced in combat).
   def synthesize_single_keyword_trigger(:unleash, trig_id, line, from_oid, from_opts) do
     base = %{
       id: trig_id,
@@ -1915,7 +2089,8 @@ defmodule Preme.Characteristics do
     [stamp_keyword_provenance(base, from_oid, from_opts)]
   end
 
-  # CR 702.136a / CR 614.1c: Riot's optional ETB +1/+1 counter replacement.
+  # CR 702.136a / CR 614.1c: Riot's optional ETB replacement choosing either a
+  # +1/+1 counter or haste.
   def synthesize_single_keyword_trigger(:riot, trig_id, line, from_oid, from_opts) do
     base = %{
       id: trig_id,
@@ -1977,9 +2152,10 @@ defmodule Preme.Characteristics do
   end
 
   @doc false
-  # CR 305.6: An object with the land card type and a basic land type has the
-  # intrinsic mana ability "{T}: Add {M}." in every zone; per CR 113.6 it
-  # functions only while on the battlefield (`source_zones: [:battlefield]`).
+  # CR 305.6: An object with the `:land` card type and a basic land subtype has
+  # the intrinsic mana ability `"{T}: Add {M}."` in every zone; per CR 113.6 it
+  # functions only while on `:battlefield` (`source_zones: [:battlefield]`).
+  # `_zone` is ignored because existence does not depend on the object's zone.
   @spec intrinsic_land_abilities(Zones.zone_key(), [CardDefinition.card_type()], [String.t()]) ::
           [ability()]
   def intrinsic_land_abilities(_zone, types, subtypes) do
@@ -2064,7 +2240,7 @@ defmodule Preme.Characteristics do
                                  "shadow",
                                  "trample",
                                  "vigilance",
-                                 # CR 122.1c, g–j special-rules permanent counters
+                                 # CR 122.1c, g–j special-rules counters
                                  "shield",
                                  "defense",
                                  "finality",
@@ -2208,6 +2384,9 @@ defmodule Preme.Characteristics do
 
   defp cost_moves_library_card?(cost), do: cost_element_moves_library_card?(cost)
 
+  # Bare atoms are checked against `@library_ops` for costs (e.g. `:mill`);
+  # `moves_library_card?/1` checks tuple heads instead so step atoms such as
+  # `:draw` in `{:step_begins, :draw}` do not produce false positives.
   defp cost_element_moves_library_card?(atom) when is_atom(atom),
     do: MapSet.member?(@library_ops, atom)
 

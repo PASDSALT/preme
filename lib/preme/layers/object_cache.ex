@@ -1,16 +1,23 @@
 defmodule Preme.Layers.ObjectCache do
-  @moduledoc false
-  # Process-local incremental cache over `%GameState{}.objects`.
-  #
-  # A typical game holds ~120 live `%GameObject{}` entries (of which ~85-100 sit
-  # untouched in libraries), while every single-step state transition (land tap,
-  # combat step, priority pass, card draw, spell cast) mutates only 1-2 entries.
-  # Because Erlang maps preserve pointer sharing for unmodified values, scanning
-  # `state.objects` against the previous snapshot's `entries` with `TermIdentity.same?/2`
-  # skips `CardMeta.fetch/3`, `GameObject.effective_copy_base/1`, and
-  # `Base.fast_characteristics/1` for ~99% of objects, and avoids even touching
-  # `fast_chars` when only non-characteristic fields (`tapped?`, `damage_marked`,
-  # `activations`, `observed_controller_id`, etc.) changed.
+  @moduledoc """
+  Process-local incremental summary cache over `%Preme.GameState{}.objects`, used by
+  `Preme.Layers`, `Preme.Triggers.Collection`, and `Preme.Triggers.StateTriggers`.
+
+  A live game holds ~120 `%Preme.GameObject{}` entries (most sitting untouched in
+  libraries), while each state transition updates only one or two entries. Because Erlang
+  maps preserve pointer sharing for unmodified values, diffing `state.objects` against a
+  cached snapshot via `Preme.TermIdentity.same?/2` skips `Preme.Layers.CardMeta.fetch/3`,
+  `Preme.GameObject.effective_copy_base/1`, and `Preme.Layers.Base.fast_characteristics/1`
+  for unchanged objects, and avoids modifying `fast_chars` when only non-characteristic
+  fields (`tapped?`, `damage_marked`, `activations`, `observed_controller_id`, etc.) change.
+
+  ## Cache structure
+
+  Stores a 4-slot LRU ring of `t:summary/0` maps in the process dictionary under
+  `:preme_layers_object_cache`. Each summary caches per-object fast characteristics plus
+  six incrementally maintained bitmask aggregates used to short-circuit layer evaluation,
+  control reconciliation, off-board evaluation, state triggers, and library-trigger scans.
+  """
 
   import Bitwise, only: [band: 2, bor: 2]
 
@@ -69,18 +76,21 @@ defmodule Preme.Layers.ObjectCache do
     :unearthed?
   ]
 
+  # Ratchet accessors verified by `test/preme/engine_cache_ratchets_test.exs`.
   @doc false
   def char_input_fields, do: @char_input_fields
 
   @doc false
   def non_char_fields, do: @non_char_fields
 
+  # Clears the process-local ring; invoked by `Preme.Layers.clear_caches/0`.
   @doc false
   def clear_cache do
     Process.delete(@cache_key)
     :ok
   end
 
+  # Bitmask positions stored per cached entry and aggregated into `summary()` counts/sets.
   @flag_active_static 1
   @flag_off_board_filter 2
   @flag_layer2_static 4
@@ -88,6 +98,26 @@ defmodule Preme.Layers.ObjectCache do
   @flag_state_trigger 16
   @flag_library_trigger 32
 
+  @typedoc """
+  Incrementally maintained summary of a `state.objects` map.
+
+  * `:objects` — the exact `state.objects` map reference used for O(1) pointer hits.
+  * `:entries` — per-object `{obj, fast_chars, flag_bits}` records used for diffing.
+  * `:fast_chars` — map of `object_id => %Preme.Characteristics{}` from
+    `Preme.Layers.Base.fast_characteristics/1`.
+  * `:active_static_count` — count of face-up objects that are bestowed or have a printed
+    static ability (or `:unleash`) active in their current zone kind.
+  * `:off_board_filter_count` — count of face-up objects with an active static ability
+    whose filter can match off-board objects or that can grant one.
+  * `:layer2_static_count` — count of face-up objects whose printed metadata indicates a
+    possible Layer 2 control-changing static ability.
+  * `:state_trigger_count` — count of objects whose printed metadata indicates a possible
+    `:state_trigger` ability.
+  * `:off_board_active_oids` — OID set (`%{oid => true}`) of non-battlefield/stack/command
+    objects (excluding face-down exiled cards) with an active static ability or counters.
+  * `:library_trigger_oids` — OID set (`%{oid => true}`) of face-up library objects with
+    a printed triggered ability that functions in `:library`.
+  """
   @type summary :: %{
           objects: map(),
           entries: %{
@@ -103,7 +133,12 @@ defmodule Preme.Layers.ObjectCache do
         }
 
   @doc """
-  Returns an up-to-date cached summary for `objects` (`state.objects`).
+  Returns an up-to-date `t:summary/0` for `objects` (`state.objects`).
+
+  Promotes and returns an existing ring slot on an exact map-pointer hit via
+  `Preme.TermIdentity.same?/2`. On a miss, diffs incrementally against a ring slot that
+  shares sampled object IDs (pruning removed entries), or builds a fresh summary when no
+  cached slot overlaps.
   """
   @spec sync(map()) :: summary()
   def sync(objects) when is_map(objects) do
@@ -322,6 +357,8 @@ defmodule Preme.Layers.ObjectCache do
     {fc, flags}
   end
 
+  # Computes the 6-bit summary flag mask for `obj` from its zone, status, counters, and
+  # cached `CardMeta` flags.
   defp compute_flags(%GameObject{zone: zone, face_down?: face_down?, bestowed?: bestowed?} = obj) do
     zone_kind = Zones.zone_kind(zone)
     meta = fetch_object_meta(obj, zone)

@@ -1,19 +1,30 @@
 defmodule Preme.Layers.DependencySolver do
   @moduledoc """
-  CR 613.8a–c dependency-graph SCC solver and dependency-free fast-path
-  classification for `Preme.Layers` (ported from `Pie.Layers.DependencySolver`,
-  D16 / D18 — zero `{:mfa, _}` hooks).
+  CR 613.8a–c dependency-graph sink-SCC solver and dependency-free fast-path
+  classifier for `Preme.Layers.Dependency`.
 
-  Uses Kosaraju's algorithm to compute the union of all sink strongly connected
-  components (SCCs with no outgoing dependency edges) so both independent
-  effects and minimal dependency loops are eligible simultaneously and broken by
-  CR 613.7 timestamp order.
+  Dependency edges are oriented `a -> b` when effect `a` depends on effect `b`.
+  `sink_scc_keys/2` runs Kosaraju's algorithm to return the union of all sink strongly
+  connected components (SCCs with no outgoing dependency edges outside the component).
+  Both independent effects (singleton sink SCCs) and minimal dependency loops (cyclic
+  sink SCCs) are returned together so the caller can break ties in CR 613.7 timestamp
+  order (CR 613.8b).
   """
 
   @doc """
-  Returns `true` when all effects in `effects` for `layer` are provably
-  dependency-free and can be applied directly in CR 613.7 timestamp order
-  without CR 613.8 simulation.
+  Returns `true` when `effects` for `layer` can be applied directly in CR 613.7 timestamp
+  order without running CR 613.8 pairwise dependency simulation.
+
+  Returns `true` for:
+
+    * empty or singleton effect lists in any layer;
+    * `:layer7c` groups with no effect `:condition`, no power/toughness `:stat_cmp`
+      filter predicates, and no `{:layer7c, {:modify_pt_scaled, _, _}}` modifications;
+    * `:layer6` groups with no effect `:condition`, no `:keyword` filter predicates, and
+      only keyword- or protection-granting `:layer6` modifications (`:grant_keyword`,
+      `:grant_protection`, `:grant_protection_chosen_color`).
+
+  Returns `false` for all other layers and groups.
   """
   @spec dependency_free_group?(atom(), [map()]) :: boolean()
   def dependency_free_group?(_layer, []), do: true
@@ -43,8 +54,12 @@ defmodule Preme.Layers.DependencySolver do
   def dependency_free_group?(_layer, _effects), do: false
 
   @doc """
-  Kosaraju SCC finder returning the union of all sink SCCs (SCCs with no
-  outgoing edges in `deps`).
+  Computes the union of all sink strongly connected components of the directed graph
+  `(nodes, deps)` using Kosaraju's two-pass DFS.
+
+  `deps` maps each node key `u` to the list of node keys `u` depends on (`u -> v`).
+  A component is a sink SCC when every outgoing edge from its members stays within the
+  component.
   """
   @spec sink_scc_keys([term()], %{optional(term()) => [term()]}) :: MapSet.t(term())
   def sink_scc_keys(nodes, deps) do

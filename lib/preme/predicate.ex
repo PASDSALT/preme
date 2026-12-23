@@ -1,19 +1,22 @@
 defmodule Preme.Predicate do
   @moduledoc """
-  Unified pure predicate matcher shared across targeting, continuous effects,
-  static abilities, Aura attachment checks, trigger filters, intervening-`if`
-  battlefield queries, and library searches (ported subset of `Pie.Predicate`,
-  D16 / D18 — zero `{:mfa, _}` callbacks).
+  Unified pure predicate AST and matcher shared across targeting, continuous
+  effects, static abilities, Aura attachment checks, trigger filters,
+  intervening-`if` checks, and zone or library searches.
 
-  Operates over `%Preme.Characteristics{}` (or layer working-state maps, reading
-  candidate controller exclusively from `chars.controller_id`) plus minimal object
-  metadata (`controller_id`, `source_object_id`, `object_id`, `zone`, `kind`,
-  `token?`, `attached_to_source?`, `tapped?`). Subtypes stay `String.t()` and
-  colors use `[:white, :blue, :black, :red, :green]` (zero runtime atom minting).
+  Predicates are pure data terms (no function callbacks) evaluated against
+  effective `%Preme.Characteristics{}` (or layer working-state maps, always
+  reading candidate controller strictly from `chars.controller_id`) together with
+  an evaluation `t:context/0` carrying object identity, zone, kind, combat,
+  turn-history, and target-slot metadata. Subtypes stay `String.t()` and colors
+  use the closed five-color atom set (`:white`, `:blue`, `:black`, `:red`,
+  `:green`), avoiding dynamic atom creation.
 
-  Enforces CR 109.2 (`:permanent` for battlefield permanents), CR 111.6
-  (`:token` / `:nontoken`), and CR 112.1 / 112.1a (`:spell` matches only `:stack`
-  objects with `kind in [:card, :copy]`, never `kind: :ability`).
+  Enforces core object-classification rules including CR 109.2 (`:permanent`
+  matches only `:battlefield`), CR 111.6 (`:token` / `:nontoken`), CR 108.2b
+  (`:card`), and CR 112.1 / CR 112.1a (`:spell` matches only `:stack` objects
+  with `kind in [:card, :copy]`, never abilities). Normalization and evaluation
+  are implemented by `Preme.Predicate.Match`.
   """
 
   alias Preme.CardDefinition
@@ -23,6 +26,18 @@ defmodule Preme.Predicate do
   alias Preme.Player
   alias Preme.Predicate.Match
 
+  @typedoc """
+  Evaluation context paired with effective characteristics when matching a
+  predicate against an object or player.
+
+  Carries observer/source fields (`:controller_id`, `:source_object_id`,
+  `:source_entity_id`, `:source_power`, `:x_value`, `:choices`), candidate
+  object metadata (`:object_id`, `:entity_id`, `:owner_id`, `:zone`, `:kind`,
+  `:token?`, `:tapped?`, `:face_down?`, `:attached_to`, `:attached_to_source?`,
+  `:counters`, `:base`, `:stack_data`), combat and turn-history flags,
+  target-slot maps (`:chosen_targets`, `:valid_targets`, `:targets`), and
+  stack-ability source context (`:ability_source_chars`, `:ability_source_ctx`).
+  """
   @type context :: %{
           optional(:controller_id) => Player.id() | nil,
           optional(:owner_id) => Player.id() | nil,
@@ -62,8 +77,10 @@ defmodule Preme.Predicate do
           optional(:ability_source_ctx) => context() | nil
         }
 
+  @typedoc "Numeric comparison operator for power, toughness, and mana-value predicates."
   @type cmp_op :: :eq | :neq | :lt | :lte | :gt | :gte
 
+  @typedoc "Declarative predicate AST evaluated against objects or players."
   @type t ::
           :any
           | :any_target
@@ -127,9 +144,14 @@ defmodule Preme.Predicate do
           | {:not, t()}
 
   @doc """
-  Builds a predicate context from `%Preme.GameObject{}` (or `%Preme.LKI{}`)
-  merged with caller-supplied `base_ctx` (e.g., `controller_id`,
-  `source_object_id`, `attached_to_source?`).
+  Builds a predicate `t:context/0` from a `%Preme.GameObject{}`, `%Preme.LKI{}`,
+  or plain metadata map, merged with caller-supplied `base_ctx`.
+
+  Derives identity, ownership, zone, kind, token/tapped/face-down flags,
+  effective copy base, stack data, attachment target, counters, and (when
+  `:attacking?` is present on `obj`) combat flags (`:attacking?` and
+  `:in_combat?`). Keys in `base_ctx` (such as `:controller_id`,
+  `:source_object_id`, or `:attached_to_source?`) override derived keys.
   """
   @spec context_for_object(map(), context()) :: context()
   def context_for_object(obj, base_ctx \\ %{}) when is_map(obj) and is_map(base_ctx) do
@@ -163,29 +185,30 @@ defmodule Preme.Predicate do
   end
 
   @doc """
-  Idempotently normalizes predicate shorthands into canonical `Preme.Predicate.t()`
-  AST nodes (`normalize(normalize(p)) == normalize(p)`).
+  Idempotently normalizes predicate shorthands into canonical `t:t/0` AST nodes
+  (`normalize(normalize(p)) == normalize(p)`).
   """
   @spec normalize(term()) :: term()
   defdelegate normalize(term), to: Match
 
   @doc """
-  `true` when the predicate names at most one live object, so an optional action gated by it
-  offers the player no pick among objects (CR 603.5 / CR 608.2d; `SCENARIOS.md` 2026-12-10: an
-  optional action on an object the text itself names picks nothing, and `may` answers it).
+  Returns `true` when `predicate` syntactically names at most one live object,
+  so an optional action gated by it offers a binary choice rather than picking
+  from a pool of objects (CR 603.5, CR 608.2d).
 
-  Matches `:self` (this permanent / card / Aura / Equipment, or `"it"` referring to it),
-  `:attached` (the enchanted / equipped object, or `"it"` referring to it),
-  `{:same_object, _}` (exact object identity), any proper conjunction `{:and, preds}` containing
-  one (e.g. `{:and, [:permanent, {:type, :creature}, :attached]}` for "enchanted creature"), and
-  a singleton disjunction `{:or, [single]}`. Every category / filter predicate — including
-  `:permanent`, `:other`, `:card`, `{:type, _}`, `{:not, _}`, `{:attached_to_slot, _}`,
-  `{:source_matches, _}`, and multi-branch `{:or, [_, _]}` — returns `false`: those pick from a
-  pool, so their optional actions keep their action key (`sacrifice`, `discard`, ...).
+  Matches `:self` (this permanent, card, Aura, or Equipment), `:attached` (the
+  enchanted or equipped object), `{:same_object, _}` (exact object identity),
+  any proper conjunction `{:and, preds}` containing one (such as
+  `{:and, [:permanent, {:type, :creature}, :attached]}` for "enchanted
+  creature"), and a singleton disjunction `{:or, [single]}`. Every category or
+  filter predicate — including `:permanent`, `:other`, `:card`, `{:type, _}`,
+  `{:not, _}`, `{:attached_to_slot, _}`, `{:source_matches, _}`, and
+  multi-branch `{:or, [_, _]}` — returns `false`, because those choose from a
+  candidate pool and keep their action-specific prompt key.
 
-  The classification is strictly text-driven (the predicate's shape), never board-driven
-  (`length(candidates) == 1` would misclassify "sacrifice another creature" when the player
-  happens to control only one).
+  Classification is strictly text-driven (based on predicate shape), never
+  board-driven: having only one matching creature on the battlefield does not
+  turn "sacrifice another creature" into a named single-object check.
   """
   @spec names_single_object?(term()) :: boolean()
   def names_single_object?(:self), do: true
@@ -205,20 +228,23 @@ defmodule Preme.Predicate do
 
   @doc """
   Evaluates whether an object with effective characteristics `chars` matches
-  `predicate` under `ctx` (with observer/source controller in `ctx.controller_id`).
+  `pred` under `ctx` (with observer/source controller in `ctx.controller_id`).
   """
   @spec matches_object?(map(), term(), context()) :: boolean()
   defdelegate matches_object?(chars, pred, ctx), to: Match
 
   @doc """
-  Evaluates whether player `pid` matches `predicate` under `ctx`.
+  Evaluates whether player `pid` matches `pred` under `ctx`.
   """
   @spec matches_player?(Player.id(), term(), context()) :: boolean()
   defdelegate matches_player?(pid, pred, ctx), to: Match
 
   @doc """
-  Returns `true` if `predicate` can match an object on `:stack` (used by
-  CR 603.3d pre-removal before `:order_triggers`).
+  Returns `true` if `pred` can match an object on `:stack`.
+
+  Used during CR 603.3d trigger pre-filtering to decide whether a waiting
+  trigger's targetability might depend on objects currently on the stack before
+  prompting `:order_triggers`.
   """
   @spec can_match_stack?(term()) :: boolean()
   defdelegate can_match_stack?(pred), to: Match

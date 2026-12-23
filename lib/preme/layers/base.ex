@@ -1,5 +1,25 @@
 defmodule Preme.Layers.Base do
-  @moduledoc "Builds fast characteristics and initial layer entries from printed and face-down values."
+  @moduledoc """
+  Builds fast-path `%Preme.Characteristics{}` structs and initial layer working entries
+  for `Preme.Layers`, and provides shared base-characteristic helpers used by
+  `Preme.Layers`, `Preme.Layers.CardMeta`, and `Preme.Layers.ObjectCache`.
+
+  ## Fast path vs. full layer pipeline
+
+  * `fast_characteristics/1` computes final characteristics directly from a
+    `%Preme.GameObject{}` when no continuous effects are active, combining cached
+    `Preme.Layers.CardMeta` templates with face-down rules (CR 406.3a, CR 708.2,
+    CR 702.37a, CR 702.168a), CR 305.6 intrinsic basic-land mana abilities, CR 122.1b
+    keyword counters, CR 122.1a `±X/±Y` P/T counters, CR 702.109a dash haste, CR 702.73a
+    changeling, CR 702.114a devoid, CR 702.103b bestow, CR 306.5 loyalty, CR 310.4
+    defense, and CR 202.3e `{X}` mana value on the stack.
+  * `initial_working_entry/1` builds the baseline map consumed by the full CR 613 layer
+    pipeline in `Preme.Layers`, intentionally deferring intrinsic land abilities (post
+    Layer 4), devoid color clearing (Layer 5), noncreature P/T clearing (post Layer 4),
+    and counter-derived abilities and P/T (Layers 6 and 7c) to the pipeline passes.
+    `entry_to_characteristics/1` converts the completed working entry back into a
+    `%Preme.Characteristics{}` struct.
+  """
   alias Preme.CardDefinition
   alias Preme.Characteristics
   alias Preme.GameObject
@@ -26,11 +46,13 @@ defmodule Preme.Layers.Base do
     :turned_face_up_batch_id
   ]
 
+  # Ratchet accessors read by `test/preme/engine_cache_ratchets_test.exs`.
   @doc false
   def fast_char_meta_checked_fields, do: @fast_char_meta_checked_fields
 
   @doc false
   def fast_char_meta_ignored_fields, do: @fast_char_meta_ignored_fields
+
   # CR 122.1b: Standard keyword counter names mapped to keyword atoms.
   @keyword_counter_map %{
     "flying" => :flying,
@@ -54,9 +76,12 @@ defmodule Preme.Layers.Base do
   @hexproof_from_qualities Preme.QualityPredicates.hexproof(:counter)
 
   @doc """
-  CR 702.103b / CR 702.103d: Returns `chars` transformed into its bestowed Aura
-  characteristics (removing `:creature` and creature subtypes, adding `"Aura"` and
-  `Enchant creature`, and keeping printed `mana_value` and non-creature types/abilities).
+  Transforms `chars` into its bestowed Aura characteristics (CR 702.103b, CR 702.103d).
+
+  Removes `:creature` and uncorrelated creature subtypes, appends `"Aura"`, adds
+  `Enchant creature` (unless an `:enchant` ability is already present), inserts
+  `:enchant` into `keywords`, and preserves `mana_value` and non-creature types and
+  abilities. Delegated publicly from `Preme.Layers.apply_bestow_characteristics/1`.
   """
   @spec apply_bestow_characteristics(Characteristics.t()) :: Characteristics.t()
   def apply_bestow_characteristics(%Characteristics{} = chars) do
@@ -96,9 +121,24 @@ defmodule Preme.Layers.Base do
   end
 
   @doc """
-  Fast-path characteristics calculation directly from `obj.base`, CR 305.6
-  intrinsic basic-land mana abilities, CR 122.1b keyword counters, CR 122.1a
-  `±X/±Y` P/T counters, and CR 702.103b bestow Aura transformation.
+  Computes `%Preme.Characteristics{}` directly from `obj` without running the full CR 613
+  layer pipeline.
+
+  Handles four cases:
+
+  1. Face-down exiled cards return empty nameless characteristics (CR 406.3a, CR 109.3,
+     CR 202.3a).
+  2. Face-down spells and permanents on `:stack` or `:battlefield` use
+     `face_down_base_definition/1` plus any keyword or P/T counters (CR 708.2,
+     CR 702.37a, CR 702.168a).
+  3. Counterless, non-stack, non-bestowed, face-up objects (and non-dashed battlefield
+     permanents) reuse the pre-built `bf_chars` or `off_chars` template from
+     `Preme.Layers.CardMeta`, overriding only `controller_id`.
+  4. All other face-up objects derive characteristics from `Preme.Layers.CardMeta` and
+     layer on keyword counters (CR 122.1b), dash haste (CR 702.109a), bestow
+     transformation (CR 702.103b), `±X/±Y` P/T counters (CR 122.1a), battlefield loyalty
+     and defense counters (CR 306.5, CR 310.4), and `{X}` mana value on `:stack`
+     (CR 202.3e).
   """
   @spec fast_characteristics(GameObject.t()) :: Characteristics.t()
   # CR 406.3a / CR 109.3 / CR 202.3a: A card exiled face down has no characteristics.
@@ -156,6 +196,8 @@ defmodule Preme.Layers.Base do
     }
   end
 
+  # Template fast path: counterless face-up objects outside `:stack` (and not dashed on
+  # `:battlefield`) match `CardMeta`'s pre-built templates verbatim except for `controller_id`.
   def fast_characteristics(
         %GameObject{
           zone: zone,
@@ -209,6 +251,7 @@ defmodule Preme.Layers.Base do
     }
   end
 
+  # CR 702.109a: A permanent cast for its dash cost has haste while on the battlefield.
   defp apply_dash_haste_fast(
          %GameObject{zone: :battlefield, meta: %{dashed?: true}} = obj,
          abilities,
@@ -232,6 +275,7 @@ defmodule Preme.Layers.Base do
     end
   end
 
+  # CR 702.109a: A permanent cast for its dash cost has haste while on the battlefield.
   defp apply_dash_haste_fast(_obj, _abilities, keywords), do: {keywords, []}
 
   defp fast_subtypes(meta, _base, _types, _keywords, [], []), do: meta.subtypes
@@ -260,6 +304,10 @@ defmodule Preme.Layers.Base do
   defp maybe_apply_bestow_fast(_obj, types, subtypes, base_abilities, keywords, intrinsic),
     do: {types, subtypes, base_abilities, keywords, intrinsic}
 
+  @doc """
+  Builds a synthetic `%Preme.CardDefinition{}` describing a face-down permanent or spell
+  of `kind` (CR 708.2, CR 702.37a, CR 702.168a) using `Preme.FaceDown`.
+  """
   def face_down_base_definition(kind) do
     fields = Preme.FaceDown.base_fields(kind, :permanent)
 
@@ -316,6 +364,16 @@ defmodule Preme.Layers.Base do
     )
   end
 
+  @doc """
+  Builds the initial working entry map for `obj` before continuous effects are applied in
+  `Preme.Layers`.
+
+  For face-up objects, `subtypes` includes the printed changeling CDA while `colors`
+  retains printed colors (Layer 5 applies devoid), `abilities` omits CR 305.6 intrinsic
+  land abilities (refreshed after Layer 4), `power` and `toughness` keep normalized base
+  values (noncreature permanent P/T is cleared after Layer 4), and counters are omitted
+  (applied in Layers 6 and 7c).
+  """
   # CR 406.3a / CR 109.3 / CR 202.3a: A card exiled face down has no characteristics.
   def initial_working_entry(%GameObject{zone: :exile, face_down?: true} = obj) do
     %{
@@ -412,6 +470,9 @@ defmodule Preme.Layers.Base do
     }
   end
 
+  @doc """
+  Projects a completed layer working entry map into a `%Preme.Characteristics{}` struct.
+  """
   def entry_to_characteristics(entry) do
     %Characteristics{
       name: entry.name,
@@ -432,9 +493,11 @@ defmodule Preme.Layers.Base do
     }
   end
 
-  # CR 702.73a / CR 205.3d / CR 604.3: Changeling is a CDA functioning in all zones,
-  # granting every CR 205.3m creature type to Creature or Kindred objects.
-  @doc false
+  @doc """
+  Applies the changeling characteristic-defining ability (CR 702.73a, CR 205.3d,
+  CR 604.3), appending every missing CR 205.3m creature subtype when `:changeling` is in
+  `keywords` and `types` includes `:creature` or `:kindred`.
+  """
   def apply_changeling_cda(subtypes, types, keywords) do
     if MapSet.member?(keywords, :changeling) and (:creature in types or :kindred in types) do
       existing = MapSet.new(subtypes)
@@ -445,13 +508,19 @@ defmodule Preme.Layers.Base do
     end
   end
 
-  # CR 702.114a / CR 604.3: Devoid is a Layer 5 CDA functioning in all zones,
-  # making the object colorless regardless of its mana cost.
+  @doc """
+  Applies the devoid characteristic-defining ability (CR 702.114a, CR 604.3), returning
+  `[]` when `:devoid` is in `keywords` and `colors` unchanged otherwise.
+  """
   def apply_devoid_cda(colors, keywords) do
     if MapSet.member?(keywords, :devoid), do: [], else: colors
   end
 
-  # CR 310.4: Only battles have defense. On the battlefield it follows the counters.
+  @doc """
+  Returns the effective defense of `obj` (CR 310.4): the `"defense"` counter count for a
+  battle on `:battlefield`, `printed` for a battle in any other zone, or `nil` for a
+  non-battle.
+  """
   def effective_defense(%GameObject{zone: :battlefield, counters: counters}, types, _printed) do
     if :battle in types, do: Map.get(counters, "defense", 0)
   end
@@ -460,9 +529,11 @@ defmodule Preme.Layers.Base do
     if :battle in types, do: printed
   end
 
-  # CR 306.5a / CR 306.5c: On the battlefield, a planeswalker's loyalty equals its
-  # loyalty counter count; off the battlefield, it equals its printed loyalty.
-  # CR 306.5: Loyalty is a characteristic only planeswalkers have.
+  @doc """
+  Returns the effective loyalty of `obj` (CR 306.5, CR 306.5a, CR 306.5c): the `"loyalty"`
+  counter count for a planeswalker on `:battlefield`, `printed` for a planeswalker in any
+  other zone, or `nil` for a non-planeswalker.
+  """
   def effective_loyalty(%GameObject{zone: :battlefield, counters: counters}, types, _printed) do
     if :planeswalker in types, do: Map.get(counters, "loyalty", 0), else: nil
   end
@@ -471,8 +542,13 @@ defmodule Preme.Layers.Base do
     if :planeswalker in types, do: printed, else: nil
   end
 
-  # CR 208.3 / CR 208.5: On the battlefield, a noncreature permanent has no power or
-  # toughness, while a creature with no value for power or toughness defaults nil to 0.
+  @doc """
+  Enforces battlefield power and toughness presence rules (CR 208.3, CR 208.5).
+
+  For a battlefield entry, defaults `nil` power or toughness on a creature to `0` and
+  clears power and toughness on a noncreature permanent to `nil`. Off-battlefield entries
+  are returned unchanged.
+  """
   def clear_noncreature_permanent_pt(%{zone: :battlefield, types: types} = entry) do
     if :creature in types do
       %{
@@ -490,8 +566,11 @@ defmodule Preme.Layers.Base do
   defp default_creature_pt(nil), do: 0
   defp default_creature_pt(v), do: v
 
-  # CR 208.2a: An undefined `*` power/toughness defaults to 0 (`*` -> 0, `1+*` / `*+1` -> 1).
-  @doc false
+  @doc """
+  Normalizes dynamic `*` printed power or toughness tuples to integer baselines
+  (CR 208.2a): `"*"` becomes `0`, `"N+*"` and `"*+N"` become `N`, unrecognized dynamic
+  strings default to `0`, and non-dynamic values pass through unchanged.
+  """
   def normalize_base_pt({:dynamic, "*"}), do: 0
 
   def normalize_base_pt({:dynamic, s}) when is_binary(s) do
@@ -504,6 +583,8 @@ defmodule Preme.Layers.Base do
 
   def normalize_base_pt(v), do: v
 
+  # CR 122.1a: Apply `±X/±Y` counters on battlefield creatures and cards that retain
+  # counters in other zones.
   defp apply_pt_counters_fast(
          %GameObject{zone: zone, kind: kind, counters: counters},
          types,
@@ -520,6 +601,8 @@ defmodule Preme.Layers.Base do
     end
   end
 
+  # CR 122.1a: Apply `±X/±Y` counters on battlefield creatures and cards that retain
+  # counters in other zones.
   defp apply_pt_counters_fast(_obj, _types, power, toughness), do: {power, toughness}
 
   defp accumulate_pt_counter_fast({ckind, count}, {p, t}) do
@@ -532,6 +615,8 @@ defmodule Preme.Layers.Base do
     end
   end
 
+  # CR 122.1b: Apply keyword counters in `{counter_timestamp, kind}` order for deterministic
+  # granted ability ordering, excluding face-down exiled cards (CR 406.3a).
   defp apply_keyword_counters_fast(
          %GameObject{
            object_id: oid,
@@ -551,6 +636,8 @@ defmodule Preme.Layers.Base do
     |> Enum.reduce({keywords, []}, &apply_one_keyword_counter_fast(&1, oid, &2))
   end
 
+  # CR 122.1b: Apply keyword counters in `{counter_timestamp, kind}` order for deterministic
+  # granted ability ordering, excluding face-down exiled cards (CR 406.3a).
   defp apply_keyword_counters_fast(_obj, keywords), do: {keywords, []}
 
   defp apply_one_keyword_counter_fast({ckind, count}, oid, {kw_acc, ab_acc}) do
@@ -586,12 +673,23 @@ defmodule Preme.Layers.Base do
     end
   end
 
-  # CR 122.1b / CR 113.2c: Non-redundant keyword counters grant one instance per counter.
+  @doc """
+  Returns the number of ability instances granted by `count` keyword counters of type `kw`
+  (CR 122.1b, CR 113.2c).
+
+  Non-redundant triggered keywords (`:exalted`, `:decayed`) grant one instance per counter;
+  all other keywords collapse to `1`.
+  """
   def keyword_counter_multiplicity(kw, count) when kw in [:exalted, :decayed], do: count
   def keyword_counter_multiplicity(_kw, _count), do: 1
 
-  # CR 122.1b: Resolves base keyword counter strings and supported variants
-  # (such as `"hexproof from <quality>"`) into keyword IR entries.
+  @doc """
+  Parses a keyword counter name into `{:ok, keyword_entry}` or `:error` (CR 122.1b,
+  CR 702.11d).
+
+  Recognizes standard keyword counter names and `"hexproof from <quality>"` variants
+  (including compound `"and"` / `"and from"` quality lists and permanent subtypes).
+  """
   def parse_keyword_counter(ckind) when is_binary(ckind) do
     case Map.fetch(@keyword_counter_map, ckind) do
       {:ok, _} = hit -> hit
@@ -651,7 +749,9 @@ defmodule Preme.Layers.Base do
     end
   end
 
-  @doc false
+  @doc """
+  Returns the union of `ability_keywords/1` across all compiled abilities in `abilities`.
+  """
   def extract_base_keywords(abilities) when is_list(abilities) do
     Enum.reduce(abilities, MapSet.new(), fn ab, acc ->
       MapSet.union(acc, ability_keywords(ab))
@@ -659,10 +759,15 @@ defmodule Preme.Layers.Base do
   end
 
   @doc """
-  CR 702.5, CR 702.6, CR 702.33, CR 702.34, CR 702.41: Returns the `MapSet` of
-  keywords granted by a single compiled ability (both explicit `:keyword` lines
-  and structured keyword-backed abilities such as `:enchant`, `equip?: true`,
-  `:kicker`, `:flashback`, and `affinity?: true`).
+  Returns the `MapSet` of keywords represented by a single compiled ability map.
+
+  Extracts both explicit `:keyword` lines and structured keyword-backed abilities,
+  including `:enchant` (CR 702.5), `:equip` (CR 702.6), `:cycling` and
+  `{:typecycling, variant}` (CR 702.29), `:echo`, `:cumulative_upkeep`, `:unearth`,
+  `:encore`, `:ninjutsu`, `:station`, `:kicker` (CR 702.33), `:flashback` (CR 702.34),
+  `:bestow`, `:buyback`, `:dash`, `:morph`, `:megamorph`, `:disguise`, `:madness`,
+  `:suspend`, `:foretell`, `:plot`, and `:affinity` (CR 702.41). Delegated publicly from
+  `Preme.Layers.ability_keywords/1`.
   """
   @spec ability_keywords(map()) :: MapSet.t(term())
   def ability_keywords(%{kind: :keyword, keywords: kws}) when is_list(kws),

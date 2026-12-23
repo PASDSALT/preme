@@ -37,6 +37,31 @@ defmodule Preme.ObjectInfoTest do
     %{live: buffed, gone: gone, ctx: ctx, obj: obj, id: id}
   end
 
+  test "missing source power cannot match even a zero mana value target" do
+    {:ok, s, _} =
+      Setup.build(
+        %{
+          "setup" => %{"alice" => %{"battlefield" => [%{"zero" => "Ornithopter"}]}, "bob" => %{}}
+        },
+        Preme.TestCardStore.default!()
+      )
+
+    spec = %Preme.TargetSpec{
+      id: :t1,
+      filter: {:and, [:permanent, {:mana_value_cmp, :lte, {:source_stat, :power}}]}
+    }
+
+    [id] = s.zones.battlefield
+    ctx = %{controller_id: :alice, source_object_id: id}
+    assert Preme.Targeting.legal_targets(s, spec, ctx) == [{:object, id}]
+
+    assert Preme.Targeting.legal_targets(s, spec, %{
+             ctx
+             | source_object_id: s.counters.next_object_id
+           }) ==
+             []
+  end
+
   test "CR 113.7a and 400.7 use the original Redcap even after it returns", %{
     live: live,
     gone: gone,

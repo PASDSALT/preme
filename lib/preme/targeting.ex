@@ -411,8 +411,9 @@ defmodule Preme.Targeting do
   end
 
   # CR 208.3 / CR 107.2 / CR 608.2h: Branch explicitly on whether `source_oid` is still
-  # live in `state.objects`. A live permanent with `power == nil` (e.g. noncreature) uses 0,
-  # never stale LKI; LKI is consulted only when the source has left its zone.
+  # live in `state.objects`. A live permanent with `power == nil` (e.g. noncreature) uses 0.
+  # A departed source uses its recorded power. Without a record, return nil
+  # so even a target with mana value zero fails the comparison.
   defp resolve_source_power(state, ctx, chars_map) do
     src_oid = Map.get(ctx, :source_object_id)
 
@@ -420,14 +421,14 @@ defmodule Preme.Targeting do
       chars = fetch_object_chars!(state, src_oid, chars_map)
       normalize_power(chars.power)
     else
-      resolve_lki_source_power(state, src_oid, ctx)
+      resolve_lki_source_power(state, src_oid)
     end
   end
 
-  defp resolve_lki_source_power(state, id, _ctx) do
+  defp resolve_lki_source_power(state, id) do
     case Preme.ObjectInfo.record(state, id) do
       %{characteristics: %{power: power}} -> normalize_power(power)
-      _ -> 0
+      _ -> nil
     end
   end
 

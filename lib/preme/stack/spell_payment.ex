@@ -129,6 +129,12 @@ defmodule Preme.Stack.SpellPayment do
           convoked_by: convoke_oids
       }
 
+      # CR 601.2h: a helper can still be sacrificed, but cannot tap again for conspire.
+      taps = MapSet.new(convoke_oids ++ improvise_oids)
+
+      updated_cast_ctx =
+        Map.update(updated_cast_ctx, :selected_tap_oids, taps, &MapSet.union(&1, taps))
+
       mana_payment = if map_size(validated) == 0, do: nil, else: validated
 
       {:ok,

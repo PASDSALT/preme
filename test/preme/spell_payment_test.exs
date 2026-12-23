@@ -58,6 +58,10 @@ defmodule Preme.Stack.SpellPaymentTest do
     assert result.convoked_by == [c]
     selected = result.context.cast_ctx
     assert selected.selected_cost_oids == MapSet.new([d])
+    assert selected.selected_tap_oids == MapSet.new([c, i])
+
+    assert [] ==
+             Preme.Stack.CostCandidates.spell(state, :alice, :tap, {:type, :creature}, selected)
 
     assert [
              %Events.TapPermanent{object_id: ^c},

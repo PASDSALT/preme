@@ -25,7 +25,12 @@ defmodule Preme.Stack.CostCandidatesTest do
         {id, struct(Characteristics, controller_id: if(id == 3, do: 2, else: 1))}
       end)
 
-    state = %{objects: objects, zones: %{:battlefield => [3, 2, 1], {:hand, 1} => [5, 4]}}
+    state =
+      struct(Preme.GameState,
+        objects: objects,
+        zones: %{:battlefield => [3, 2, 1], {:hand, 1} => [5, 4]}
+      )
+
     cast = %{spell_id: 1, selected_cost_oids: MapSet.new([2, 5])}
     %{state: state, chars: chars, cast: cast}
   end

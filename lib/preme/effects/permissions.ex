@@ -96,7 +96,10 @@ defmodule Preme.Effects.Permissions do
     norm_filter = if spell_filter == :any, do: :any, else: Predicate.normalize(spell_filter)
 
     pred_ctx =
-      Predicate.context_for_object(obj, %{controller_id: pid, x_value: Map.get(ctx, :x_value)})
+      Predicate.context_for_object(state, obj, %{
+        controller_id: pid,
+        x_value: Map.get(ctx, :x_value)
+      })
 
     Enum.any?(faces, fn face ->
       # Check the zone restriction and mana value on the same half (CR 702.127a).

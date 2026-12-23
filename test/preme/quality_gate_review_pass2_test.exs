@@ -703,7 +703,7 @@ defmodule Preme.QualityGateReviewPass2Test do
       aura_oid = oid_for(state, labels, "aura")
 
       state = put_in(state.objects[aura_oid].attached_to, bear_oid)
-      pctx = Predicate.context_for_object(state.objects[aura_oid], %{})
+      pctx = Predicate.context_for_object(state, state.objects[aura_oid], %{})
       assert pctx.attached_to == bear_oid
 
       # LKI fallback preserves attacking? and in_combat?
@@ -718,7 +718,7 @@ defmodule Preme.QualityGateReviewPass2Test do
         blocking?: false
       }
 
-      lki_pctx = Predicate.context_for_object(lki_entry, %{})
+      lki_pctx = Predicate.context_for_object(state, lki_entry, %{})
       assert lki_pctx.attacking? == true
       assert lki_pctx.in_combat? == true
 

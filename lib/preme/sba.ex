@@ -847,7 +847,7 @@ defmodule Preme.SBA do
       # or permanent with protection from it) becomes unattached.
       "Equipment" in chars.subtypes ->
         host_chars = Map.fetch!(chars_map, host_oid)
-        equip_ctx = Predicate.context_for_object(obj, %{})
+        equip_ctx = Predicate.context_for_object(state, obj, %{})
 
         :creature not in host_chars.types or
           Characteristics.protected_from?(host_chars.keywords, chars, equip_ctx, nil)
@@ -855,7 +855,7 @@ defmodule Preme.SBA do
       # CR 704.5p: Non-Aura, non-Equipment, non-Fortification permanent can't remain attached.
       "Fortification" in chars.subtypes ->
         host_chars = Map.fetch!(chars_map, host_oid)
-        fort_ctx = Predicate.context_for_object(obj, %{})
+        fort_ctx = Predicate.context_for_object(state, obj, %{})
 
         :land not in host_chars.types or
           Characteristics.protected_from?(host_chars.keywords, chars, fort_ctx, nil)

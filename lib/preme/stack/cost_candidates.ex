@@ -148,7 +148,7 @@ defmodule Preme.Stack.CostCandidates do
         %Characteristics{} = chars <- [Map.get(chars_map, oid)],
         zone != :battlefield or chars.controller_id === ctx.controller_id,
         tap_status == :any or obj.tapped? === false,
-        Predicate.matches_object?(chars, pred, Predicate.context_for_object(obj, ctx)),
+        Predicate.matches_object?(chars, pred, Predicate.context_for_object(state, obj, ctx)),
         do: oid
   end
 

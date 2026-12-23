@@ -37,7 +37,6 @@ defmodule Preme.IR.Eval do
 
   alias Preme.CardDefinition
   alias Preme.Characteristics
-  alias Preme.CombatState
   alias Preme.Events
   alias Preme.GameObject
   alias Preme.GameState
@@ -906,13 +905,12 @@ defmodule Preme.IR.Eval do
       chars_map = Map.get(ctx, :chars_map)
       norm_pred = Predicate.normalize(pred)
       base_ctx = match_base_ctx(state, src, ctx)
-      host_oid = Preme.ObjectInfo.host_id(state, src)
       oids = live_match_object_ids(state, subj, src, ctx, env)
 
       matched? =
         Enum.any?(
           oids,
-          &live_object_matches?(state, &1, chars_map, norm_pred, base_ctx, host_oid)
+          &live_object_matches?(state, &1, chars_map, norm_pred, base_ctx)
         )
 
       {:ok, matched?}
@@ -1168,15 +1166,12 @@ defmodule Preme.IR.Eval do
           choices: effective_choices(state, src_oid, ctx),
           x_value: Map.get(ctx, :x_value),
           targets: Map.get(ctx, :targets, %{}),
-          combat_damaged_players: combat_damaged_players_for(state, src_oid),
           resolved_objects: resolve_predicate_object_refs(state, pruned_pred, ctx, env, chars_map)
         }
 
-        host_oid = Preme.ObjectInfo.host_id(state, src_oid)
-
         Enum.flat_map(
           objs,
-          &match_battlefield_object(state, &1, chars_map, pruned_pred, base_ctx, host_oid)
+          &match_battlefield_object(state, &1, chars_map, pruned_pred, base_ctx)
         )
     end
   end
@@ -1968,15 +1963,7 @@ defmodule Preme.IR.Eval do
         chars = Map.get(chars_map, oid) || Preme.Layers.fast_characteristics(obj)
 
         pred_ctx =
-          Predicate.context_for_object(
-            obj,
-            Map.merge(base_ctx, %{
-              in_combat?:
-                CombatState.attacking?(state.combat, oid) or
-                  CombatState.blocking?(state.combat, oid),
-              attacking?: CombatState.attacking?(state.combat, oid)
-            })
-          )
+          Predicate.context_for_object(state, obj, base_ctx)
 
         Predicate.matches_object?(chars, norm_pred, pred_ctx)
 
@@ -1995,13 +1982,13 @@ defmodule Preme.IR.Eval do
     case {is_integer(new_oid) && Map.get(state.objects, new_oid),
           is_integer(new_oid) && Map.get(chars_map, new_oid)} do
       {%GameObject{} = obj, %Characteristics{} = chars} ->
-        pred_ctx = Predicate.context_for_object(obj, base_ctx)
+        pred_ctx = Predicate.context_for_object(state, obj, base_ctx)
         Predicate.matches_object?(chars, pred, pred_ctx)
 
       _ ->
         case Preme.ObjectInfo.record(state, oid) do
           %LKI{characteristics: chars} = lki ->
-            pred_ctx = Predicate.context_for_object(lki, base_ctx)
+            pred_ctx = Predicate.context_for_object(state, lki, base_ctx)
             Predicate.matches_object?(chars, pred, pred_ctx)
 
           _ ->
@@ -2013,17 +2000,6 @@ defmodule Preme.IR.Eval do
   defp effective_choices(state, src_oid, ctx) do
     Map.merge(Preme.ObjectInfo.choices(state, src_oid) || %{}, Map.get(ctx, :choices) || %{})
   end
-
-  defp combat_damaged_players_for(%GameState{turn_history: th}, src_oid)
-       when is_integer(src_oid) do
-    th.combat_damage_to_players
-    |> Enum.reduce(MapSet.new(), fn
-      {^src_oid, pid}, acc -> MapSet.put(acc, pid)
-      _, acc -> acc
-    end)
-  end
-
-  defp combat_damaged_players_for(_state, _src_oid), do: MapSet.new()
 
   defp eval_player_int_field(state, player_subj, field, default, ctx, env) do
     if illegal_target_slot?(player_subj, ctx, env) do
@@ -2056,7 +2032,7 @@ defmodule Preme.IR.Eval do
        ) do
     case snap || Preme.ObjectInfo.record(state, oid) do
       %LKI{characteristics: chars} = lki ->
-        pred_ctx = Predicate.context_for_object(lki, base_ctx)
+        pred_ctx = Predicate.context_for_object(state, lki, base_ctx)
         Predicate.matches_object?(chars, norm_pred, pred_ctx)
 
       _ ->
@@ -2118,20 +2094,11 @@ defmodule Preme.IR.Eval do
     resolve_objects(state, other, ctx, env)
   end
 
-  defp live_object_matches?(state, oid, chars_map, norm_pred, base_ctx, host_oid) do
+  defp live_object_matches?(state, oid, chars_map, norm_pred, base_ctx) do
     with %GameObject{} = obj <- Map.get(state.objects, oid),
          {:ok, chars} <- fetch_live_chars(state, chars_map, oid) do
       pred_ctx =
-        Predicate.context_for_object(
-          obj,
-          Map.merge(base_ctx, %{
-            in_combat?:
-              CombatState.attacking?(state.combat, oid) or
-                CombatState.blocking?(state.combat, oid),
-            attacking?: CombatState.attacking?(state.combat, oid),
-            attached_to_source?: not is_nil(host_oid) and oid == host_oid
-          })
-        )
+        Predicate.context_for_object(state, obj, base_ctx)
 
       Predicate.matches_object?(chars, norm_pred, pred_ctx)
     else
@@ -2161,7 +2128,6 @@ defmodule Preme.IR.Eval do
 
   defp eval_lki_match_for_oid(state, target_oid, norm_pred, src, ctx) do
     base_ctx = match_base_ctx(state, src, ctx)
-    host_oid = Preme.ObjectInfo.host_id(state, src)
 
     case target_oid && Map.get(state.objects, target_oid) do
       %GameObject{} = obj ->
@@ -2171,29 +2137,19 @@ defmodule Preme.IR.Eval do
           target_oid,
           norm_pred,
           base_ctx,
-          Map.get(ctx, :chars_map),
-          host_oid
+          Map.get(ctx, :chars_map)
         )
 
       _ ->
-        eval_departed_lki_match(state, target_oid, norm_pred, base_ctx, host_oid)
+        eval_departed_lki_match(state, target_oid, norm_pred, base_ctx)
     end
   end
 
-  defp eval_live_lki_match(state, obj, target_oid, norm_pred, base_ctx, chars_map, host_oid) do
+  defp eval_live_lki_match(state, obj, target_oid, norm_pred, base_ctx, chars_map) do
     case fetch_live_chars(state, chars_map, target_oid) do
       {:ok, chars} ->
         pred_ctx =
-          Predicate.context_for_object(
-            obj,
-            Map.merge(base_ctx, %{
-              in_combat?:
-                CombatState.attacking?(state.combat, target_oid) or
-                  CombatState.blocking?(state.combat, target_oid),
-              attacking?: LKI.attacking_in_state?(state, target_oid),
-              attached_to_source?: not is_nil(host_oid) and target_oid == host_oid
-            })
-          )
+          Predicate.context_for_object(state, obj, base_ctx)
 
         {:ok, Predicate.matches_object?(chars, norm_pred, pred_ctx)}
 
@@ -2202,18 +2158,11 @@ defmodule Preme.IR.Eval do
     end
   end
 
-  defp eval_departed_lki_match(state, target_oid, norm_pred, base_ctx, host_oid) do
+  defp eval_departed_lki_match(state, target_oid, norm_pred, base_ctx) do
     case Preme.ObjectInfo.record(state, target_oid) do
       %LKI{characteristics: chars} = l ->
         pred_ctx =
-          Predicate.context_for_object(
-            l,
-            Map.merge(base_ctx, %{
-              in_combat?: l.attacking? == true or l.blocking? == true,
-              attacking?: l.attacking? == true,
-              attached_to_source?: not is_nil(host_oid) and target_oid == host_oid
-            })
-          )
+          Predicate.context_for_object(state, l, base_ctx)
 
         {:ok, Predicate.matches_object?(chars, norm_pred, pred_ctx)}
 
@@ -2232,7 +2181,7 @@ defmodule Preme.IR.Eval do
        ) do
     case snap || Preme.ObjectInfo.record(state, oid) do
       %LKI{characteristics: chars} = lki ->
-        pred_ctx = Predicate.context_for_object(lki, base_ctx)
+        pred_ctx = Predicate.context_for_object(state, lki, base_ctx)
         Predicate.matches_object?(chars, norm_pred, pred_ctx)
 
       _ ->
@@ -2264,20 +2213,11 @@ defmodule Preme.IR.Eval do
 
   defp sacrifice_event_by_player?(_state, _ev, _pids), do: false
 
-  defp match_battlefield_object(state, obj, chars_map, pred, base_ctx, host_oid) do
+  defp match_battlefield_object(state, obj, chars_map, pred, base_ctx) do
     case Map.fetch(chars_map, obj.object_id) do
       {:ok, chars} ->
         pred_ctx =
-          Predicate.context_for_object(
-            obj,
-            Map.merge(base_ctx, %{
-              in_combat?:
-                CombatState.attacking?(state.combat, obj.object_id) or
-                  CombatState.blocking?(state.combat, obj.object_id),
-              attacking?: CombatState.attacking?(state.combat, obj.object_id),
-              attached_to_source?: not is_nil(host_oid) and obj.object_id == host_oid
-            })
-          )
+          Predicate.context_for_object(state, obj, base_ctx)
 
         if Predicate.matches_object?(chars, pred, pred_ctx),
           do: [{:object, obj.object_id}],
@@ -2305,14 +2245,7 @@ defmodule Preme.IR.Eval do
       end
 
     pred_ctx =
-      Predicate.context_for_object(
-        obj,
-        Map.put(
-          base_ctx,
-          :put_in_graveyard_this_turn?,
-          TurnHistory.put_in_graveyard_this_turn?(state.turn_history, obj.object_id)
-        )
-      )
+      Predicate.context_for_object(state, obj, base_ctx)
 
     if Predicate.matches_object?(chars, norm_pred, pred_ctx),
       do: [{:object, obj.object_id}],
@@ -2412,7 +2345,11 @@ defmodule Preme.IR.Eval do
       with %GameObject{} = obj <- Map.get(state.objects, oid),
            %{} = chars <- Map.get(chars_map, oid),
            true <- chars.controller_id == pid do
-        Predicate.matches_object?(chars, norm_pred, Predicate.context_for_object(obj, base_ctx))
+        Predicate.matches_object?(
+          chars,
+          norm_pred,
+          Predicate.context_for_object(state, obj, base_ctx)
+        )
       else
         _ -> false
       end

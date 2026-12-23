@@ -75,7 +75,6 @@ defmodule Preme.Layers do
 
   alias Preme.CardDefinition
   alias Preme.Characteristics
-  alias Preme.CombatState
   alias Preme.ContinuousEffect
   alias Preme.GameObject
   alias Preme.GameState
@@ -2702,53 +2701,20 @@ defmodule Preme.Layers do
   defp resolve_effect_targets(state, working, _started, %{filter: filter} = eff) do
     src_oid = eff.source_object_id
     norm_filter = filter |> resolve_chosen_in_filter(state, src_oid) |> Match.normalize()
-    attached_target = attached_host_oid(state, src_oid)
     ctrl = effective_controller_id(eff, working)
 
     working
     |> Enum.filter(fn {oid, entry} ->
-      ctx = build_layer_filter_ctx(state, oid, entry, ctrl, src_oid, attached_target)
+      ctx =
+        Preme.Predicate.context_for_object(state, Map.fetch!(state.objects, oid), %{
+          controller_id: ctrl,
+          source_object_id: src_oid
+        })
+
       Match.matches_object?(entry, norm_filter, ctx)
     end)
     |> Enum.map(&elem(&1, 0))
     |> MapSet.new()
-  end
-
-  defp attached_host_oid(state, src_oid) when is_integer(src_oid) do
-    case Map.get(state.objects, src_oid) do
-      %GameObject{zone: :battlefield, attached_to: target_oid}
-      when is_integer(target_oid) and target_oid != src_oid ->
-        target_oid
-
-      _ ->
-        nil
-    end
-  end
-
-  defp attached_host_oid(_state, _src_oid), do: nil
-
-  defp build_layer_filter_ctx(state, oid, entry, ctrl, src_oid, attached_target) do
-    obj = Map.get(state.objects, oid)
-    sd = if obj, do: obj.stack_data || %{}, else: %{}
-
-    %{
-      controller_id: ctrl,
-      source_object_id: src_oid,
-      object_id: oid,
-      zone: entry.zone,
-      kind: entry.kind,
-      face_down?: if(obj, do: obj.face_down?, else: false),
-      base: if(obj, do: GameObject.effective_copy_base(obj), else: nil),
-      tapped?: if(obj, do: obj.tapped?, else: false),
-      in_combat?:
-        CombatState.attacking?(state.combat, oid) or CombatState.blocking?(state.combat, oid),
-      attacking?: CombatState.attacking?(state.combat, oid),
-      counters: if(obj, do: obj.counters, else: %{}),
-      attached_to_source?: attached_target != nil and oid == attached_target,
-      cast_from_own_hand?: Map.get(sd, :cast_from_own_hand?, false),
-      origin_zone: Map.get(sd, :origin_zone),
-      spells_cast: state.turn_history.spells_cast
-    }
   end
 
   defp condition_met?(_state, _working, %{condition: nil}), do: true

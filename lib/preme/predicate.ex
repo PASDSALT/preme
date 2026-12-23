@@ -61,7 +61,10 @@ defmodule Preme.Predicate do
           optional(:put_in_graveyard_this_turn?) => boolean(),
           optional(:single_target?) => boolean(),
           optional(:x_value) => non_neg_integer() | nil,
-          optional(:combat_damaged_players) => MapSet.t(Player.id()),
+          optional(:combat_damage_to_players) => MapSet.t(),
+          optional(:entered_turn) => non_neg_integer(),
+          optional(:turn_number) => non_neg_integer(),
+          optional(:blocking?) => boolean(),
           optional(:chosen_targets) => map(),
           optional(:valid_targets) => map(),
           optional(:targets) => map(),
@@ -144,45 +147,64 @@ defmodule Preme.Predicate do
           | {:not, t()}
 
   @doc """
-  Builds a predicate `t:context/0` from a `%Preme.GameObject{}`, `%Preme.LKI{}`,
-  or plain metadata map, merged with caller-supplied `base_ctx`.
-
-  Derives identity, ownership, zone, kind, token/tapped/face-down flags,
-  effective copy base, stack data, attachment target, counters, and (when
-  `:attacking?` is present on `obj`) combat flags (`:attacking?` and
-  `:in_combat?`). Keys in `base_ctx` (such as `:controller_id`,
-  `:source_object_id`, or `:attached_to_source?`) override derived keys.
+  Builds the object facts shared by all filters. Only the caller knows the
+  source, chosen values and targets, and whether to evaluate a hypothetical
+  stack object. Never evaluate layers here, since layers also use this path.
   """
-  @spec context_for_object(map(), context()) :: context()
-  def context_for_object(obj, base_ctx \\ %{}) when is_map(obj) and is_map(base_ctx) do
-    kind = Map.get(obj, :kind)
+  def context_for_object(state, obj, caller) do
+    oid = Map.get(obj, :object_id)
+    src = Map.get(caller, :source_object_id)
+    history = state.turn_history
 
-    derived = %{
-      object_id: Map.get(obj, :object_id),
+    {attacking, blocking} =
+      case obj do
+        %LKI{} ->
+          {obj.attacking?, obj.blocking?}
+
+        _ ->
+          {Preme.CombatState.attacking?(state.combat, oid),
+           Preme.CombatState.blocking?(state.combat, oid)}
+      end
+
+    kind = Map.get(caller, :kind, Map.get(obj, :kind))
+    stack = Map.get(obj, :stack_data)
+    host = if src, do: Preme.ObjectInfo.host_id(state, src)
+
+    Map.merge(caller, %{
+      object_id: oid,
       entity_id: Map.get(obj, :entity_id),
       owner_id: Map.get(obj, :owner_id),
-      zone: Map.get(obj, :zone),
+      zone: Map.get(caller, :zone, Map.get(obj, :zone)),
       kind: kind,
       token?: kind == :token,
       tapped?: Map.get(obj, :tapped?, false),
       face_down?: Map.get(obj, :face_down?, false),
       base: effective_copy_base_for_ctx(obj),
-      stack_data: Map.get(obj, :stack_data),
+      stack_data: stack,
       attached_to: Map.get(obj, :attached_to),
-      counters: Map.get(obj, :counters, %{})
-    }
-
-    derived =
-      if Map.has_key?(obj, :attacking?) do
-        att? = Map.get(obj, :attacking?) == true
-        blk? = Map.get(obj, :blocking?) == true
-        Map.merge(derived, %{attacking?: att?, in_combat?: att? or blk?})
-      else
-        derived
-      end
-
-    Map.merge(derived, base_ctx)
+      counters: Map.get(obj, :counters, %{}),
+      attacking?: attacking,
+      blocking?: blocking,
+      in_combat?: attacking or blocking,
+      attached_to_source?: host != nil and host == oid,
+      turn_number: state.turn_number,
+      entered_turn: Map.get(obj, :entered_turn),
+      damage_pairs: history.damage_dealt_this_turn,
+      combat_damage_to_players: history.combat_damage_to_players,
+      dealt_damage_by_self_this_turn?:
+        Preme.TurnHistory.dealt_damage_this_turn?(history, src, oid),
+      put_in_graveyard_this_turn?: Preme.TurnHistory.put_in_graveyard_this_turn?(history, oid),
+      spells_cast: history.spells_cast,
+      cast_from_own_hand?: Map.get(stack || %{}, :cast_from_own_hand?, false),
+      origin_zone: Map.get(stack || %{}, :origin_zone),
+      single_target?: single_target?(stack)
+    })
   end
+
+  defp single_target?(%{targets: targets}) when is_map(targets),
+    do: Enum.reduce(targets, 0, fn {_, refs}, n -> n + length(refs) end) == 1
+
+  defp single_target?(_), do: false
 
   @doc """
   Idempotently normalizes predicate shorthands into canonical `t:t/0` AST nodes

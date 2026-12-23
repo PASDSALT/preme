@@ -45,8 +45,8 @@ defmodule Preme.Combat.BlockPair do
   def validate(bid, aid, chars_map, state, rules) do
     blocker_chars = Map.fetch!(chars_map, bid)
     attacker_chars = Map.fetch!(chars_map, aid)
-    blocker_ctx = Predicate.context_for_object(Map.fetch!(state.objects, bid), %{})
-    attacker_ctx = Predicate.context_for_object(Map.fetch!(state.objects, aid), %{})
+    blocker_ctx = Predicate.context_for_object(state, Map.fetch!(state.objects, bid), %{})
+    attacker_ctx = Predicate.context_for_object(state, Map.fetch!(state.objects, aid), %{})
 
     with :ok <- check_keyword_evasion(bid, aid, attacker_chars, blocker_chars, blocker_ctx, rules) do
       check_rule_and_landwalk_evasion(

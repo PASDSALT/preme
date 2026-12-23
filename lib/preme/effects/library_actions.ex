@@ -1052,7 +1052,7 @@ defmodule Preme.Effects.LibraryActions do
       chars = Map.fetch!(chars_map, oid)
 
       pred_ctx =
-        Predicate.context_for_object(obj, %{
+        Predicate.context_for_object(state, obj, %{
           controller_id: pid,
           source_object_id: src_oid,
           source_entity_id: Map.get(ctx, :source_entity_id),
@@ -1481,7 +1481,7 @@ defmodule Preme.Effects.LibraryActions do
           mv_ok? = is_nil(max_mv_limit) or chars.mana_value <= max_mv_limit
 
           pred_ctx =
-            Predicate.context_for_object(obj, %{
+            Predicate.context_for_object(state, obj, %{
               controller_id: pid,
               source_object_id: src_oid,
               source_entity_id: Map.get(ctx, :source_entity_id),
@@ -2171,7 +2171,7 @@ defmodule Preme.Effects.LibraryActions do
     chars = Map.fetch!(chars_map, oid)
 
     pctx =
-      Predicate.context_for_object(obj, %{
+      Predicate.context_for_object(state, obj, %{
         controller_id: pid,
         source_object_id: src_oid,
         source_entity_id: Map.get(ctx, :source_entity_id),
@@ -2387,7 +2387,11 @@ defmodule Preme.Effects.LibraryActions do
     Enum.filter(hand_oids, fn oid ->
       case {Map.get(state.objects, oid), Map.get(chars_map, oid)} do
         {%GameObject{} = obj, %Characteristics{} = chars} ->
-          Predicate.matches_object?(chars, norm_pred, Predicate.context_for_object(obj, base_ctx))
+          Predicate.matches_object?(
+            chars,
+            norm_pred,
+            Predicate.context_for_object(state, obj, base_ctx)
+          )
 
         _ ->
           false

@@ -86,7 +86,15 @@ defmodule Preme.CostModifiers do
 
     applicable_mods =
       Enum.filter(rules.cost_modifiers, fn mod ->
-        modifier_applies?(mod, player_id, object_id, spell_obj, spell_chars, chosen_targets)
+        modifier_applies?(
+          state,
+          mod,
+          player_id,
+          object_id,
+          spell_obj,
+          spell_chars,
+          chosen_targets
+        )
       end)
 
     # Stages 1 & 2 (CR 601.2f): base/alternative + additional mana + `:increase` modifiers.
@@ -183,9 +191,10 @@ defmodule Preme.CostModifiers do
     end
   end
 
-  defp modifier_applies?(mod, player_id, object_id, spell_obj, spell_chars, chosen_targets) do
+  defp modifier_applies?(state, mod, player_id, object_id, spell_obj, spell_chars, chosen_targets) do
     player_ok?(Map.get(mod, :players, :all), player_id) and
       filter_ok?(
+        state,
         Map.get(mod, :filter, :any),
         mod,
         object_id,
@@ -199,9 +208,10 @@ defmodule Preme.CostModifiers do
   defp player_ok?(:all, _player_id), do: true
   defp player_ok?(_, _), do: false
 
-  defp filter_ok?(:any, _mod, _object_id, _spell_obj, _spell_chars, _chosen_targets), do: true
+  defp filter_ok?(_state, :any, _mod, _object_id, _spell_obj, _spell_chars, _chosen_targets),
+    do: true
 
-  defp filter_ok?(filter, mod, object_id, spell_obj, spell_chars, chosen_targets) do
+  defp filter_ok?(state, filter, mod, object_id, spell_obj, spell_chars, chosen_targets) do
     base_ctx = %{
       controller_id: Map.get(mod, :controller_id),
       source_object_id: Map.get(mod, :source_object_id),
@@ -213,7 +223,7 @@ defmodule Preme.CostModifiers do
 
     ctx =
       if spell_obj do
-        Predicate.context_for_object(spell_obj, base_ctx)
+        Predicate.context_for_object(state, spell_obj, base_ctx)
       else
         base_ctx
       end

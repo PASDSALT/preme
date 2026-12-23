@@ -29,7 +29,6 @@ defmodule Preme.Targeting do
   """
 
   alias Preme.Characteristics
-  alias Preme.CombatState
   alias Preme.GameObject
   alias Preme.GameState
   alias Preme.Player
@@ -37,7 +36,6 @@ defmodule Preme.Targeting do
   alias Preme.RuleEffects
   alias Preme.Stack.TargetGroup
   alias Preme.TargetSpec
-  alias Preme.TurnHistory
 
   @typedoc """
   Evaluation context describing the targeting spell or ability.
@@ -333,15 +331,6 @@ defmodule Preme.Targeting do
   def can_be_targeted?(_state, _target_ref, _ctx, _chars_map), do: true
 
   # CR 506.4 / CR 508.1k / CR 509.1g: an attacking or blocking creature.
-  defp in_combat?(
-         %GameState{combat: %Preme.CombatState{attackers: attackers, blockers: blockers}},
-         oid
-       ) do
-    Map.has_key?(attackers, oid) or Map.has_key?(blockers, oid)
-  end
-
-  defp in_combat?(_state, _oid), do: false
-
   defp blocked_by_protection?(state, keywords, ctx, chars_map) do
     cond do
       not Characteristics.has_protection_keyword?(keywords) ->
@@ -360,7 +349,7 @@ defmodule Preme.Targeting do
 
     case resolve_source_chars_and_obj(state, src_oid, ctx, chars_map) do
       {:ok, src_chars, src_obj} ->
-        src_ctx = build_source_quality_context(src_obj, src_oid, ctx)
+        src_ctx = build_source_quality_context(state, src_obj, src_oid, ctx)
         exempt_oid = if Map.get(ctx, :attachment?, false), do: src_oid, else: nil
         Characteristics.protected_from?(keywords, src_chars, src_ctx, exempt_oid)
 
@@ -388,7 +377,7 @@ defmodule Preme.Targeting do
 
     case resolve_source_chars_and_obj(state, src_oid, ctx, chars_map) do
       {:ok, src_chars, src_obj} ->
-        pred_ctx = build_source_quality_context(src_obj, src_oid, ctx)
+        pred_ctx = build_source_quality_context(state, src_obj, src_oid, ctx)
         Predicate.matches_object?(src_chars, Predicate.normalize(quality_pred), pred_ctx)
 
       :error ->
@@ -396,9 +385,9 @@ defmodule Preme.Targeting do
     end
   end
 
-  defp build_source_quality_context(src_obj, src_oid, ctx) do
+  defp build_source_quality_context(state, src_obj, src_oid, ctx) do
     if is_map(src_obj) do
-      Predicate.context_for_object(src_obj, %{controller_id: Map.get(ctx, :controller_id)})
+      Predicate.context_for_object(state, src_obj, %{controller_id: Map.get(ctx, :controller_id)})
     else
       %{
         controller_id: Map.get(ctx, :controller_id),
@@ -557,37 +546,18 @@ defmodule Preme.Targeting do
       blocked_by_protection?(state, chars.keywords, ctx, chars_map)
   end
 
-  defp build_object_predicate_context(state, oid, obj, ctx, chars_map) do
-    host_oid = resolve_source_attached_host_oid(state, ctx)
-
-    base_pred_ctx = %{
-      controller_id: Map.get(ctx, :controller_id),
-      owner_id: obj.owner_id,
-      source_object_id: Map.get(ctx, :source_object_id),
-      source_entity_id: resolve_source_entity_id(state, ctx),
-      source_power: resolve_source_power(state, ctx, chars_map),
-      triggering_player_id: Map.get(ctx, :triggering_player_id),
-      chosen_targets: Map.get(ctx, :chosen_targets, %{}),
-      attached_to: obj.attached_to,
-      attached_to_source?: not is_nil(host_oid) and oid == host_oid,
-      object_id: oid,
-      entity_id: obj.entity_id,
-      zone: obj.zone,
-      kind: obj.kind,
-      tapped?: obj.tapped?,
-      face_down?: obj.face_down?,
-      base: GameObject.effective_copy_base(obj),
-      stack_data: obj.stack_data,
-      counters: obj.counters,
-      in_combat?: in_combat?(state, oid),
-      attacking?: CombatState.attacking?(state.combat, oid),
-      single_target?: single_target?(obj),
-      damage_pairs: state.turn_history.damage_dealt_this_turn,
-      put_in_graveyard_this_turn?:
-        TurnHistory.put_in_graveyard_this_turn?(state.turn_history, oid),
-      x_value: Map.get(ctx, :x_value),
-      choices: resolve_source_choices(state, ctx)
-    }
+  defp build_object_predicate_context(state, _oid, obj, ctx, chars_map) do
+    base_pred_ctx =
+      Predicate.context_for_object(state, obj, %{
+        controller_id: Map.get(ctx, :controller_id),
+        source_object_id: Map.get(ctx, :source_object_id),
+        source_entity_id: resolve_source_entity_id(state, ctx),
+        source_power: resolve_source_power(state, ctx, chars_map),
+        triggering_player_id: Map.get(ctx, :triggering_player_id),
+        chosen_targets: Map.get(ctx, :chosen_targets, %{}),
+        x_value: Map.get(ctx, :x_value),
+        choices: resolve_source_choices(state, ctx)
+      })
 
     base_pred_ctx = maybe_put_ability_source(base_pred_ctx, state, obj, ctx, chars_map)
 
@@ -628,11 +598,9 @@ defmodule Preme.Targeting do
         src_chars = lookup_object_chars!(state, src_oid, chars_map)
 
         src_ctx =
-          Predicate.context_for_object(src_obj, %{
+          Predicate.context_for_object(state, src_obj, %{
             controller_id: observer,
-            source_object_id: src_self,
-            in_combat?: in_combat?(state, src_oid),
-            attacking?: CombatState.attacking?(state.combat, src_oid)
+            source_object_id: src_self
           })
 
         {:ok, src_chars, src_ctx}
@@ -643,7 +611,7 @@ defmodule Preme.Targeting do
         case lki do
           %Preme.LKI{characteristics: %Characteristics{} = src_chars} ->
             src_ctx =
-              Predicate.context_for_object(lki, %{
+              Predicate.context_for_object(state, lki, %{
                 controller_id: observer,
                 source_object_id: src_self
               })
@@ -655,9 +623,6 @@ defmodule Preme.Targeting do
         end
     end
   end
-
-  defp resolve_source_attached_host_oid(state, ctx),
-    do: Preme.ObjectInfo.host_id(state, Map.get(ctx, :source_object_id))
 
   defp resolve_source_choices(state, ctx) do
     case Map.get(ctx, :choices) do
@@ -1805,19 +1770,6 @@ defmodule Preme.Targeting do
   end
 
   # CR 115.6 / CR 115.9a: Total originally chosen targets on a stack object.
-  defp single_target?(%GameObject{zone: :stack, stack_data: %{targets: targets}})
-       when is_map(targets) do
-    total =
-      targets
-      |> Map.values()
-      |> Enum.map(&length/1)
-      |> Enum.sum()
-
-    total == 1
-  end
-
-  defp single_target?(_), do: false
-
   defp group_key(state, :same_zone, ref, _), do: ref_zone(state, ref)
   defp group_key(state, :different_controllers, ref, cm), do: ref_controller(state, ref, cm)
 

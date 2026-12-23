@@ -2,8 +2,6 @@ defmodule Preme.AttackingDiscountTest do
   use ExUnit.Case, async: true
 
   test "legal_actions.ex supplies combat status when prioritizing Ephara's Dispersal targets" do
-    Process.put(:predicate_fact_observer, self())
-
     scenario = %{
       "id" => "attacking-discount",
       "setup" => %{
@@ -25,6 +23,5 @@ defmodule Preme.AttackingDiscountTest do
       Preme.Oracle.Runner.run_scenario(scenario, "test.yaml", Preme.TestCardStore.default!())
 
     assert result.status == :pass, inspect(result)
-    refute_received {:missing_fact, :attacking, :attacking?}
   end
 end

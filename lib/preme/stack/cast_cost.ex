@@ -59,7 +59,7 @@ defmodule Preme.Stack.CastCost do
     spell_chars = Map.fetch!(snapshot.chars, cast_ctx.spell_id)
 
     spell_pred_ctx =
-      Predicate.context_for_object(spell_obj, %{
+      Predicate.context_for_object(state, spell_obj, %{
         controller_id: player_id,
         source_object_id: cast_ctx.spell_id
       })
@@ -70,7 +70,13 @@ defmodule Preme.Stack.CastCost do
 
     mana_any? =
       plan_mana_any? or
-        RuleEffects.mana_of_any_type_for_spell?(snapshot.rules, player_id, spell_obj, spell_chars)
+        RuleEffects.mana_of_any_type_for_spell?(
+          snapshot.rules,
+          state,
+          player_id,
+          spell_obj,
+          spell_chars
+        )
 
     total_res =
       CostModifiers.compute_total_cost(

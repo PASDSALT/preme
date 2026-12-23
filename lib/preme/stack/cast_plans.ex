@@ -955,7 +955,7 @@ defmodule Preme.Stack.CastPlans do
       rules = (snapshot || Layers.evaluate_snapshot(state)).rules
 
       variants =
-        external_flash_variants(rules, player_id, obj, plan, chars) ++
+        external_flash_variants(state, rules, player_id, obj, plan, chars) ++
           self_flash_sacrifice_variants(abilities, obj, plan, chars) ++
           flash_surcharge_variants(abilities, plan)
 
@@ -966,9 +966,9 @@ defmodule Preme.Stack.CastPlans do
     end
   end
 
-  defp external_flash_variants(rules, player_id, obj, plan, chars) do
+  defp external_flash_variants(state, rules, player_id, obj, plan, chars) do
     rules
-    |> RuleEffects.matching_conditional_flash_sources(player_id, obj, chars)
+    |> RuleEffects.matching_conditional_flash_sources(state, player_id, obj, chars)
     |> Enum.map(&Map.put(plan, :flash_source, &1))
   end
 

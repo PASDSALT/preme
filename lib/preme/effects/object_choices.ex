@@ -94,10 +94,7 @@ defmodule Preme.Effects.ObjectChoices do
       {%GameObject{entity_id: eid} = obj, %Characteristics{} = chars} ->
         controller_ok? = c.from_zone != :battlefield or chars.controller_id == c.pid
 
-        obj_ctx =
-          if c.from_zone == :battlefield,
-            do: ExecutionContext.battlefield_pred_ctx(c.state, obj, c.base_ctx, c.vm_ctx),
-            else: Predicate.context_for_object(obj, c.base_ctx)
+        obj_ctx = Predicate.context_for_object(c.state, obj, c.base_ctx)
 
         controller_ok? and not MapSet.member?(c.excluded_eids, eid) and
           Predicate.matches_object?(chars, c.norm_pred, obj_ctx)
@@ -116,13 +113,13 @@ defmodule Preme.Effects.ObjectChoices do
 
     state
     |> Zones.ids({:graveyard, ctrl})
-    |> Enum.filter(&object_matches_in_map?(state.objects, chars_map, &1, pred, base_ctx))
+    |> Enum.filter(&object_matches_in_map?(state, chars_map, &1, pred, base_ctx))
   end
 
-  defp object_matches_in_map?(objects, chars_map, oid, pred, base_ctx) do
-    case {Map.get(objects, oid), Map.get(chars_map, oid)} do
+  defp object_matches_in_map?(state, chars_map, oid, pred, base_ctx) do
+    case {Map.get(state.objects, oid), Map.get(chars_map, oid)} do
       {%GameObject{} = obj, %Characteristics{} = chars} ->
-        Predicate.matches_object?(chars, pred, Predicate.context_for_object(obj, base_ctx))
+        Predicate.matches_object?(chars, pred, Predicate.context_for_object(state, obj, base_ctx))
 
       _ ->
         false
@@ -159,7 +156,11 @@ defmodule Preme.Effects.ObjectChoices do
     |> Enum.filter(fn oid ->
       with %GameObject{} = obj <- Map.get(state.objects, oid),
            %Characteristics{} = chars <- Map.get(chars_map, oid) do
-        Predicate.matches_object?(chars, norm_filter, Predicate.context_for_object(obj, base_ctx))
+        Predicate.matches_object?(
+          chars,
+          norm_filter,
+          Predicate.context_for_object(state, obj, base_ctx)
+        )
       else
         _ -> false
       end

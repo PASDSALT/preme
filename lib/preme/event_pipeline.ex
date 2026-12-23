@@ -3187,7 +3187,7 @@ defmodule Preme.EventPipeline do
     cond do
       "Equipment" in src_chars.subtypes ->
         src_obj = Map.fetch!(state.objects, oid)
-        src_ctx = Predicate.context_for_object(src_obj, %{})
+        src_ctx = Predicate.context_for_object(state, src_obj, %{})
 
         not Characteristics.unattachable?(src_chars.types) and
           :creature in target_chars.types and
@@ -3463,7 +3463,7 @@ defmodule Preme.EventPipeline do
        when is_integer(spell_oid) do
     case {Map.get(state.objects, spell_oid), Characteristics.get(state, spell_oid)} do
       {%GameObject{zone: :stack} = spell_obj, {:ok, spell_chars}} ->
-        pred_ctx = Predicate.context_for_object(spell_obj, %{controller_id: pid})
+        pred_ctx = Predicate.context_for_object(state, spell_obj, %{controller_id: pid})
 
         Enum.reduce(
           spent_effects,

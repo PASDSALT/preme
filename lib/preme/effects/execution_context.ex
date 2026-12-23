@@ -9,7 +9,6 @@ defmodule Preme.Effects.ExecutionContext do
   """
   alias Preme.Effects.Bindings
   alias Preme.Events
-  alias Preme.GameObject
   alias Preme.IR.Eval
   alias Preme.Player
   alias Preme.Predicate
@@ -97,24 +96,8 @@ defmodule Preme.Effects.ExecutionContext do
     }
   end
 
-  @doc """
-  Extends `base_ctx` with battlefield-specific predicate fields (`in_combat?`, `attacking?`,
-  and `attached_to_source?`) for `obj`.
-  """
-  def battlefield_pred_ctx(state, %GameObject{object_id: oid} = obj, base_ctx, _ctx) do
-    host = Preme.ObjectInfo.host_id(state, Map.get(base_ctx, :source_object_id))
-
-    Predicate.context_for_object(
-      obj,
-      Map.merge(base_ctx, %{
-        in_combat?:
-          Preme.CombatState.attacking?(state.combat, oid) or
-            Preme.CombatState.blocking?(state.combat, oid),
-        attacking?: Preme.CombatState.attacking?(state.combat, oid),
-        attached_to_source?: not is_nil(host) and oid == host
-      })
-    )
-  end
+  def battlefield_pred_ctx(state, obj, base_ctx, _ctx),
+    do: Predicate.context_for_object(state, obj, base_ctx)
 
   @doc """
   Merges saved choices on the source object (or its last-known snapshot) with overrides in

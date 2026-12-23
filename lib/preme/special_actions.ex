@@ -392,7 +392,7 @@ defmodule Preme.SpecialActions do
         chars.abilities,
         %{chars: chars_map}
       ) or
-      RuleEffects.matching_conditional_flash_sources(rules, player_id, obj, chars) != [] or
+      RuleEffects.matching_conditional_flash_sources(rules, state, player_id, obj, chars) != [] or
       Enum.any?(chars.abilities, &(&1.kind == :conditional_flash_sacrifice)) or
       Enum.any?(chars.abilities, &(&1.kind == :conditional_flash_cost))
   end

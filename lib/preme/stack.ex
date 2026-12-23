@@ -372,7 +372,7 @@ defmodule Preme.Stack do
          :ok <- ensure_castable_card(chars),
          :ok <- ensure_legendary_spell_restriction(state, player_id, chars, nil),
          :ok <- ensure_max_spell_mv(chars, opts),
-         :ok <- ensure_spell_filter(obj, chars, player_id, opts),
+         :ok <- ensure_spell_filter(state, obj, chars, player_id, opts),
          cast_opts =
            opts
            |> Map.put(:face, face)
@@ -4952,9 +4952,9 @@ defmodule Preme.Stack do
 
   defp ensure_max_spell_mv(_chars, _opts), do: :ok
 
-  defp ensure_spell_filter(obj, chars, player_id, %{spell_filter: filter})
+  defp ensure_spell_filter(state, obj, chars, player_id, %{spell_filter: filter})
        when not is_nil(filter) and filter != :any do
-    pred_ctx = Predicate.context_for_object(obj, %{controller_id: player_id})
+    pred_ctx = Predicate.context_for_object(state, obj, %{controller_id: player_id})
 
     if Predicate.matches_object?(chars, Predicate.normalize(filter), pred_ctx) do
       :ok
@@ -4963,7 +4963,7 @@ defmodule Preme.Stack do
     end
   end
 
-  defp ensure_spell_filter(_obj, _chars, _player_id, _opts), do: :ok
+  defp ensure_spell_filter(_state, _obj, _chars, _player_id, _opts), do: :ok
 
   # `Preme.LegalActions` helper: enumerates candidate `{:cast_spell, oid, opts}` actions
   # across eligible faces, cast plans, and face-down morph/megamorph/disguise options.

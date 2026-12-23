@@ -1001,7 +1001,7 @@ defmodule Preme.Replacements do
         rules = Map.get(sctx, :rules) || Characteristics.rule_effects(state)
 
         cond do
-          not is_nil(chars) and RuleEffects.cant_be_countered?(rules, obj, chars) ->
+          not is_nil(chars) and RuleEffects.cant_be_countered?(rules, state, obj, chars) ->
             {[], :dropped}
 
           kind == :card ->
@@ -2678,7 +2678,7 @@ defmodule Preme.Replacements do
     else
       case source_chars(state, sctx, src_oid) do
         {src_chars, src_meta} ->
-          src_ctx = Predicate.context_for_object(src_meta, %{})
+          src_ctx = Predicate.context_for_object(state, src_meta, %{})
           Characteristics.protected_from?(keywords, src_chars, src_ctx, nil)
 
         nil ->
@@ -2986,15 +2986,11 @@ defmodule Preme.Replacements do
 
   defp object_matches?(state, chars, meta, pred, cand) do
     src_choices = Preme.ObjectInfo.choices(state, cand.source_object_id) || %{}
-    host_oid = Preme.ObjectInfo.attached_to(state, cand.source_object_id)
-
-    target_oid = Map.get(meta, :object_id)
 
     ctx =
-      Predicate.context_for_object(meta, %{
+      Predicate.context_for_object(state, meta, %{
         controller_id: cand.controller_id,
         source_object_id: cand.source_object_id,
-        attached_to_source?: not is_nil(host_oid) and target_oid == host_oid,
         choices: src_choices
       })
 
@@ -3567,7 +3563,10 @@ defmodule Preme.Replacements do
         with %GameObject{} = obj <- Map.get(state.objects, oid),
              {:ok, chars} <- Characteristics.get(state, oid) do
           ctx =
-            Predicate.context_for_object(obj, %{controller_id: pid, source_object_id: src_oid})
+            Predicate.context_for_object(state, obj, %{
+              controller_id: pid,
+              source_object_id: src_oid
+            })
 
           Predicate.matches_object?(chars, norm_reveal, ctx)
         else
@@ -3600,7 +3599,10 @@ defmodule Preme.Replacements do
         with %GameObject{} = obj <- Map.get(state.objects, oid),
              %{} = chars <- Map.get(chars_map, oid) do
           ctx =
-            Predicate.context_for_object(obj, %{controller_id: pid, source_object_id: src_oid})
+            Predicate.context_for_object(state, obj, %{
+              controller_id: pid,
+              source_object_id: src_oid
+            })
 
           Predicate.matches_object?(chars, norm_pred, ctx)
         else
@@ -3699,7 +3701,12 @@ defmodule Preme.Replacements do
     |> Enum.any?(fn oid ->
       with %GameObject{} = obj <- Map.get(state.objects, oid),
            %{} = chars <- Map.get(chars_map, oid) do
-        ctx = Predicate.context_for_object(obj, %{controller_id: pid, source_object_id: src_oid})
+        ctx =
+          Predicate.context_for_object(state, obj, %{
+            controller_id: pid,
+            source_object_id: src_oid
+          })
+
         Predicate.matches_object?(chars, norm_pred, ctx)
       else
         _ -> false
@@ -3877,7 +3884,7 @@ defmodule Preme.Replacements do
   defp copy_candidate_matches?(state, chars_map, oid, norm, base_ctx) do
     with %GameObject{} = obj <- Map.get(state.objects, oid),
          %{} = chars <- Map.get(chars_map, oid) do
-      Predicate.matches_object?(chars, norm, Predicate.context_for_object(obj, base_ctx))
+      Predicate.matches_object?(chars, norm, Predicate.context_for_object(state, obj, base_ctx))
     else
       _ -> false
     end

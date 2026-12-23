@@ -46,7 +46,7 @@ defmodule Preme.Stack.CounterRemoval do
 
   defp available(state, player_id, source_oid, pred, counter_kind, removed, chars_map) do
     lookup = %{
-      objects: state.objects,
+      state: state,
       chars_map: chars_map,
       pred: pred,
       counter_kind: counter_kind,
@@ -75,7 +75,7 @@ defmodule Preme.Stack.CounterRemoval do
 
   defp counter_removal_candidate(oid, lookup) do
     with {%GameObject{} = obj, %Characteristics{} = chars} <-
-           {Map.get(lookup.objects, oid), Map.get(lookup.chars_map, oid)},
+           {Map.get(lookup.state.objects, oid), Map.get(lookup.chars_map, oid)},
          avail_map =
            available_counters_for_removal(
              oid,
@@ -89,7 +89,7 @@ defmodule Preme.Stack.CounterRemoval do
            Predicate.matches_object?(
              chars,
              lookup.pred,
-             Predicate.context_for_object(obj, lookup.base_ctx)
+             Predicate.context_for_object(lookup.state, obj, lookup.base_ctx)
            ) do
       [%{object_id: oid, counters: avail_map, available: total_avail}]
     else

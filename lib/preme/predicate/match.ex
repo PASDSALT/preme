@@ -73,68 +73,7 @@ defmodule Preme.Predicate.Match do
   def normalize({:source_matches, inner}), do: {:source_matches, normalize(inner)}
   def normalize(other), do: other
 
-  # Keep this diagnostic out of release builds, including the call itself.
-  if Mix.env() == :test do
-    @facts %{
-      mana_value_eq_x: [:x_value],
-      mana_value_cmp_x: [:x_value],
-      mana_value_cmp_power: [:source_power],
-      chosen_subtype: [:choices],
-      chosen_color: [:choices],
-      attached: [:attached_to_source?],
-      dealt_damage_by_self_this_turn: [:dealt_damage_by_self_this_turn?],
-      was_dealt_damage: [:damage_pairs, :object_id],
-      put_in_graveyard_this_turn: [:put_in_graveyard_this_turn?],
-      cast_from_own_hand: [:cast_from_own_hand?],
-      first_spell_cast_this_turn: [:object_id, :controller_id, :spells_cast],
-      attacking: [:attacking?],
-      attacking_or_blocking: [:in_combat?],
-      face_down: [:face_down?],
-      has_adventure: [:base, :face_down?],
-      single_target: [:single_target?],
-      tapped: [:tapped?],
-      controller_dealt_combat_damage_by_self_this_turn: [:combat_damaged_players],
-      has_counter: [:counters],
-      not_in_slot: [:chosen_targets, :object_id],
-      attached_to_slot: [:attached_to],
-      source_matches: [:ability_source_chars, :ability_source_ctx]
-    }
-
-    @doc false
-    def required_facts, do: @facts
-
-    defp check_facts(pred, ctx) do
-      for key <- Map.get(@facts, pred, []), not Map.has_key?(ctx, key) do
-        if pid = Process.get(:predicate_fact_observer) do
-          send(pid, {:missing_fact, pred, key})
-        end
-
-        if System.get_env("PREME_AUDIT_FACTS") do
-          {:current_stacktrace, stack} = Process.info(self(), :current_stacktrace)
-
-          site =
-            Enum.find(stack, fn {m, _, _, _} ->
-              m not in [Process, Enum, __MODULE__, Preme.Predicate]
-            end)
-
-          report = {pred, key, site}
-
-          unless Process.get(report) do
-            Process.put(report, true)
-            IO.puts(:stderr, "Missing predicate fact " <> inspect(report))
-          end
-        end
-      end
-    end
-  end
-
-  defmacrop audit_facts(pred, ctx) do
-    if Mix.env() == :test do
-      quote do: check_facts(unquote(pred), unquote(ctx))
-    else
-      quote do: :ok
-    end
-  end
+  defp fact!(ctx, key), do: Map.fetch!(ctx, key)
 
   @doc """
   Evaluates whether an object with effective characteristics `chars` matches
@@ -169,26 +108,21 @@ defmodule Preme.Predicate.Match do
   end
 
   def matches_object?(_chars, :attached, ctx) do
-    audit_facts(:attached, ctx)
-    Map.get(ctx, :attached_to_source?, false) == true
+    fact!(ctx, :attached_to_source?) == true
   end
 
   def matches_object?(_chars, :dealt_damage_by_self_this_turn, ctx) do
-    audit_facts(:dealt_damage_by_self_this_turn, ctx)
-    Map.get(ctx, :dealt_damage_by_self_this_turn?, false) == true
+    fact!(ctx, :dealt_damage_by_self_this_turn?) == true
   end
 
   def matches_object?(_chars, :was_dealt_damage, ctx) do
-    audit_facts(:was_dealt_damage, ctx)
-
     Enum.any?(Map.get(ctx, :damage_pairs, []), fn {_source, victim} ->
       victim == Map.get(ctx, :object_id)
     end)
   end
 
   def matches_object?(_chars, :put_in_graveyard_this_turn, ctx) do
-    audit_facts(:put_in_graveyard_this_turn, ctx)
-    Map.get(ctx, :put_in_graveyard_this_turn?, false) == true
+    fact!(ctx, :put_in_graveyard_this_turn?) == true
   end
 
   # CR 111.6: A token is not a card and is distinguished from nontoken permanents.
@@ -212,14 +146,11 @@ defmodule Preme.Predicate.Match do
   end
 
   def matches_object?(chars, :cast_from_own_hand, ctx) do
-    audit_facts(:cast_from_own_hand, ctx)
-    matches_object?(chars, :cast_spell, ctx) and Map.get(ctx, :cast_from_own_hand?, false) == true
+    matches_object?(chars, :cast_spell, ctx) and fact!(ctx, :cast_from_own_hand?) == true
   end
 
   def matches_object?(chars, {:first_spell_cast_this_turn, zone_req}, ctx)
       when zone_req in [:any, :exile] do
-    audit_facts(:first_spell_cast_this_turn, ctx)
-
     if matches_object?(chars, :cast_spell, ctx) do
       oid = Map.get(ctx, :object_id)
       ctrl = Map.get(ctx, :controller_id)
@@ -240,13 +171,11 @@ defmodule Preme.Predicate.Match do
   # CR 506.4 / CR 508.1 / CR 509.1: An attacking or blocking creature (`ctx.in_combat?` /
   # `ctx.attacking?` are supplied from the combat state by the caller).
   def matches_object?(_chars, :attacking_or_blocking, ctx) do
-    audit_facts(:attacking_or_blocking, ctx)
-    Map.get(ctx, :in_combat?, false) == true
+    fact!(ctx, :in_combat?) == true
   end
 
   def matches_object?(_chars, :attacking, ctx) do
-    audit_facts(:attacking, ctx)
-    Map.get(ctx, :attacking?, false) == true
+    fact!(ctx, :attacking?) == true
   end
 
   # CR 608.2c / CR 201.2a: Match a specific resolved object or any object with its non-empty name.
@@ -295,12 +224,10 @@ defmodule Preme.Predicate.Match do
   def matches_object?(_chars, {:name, _}, _ctx), do: false
 
   def matches_object?(_chars, :face_down, ctx) do
-    audit_facts(:face_down, ctx)
     Map.get(ctx, :face_down?, false) == true
   end
 
   def matches_object?(_chars, :has_adventure, ctx) do
-    audit_facts(:has_adventure, ctx)
     not Map.get(ctx, :face_down?, false) and CardDefinition.has_adventure?(Map.get(ctx, :base))
   end
 
@@ -308,9 +235,8 @@ defmodule Preme.Predicate.Match do
   # Always reads `chosen_targets` so CR 608.2b revalidation preserves distinctness
   # relative to the originally chosen targets.
   def matches_object?(_chars, {:not_in_slot, slot_id}, ctx) when is_atom(slot_id) do
-    audit_facts(:not_in_slot, ctx)
     oid = Map.get(ctx, :object_id)
-    prior_refs = ctx |> Map.get(:chosen_targets, %{}) |> Map.get(slot_id, []) |> List.wrap()
+    prior_refs = ctx |> fact!(:chosen_targets) |> Map.get(slot_id, []) |> List.wrap()
     is_integer(oid) and {:object, oid} not in prior_refs
   end
 
@@ -319,7 +245,6 @@ defmodule Preme.Predicate.Match do
   # without falling back to `chosen_targets`, so an upstream target that became illegal
   # cannot satisfy this slot; falls back to `chosen_targets` only during target selection.
   def matches_object?(_chars, {:attached_to_slot, slot_id}, ctx) when is_atom(slot_id) do
-    audit_facts(:attached_to_slot, ctx)
     attached_to = Map.get(ctx, :attached_to)
 
     slot_map =
@@ -330,7 +255,7 @@ defmodule Preme.Predicate.Match do
         _ ->
           case Map.fetch(ctx, :targets) do
             {:ok, t} when is_map(t) -> t
-            _ -> Map.get(ctx, :chosen_targets, %{})
+            _ -> fact!(ctx, :chosen_targets)
           end
       end
 
@@ -391,7 +316,7 @@ defmodule Preme.Predicate.Match do
   # CR 601.2c / CR 601.2i: Matches a spell whose chosen targets include the observer permanent.
   def matches_object?(_chars, {:targets_object, :self}, ctx) do
     src = Map.get(ctx, :source_object_id)
-    chosen = Map.get(ctx, :chosen_targets, %{})
+    chosen = fact!(ctx, :chosen_targets)
 
     is_integer(src) and is_map(chosen) and
       Enum.any?(Map.values(chosen), fn refs -> {:object, src} in List.wrap(refs) end)
@@ -437,8 +362,6 @@ defmodule Preme.Predicate.Match do
 
   # CR 113.7 / CR 608.2h: Matches a stack ability whose source object (live or LKI) matches `inner`.
   def matches_object?(_chars, {:source_matches, inner}, ctx) do
-    audit_facts(:source_matches, ctx)
-
     case {Map.get(ctx, :ability_source_chars), Map.get(ctx, :ability_source_ctx)} do
       {%{} = src_chars, %{} = src_ctx} ->
         matches_object?(src_chars, normalize(inner), src_ctx)
@@ -455,12 +378,10 @@ defmodule Preme.Predicate.Match do
 
   # CR 115.9a: Checks the number of originally chosen targets on a stack object.
   def matches_object?(_chars, :single_target, ctx) do
-    audit_facts(:single_target, ctx)
-    Map.get(ctx, :single_target?, false) == true
+    fact!(ctx, :single_target?) == true
   end
 
   def matches_object?(_chars, :tapped, ctx) do
-    audit_facts(:tapped, ctx)
     Map.get(ctx, :tapped?, false) == true
   end
 
@@ -471,23 +392,17 @@ defmodule Preme.Predicate.Match do
         :controller_dealt_combat_damage_by_self_this_turn,
         ctx
       ) do
-    audit_facts(:controller_dealt_combat_damage_by_self_this_turn, ctx)
-
-    case Map.get(ctx, :combat_damaged_players) do
-      %MapSet{} = set when not is_nil(ctrl) -> MapSet.member?(set, ctrl)
-      _ -> false
-    end
+    not is_nil(ctrl) and
+      MapSet.member?(fact!(ctx, :combat_damage_to_players), {ctx.source_object_id, ctrl})
   end
 
   def matches_object?(_chars, {:has_counter, kind}, ctx) when is_binary(kind) do
-    audit_facts(:has_counter, ctx)
     Map.get(Map.get(ctx, :counters, %{}), kind, 0) > 0
   end
 
   # CR 202.3 / CR 107.3a: Compare effective mana value against a literal or announced X.
   def matches_object?(%{mana_value: mv}, {:mana_value_eq, :x}, ctx) when is_integer(mv) do
-    audit_facts(:mana_value_eq_x, ctx)
-    mv == (Map.get(ctx, :x_value) || 0)
+    mv == (fact!(ctx, :x_value) || 0)
   end
 
   def matches_object?(%{mana_value: mv}, {:mana_value_eq, n}, _ctx)
@@ -496,8 +411,7 @@ defmodule Preme.Predicate.Match do
   end
 
   def matches_object?(%{mana_value: mv}, {:mana_value_cmp, op, :x}, ctx) when is_integer(mv) do
-    audit_facts(:mana_value_cmp_x, ctx)
-    compare_stat(op, mv, Map.get(ctx, :x_value) || 0)
+    compare_stat(op, mv, fact!(ctx, :x_value) || 0)
   end
 
   def matches_object?(%{mana_value: mv}, {:mana_value_cmp, op, n}, _ctx)
@@ -509,8 +423,7 @@ defmodule Preme.Predicate.Match do
   # current (or LKI if departed) power (`ctx.source_power`).
   def matches_object?(%{mana_value: mv}, {:mana_value_cmp, op, {:source_stat, :power}}, ctx)
       when is_integer(mv) do
-    audit_facts(:mana_value_cmp_power, ctx)
-    case Map.get(ctx, :source_power) do
+    case fact!(ctx, :source_power) do
       sp when is_integer(sp) -> compare_stat(op, mv, sp)
       _ -> false
     end
@@ -543,8 +456,7 @@ defmodule Preme.Predicate.Match do
   # before the permanent exists on `:battlefield`).
   def matches_object?(%{subtypes: subtypes}, {:subtype, {:chosen, key}}, ctx)
       when is_list(subtypes) do
-    audit_facts(:chosen_subtype, ctx)
-    case get_in(ctx, [:choices, key]) do
+    case Map.get(fact!(ctx, :choices), key) do
       st when is_binary(st) -> st in subtypes
       _ -> false
     end
@@ -557,8 +469,7 @@ defmodule Preme.Predicate.Match do
       when is_list(supertypes), do: sup in supertypes
 
   def matches_object?(%{colors: colors}, {:color, {:chosen, key}}, ctx) when is_list(colors) do
-    audit_facts(:chosen_color, ctx)
-    case get_in(ctx, [:choices, key]) do
+    case Map.get(fact!(ctx, :choices), key) do
       c when c in @card_colors -> c in colors
       _ -> false
     end
@@ -573,7 +484,7 @@ defmodule Preme.Predicate.Match do
   # CR 608.2h: Caller supplies the source's current power (or last-known power if
   # departed) in `ctx.source_power`.
   def matches_object?(chars, {:stat_cmp, :power, :lt, {:source_stat, :power}}, ctx) do
-    case Map.get(ctx, :source_power) do
+    case fact!(ctx, :source_power) do
       n when is_integer(n) -> matches_object?(chars, {:stat_cmp, :power, :lt, n}, ctx)
       _ -> false
     end
@@ -620,7 +531,7 @@ defmodule Preme.Predicate.Match do
       cond do
         match?(%{valid_targets: vt} when is_map(vt), ctx) -> ctx.valid_targets
         match?(%{targets: t} when is_map(t), ctx) -> ctx.targets
-        true -> Map.get(ctx, :chosen_targets, %{})
+        true -> fact!(ctx, :chosen_targets)
       end
 
     refs = slot_map |> Map.get(slot_id, []) |> List.wrap()
@@ -676,7 +587,7 @@ defmodule Preme.Predicate.Match do
 
   # CR 115.3 / CR 601.2c: Cross-slot distinctness for player targets ("other targets").
   def matches_player?(pid, {:not_in_slot, slot_id}, ctx) when is_atom(slot_id) do
-    prior_refs = ctx |> Map.get(:chosen_targets, %{}) |> Map.get(slot_id, []) |> List.wrap()
+    prior_refs = ctx |> fact!(:chosen_targets) |> Map.get(slot_id, []) |> List.wrap()
     {:player, pid} not in prior_refs
   end
 

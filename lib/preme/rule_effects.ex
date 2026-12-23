@@ -544,7 +544,7 @@ defmodule Preme.RuleEffects do
       MapSet.member?(perm.players, player_id) and
         (not Map.get(perm, :only_on_your_turn?, false) or state.active_player_id == player_id) and
         permission_zone_matches?(Map.get(perm, :from), obj, state, player_id) and
-        permission_filter_matches?(perm, obj, chars)
+        permission_filter_matches?(state, perm, obj, chars)
     end)
   end
 
@@ -573,6 +573,7 @@ defmodule Preme.RuleEffects do
   defp permission_zone_matches?(_, _, _, _), do: false
 
   defp permission_filter_matches?(
+         _state,
          %{filter: :affected} = perm,
          %GameObject{object_id: oid},
          _chars
@@ -580,11 +581,11 @@ defmodule Preme.RuleEffects do
     oid in Map.get(perm, :affected_object_ids, [])
   end
 
-  defp permission_filter_matches?(perm, obj, chars) do
+  defp permission_filter_matches?(state, perm, obj, chars) do
     filter = Map.get(perm, :filter, :any)
 
     ctx =
-      Predicate.context_for_object(obj, %{
+      Predicate.context_for_object(state, obj, %{
         controller_id: perm.controller_id,
         source_object_id: perm.source_object_id
       })
@@ -651,21 +652,35 @@ defmodule Preme.RuleEffects do
   def extra_land_plays(%__MODULE__{extra_land_plays: map}, pid), do: Map.get(map, pid, 0)
 
   @doc "CR 601.3b / CR 702.8a: Returns `true` if `player_id` may cast `obj` as though it had flash."
-  @spec has_conditional_flash?(t(), term(), GameObject.t(), map()) :: boolean()
-  def has_conditional_flash?(%__MODULE__{} = rules, player_id, obj, chars) do
-    matching_conditional_flash_sources(rules, player_id, obj, chars) != []
+  @spec has_conditional_flash?(t(), Preme.GameState.t(), term(), GameObject.t(), map()) ::
+          boolean()
+  def has_conditional_flash?(%__MODULE__{} = rules, state, player_id, obj, chars) do
+    matching_conditional_flash_sources(rules, state, player_id, obj, chars) != []
   end
 
   @doc """
   CR 601.3b / CR 702.8a: Returns all active external flash-permission sources
   allowing `player_id` to cast `obj` (with `chars`) as though it had flash.
   """
-  @spec matching_conditional_flash_sources(t(), term(), GameObject.t(), map()) :: [map()]
-  def matching_conditional_flash_sources(%__MODULE__{conditional_flash: []}, _pid, _obj, _chars),
-    do: []
+  @spec matching_conditional_flash_sources(
+          t(),
+          Preme.GameState.t(),
+          term(),
+          GameObject.t(),
+          map()
+        ) :: [map()]
+  def matching_conditional_flash_sources(
+        %__MODULE__{conditional_flash: []},
+        _state,
+        _pid,
+        _obj,
+        _chars
+      ),
+      do: []
 
   def matching_conditional_flash_sources(
         %__MODULE__{conditional_flash: entries},
+        state,
         player_id,
         obj,
         chars
@@ -677,7 +692,7 @@ defmodule Preme.RuleEffects do
         Predicate.matches_object?(
           chars,
           Predicate.normalize(Map.get(entry, :filter, :any)),
-          Predicate.context_for_object(obj, %{
+          Predicate.context_for_object(state, obj, %{
             controller_id: entry.controller_id,
             source_object_id: entry.source_object_id,
             zone: :stack,
@@ -696,16 +711,17 @@ defmodule Preme.RuleEffects do
   end
 
   @doc "CR 101.2 / CR 614.17c: Returns `true` if stack object `obj` cannot be countered."
-  @spec cant_be_countered?(t(), GameObject.t(), map()) :: boolean()
+  @spec cant_be_countered?(t(), Preme.GameState.t(), GameObject.t(), map()) :: boolean()
   def cant_be_countered?(
         %__MODULE__{cant_be_countered_ids: ids, cant_be_countered_filters: filters},
+        state,
         %GameObject{object_id: oid} = obj,
         chars
       ) do
     MapSet.member?(ids, oid) or
       Enum.any?(filters, fn entry ->
         ctx =
-          Predicate.context_for_object(obj, %{
+          Predicate.context_for_object(state, obj, %{
             controller_id: entry.controller_id,
             source_object_id: entry.source_object_id
           })
@@ -721,12 +737,20 @@ defmodule Preme.RuleEffects do
   end
 
   @doc "CR 118.14 / CR 609.4b: Returns `true` if `player_id` may spend mana of any type to cast `obj`."
-  @spec mana_of_any_type_for_spell?(t(), term(), GameObject.t(), map()) :: boolean()
-  def mana_of_any_type_for_spell?(%__MODULE__{mana_of_any_type_spells: []}, _pid, _obj, _chars),
-    do: false
+  @spec mana_of_any_type_for_spell?(t(), Preme.GameState.t(), term(), GameObject.t(), map()) ::
+          boolean()
+  def mana_of_any_type_for_spell?(
+        %__MODULE__{mana_of_any_type_spells: []},
+        _state,
+        _pid,
+        _obj,
+        _chars
+      ),
+      do: false
 
   def mana_of_any_type_for_spell?(
         %__MODULE__{mana_of_any_type_spells: entries},
+        state,
         player_id,
         obj,
         chars
@@ -737,7 +761,7 @@ defmodule Preme.RuleEffects do
         Predicate.matches_object?(
           chars,
           Predicate.normalize(entry.filter),
-          Predicate.context_for_object(obj, %{
+          Predicate.context_for_object(state, obj, %{
             controller_id: entry.controller_id,
             source_object_id: entry.source_object_id,
             zone: :stack,

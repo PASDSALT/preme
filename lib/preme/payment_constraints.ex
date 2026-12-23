@@ -69,6 +69,7 @@ defmodule Preme.PaymentConstraints do
           %Characteristics{} = spell_chars ->
             RuleEffects.mana_of_any_type_for_spell?(
               snap.rules,
+              state,
               player_id,
               spell_obj,
               spell_chars
@@ -110,7 +111,7 @@ defmodule Preme.PaymentConstraints do
           kind: :spell,
           chars: spell_chars,
           pred_ctx:
-            Predicate.context_for_object(spell_obj, %{
+            Predicate.context_for_object(state, spell_obj, %{
               controller_id: player_id,
               source_object_id: spell_id
             })
@@ -149,7 +150,7 @@ defmodule Preme.PaymentConstraints do
         %{
           kind: :ability,
           chars: chars,
-          pred_ctx: Predicate.context_for_object(obj, %{controller_id: player_id})
+          pred_ctx: Predicate.context_for_object(state, obj, %{controller_id: player_id})
         }
 
       _ ->
@@ -158,7 +159,7 @@ defmodule Preme.PaymentConstraints do
             %{
               kind: :ability,
               chars: chars,
-              pred_ctx: Predicate.context_for_object(lki, %{controller_id: player_id})
+              pred_ctx: Predicate.context_for_object(state, lki, %{controller_id: player_id})
             }
 
           _ ->

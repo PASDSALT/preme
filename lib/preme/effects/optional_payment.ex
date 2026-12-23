@@ -271,7 +271,11 @@ defmodule Preme.Effects.OptionalPayment do
       not MapSet.member?(excluded, oid) and
         case {Map.get(state.objects, oid), Map.get(chars_map, oid)} do
           {%GameObject{} = obj, %Characteristics{} = chars} ->
-            Predicate.matches_object?(chars, pred, Predicate.context_for_object(obj, base_ctx))
+            Predicate.matches_object?(
+              chars,
+              pred,
+              Predicate.context_for_object(state, obj, base_ctx)
+            )
 
           _ ->
             false

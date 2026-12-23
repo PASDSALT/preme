@@ -121,7 +121,7 @@ defmodule Preme.Triggers.Delayed do
           old_oid in tracked
 
         %DelayedTrigger{event: :dies, filter: filter, controller_id: ctrl, source_object_id: src} ->
-          delayed_dies_lki_matches?(lki, filter, ctrl, src)
+          delayed_dies_lki_matches?(state, lki, filter, ctrl, src)
 
         _ ->
           false
@@ -137,16 +137,19 @@ defmodule Preme.Triggers.Delayed do
   defp match_delayed(state, _ev, evs), do: {state, evs}
 
   defp delayed_dies_lki_matches?(
+         state,
          %Preme.LKI{characteristics: %Characteristics{} = chars} = lki,
          filter,
          ctrl,
          src_oid
        ) do
-    ctx = Predicate.context_for_object(lki, %{controller_id: ctrl, source_object_id: src_oid})
+    ctx =
+      Predicate.context_for_object(state, lki, %{controller_id: ctrl, source_object_id: src_oid})
+
     Predicate.matches_object?(chars, Predicate.normalize(filter), ctx)
   end
 
-  defp delayed_dies_lki_matches?(_lki, _filter, _ctrl, _src_oid), do: false
+  defp delayed_dies_lki_matches?(_state, _lki, _filter, _ctrl, _src_oid), do: false
 
   defp delayed_step_filter_matches?(filter, _active_pid, _ctrl) when filter in [nil, :any],
     do: true
@@ -176,7 +179,7 @@ defmodule Preme.Triggers.Delayed do
   defp spell_matches?(state, oid, %DelayedTrigger{filter: filter, controller_id: ctrl}) do
     case {Map.get(state.objects, oid), Characteristics.get(state, oid)} do
       {%GameObject{zone: :stack} = obj, {:ok, chars}} ->
-        ctx = Predicate.context_for_object(obj, %{controller_id: ctrl})
+        ctx = Predicate.context_for_object(state, obj, %{controller_id: ctrl})
         Predicate.matches_object?(chars, Predicate.normalize(filter), ctx)
 
       _ ->

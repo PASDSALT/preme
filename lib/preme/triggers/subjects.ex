@@ -21,7 +21,6 @@ defmodule Preme.Triggers.Subjects do
       damaged creature, and `%CounterBatch{}` to the selected counter placement).
   """
   alias Preme.Characteristics
-  alias Preme.CombatState
   alias Preme.Events
   alias Preme.GameObject
   alias Preme.Predicate
@@ -238,7 +237,7 @@ defmodule Preme.Triggers.Subjects do
       case {Map.get(scan_state.objects, other_oid), Map.get(chars_map, other_oid)} do
         {%GameObject{} = other_obj, %Characteristics{} = other_chars} ->
           pred_ctx =
-            Predicate.context_for_object(other_obj, %{
+            Predicate.context_for_object(scan_state, other_obj, %{
               controller_id: ctrl,
               source_object_id: source_oid
             })
@@ -432,35 +431,17 @@ defmodule Preme.Triggers.Subjects do
     end
   end
 
-  defp build_predicate_context(subj_obj, subj_oid, source_oid, ctrl, scan_state) do
+  defp build_predicate_context(subj_obj, _subj_oid, source_oid, ctrl, scan_state) do
     src_obj = Map.get(scan_state.objects, source_oid)
 
-    {attacking?, blocking?} =
-      case subj_obj do
-        %Preme.LKI{} ->
-          {subj_obj.attacking?, subj_obj.blocking?}
-
-        _ ->
-          {CombatState.attacking?(scan_state.combat, subj_oid),
-           CombatState.blocking?(scan_state.combat, subj_oid)}
-      end
-
-    Predicate.context_for_object(subj_obj, %{
+    Predicate.context_for_object(scan_state, subj_obj, %{
       controller_id: ctrl,
       source_object_id: source_oid,
       source_entity_id: src_obj && src_obj.entity_id,
-      attached_to_source?: attached_to_object?(src_obj, subj_oid),
-      attacking?: attacking?,
-      in_combat?: attacking? or blocking?,
-      dealt_damage_by_self_this_turn?:
-        TurnHistory.dealt_damage_this_turn?(scan_state.turn_history, source_oid, subj_oid),
       choices: (src_obj && src_obj.choices) || %{},
       chosen_targets: stack_chosen_targets(subj_obj.stack_data)
     })
   end
-
-  defp attached_to_object?(%{attached_to: subj_oid}, subj_oid), do: true
-  defp attached_to_object?(_src_obj, _subj_oid), do: false
 
   defp stack_chosen_targets(%{targets: t}) when is_map(t), do: t
   defp stack_chosen_targets(_stack_data), do: nil

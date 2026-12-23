@@ -29,6 +29,11 @@ defmodule Preme.DamageGridTest do
     {%{s | replacement_effects: effects}, ids, hits}
   end
 
+  test "excess prevention leaves a choice of shield" do
+    {s, _, hits} = simultaneous([{9001, 3}, {9002, 3}], [], 2)
+    assert {:choose, :bob, :choose_replacement, _, _} = Preme.Replacements.plan_batch(s, hits)
+  end
+
   test "damage options redact a hidden source from the hit" do
     {s, ids, hits} = simultaneous([{9001, 3}], [f: "Furnace of Rath"], 3)
 

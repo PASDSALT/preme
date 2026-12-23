@@ -1,10 +1,64 @@
 defmodule Preme.Effects.LibraryActions do
   @moduledoc """
-  Batch 5 library and hand action handlers (`:surveil`, `:mill`, `:discard_cards`,
-  `:search_library`) with APNAP choice gathering (CR 101.4, avoiding PIE finding
-  #6) and D13 `%Preme.Events.CardsShown{}` hidden-information emissions.
+  Library and hand action handlers dispatched from `Preme.Effects.VM` and
+  resuming via `Preme.Effects.VM.resume/6` or `Preme.Effects.VM.apply_and_resume/7`.
 
-  Dispatched from `Preme.Effects.VM` and resuming via `Preme.Effects.VM.resume/6`.
+  ## Handled effect actions
+
+    * **Surveil (`run_surveil/8`, CR 701.25)** — captures each live player's
+      top library cards simultaneously via `Preme.Effects.LibraryChoice`,
+      emits private `%Preme.Events.CardsShown{}` events, gathers top/graveyard
+      partitions in APNAP order (CR 101.4), and applies all
+      `%Preme.Events.SurveilCompleted{}` results in one batch.
+    * **Mill (`run_mill/8`, `mill_events_for_player/3`, CR 701.17)** — builds
+      graveyard `%Preme.Events.MoveZone{reason: :mill}` events for up to `n`
+      top library cards per live player and runs them through the pausable
+      replacement pipeline (CR 616.1). `mill_events_for_player/3` is also
+      reused by `Preme.EventPipeline.Dredge`.
+    * **Discard (`run_discard/8`, CR 701.9)** — gathers hand selections in
+      APNAP order (CR 101.4) and applies all `%Preme.Events.DiscardCard{}`
+      events simultaneously.
+    * **Search library (`run_search_library/6`, CR 701.23, CR 701.24)** — shows
+      each searching player their entire library simultaneously, gathers
+      selections in APNAP order (always prompting, even on an empty library),
+      optionally reveals found cards, moves them to `:battlefield`, `:hand`,
+      `:graveyard`, `:exile`, or `:library_top`, and shuffles remaining
+      libraries.
+    * **Look at top cards and pick (`run_look_top_and_pick/7`, CR 701.20,
+      CR 401.2, CR 401.4)** — privately looks at or publicly reveals the top
+      `n` cards of each player's (or `:library_owner`'s) library, gathers
+      selections in APNAP order (auto-resolving pure reorders and forced
+      all-revealed picks), moves chosen cards in a first pausable batch, and
+      then moves or prompts to order the remaining library cards in a second
+      batch.
+    * **Reveal until match and move (`run_reveal_until_and_move/6`, CR 701.20)**
+      — reveals cards from the top of each player's library until a card
+      matches the predicate (or the library runs out) and moves either
+      matched/unmatched groups separately or all revealed cards to `:graveyard`.
+    * **Reveal hand and choose (`run_reveal_hand_and_choose/6`, CR 701.20a,
+      CR 701.9b)** — reveals every affected player's hand simultaneously,
+      prompts the chooser for one matching card per victim, and executes all
+      discards (`:reveal_hand_and_choose_discard`) or exiles
+      (`:reveal_hand_and_choose_exile`) in a single batch.
+    * **Shuffle zone into library (`run_shuffle_zone_into_library/8`,
+      CR 701.24a)** — moves all cards from each live player's hand or graveyard
+      into their library and shuffles in one batch.
+    * **Look at top cards and split into piles
+      (`run_look_top_and_pile_split/7`, CR 700.3, CR 701.20e)** — lets each
+      chooser privately look at their top `n` cards, separate them into a
+      face-down pile and a publicly revealed face-up pile, pick an opponent if
+      multiple exist, have that opponent choose a pile, and then apply all
+      choosers' pile moves in one pausable batch.
+
+  ## Option normalization, departures, and determinization
+
+    * `effective_search_library_opts/2`, `effective_look_top_and_pick_opts/2`,
+      and `effective_pile_split_opts/1` expose the exact runtime option defaults
+      and rule overrides shared with `Preme.Templates.RuntimeSemantics`.
+    * Exports `Preme.Prompt` / `Preme.Engine` multiplayer departure hooks
+      (`handle_player_departed/5`, `handle_other_player_departed/5`, CR 800.4a,
+      CR 800.4g) and `Preme.Determinize` checkpoint support
+      (`determinize_prompt/3`).
   """
 
   alias Preme.Characteristics
@@ -38,6 +92,12 @@ defmodule Preme.Effects.LibraryActions do
       :effective_pile_split_opts
     ]
 
+  # --- Multiplayer departure recovery (CR 800.4) ---
+
+  # `Preme.Prompt` departure callback invoked when the currently prompted player
+  # leaves the game (CR 800.4a). Skips the departed seat in APNAP loops,
+  # re-dispatches to another live opponent when the pile-choosing opponent leaves
+  # (CR 800.4g), or resumes remaining VM frames for unhandled continuations.
   @doc false
   @spec handle_player_departed(GameState.t(), Prompt.t(), atom(), map(), [Events.event()]) ::
           term()
@@ -263,6 +323,10 @@ defmodule Preme.Effects.LibraryActions do
 
   def handle_player_departed(_state, _prompt, _fun, _ctx, _events), do: :fallback
 
+  # `Preme.Engine` departure callback invoked when another player leaves the game
+  # while a prompt owned by this module is pending (CR 800.4a). Prunes departed
+  # seats from queued plans/opponents and cancels/advances the prompt if the
+  # target victim, pile chooser, or looked-at library owner left the game.
   @doc false
   @spec handle_other_player_departed(GameState.t(), Prompt.t(), atom(), term(), [Events.event()]) ::
           term()
@@ -497,9 +561,19 @@ defmodule Preme.Effects.LibraryActions do
      %{state | priority_player_id: nil, pending_prompt: prompt}, events}
   end
 
-  # --- Surveil (CR 701.25a–d, CR 701.20e, D13) ---
+  # --- Surveil (CR 701.25a–d, CR 701.20e) ---
 
-  @doc false
+  @doc """
+  Executes `{:surveil, subj, count_expr}` for all resolved live players in
+  APNAP order (CR 701.25a–d, CR 101.4).
+
+  Captures each player's top cards simultaneously via
+  `Preme.Effects.LibraryChoice.look/4`, emits private
+  `%Preme.Events.CardsShown{}` events (CR 701.20e), gathers top/graveyard
+  partitions sequentially, and applies all `%Preme.Events.SurveilCompleted{}`
+  events together. A count `<= 0` or `:no_information` is a no-op
+  (CR 701.25c, CR 608.2b).
+  """
   @spec run_surveil(GameState.t(), term(), term(), list(), map(), map(), [Events.event()], term()) ::
           term()
   def run_surveil(state, subj, count_expr, rest, ctx, env, events, on_complete) do
@@ -527,11 +601,10 @@ defmodule Preme.Effects.LibraryActions do
     end
   end
 
-  @doc """
-  Continuation callback for `:surveil` prompts (CR 701.25a).
-  Expects `%{top: [oid], graveyard: [oid]}` forming an exact partition/permutation
-  of `prompt.options.cards`.
-  """
+  # Serialized prompt continuation for `:surveil` (CR 701.25a). Expects
+  # `%{top: [oid], graveyard: [oid]}` forming an exact partition of
+  # `prompt.options.cards`; returns `{:error, :invalid_surveil_choice}` otherwise.
+  @doc false
   @spec handle_surveil(GameState.t(), Prompt.t(), term(), map()) :: term()
   def handle_surveil(
         %GameState{} = state,
@@ -591,9 +664,17 @@ defmodule Preme.Effects.LibraryActions do
     end
   end
 
-  # --- Mill (CR 701.17a–b, D13) ---
+  # --- Mill (CR 701.17a–b) ---
 
-  @doc false
+  @doc """
+  Executes `{:mill, subj, count_expr}` for all resolved live players in APNAP
+  order (CR 701.17a–b).
+
+  Moves up to `n` cards from the top of each player's library directly into
+  their graveyard via `Preme.Effects.VM.apply_and_resume/7` so replacement
+  effects (CR 616.1) can intervene. A count `<= 0` or `:no_information` is a
+  no-op.
+  """
   @spec run_mill(GameState.t(), term(), term(), list(), map(), map(), [Events.event()], term()) ::
           term()
   def run_mill(state, subj, count_expr, rest, ctx, env, events, on_complete) do
@@ -612,7 +693,12 @@ defmodule Preme.Effects.LibraryActions do
     end
   end
 
-  @doc false
+  @doc """
+  Builds `%Preme.Events.MoveZone{reason: :mill}` events moving up to `n` cards
+  from the top of `pid`'s library to `{:graveyard, pid}` (CR 701.17a–b).
+
+  Shared by `run_mill/8` and `Preme.EventPipeline.Dredge`.
+  """
   def mill_events_for_player(state, pid, n) do
     state
     |> Zones.card_ids({:library, pid})
@@ -628,9 +714,18 @@ defmodule Preme.Effects.LibraryActions do
     end)
   end
 
-  # --- Discard (CR 701.9a–b, CR 101.4 — avoiding PIE finding #6) ---
+  # --- Discard (CR 701.9a–b, CR 101.4) ---
 
-  @doc false
+  @doc """
+  Executes `{:discard_cards, subj, count_expr}` for all resolved live players
+  in APNAP order (CR 701.9a–b, CR 101.4).
+
+  Snapshots each player's hand and required discard count (`min(n, hand_size)`),
+  gathers choices sequentially without leaking other players' choices, and
+  applies all `%Preme.Events.DiscardCard{}` events simultaneously through the
+  replacement pipeline (CR 616.1). A count `<= 0` or `:no_information` is a
+  no-op.
+  """
   @spec run_discard(GameState.t(), term(), term(), list(), map(), map(), [Events.event()], term()) ::
           term()
   def run_discard(state, subj, count_expr, rest, ctx, env, events, on_complete) do
@@ -651,10 +746,10 @@ defmodule Preme.Effects.LibraryActions do
     end
   end
 
-  @doc """
-  Continuation callback for `:discard` prompts (CR 701.9a–b, CR 101.4).
-  Expects a list of `count` distinct object IDs from `prompt.options.hand`.
-  """
+  # Serialized prompt continuation for `:discard` (CR 701.9a–b, CR 101.4).
+  # Validates `count` distinct object IDs from `prompt.options.hand`; returns
+  # `{:error, :invalid_discard_choice}` on mismatch.
+  @doc false
   @spec handle_discard(GameState.t(), Prompt.t(), term(), map()) :: term()
   def handle_discard(
         %GameState{} = state,
@@ -700,7 +795,7 @@ defmodule Preme.Effects.LibraryActions do
          events,
          on_complete
        ) do
-    # CR 101.4 (avoiding PIE finding #6): Execute all players' discards simultaneously.
+    # CR 101.4: Execute all players' chosen discards simultaneously after every choice is gathered.
     discard_events =
       chosen_discards
       |> Enum.filter(fn {pid, _} -> live_player?(state, pid) end)
@@ -771,9 +866,23 @@ defmodule Preme.Effects.LibraryActions do
     end
   end
 
-  # --- Search Library & Shuffle (CR 701.23a–e, 701.23i, 701.24a–e, D13) ---
+  # --- Search library and shuffle (CR 701.23a–e, CR 701.23i, CR 701.24a–e) ---
 
-  @doc false
+  @doc """
+  Executes `{:search_library, subj, filter_pred, opts}` for all resolved live
+  players in APNAP order (CR 701.23a–e, CR 701.23i, CR 701.24a–e, CR 101.4).
+
+  Every searching player views their full library simultaneously via private
+  `%Preme.Events.CardsShown{reason: :search}` events before choosing in APNAP
+  order. Always prompts each live player (even with an empty library) so
+  explicit empty choices are consumed cleanly and illegal selections are
+  rejected.
+
+  After all choices are collected, optionally reveals found cards (CR 701.23e),
+  moves them to `opts.destination` (`:battlefield`, `:hand`, `:graveyard`,
+  `:exile`, or `:library_top` — shuffling first per CR 701.24b when putting on
+  top), and shuffles each live player's library when `shuffle?` is enabled.
+  """
   @spec run_search_library(GameState.t(), term(), term(), map(), [Events.event()], map()) ::
           term()
   def run_search_library(
@@ -798,8 +907,8 @@ defmodule Preme.Effects.LibraryActions do
         max_n = max(raw_max, 0)
         eff_opts = effective_search_library_opts(filter_pred, opts)
 
-        # CR 701.23a / CR 701.23i / D13: Every searching player looks at all cards
-        # in their library simultaneously before deciding in APNAP order.
+        # CR 701.23a / CR 701.23i: Every searching player looks at all cards in
+        # their library simultaneously via private CardsShown events before deciding in APNAP order.
         search_plans =
           Enum.map(
             pids,
@@ -822,8 +931,13 @@ defmodule Preme.Effects.LibraryActions do
   end
 
   @doc """
-  CR 701.23b / CR 701.23d: Returns the effective runtime options for
-  `{:search_library, subj, filter_pred, opts}` as used by the engine.
+  Computes the effective runtime options for
+  `{:search_library, subj, filter_pred, opts}` (CR 701.23b, CR 701.23d).
+
+  Applies defaults (`up_to?: false`, `reveal?: false`, `shuffle?: true`,
+  `destination: :battlefield`, `tapped?: false`, `link_to_source?: false`) and
+  sets `allows_zero?: true` whenever `up_to?` is `true` or `filter_pred` states
+  a card quality (anything other than `:any` or `:card`), per CR 701.23b.
   """
   @spec effective_search_library_opts(term(), map()) :: %{
           up_to?: boolean(),
@@ -849,8 +963,16 @@ defmodule Preme.Effects.LibraryActions do
   end
 
   @doc """
-  Returns the effective runtime options for `{:look_top_and_pick, subj, count, filter_pred, opts}`
-  as used by the engine.
+  Computes the effective runtime options for
+  `{:look_top_and_pick, subj, count, filter_pred, opts}` (CR 701.20).
+
+  Applies defaults (`max: 1`, `up_to?: true`, `reveal_all?: false`,
+  `reveal?: false`, `destination: :hand`, `rest_destination: :bottom_random`,
+  `tapped?: false`). Marks `hidden_filtered?: true` when the looked-at cards
+  are not revealed to all players and either `filter_pred` states a quality or
+  `:max_mv` is set, which allows choosing zero cards (`allows_zero?: true`)
+  even if `up_to?` is `false`. Suppresses `reveal?` when `reveal_all?` is
+  already `true`.
   """
   @spec effective_look_top_and_pick_opts(term(), map()) :: %{
           max: non_neg_integer() | :any_number,
@@ -883,8 +1005,11 @@ defmodule Preme.Effects.LibraryActions do
   end
 
   @doc """
-  Returns the effective runtime options for `{:look_top_and_pile_split, subj, count, opts}`
-  as used by the engine.
+  Computes the effective runtime options for
+  `{:look_top_and_pile_split, subj, count, opts}` (CR 700.3).
+
+  Applies defaults (`piles: [:face_down, :face_up]`, `chosen_dest: :hand`,
+  `other_dest: :graveyard`).
   """
   @spec effective_pile_split_opts(map()) :: %{
           piles: [atom()],
@@ -950,10 +1075,10 @@ defmodule Preme.Effects.LibraryActions do
     end)
   end
 
-  @doc """
-  Continuation callback for `:search_library` prompts (CR 701.23a–e).
-  Validates distinct candidate IDs within `min..max`.
-  """
+  # Serialized prompt continuation for `:search_library` (CR 701.23a–e).
+  # Validates distinct candidate IDs within `min..max`; returns
+  # `{:error, :invalid_search_choice}` otherwise.
+  @doc false
   @spec handle_search_library(GameState.t(), Prompt.t(), term(), map()) :: term()
   def handle_search_library(
         %GameState{} = state,
@@ -1220,10 +1345,13 @@ defmodule Preme.Effects.LibraryActions do
     }
   end
 
+  # Serialized `EventPipeline` continuation invoked after search zone moves
+  # finish. Shuffles each live player's library when requested, records batch
+  # events and non-reversibility, and resumes the VM.
   @doc false
   @spec after_search_moves(GameState.t(), map(), [Events.event()], [Events.event()]) :: term()
   def after_search_moves(state, %{shuffle_pids: pids} = k, events, batch_events) do
-    # CR 701.24a–b / CR 701.24e / D17: Shuffle remaining library for live players after moves.
+    # CR 701.24a–b / CR 701.24e: Shuffle remaining library for live players after moves.
     shuffle_events =
       pids
       |> Enum.filter(&live_player?(state, &1))
@@ -1241,9 +1369,29 @@ defmodule Preme.Effects.LibraryActions do
     VM.resume(next_state, k.frames, next_ctx, next_env, events ++ shuf_emitted, k.on_complete)
   end
 
-  # --- Look Top N and Pick (CR 701.20 / D13) ---
+  # --- Look at top cards and pick (CR 701.20, CR 401.2, CR 401.4) ---
 
-  @doc false
+  @doc """
+  Executes `{:look_top_and_pick, subj, count_expr, filter_pred, opts}` for all
+  resolved live players in APNAP order (CR 701.20, CR 101.4).
+
+  Supports optional `:library_owner` (looking at another player's library) and
+  `:max_mv` mana-value upper bounds. Emits private `:look` or public `:reveal`
+  `%Preme.Events.CardsShown{}` events simultaneously, then gathers selections:
+
+    * Skips `:choose_objects` when `max == 0` (pure reorder of looked cards).
+    * Auto-picks all matching candidates when `reveal_all?: true`,
+      `up_to?: false`, all candidates are forced, and library-top ordering is
+      not needed (`destination != :library_top` or at most one candidate).
+    * Applies chosen-card moves in a first pausable batch (CR 608.2c,
+      CR 616.1, CR 303.4f), then places `:library_top` picks and remaining
+      looked cards into `rest_destination` (`:graveyard`, `:bottom_random`,
+      `:bottom_any_order`, `:top_any_order`, or ordered bottom) via
+      `after_look_pick_chosen_moves/4`.
+
+  A count `<= 0`, empty player/owner resolution, or `:no_information` resumes
+  immediately without emitting events.
+  """
   @spec run_look_top_and_pick(
           GameState.t(),
           term(),
@@ -1283,7 +1431,7 @@ defmodule Preme.Effects.LibraryActions do
           )
         end
 
-      # CR 701.20e / D13: Looking shows only to the looking player; revealing all shows to everyone.
+      # CR 701.20e: Looking shows cards only to the looking player; revealing all shows them to everyone.
       eff = effective_look_top_and_pick_opts(filter_pred, opts)
       shown_events = look_pick_shown_events(state, plans, eff.reveal_all?)
       {after_shown, emitted_shown} = EventPipeline.apply_all(state, shown_events)
@@ -1391,9 +1539,10 @@ defmodule Preme.Effects.LibraryActions do
     %Events.CardsShown{entity_ids: eids, viewers: [pid], reason: :look}
   end
 
-  @doc """
-  Continuation callback for `:choose_objects` prompts raised by `:look_top_and_pick`.
-  """
+  # Serialized prompt continuation for `:choose_objects` raised by
+  # `run_look_top_and_pick/7`. Validates distinct candidate IDs within `min..max`
+  # and returns `{:error, :invalid_object_choice}` on mismatch.
+  @doc false
   @spec handle_choose_objects(GameState.t(), Prompt.t(), term(), map()) :: term()
   def handle_choose_objects(
         %GameState{} = state,
@@ -1452,7 +1601,7 @@ defmodule Preme.Effects.LibraryActions do
     rest_dest = eff.rest_destination
     tapped? = eff.tapped?
 
-    # CR 701.20 / D13: Reveal any chosen card(s) to all players (unless all were already revealed).
+    # CR 701.20a: Reveal any chosen card(s) to all players unless all looked cards were already revealed.
     reveal_events = reveal_library_card_groups(state, Enum.map(live_picks, & &1.chosen), reveal?)
     {s1, rev_emitted} = EventPipeline.apply_all(state, reveal_events)
 
@@ -1601,6 +1750,10 @@ defmodule Preme.Effects.LibraryActions do
     }
   end
 
+  # Serialized `EventPipeline` continuation invoked after chosen-card zone moves
+  # in `:look_top_and_pick`. Places kept `:library_top` picks on top, then
+  # prompts `:order_library_cards` (for `:top_any_order` / `:bottom_any_order`)
+  # or immediately moves remaining library cards to `rest_dest`.
   @doc false
   @spec after_look_pick_chosen_moves(GameState.t(), map(), [Events.event()], [Events.event()]) ::
           term()
@@ -1620,9 +1773,9 @@ defmodule Preme.Effects.LibraryActions do
     next_env = VM.record_batch_events(env, batch_events)
     dest = Map.get(k, :dest)
 
-    # CR 701.20e / CR 800.4a / D13 / D16: When `dest == :library_top`, keep chosen card(s) in
-    # `{:library, pid}` at the head of the library via `%Events.LibraryTopPut{}` (skipping any
-    # player who left the game during the chosen moves) and move remaining looked cards to `rest_dest`.
+    # CR 701.20e / CR 800.4a: When `dest == :library_top`, keep chosen card(s) at the head
+    # of the library via `%Events.LibraryTopPut{}` (skipping any player who left during the
+    # chosen moves) and move remaining looked cards to `rest_dest`.
     still_live_picks =
       Enum.filter(live_picks, fn pick ->
         live_player?(state, pick.player_id) and
@@ -1765,10 +1918,10 @@ defmodule Preme.Effects.LibraryActions do
     end
   end
 
-  @doc """
-  Continuation callback for `:order_library_cards` prompts (CR 401.2, CR 401.4).
-  Expects an exact permutation of `prompt.options.cards` in top-to-bottom order.
-  """
+  # Serialized prompt continuation for `:order_library_cards` (CR 401.2,
+  # CR 401.4). Expects an exact permutation of `prompt.options.cards` in
+  # top-to-bottom order; returns `{:error, :invalid_library_order}` otherwise.
+  @doc false
   @spec handle_order_library_cards(GameState.t(), Prompt.t(), term(), map()) :: term()
   def handle_order_library_cards(
         %GameState{} = state,
@@ -1878,9 +2031,24 @@ defmodule Preme.Effects.LibraryActions do
     ]
   end
 
-  # --- Reveal Until Matching Card & Move (CR 701.20 / D13) ---
+  # --- Reveal until matching card and move (CR 701.20) ---
 
-  @doc false
+  @doc """
+  Executes `{:reveal_until_and_move, subj, pred, dest}` for all resolved live
+  players in APNAP order (CR 701.20a).
+
+  Reveals cards from the top of each player's library until a card matches
+  `pred` (or the library is exhausted), emitting public
+  `%Preme.Events.CardsShown{reason: :reveal, from_library?: true}` events
+  before applying the zone moves through `Preme.Effects.VM.apply_and_resume/7`:
+
+    * `%{match_dest: match_dest, rest_dest: rest_dest}` (with `match_dest` in
+      `[:hand, :graveyard]` and `rest_dest` in `[:bottom_random, :graveyard]`)
+      — moves the first matching card (if any) to `match_dest` and all earlier
+      revealed cards to `rest_dest`.
+    * `:graveyard` — moves all revealed cards (up to and including the first
+      match) into the player's graveyard.
+  """
   @spec run_reveal_until_and_move(GameState.t(), term(), term(), term(), [Events.event()], map()) ::
           term()
   def run_reveal_until_and_move(
@@ -2044,12 +2212,22 @@ defmodule Preme.Effects.LibraryActions do
     ]
   end
 
-  # --- Reveal Hand & Choose Discard (CR 701.20a, CR 701.9b, CR 101.4, D13) ---
+  # --- Reveal hand and choose discard or exile (CR 701.20a, CR 701.9b, CR 101.4) ---
 
-  # Previously saved prompts only offered discard.
+  # Backwards-compatible default for serialized prompts saved before exile support was added.
   defp hand_action(meta), do: Map.get(meta, :hand_action, :reveal_hand_and_choose_discard)
 
-  @doc false
+  @doc """
+  Executes `{:reveal_hand_and_choose_discard, chooser, victim, pred}` and
+  `{:reveal_hand_and_choose_exile, chooser, victim, pred}` (CR 701.20a,
+  CR 701.9b, CR 101.4).
+
+  Reveals all resolved live victims' hands simultaneously via a public
+  `%Preme.Events.CardsShown{reason: :reveal}` event, then prompts the first
+  resolved live chooser once per victim that has at least one card matching
+  `pred`. Once every victim is processed, executes all chosen discards or
+  exiles in a single batch (controlled by `cont.hand_action`).
+  """
   @spec run_reveal_hand_and_choose(
           GameState.t(),
           term(),
@@ -2072,7 +2250,7 @@ defmodule Preme.Effects.LibraryActions do
     case {choosers, victims} do
       {[chooser_pid | _], [_ | _]} ->
         # CR 101.4 / CR 701.20a: Reveal all affected players' hands simultaneously
-        # before gathering discard choices and executing all discards in one batch.
+        # before gathering choices and executing all resulting moves in one batch.
         all_hand_eids =
           Enum.flat_map(victims, fn v_pid ->
             state
@@ -2269,6 +2447,9 @@ defmodule Preme.Effects.LibraryActions do
      %{state | priority_player_id: nil, pending_prompt: prompt}, events}
   end
 
+  # Serialized prompt continuation for `:choose_objects` raised by
+  # `run_reveal_hand_and_choose/6`. Accepts either `[oid]` or bare `oid` from
+  # `meta.candidates` and returns `{:error, :invalid_choose_objects}` otherwise.
   @doc false
   @spec handle_reveal_discard_choice(GameState.t(), Prompt.t(), term(), map()) :: term()
   def handle_reveal_discard_choice(
@@ -2324,7 +2505,14 @@ defmodule Preme.Effects.LibraryActions do
 
   # --- Shuffle a zone into the library (CR 701.24a) ---
 
-  @doc false
+  @doc """
+  Executes `{:shuffle_zone_into_library, subj, zone}` for all resolved live
+  players in APNAP order (CR 701.24a).
+
+  Moves every card from each player's hand (when `zone == :your_hand`) or
+  graveyard (otherwise, e.g. `:your_graveyard`) to `{:library, pid}` and
+  shuffles each player's library in one pausable batch.
+  """
   @spec run_shuffle_zone_into_library(
           GameState.t(),
           term(),
@@ -2380,9 +2568,21 @@ defmodule Preme.Effects.LibraryActions do
     end)
   end
 
-  # --- Look Top & Separate into Face-Down / Face-Up Piles (CR 700.3, D13) ---
+  # --- Look at top cards and separate into piles (CR 700.3, CR 701.20e) ---
 
-  @doc false
+  @doc """
+  Executes `{:look_top_and_pile_split, chooser_subj, opp_subj, count_expr, opts}`
+  for all resolved live choosers in APNAP order (CR 700.3, CR 701.20e).
+
+  For each live chooser with at least one card in library, emits a private
+  `%Preme.Events.CardsShown{reason: :look, from_library?: true}` event for the
+  top `n` cards, prompts `:separate_piles` into `:face_down` and `:face_up`
+  piles, publicly reveals the `:face_up` pile, prompts `:choose_player` if
+  multiple live opponents match `opp_subj`, and prompts the opponent with
+  `:choose_pile`. After all choosers finish, applies every chooser's pile moves
+  to `chosen_dest` and `other_dest` in one pausable batch via
+  `after_pile_moves/4`.
+  """
   @spec run_look_top_and_pile_split(
           GameState.t(),
           term(),
@@ -2524,6 +2724,9 @@ defmodule Preme.Effects.LibraryActions do
     end
   end
 
+  # Serialized prompt continuation for `:separate_piles` (CR 700.3). Validates
+  # that `%{face_down: [oid], face_up: [oid]}` partitions `looked`, publicly
+  # reveals the face-up pile, and dispatches opponent pile selection.
   @doc false
   @spec handle_separate_piles(GameState.t(), Prompt.t(), term(), map()) :: term()
   def handle_separate_piles(
@@ -2545,7 +2748,7 @@ defmodule Preme.Effects.LibraryActions do
     if LibraryChoice.partition?(fd_ids, fu_ids, looked) do
       cleared = %{state | pending_prompt: nil}
 
-      # D13: Reveal face-up pile to all players; face-down pile stays shown only to chooser.
+      # CR 700.3 / CR 701.20a: Reveal face-up pile to all players; face-down pile stays visible only to chooser.
       {after_show, show_evs} = show_face_up_pile(cleared, fu_ids)
 
       opponents =
@@ -2637,6 +2840,9 @@ defmodule Preme.Effects.LibraryActions do
      %{state | priority_player_id: nil, pending_prompt: prompt}, show_evs}
   end
 
+  # Serialized prompt continuation for `:choose_player` when multiple opponents
+  # are eligible to choose a pile. Validates a live opponent from `opponents`
+  # and prompts them with `:choose_pile`.
   @doc false
   @spec handle_choose_pile_opponent(GameState.t(), Prompt.t(), term(), map()) :: term()
   def handle_choose_pile_opponent(
@@ -2702,6 +2908,9 @@ defmodule Preme.Effects.LibraryActions do
      events}
   end
 
+  # Serialized prompt continuation for `:choose_pile` (CR 700.3). Accepts
+  # `:face_down` or `:face_up`, queues the chooser's pile moves, and advances
+  # to the next chooser.
   @doc false
   @spec handle_choose_pile(GameState.t(), Prompt.t(), term(), map()) :: term()
   def handle_choose_pile(
@@ -2744,6 +2953,8 @@ defmodule Preme.Effects.LibraryActions do
 
   def handle_choose_pile(_state, _prompt, _answer, _meta), do: {:error, :invalid_pile_choice}
 
+  # Serialized `EventPipeline` continuation invoked after all pile-split moves
+  # complete. Records batch events and non-reversibility, then resumes the VM.
   @doc false
   @spec after_pile_moves(GameState.t(), map(), [Events.event()], [Events.event()]) :: term()
   def after_pile_moves(
@@ -2786,8 +2997,15 @@ defmodule Preme.Effects.LibraryActions do
     end)
   end
 
-  # --- Helpers ---
+  # --- Determinization and helpers ---
 
+  # `Preme.Determinize` checkpoint callback for prompts owned by this module.
+  # Delegates `:handle_surveil` to `Preme.Effects.LibraryChoice.resample/3`,
+  # sorts library/candidate lists for single-player `:handle_search_library` so
+  # pre-sample slot order does not leak, remaps hidden `face_down` IDs for
+  # `:handle_choose_pile`, accepts public-hand `:handle_reveal_discard_choice`
+  # and single-seat prompts, and fails closed with `:batched_private_choices`
+  # or `:incompatible_checkpoint` otherwise.
   @doc false
   @spec determinize_prompt(GameState.t(), Prompt.t(), map()) ::
           {:ok, Prompt.t()} | {:error, :batched_private_choices | :incompatible_checkpoint}

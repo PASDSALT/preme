@@ -1,13 +1,91 @@
 defmodule Preme.Effects.VM do
   @moduledoc """
-  Continuation-capable interpreter for canonical `Preme.IR.Op` ASTs
-  (Batches 2–3 subset seeded from `Pie.Effects.VM` plus fresh CR 701.22 `:scry`, D16).
+  Continuation-capable interpreter for canonical `Preme.IR.Op` ASTs.
 
-  Executes atomic ops (`:add_mana`, `:add_mana_choice`, `:change_life`,
-  `:draw_cards`, `:modify_counters`, `:create_token`, `:scry`) and `:seq`
-  combinators against `Preme.EventPipeline`, pausing cleanly with serializable
-  `%Preme.Prompt{}` continuations (`:choose_mana`, `:scry`) with zero closures
-  in `%Preme.GameState{}` and without re-emitting pre-pause events on resume.
+  Invoked by `Preme.Stack` during spell and ability resolution (CR 608) and
+  non-stack mana ability execution (CR 605). Executes effect trees via a
+  frame-list step loop with lexical bindings (`Preme.Effects.Bindings`) and
+  execution context (`Preme.Effects.ExecutionContext`), routing every
+  state-mutating batch through `Preme.EventPipeline` so replacement choices
+  (CR 616.1) and game-end halts pause cleanly.
+
+  ## Execution model and invariants
+
+    * **Serializable continuations:** every pause stores a plain MFA tuple
+      `{Preme.Effects.VM, fun, meta}` on `%Preme.Prompt{}` or an
+      `EventPipeline` batch continuation—zero closures in `%Preme.GameState{}`
+      and no re-emission of pre-pause events on resume.
+    * **APNAP choice gathering (CR 101.4):** multi-player interactive ops
+      (`:scry`, `:may`, `:choose_and_sacrifice`, `:choose_and_move`,
+      `:choose_and_untap`, `:choose_keep_per_type_and_sacrifice`,
+      `:may_pay_cost`, `:unless_player_acts`, `:counter_unless_pays`, and
+      `:owner_choice` library moves) collect all live players' choices in
+      APNAP order before applying the resulting batch simultaneously.
+    * **Hidden-information discipline:** prompts for named objects never
+      reveal face-down identities (CR 708.2), and random library-bottom puts
+      (e.g. cascade) emit deterministic moves followed by
+      `%Preme.Events.LibraryBottomPut{random?: true}` so public events never
+      disclose secret bottom order.
+    * **Non-reversibility tracking (CR 734.1):** irreversible events observed
+      mid-effect propagate `:effect_non_reversible?` through continuations and
+      into `Preme.Stack.finish_mana_ability/3` so `:choose_mana` cancellation
+      cannot undo hidden-information reveals or random actions.
+
+  ## Supported operation families
+
+    * **Control flow & bindings:** `:seq`, `:if`, `:let`, `:let_objects`,
+      `:let_int`, `:may`, `:end_turn` (CR 725.1), `:win_game` / `:lose_game`
+      (CR 104.2b, CR 104.3e), and `:add_extra_phase` (CR 500.8).
+    * **Mana & lands:** `:add_mana` (including chosen color, restrictions,
+      end-of-turn persistence, and tagged `on_spend_effect` units),
+      `:add_mana_choice`, `:add_mana_tracked`, `:lose_unspent_mana`, and
+      `:tap_mana_lands`.
+    * **Life, damage & combat actions:** `:change_life`, `:deal_damage`
+      (fixed or divided), `:deal_damage_batch`, `:deal_damage_from`, and
+      `:fight` (via `Preme.Effects.NoncombatDamage`).
+    * **Library & hand actions:** `:draw_cards`, `:scry`, `:discard_hand`,
+      `:discard_cards_random`, `:reveal_hand`, `:exile_top`, and
+      `:move_random_card`; `:surveil`, `:mill`, `:discard_cards`,
+      `:search_library`, `:look_top_and_pick`, `:look_top_and_pile_split`,
+      `:reveal_until_and_move`, `:reveal_hand_and_choose_discard`,
+      `:reveal_hand_and_choose_exile`, and `:shuffle_zone_into_library`
+      delegate to `Preme.Effects.LibraryActions` and resume via `resume/6`
+      and `apply_and_resume/7`.
+    * **Zone movement, destruction & permanence:** `:move_zone`,
+      `:choose_and_move`, `:destroy`, `:regenerate`, `:sacrifice`,
+      `:sacrifice_by`, `:sacrifice_by_controller`, `:choose_and_sacrifice`,
+      `:choose_keep_per_type_and_sacrifice`, `:living_swap`, `:exile_until`,
+      `:tap`, `:untap`, `:choose_and_untap`, `:skip_next_untap`,
+      `:skip_next_untap_mass`, `:skip_next_untap_mass_player`, `:phase_out`,
+      `:attach_self`, and `:attach`.
+    * **Counters, tokens, emblems & face-down entry:** `:modify_counters`,
+      `:modify_player_counters`, `:double_counters`, `:move_counter`,
+      `:remove_counter_if_you_do`, `:proliferate`, `:create_token`
+      (predefined, custom, or copy-of), `:create_emblem`, `:manifest`,
+      `:cloak`, and `:manifest_dread` (via `Preme.Effects.FaceDown`).
+    * **Stack, casting & continuous/delayed effects:** `:counter_stack_object`,
+      `:counter_unless_pays`, `:copy_spell` (with CR 707.10c new targets),
+      `:retarget`, `:cast_from_objects`, `:grant_play_permission`,
+      `:choose_exile_from_hand_and_plot`, `:register_effect` (`:continuous`,
+      `:replacement`, `:prevention`), `:choose_color_and_grant_protection`,
+      `:double_power`, `:create_delayed_trigger`, `:queue_reflexive_trigger`,
+      `:may_pay_cost`, and `:unless_player_acts`.
+    * **Keyword actions & abilities:** `:investigate`, `:explore`,
+      `:become_renowned`, `:cumulative_upkeep`, `:madness_trigger`,
+      `:put_self_onto_bf_tapped_and_attacking` (ninjutsu),
+      `:exile_and_suspend`, `:counter_and_suspend`, `:suspend_cast_trigger`,
+      `:unearth_return`, `:cascade`, `:encore_create_tokens`, `:myriad`,
+      `:backup_resolve`, `:mobilize`, and `:station_add_charge_counters`.
+
+  ## Engine integration & introspection
+
+  Exports `tap_production/5` as the constant-mana fast path for
+  `Preme.PaymentPlanner`, `effective_*` option/guard accessors consumed by
+  `Preme.Templates.RuntimeSemantics`, compile-time clause recording via
+  `Preme.Templates.ClauseRecorder`, CR 734.1 cancellation
+  (`cancellable_continuation?/2`), CR 800.4 multiplayer departure hooks
+  (`handle_player_departed/5`, `handle_other_player_departed/5`), and
+  `Preme.Determinize` checkpoint validation (`determinize_prompt/3`).
   """
 
   @card_colors Preme.ManaTypes.colors()
@@ -75,28 +153,75 @@ defmodule Preme.Effects.VM do
   alias Preme.Turn
   alias Preme.Zones
 
+  # Internal helper resolving source-object choices (with LKI fallback) for VM
+  # and `Preme.Effects.LibraryActions`.
   @doc false
   defdelegate effective_vm_choices(state, src_oid, ctx), to: ExecutionContext
 
   @keep_permanent_types [:artifact, :battle, :creature, :enchantment, :land, :planeswalker]
 
+  @typedoc """
+  Serializable completion callback `{module, function, arg}` invoked as
+  `apply(mod, fun, [state, arg, events])` once all VM frames finish.
+
+  When set to `{Preme.Stack, :finish_mana_ability, arg}`, `step/6` also
+  propagates `ctx.pre_action_state` and any updated `:effect_non_reversible?`
+  flag into `arg`.
+  """
   @type on_complete :: {module(), atom(), term()}
 
+  # Internal helper returning the action tag used on `:confirm_may` prompts and
+  # `%Preme.Events.OptionalActionDeclined{}` events.
+  @doc false
   defdelegate may_action_tag(op), to: OptionalAction
+
+  @doc """
+  Describes the CR 608.2d / CR 701.17b impossible-action guard enforced for
+  `{:may, _, op}`. See `Preme.Effects.OptionalAction.effective_may_guard/1`.
+  """
   defdelegate effective_may_guard(op), to: OptionalAction
+
+  @doc """
+  Describes the CR 608.2d / CR 701.17b impossible-action guard enforced for
+  `{:may, subj, op}`. See `Preme.Effects.OptionalAction.effective_may_guard/2`.
+  """
   defdelegate effective_may_guard(subj, op), to: OptionalAction
+
+  @doc """
+  Returns the effective runtime options for `{:move_zone, subj, dest, opts}`.
+  See `Preme.Effects.Movement.effective_move_zone_opts/2`.
+  """
   defdelegate effective_move_zone_opts(dest, opts), to: Movement
+
+  @doc """
+  Returns the effective runtime options for `{:choose_and_move, ...}`.
+  See `Preme.Effects.Movement.effective_choose_and_move_opts/1`.
+  """
   defdelegate effective_choose_and_move_opts(opts), to: Movement
 
+  @typedoc """
+  Outcome of executing or resuming a VM effect:
+
+    * `{:ok, state, events}` — all frames completed (or the game ended).
+    * `{:awaiting_input, player_id, prompt, state, events}` — paused on a
+      serializable `%Preme.Prompt{}` awaiting `player_id`'s response.
+    * `{:error, reason}` — invalid prompt answer or unsupported IR op.
+  """
   @type result ::
           {:ok, GameState.t(), [Events.event()]}
           | {:awaiting_input, term(), Prompt.t(), GameState.t(), [Events.event()]}
           | {:error, term()}
 
   @doc """
-  Runs `effect` under `ctx` (`%{controller_id, source_object_id, ...}`), invoking
-  `on_complete` as `apply(mod, fun, [state, arg, events])` when finished (or
-  returning `{:ok, state, events}` when `on_complete` is `nil`).
+  Executes `effect` (a canonical `Preme.IR.Op` tree or `nil`) under execution
+  context `ctx`, returning `{:ok, state, events}` or invoking `on_complete` as
+  `apply(mod, fun, [state, arg, events])` when all frames finish.
+
+  Common `ctx` keys include `:controller_id`, `:source_object_id`,
+  `:source_entity_id`, `:source_name`, `:source_lki`, `:line`, `:text`,
+  `:targets`, `:divisions`, `:x_value`, `:pre_action_state`, `:env`, and
+  `:prior_events`. Halts immediately without running `on_complete` if
+  `state.status == :finished` or an `:end_turn` op executes (CR 725.1).
   """
   @spec run(GameState.t(), Op.t(), map(), on_complete() | nil) :: result()
   def run(%GameState{} = state, effect, ctx, on_complete \\ nil) do
@@ -105,6 +230,9 @@ defmodule Preme.Effects.VM do
     step(state, [effect], ctx, env, prior, on_complete)
   end
 
+  # CR 734.1 cancellation predicate queried by `Preme.Prompt`: only
+  # `:handle_choose_mana` with a saved `pre_action_state` and no non-reversible
+  # flag in `meta` or `ctx` may be cancelled.
   @doc false
   @spec cancellable_continuation?(atom(), map()) :: boolean()
   def cancellable_continuation?(
@@ -116,14 +244,12 @@ defmodule Preme.Effects.VM do
 
   def cancellable_continuation?(_fun, _meta), do: false
 
-  @doc """
-  Continuation callback for `:choose_mana` prompts raised by `{:add_mana_choice, allowed, mult}`.
-
-  * `:cancel` — executes CR 734.1 rollback to `pre_action_state` when present.
-  * `mana_type` in `allowed` — adds the chosen mana and resumes execution.
-  * anything else — returns `{:error, {:illegal_mana_choice, answer}}` leaving
-    the prompt pending.
-  """
+  # Serialized `:choose_mana` continuation raised by `{:add_mana_choice, ...}`.
+  # Accepts `:cancel` (CR 734.1 rollback to `pre_action_state` when reversible),
+  # a list of `amount` allowed mana types when `any_combination?: true`, or a
+  # single allowed mana-type atom; rejects all other answers with
+  # `{:error, {:illegal_mana_choice, answer}}`.
+  @doc false
   @spec handle_choose_mana(GameState.t(), Prompt.t(), term(), map()) :: result()
   def handle_choose_mana(
         %GameState{},
@@ -221,14 +347,11 @@ defmodule Preme.Effects.VM do
     {:error, {:illegal_mana_choice, answer}}
   end
 
-  @doc """
-  Continuation callback for `:scry` prompts (CR 701.22a–d).
-
-  Expects `%{top: [object_id], bottom: [object_id]}` forming an exact
-  partition/permutation of `prompt.options.cards` (top-to-bottom library order).
-  Gathers choices across all scrying players in APNAP order before applying all
-  `%Events.ScryCompleted{}` library reorders simultaneously (CR 701.22c).
-  """
+  # Serialized `:scry` continuation (CR 701.22a–d). Expects
+  # `%{top: [oid], bottom: [oid]}` forming an exact partition/permutation of
+  # `prompt.options.cards` (top-to-bottom order), gathering all players' choices
+  # in APNAP order before applying `%Events.ScryCompleted{}` simultaneously.
+  @doc false
   @spec handle_scry(GameState.t(), Prompt.t(), term(), map()) :: result()
   def handle_scry(
         %GameState{} = state,
@@ -271,6 +394,9 @@ defmodule Preme.Effects.VM do
 
   def handle_scry(_state, _prompt, _answer, _meta), do: {:error, :invalid_scry_choice}
 
+  # Multiplayer departure hook (CR 800.4) called when the prompted player leaves
+  # the game. Mana-ability `:choose_mana` finishes via `Stack.finish_mana_ability/3`;
+  # all other prompts delegate recovery planning to `Preme.Effects.Departure.owner/3`.
   @doc false
   def handle_player_departed(
         state,
@@ -286,6 +412,10 @@ defmodule Preme.Effects.VM do
     resume_departure(state, meta, events, decision)
   end
 
+  # Multiplayer departure hook (CR 800.4) called when a player other than the
+  # prompt owner leaves the game. Refreshes live candidates and prompt options
+  # (or settles prompts with no remaining legal choices), preserving CR 508.4a
+  # promised myriad copies when their defender leaves.
   @doc false
   def handle_other_player_departed(state, prompt, :handle_myriad, {_pid, meta}, events) do
     remaining = Enum.filter(meta.remaining, &Player.live?(state.players, &1))
@@ -831,7 +961,12 @@ defmodule Preme.Effects.VM do
 
   defp departure_context(meta), do: Map.take(meta, [:frames, :ctx, :env, :on_complete])
 
-  @doc false
+  @doc """
+  Resumes the VM step loop after a delegated helper (such as
+  `Preme.Effects.LibraryActions`) finishes or returns from a prompt,
+  propagating `:effect_non_reversible?` if `events` contains any non-reversible
+  events.
+  """
   def resume(state, frames, ctx, env, events, on_complete) do
     next_ctx =
       if Map.get(ctx, :effect_non_reversible?, false) or non_reversible_vm_events?(events) do
@@ -843,9 +978,11 @@ defmodule Preme.Effects.VM do
     step(state, frames, next_ctx, env, events, on_complete)
   end
 
-  @doc """
-  Continuation callback for `:confirm_may` prompts (CR 603.5 / CR 608.2d / CR 101.4).
-  """
+  # Serialized `:confirm_may` continuation (CR 603.5 / CR 608.2d / CR 101.4).
+  # Re-verifies legality on `true`, accumulates consenting players in APNAP
+  # order, and returns `{:error, :illegal_may_choice | :invalid_may_choice}`
+  # on illegal or malformed answers.
+  @doc false
   @spec handle_confirm_may(GameState.t(), Prompt.t(), term(), map()) :: result()
   def handle_confirm_may(
         %GameState{} = state,
@@ -902,15 +1039,12 @@ defmodule Preme.Effects.VM do
 
   def handle_confirm_may(_state, _prompt, _answer, _meta), do: {:error, :invalid_may_choice}
 
-  @doc """
-  Continuation callback for `:pay_optional_cost` prompts (e.g. Ward, CR 702.21a).
-
-  Accepts:
-    * `false` | `:decline` — declines to pay and counters the stack object(s).
-    * `true` | `:auto_pay` | `{:auto_pay, :auto}` — pays life + plans and pays mana via `PaymentPlanner` (`sources: :auto`, spending pool first then safe tap-only sources; returns `{:error, :insufficient_mana}` for a proven shortage or `{:error, {:unsure, reason}}` for an inconclusive search).
-    * `{:auto_pay, :lands_only}` — same, restricted to untapped lands.
-    * `%{pay: allocation}` — pays life + validated mana allocation from pool only.
-  """
+  # Serialized `:pay_optional_cost` continuation for counter-unless-pays effects
+  # (e.g. ward, CR 702.21a). Accepts `false` / `:decline` (counters the stack
+  # object(s)), `%{pay: allocation}` (validated against the mana pool with
+  # optional CR 106.6 unit/tag preferences), or an auto-pay policy (`true`,
+  # `:auto_pay`, `{:auto_pay, :auto | :lands_only}`) planned via `PaymentPlanner`.
+  @doc false
   @spec handle_pay_optional_cost(GameState.t(), Prompt.t(), term(), map()) :: result()
   def handle_pay_optional_cost(
         %GameState{} = state,
@@ -1068,7 +1202,7 @@ defmodule Preme.Effects.VM do
     apply_and_step(next_state, pay_evs, rest, ctx, env, [], on_complete)
   end
 
-  # --- Step Loop ---
+  # --- Step loop ---
 
   defp step(%GameState{status: :finished} = state, _frames, _ctx, _env, events, _on_complete),
     do: {:ok, state, events}
@@ -1162,10 +1296,10 @@ defmodule Preme.Effects.VM do
 
   # CR 603.5 / CR 608.2d / CR 101.4: Optional action decided in APNAP order on resolution.
   # CR 607.2a / CR 400.7: When a linked-exile move has no exiled card to move, skip prompting.
-  # SCENARIOS.md: "you may return/put <choose_and_move>" collapses optionality into
-  # `min: 0` on `:choose_objects` (so `choose: []` / `return: []` declines without a separate
-  # `may` prompt) — except when the text itself names the object ("you may return this"),
-  # which picks nothing and is answered by `may` (SCENARIOS.md 2026-12-10).
+  # Filter-based `{:choose_and_move, ...}` collapses optionality into `min: 0` on
+  # `:choose_objects` (choosing `[]` declines without a separate `:confirm_may` prompt),
+  # whereas a predicate naming a single object has no object choice to make and routes to
+  # `:confirm_may`.
   defp step(
          state,
          [{:may, subj, {:choose_and_move, subj, from_zone, pred, dest, opts} = inner_op} | rest],
@@ -1416,7 +1550,7 @@ defmodule Preme.Effects.VM do
     |> continue_effect(state, rest, ctx, env, events, on_complete)
   end
 
-  # CR 101.4 / CR 701.9a / PIE #6: All resolved live players discard their entire hand
+  # CR 101.4 / CR 701.9a: All resolved live players discard their entire hand
   # simultaneously in one EventPipeline batch (no choice prompt; empty hand is a no-op).
   defp step(state, [{:discard_hand, subj} | rest], ctx, env, events, on_complete) do
     pids = Eval.resolve_live_players_apnap(state, subj, ctx, env)
@@ -1750,7 +1884,7 @@ defmodule Preme.Effects.VM do
     apply_and_step(state, batch, rest, ctx, env, events, on_complete)
   end
 
-  # CR 701.21a / CR 702.12b / D16: Sacrifice live battlefield permanents controlled by `payer_subj`.
+  # CR 701.21a / CR 702.12b: Sacrifice live battlefield permanents controlled by `payer_subj`.
   defp step(state, [{:sacrifice, subj} | rest], ctx, env, events, on_complete) do
     step(state, [{:sacrifice_by, :controller, subj} | rest], ctx, env, events, on_complete)
   end
@@ -1783,7 +1917,7 @@ defmodule Preme.Effects.VM do
     apply_and_step(state, sac_events, rest, ctx, env, events, on_complete)
   end
 
-  # CR 400.3 / CR 101.4 / PIE #6: Owner chooses top or bottom of their library for each
+  # CR 400.3 / CR 101.4: Owner chooses top or bottom of their library for each
   # resolved live object; gather all choices in APNAP order before moving simultaneously.
   defp step(
          state,
@@ -1948,9 +2082,6 @@ defmodule Preme.Effects.VM do
     end
   end
 
-  # CR 702.141a: Encore — for each opponent, create a token copy of this card with haste
-  # that attacks that opponent this turn if able, and sacrifice all created tokens at the
-  # beginning of the next end step.
   # CR 702.165a–d: Backup puts N +1/+1 counters on the target creature and, if it's another
   # creature, grants the abilities snapshotted from below backup until end of turn.
   defp step(state, [{:backup_resolve, n, target_subj} | rest], ctx, env, events, on_complete)
@@ -2054,6 +2185,8 @@ defmodule Preme.Effects.VM do
     apply_and_step(state, station_events, rest, ctx, env, events, on_complete)
   end
 
+  # CR 702.181a: Mobilize creates N tapped and attacking 1/1 red Warrior tokens and
+  # registers a delayed end-step trigger to sacrifice them.
   defp step(state, [{:mobilize, n} | rest], ctx, env, events, on_complete) do
     if ExecutionContext.live_player?(state, ctx.controller_id) do
       warrior = %{
@@ -2085,11 +2218,16 @@ defmodule Preme.Effects.VM do
     end
   end
 
+  # CR 702.116a: Myriad offers a tapped and attacking token copy for each other live
+  # opponent, collecting decisions before creating all chosen copies simultaneously.
   defp step(state, [{:myriad} | rest], ctx, env, events, on_complete) do
     cont = %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
     offer_myriad(state, Myriad.opponents(state, ctx), [], events, cont)
   end
 
+  # CR 702.141a: Encore creates a token copy of this card with haste for each live
+  # opponent that must attack that opponent this turn if able, and sacrifices all
+  # created tokens at the beginning of the next end step.
   defp step(state, [{:encore_create_tokens} | rest], ctx, env, events, on_complete) do
     ctrl = Map.fetch!(ctx, :controller_id)
 
@@ -2362,8 +2500,8 @@ defmodule Preme.Effects.VM do
     LibraryActions.run_look_top_and_pick(state, subj, count_expr, filter_pred, opts, events, cont)
   end
 
-  # CR 701.22a–d / CR 701.20e / D13 / D17: Simultaneous look, APNAP choice gathering,
-  # then simultaneous library reordering via EventPipeline.
+  # CR 701.22a–d / CR 701.20e: Simultaneous look, APNAP choice gathering across live
+  # players, then simultaneous library reordering via `Preme.EventPipeline`.
   defp step(state, [{:scry, subj, count_expr} | rest], ctx, env, events, on_complete) do
     case Eval.eval_int_checked(state, count_expr, ctx, env) do
       {:ok, n} when n > 0 ->
@@ -2743,7 +2881,7 @@ defmodule Preme.Effects.VM do
     end
   end
 
-  # CR 702.21a / CR 101.4: Counter target stack object unless player(s) pay optional cost (Ward).
+  # CR 702.21a / CR 101.4: Counter target stack object unless player(s) pay optional cost (e.g. ward).
   defp step(
          state,
          [{:counter_unless_pays, payer_subj, costs, stack_subj} | rest],
@@ -2927,10 +3065,10 @@ defmodule Preme.Effects.VM do
     if still_exiled == [] or not ExecutionContext.live_player?(state, pid) do
       step(state, rest, ctx, env, events, on_complete)
     else
-      # CR 702.85a / D13: Move cards to the bottom of their owner's library in deterministic
-      # unshuffled order first (pausably via EventPipeline), then shuffle via
-      # LibraryBottomPut(random?: true) so the public MoveZone stream never discloses the
-      # secret random bottom order.
+      # CR 702.85a: Move cards to the bottom of their owner's library in deterministic
+      # unshuffled order first (pausably via EventPipeline), then randomize via
+      # LibraryBottomPut(random?: true) so the public MoveZone stream never discloses
+      # the secret random bottom order.
       moves =
         Enum.map(still_exiled, fn oid ->
           obj = Map.fetch!(state.objects, oid)
@@ -3389,8 +3527,8 @@ defmodule Preme.Effects.VM do
     apply_reg_events_and_step(state, reg_events, rest, ctx, env, events, on_complete)
   end
 
-  # CR 701.21a / CR 101.4 (PIE finding #6): Gather sacrifice choices from each resolved
-  # player in APNAP order before sacrificing all chosen permanents simultaneously.
+  # CR 701.21a / CR 101.4: Gather sacrifice choices from each resolved player in APNAP
+  # order before sacrificing all chosen permanents simultaneously.
   defp step(
          state,
          [{:choose_and_sacrifice, player_subj, pred, count_expr} | rest],
@@ -3732,7 +3870,7 @@ defmodule Preme.Effects.VM do
          events,
          on_complete
        ) do
-    # CR 104.3a / CR 118.3 / CR 118.12 / CR 800.4a / CR 800.4f / CR 701.21a / D16 / D17:
+    # CR 104.3a / CR 118.3 / CR 118.12 / CR 800.4a / CR 800.4f / CR 701.21a:
     # Filter out players who left the game while other players were answering prompts, and
     # verify via Characteristics that every deferred sacrifice/discard is still payable by its
     # payer. If any deferred payment event for a payer fails validation, drop all payment events
@@ -3791,7 +3929,7 @@ defmodule Preme.Effects.VM do
          events,
          on_complete
        ) do
-    # CR 104.3a / CR 800.4a / D17: Never prompt a player who has already left the game.
+    # CR 104.3a / CR 800.4a: Never prompt a player who has already left the game.
     if ExecutionContext.live_player?(state, payer_id) do
       branch_acc = %{
         more_pids: more_pids,
@@ -3817,7 +3955,7 @@ defmodule Preme.Effects.VM do
           start_optional_mana_life_cost(state, payer_id, costs, branch_acc, events, cont)
       end
     else
-      # CR 800.4f / D17: a queued payer who has left the game has not paid — record them as
+      # CR 800.4f: a queued payer who has left the game has not paid — record them as
       # unpaid so `any_lost_unpaid?` still runs a non-payer-bound `if_not_paid` at settlement.
       step(
         state,
@@ -3858,7 +3996,7 @@ defmodule Preme.Effects.VM do
     )
   end
 
-  # CR 700.3 / D13: Look at top N cards, separate into face-down and face-up piles, opponent picks.
+  # CR 700.3: Look at top N cards, separate into face-down and face-up piles, opponent picks.
   defp step(
          state,
          [{:look_top_and_pile_split, chooser_subj, opp_subj, count_expr, opts} | rest],
@@ -3880,7 +4018,7 @@ defmodule Preme.Effects.VM do
     )
   end
 
-  # CR 701.20 / D13: Reveal cards from the top of library until matching pred, then move to dest.
+  # CR 701.20: Reveal cards from the top of library until matching pred, then move to dest.
   defp step(
          state,
          [{:reveal_until_and_move, player_subj, pred, dest} | rest],
@@ -4103,7 +4241,7 @@ defmodule Preme.Effects.VM do
     end
   end
 
-  # CR 101.4 / PIE #6: Each affected player chooses a permanent of each permanent type in APNAP
+  # CR 101.4: Each affected player chooses a permanent of each permanent type in APNAP
   # order, then all unchosen permanents of all affected players are sacrificed simultaneously.
   defp step(
          state,
@@ -4208,7 +4346,7 @@ defmodule Preme.Effects.VM do
     end
   end
 
-  # CR 118.12a / CR 101.4 (avoiding PIE #6): Multi-alternative "unless" choice per player.
+  # CR 118.12a / CR 101.4: Multi-alternative "unless" choice per player.
   # Gathers every live player's option (and chosen permanents/cards) in APNAP order before
   # executing all sacrifices, discards, and default life loss simultaneously.
   defp step(
@@ -4263,7 +4401,7 @@ defmodule Preme.Effects.VM do
     {:error, {:unsupported_effect, unknown}}
   end
 
-  # --- Step Helpers ---
+  # --- Step helpers ---
 
   defp step_investigate_once(
          state,
@@ -4397,6 +4535,10 @@ defmodule Preme.Effects.VM do
      info.events}
   end
 
+  # Serialized `:proliferate` continuation (CR 701.34a). Recomputes live
+  # counter-bearing candidates, validates the selection, and adds one counter of
+  # each existing kind to each chosen permanent or player simultaneously.
+  @doc false
   def handle_proliferate(state, prompt, chosen, meta) do
     options = Counters.proliferate_options(state)
 
@@ -4963,8 +5105,8 @@ defmodule Preme.Effects.VM do
     end
   end
 
-  # CR 101.4 / PIE #6: Gather all players' untap choices in APNAP order before
-  # untapping all chosen permanents simultaneously in one batch.
+  # CR 101.4: Gather all players' untap choices in APNAP order before untapping
+  # all chosen permanents simultaneously in one batch.
   defp gather_choose_and_untap_choices(
          state,
          [],
@@ -5047,7 +5189,7 @@ defmodule Preme.Effects.VM do
     end
   end
 
-  # --- Batch 8 Interactive Handlers ---
+  # --- Sacrifice, plot, and cast-from-exile handlers ---
 
   defp gather_sacrifice_choices(
          state,
@@ -5102,9 +5244,8 @@ defmodule Preme.Effects.VM do
         req == 0 ->
           gather_sacrifice_choices(state, rest_pids, pred, count, chosen_oids, events, cont)
 
-        # CR 603.5 / SCENARIOS.md 2026-12-10: a named-object sacrifice inside `:may` asks
-        # only `:confirm_may` (asked by `prompt_next_may/7`); never prompt a redundant
-        # one-object pick here, or the `sacrifice` key would be offered where `may` answers.
+        # CR 603.5 / CR 608.2d: A single-object named sacrifice inside `:may` is already
+        # decided by `:confirm_may` (`prompt_next_may/7`), so skip a redundant pick prompt.
         Predicate.names_single_object?(pred) and req == 1 and length(candidates) == 1 ->
           gather_sacrifice_choices(
             state,
@@ -5158,6 +5299,9 @@ defmodule Preme.Effects.VM do
     end
   end
 
+  # Serialized `:sacrifice_objects` continuation for `{:choose_and_sacrifice, ...}`.
+  # Validates an exact-length distinct subset of candidates, appends `{pid, oid}`
+  # pairs, and advances APNAP choice gathering.
   @doc false
   def handle_sacrifice_objects(
         %GameState{} = state,
@@ -5201,6 +5345,9 @@ defmodule Preme.Effects.VM do
   def handle_sacrifice_objects(_state, _prompt, _answer, _meta),
     do: {:error, :invalid_sacrifice_choice}
 
+  # Serialized `:choose_objects` continuation for `{:choose_exile_from_hand_and_plot, ...}`
+  # (CR 702.170a–d). Validates up to `max` distinct hand cards and exiles them face up
+  # with `plotted_turn` metadata.
   @doc false
   def handle_choose_exile_and_plot(
         %GameState{} = state,
@@ -5301,6 +5448,10 @@ defmodule Preme.Effects.VM do
     end
   end
 
+  # Serialized `:choose_cast_from_exile` continuation (CR 608.2g). Accepts `:done`
+  # (moving a declined madness card to its owner's graveyard per CR 702.35a when
+  # configured), `{:cast, oid}`, or `{:cast, oid, cast_opts}`, delegating nested
+  # casting to `Preme.Stack.cast_spell_during_resolution/5`.
   @doc false
   def handle_choose_cast_from_exile(
         %GameState{} = state,
@@ -5384,7 +5535,7 @@ defmodule Preme.Effects.VM do
          }}
 
       # Keep `state.pending_prompt` intact in `pre_action_state` so CR 734.1 :cancel
-      # restores this :choose_cast_from_exile prompt cleanly (Review Finding #4).
+      # restores this :choose_cast_from_exile prompt cleanly.
       effective_opts =
         cast_opts
         |> Map.put(:ignore_timing?, true)
@@ -5404,6 +5555,8 @@ defmodule Preme.Effects.VM do
   def handle_choose_cast_from_exile(_state, _prompt, _answer, _meta),
     do: {:error, :invalid_cast_from_exile_choice}
 
+  # Pipeline continuation after a declined madness card moves from `:exile` to a
+  # public zone; records CR 400.7k `madness_graveyard_links` before resuming.
   @doc false
   def after_madness_decline_move(
         %GameState{} = state,
@@ -5442,6 +5595,8 @@ defmodule Preme.Effects.VM do
     step(state, rest, ctx, env, move_events, on_complete)
   end
 
+  # Continuation invoked by `Preme.Stack` after a nested resolution-time cast
+  # finishes; re-prompts when `any_number?` and `max_casts` allow further casts.
   @doc false
   def after_nested_cast(
         %GameState{} = state,
@@ -5468,6 +5623,10 @@ defmodule Preme.Effects.VM do
     end
   end
 
+  # Serialized `:pay_optional_cost` continuation for reflexive-trigger optional
+  # costs (CR 603.12 / CR 118.12) and X-cost branch payments. Accepts decline,
+  # `{:pay_x, x_val}` / `{:pay_x, x_val, allocation}`, manual `%{pay: allocation}`,
+  # and `PaymentPlanner` auto-pay policies.
   @doc false
   def handle_may_pay_cost(%GameState{} = state, %Prompt{}, answer, %{reflexive_body: _} = meta)
       when answer in [false, :decline] do
@@ -5632,7 +5791,7 @@ defmodule Preme.Effects.VM do
     )
   end
 
-  # --- Batch 9 Optional Cost Branches & Choose-and-Move ---
+  # --- Optional cost branches and choose-and-move ---
 
   defp start_optional_discard_cost(
          state,
@@ -5657,8 +5816,8 @@ defmodule Preme.Effects.VM do
         base_ctx
       )
 
-    # CR 118.12 / CR 603.5 / CR 608.2d + SCENARIOS.md 2026-12-10: a named-object optional
-    # discard answers `may`; a filter-picking discard ("discard a card") keeps `discard`.
+    # CR 118.12 / CR 603.5 / CR 608.2d: A predicate naming a single object has no card
+    # choice to make and routes to `:confirm_may`; a filtered discard prompts `:discard`.
     if Predicate.names_single_object?(norm_pred) do
       start_optional_named_cost(
         state,
@@ -5716,6 +5875,9 @@ defmodule Preme.Effects.VM do
     end
   end
 
+  # Serialized `:discard` continuation for optional discard cost branches. Accepts
+  # `[]` / `false` / `:decline` as unpaid or an exact-length candidate selection,
+  # deferring discard events until all APNAP payers have decided.
   @doc false
   def handle_optional_discard_cost(
         %GameState{} = state,
@@ -5797,9 +5959,9 @@ defmodule Preme.Effects.VM do
        ) do
     candidates = ObjectChoices.controlled_battlefield_candidates(state, payer_id, pred, ctx)
 
-    # CR 118.12 / CR 603.5 / CR 608.2d + SCENARIOS.md 2026-12-10: an optional sacrifice on an
-    # object the text itself names ("you may sacrifice this Aura", "it") picks nothing — the
-    # player answers `may`; an object-picking sacrifice ("another creature") keeps `sacrifice`.
+    # CR 118.12 / CR 603.5 / CR 608.2d: An optional sacrifice on a single named object
+    # has no object choice to make and routes to `:confirm_may`; a filtered sacrifice
+    # prompts `:sacrifice_objects`.
     if Predicate.names_single_object?(pred) do
       start_optional_named_cost(
         state,
@@ -5857,6 +6019,9 @@ defmodule Preme.Effects.VM do
     end
   end
 
+  # Serialized `:sacrifice_objects` continuation for optional sacrifice cost branches.
+  # Accepts `[]` / `false` / `:decline` as unpaid or an exact-length candidate selection,
+  # deferring sacrifice events until all APNAP payers have decided.
   @doc false
   def handle_optional_sacrifice_cost(
         %GameState{} = state,
@@ -5915,13 +6080,10 @@ defmodule Preme.Effects.VM do
   def handle_optional_sacrifice_cost(_state, _prompt, _answer, _meta),
     do: {:error, :invalid_sacrifice_choice}
 
-  # CR 118.12 / CR 603.5 / CR 608.2d + SCENARIOS.md 2026-12-10: an optional action on an object
-  # the text itself names ("you may sacrifice this Aura", the enchanted creature, "it") picks
-  # nothing — CR gives the player no pick among objects — so the engine asks the yes/no question
-  # the rules give (`:confirm_may`, answered by `may`). When the action is impossible at
-  # resolution (the named object left the battlefield, changed controller under CR 701.21a, or
-  # left the hand), declining is the only legal answer: record `OptionalActionDeclined` and
-  # settle without prompting (CR 608.2d, Batch Y item 3 / §34.3).
+  # CR 118.12 / CR 603.5 / CR 608.2d: An optional cost on a single named object has no
+  # object pick to make, so prompt `:confirm_may` (yes/no). When the action is impossible
+  # at resolution (the named object left its zone or changed controller under CR 701.21a),
+  # declining is the only legal answer: record `OptionalActionDeclined` without prompting.
   defp start_optional_named_cost(state, payer_id, spec, branch_acc, events, cont) do
     %{kind: kind, pred: pred, count: count, candidates: candidates} = spec
     %{frames: rest, ctx: ctx, env: env, on_complete: on_complete} = cont
@@ -5974,12 +6136,10 @@ defmodule Preme.Effects.VM do
     end
   end
 
-  @doc """
-  Continuation callback for a named-object optional cost's `:confirm_may` prompt
-  (CR 603.5 / CR 608.2c–d / CR 118.12). Accepts only `true` / `false`; the action is
-  re-verified at answer time, and a deferred payment event is batched with every other
-  payer's until all players have decided (PIE finding #6).
-  """
+  # Serialized `:confirm_may` continuation for a single named-object optional cost
+  # (CR 603.5 / CR 608.2c–d / CR 118.12). Accepts only `true` / `false`; re-verifies
+  # legality on `true` and defers the payment event until all APNAP payers decide.
+  @doc false
   @spec handle_optional_named_cost(GameState.t(), Prompt.t(), term(), map()) :: result()
   def handle_optional_named_cost(
         %GameState{} = state,
@@ -6080,6 +6240,8 @@ defmodule Preme.Effects.VM do
     ]
   end
 
+  # Serialized `:choose_objects` continuation for `{:choose_and_untap, ...}`
+  # (CR 101.4). Validates up to `max` candidates and advances APNAP gathering.
   @doc false
   def handle_choose_and_untap(
         %GameState{} = state,
@@ -6185,6 +6347,8 @@ defmodule Preme.Effects.VM do
     end
   end
 
+  # Serialized `:choose_objects` continuation for `{:attach, ...}` when multiple
+  # legal host permanents exist (CR 701.3a–c / CR 301.5c).
   @doc false
   def handle_choose_attach_host(
         %GameState{} = state,
@@ -6217,6 +6381,9 @@ defmodule Preme.Effects.VM do
   def handle_choose_attach_host(_state, _prompt, _answer, _meta),
     do: {:error, :invalid_choose_objects}
 
+  # Serialized `:pay_optional_cost` continuation for `{:may_pay_cost, ...}`
+  # `if_paid` / `if_not_paid` branches (CR 118.12). Delegates X-cost answers to
+  # `handle_may_pay_cost/4` and accumulates deferred payment events for APNAP settlement.
   @doc false
   def handle_may_pay_branch(
         %GameState{} = state,
@@ -6429,9 +6596,9 @@ defmodule Preme.Effects.VM do
     end
   end
 
-  # SCENARIOS.md 2026-12-10: a predicate that names the object routes to the yes/no `may`
-  # question (or no prompt at all when the single object is mandatory); any other shape of
-  # named-predicate move keeps the ordinary pick prompt.
+  # CR 603.5 / CR 608.2d: A predicate naming a single object routes to `:confirm_may`
+  # when optional (`declared_min == 0`) or skips prompting when mandatory (`1..1`);
+  # any other shape keeps the ordinary `:choose_objects` pick prompt.
   defp route_named_move(state, pid, candidates, declared_min, min_n, eff_max, plan) do
     cond do
       declared_min == 0 ->
@@ -6533,9 +6700,9 @@ defmodule Preme.Effects.VM do
      plan[:events]}
   end
 
-  # CR 603.5 / CR 608.2d + SCENARIOS.md 2026-12-10: ask the yes/no question the rules give
-  # for an optional move of an object the text names; the object's identity stays in the
-  # continuation, and the message says only "it" (D13 / CR 708.2 — no face-down leak).
+  # CR 603.5 / CR 608.2d / CR 708.2: Prompt `:confirm_may` for an optional move of a
+  # single named object; keep the object ID in the continuation and refer only to "it"
+  # in the prompt message so face-down card identities are never leaked.
   defp prompt_optional_named_move(state, pid, only_oid, plan) do
     %{
       from_zone: from_zone,
@@ -6610,11 +6777,10 @@ defmodule Preme.Effects.VM do
       OptionalAction.may_move_object_legal?(state, oid, dest, opts, ctx)
   end
 
-  @doc """
-  Continuation callback for the `:confirm_may` prompt of an optional move of an object the
-  text names (CR 603.5 / CR 608.2c–d). Accepts only `true` / `false`; on `true` the move is
-  re-verified and accumulated into the batch, then gathering continues with the next player.
-  """
+  # Serialized `:confirm_may` continuation for an optional move of a single named
+  # object (CR 603.5 / CR 608.2c–d). Accepts only `true` / `false`; re-verifies
+  # legality on `true` and appends to the APNAP move batch before continuing.
+  @doc false
   @spec handle_optional_named_move(GameState.t(), Prompt.t(), term(), map()) :: result()
   def handle_optional_named_move(
         %GameState{} = state,
@@ -6684,6 +6850,8 @@ defmodule Preme.Effects.VM do
   defp move_reason_suffix(:return, _), do: " to return"
   defp move_reason_suffix(:choose, _), do: ""
 
+  # Serialized `:choose_objects` continuation for `{:choose_and_move, ...}`
+  # (CR 608.2d / CR 101.4). Validates selection bounds and advances APNAP gathering.
   @doc false
   def handle_choose_and_move(
         %GameState{} = state,
@@ -6863,8 +7031,8 @@ defmodule Preme.Effects.VM do
       end
 
     ctrl = Map.fetch!(ctx, :controller_id)
-    # Keep originating ability line so existing reflexive-trigger scenarios
-    # that name a line (e.g. `line: 2` in `permanent-changes-2.yaml`) continue to match.
+    # Preserve the originating ability's line number on reflexive triggers for
+    # consistent display and trigger identification.
     line = Map.get(ctx, :line, 1)
     ab_id = {:reflexive, Map.get(ctx, :ability_id), tid}
     effective_x = if is_nil(x_val), do: Map.get(ctx, :x_value), else: x_val
@@ -6901,6 +7069,9 @@ defmodule Preme.Effects.VM do
     {%{after_alloc | pending_triggers: after_alloc.pending_triggers ++ [pending]}, queued_ev}
   end
 
+  # Serialized `:retarget_stack_object` continuation (CR 115.7a). Validates the
+  # new target assignment via `Preme.Targeting.validate_retarget/3` and emits
+  # `%Events.RetargetStackObject{}` plus `%Events.BecomesTargeted{}` for new refs.
   @doc false
   def handle_retarget_stack_object(
         %GameState{} = state,
@@ -6965,7 +7136,7 @@ defmodule Preme.Effects.VM do
     end
   end
 
-  # --- Scry Choice Gathering (CR 701.22c) ---
+  # --- Scry choice gathering (CR 701.22c) ---
 
   defp gather_scry_choices(state, pending, chosen, rest, ctx, env, events, on_complete) do
     resume = %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
@@ -7070,13 +7241,13 @@ defmodule Preme.Effects.VM do
      events}
   end
 
-  @doc """
-  Continuation for `:choose_new_targets` (CR 707.10c). The answer is `:keep`, or one
-  target per original target in the original's order: an unchanged target may be
-  illegal; a changed one must be legal for its slot (hexproof included), a slot can't
-  name one target twice (CR 115.3), and only the final set is judged against the slot's
-  constraint, so a change can't make an unchanged target illegal (CR 115.7d–e).
-  """
+  # Serialized `:choose_new_targets` continuation (CR 707.10c). Accepts `:keep`
+  # or one target per original target in the original's order: an unchanged target
+  # may be illegal, a changed target must be legal for its slot (hexproof
+  # included), a slot cannot name one target twice (CR 115.3), and only the final
+  # set is judged against the slot's constraint so a change cannot make an
+  # unchanged target illegal (CR 115.7d–e). Remaps target divisions when present.
+  @doc false
   def handle_new_targets(%GameState{} = state, %Prompt{player_id: pid}, answer, meta) do
     %{
       copy: template,
@@ -7317,6 +7488,9 @@ defmodule Preme.Effects.VM do
     end
   end
 
+  # Pipeline continuation after exiling one card during cascade (CR 702.85a).
+  # Stops and offers a free cast on a nonland card with mana value < `spell_mv`,
+  # aborts if a replacement leaves the library top unchanged, or exiles the next card.
   @doc false
   def resume_cascade_exile_step(
         next_state,
@@ -7391,6 +7565,9 @@ defmodule Preme.Effects.VM do
     end
   end
 
+  # Pipeline continuation after deterministic cascade bottom moves; emits
+  # `%Events.LibraryBottomPut{random?: true}` per owner to randomize bottom order
+  # without disclosing secret positions in public `MoveZone` events (CR 702.85a).
   @doc false
   def resume_cascade_bottom_moves(
         next_state,
@@ -7720,6 +7897,8 @@ defmodule Preme.Effects.VM do
     end
   end
 
+  # Serialized `:choose_option` continuation for `:owner_choice` library moves
+  # (CR 400.3 / CR 101.4). Accepts `:top` or `:bottom` and advances APNAP gathering.
   @doc false
   def handle_owner_library_position(
         %GameState{} = state,
@@ -7786,9 +7965,13 @@ defmodule Preme.Effects.VM do
     )
   end
 
+  # Internal helper recording batch events into active `:let` captures for
+  # `Preme.Effects.LibraryActions` and VM continuations.
   @doc false
   defdelegate record_batch_events(env, events), to: Preme.Effects.ExecutionContext
 
+  # Pipeline continuation after phase 1 (exile from graveyards) of `:living_swap`
+  # (CR 608.2c): sacrifices matching battlefield permanents before phase 3 return.
   @doc false
   def resume_after_living_swap_exile(
         state,
@@ -7856,6 +8039,8 @@ defmodule Preme.Effects.VM do
     end
   end
 
+  # Pipeline continuation after phase 2 (battlefield sacrifice) of `:living_swap`
+  # (CR 608.2c): returns cards exiled in phase 1 to the battlefield simultaneously.
   @doc false
   def resume_after_living_swap_sacrifice(
         state,
@@ -7898,6 +8083,9 @@ defmodule Preme.Effects.VM do
     end
   end
 
+  # Serialized prompt and pipeline continuations for manifest, cloak, and manifest
+  # dread (CR 701.40, CR 701.58, CR 701.62). Delegated to `Preme.Effects.FaceDown`
+  # while keeping `Preme.Effects.VM` as the saved continuation module.
   @doc false
   def resume_after_manifest_or_cloak_top(state, meta, caller_events, batch_events),
     do:
@@ -7967,6 +8155,9 @@ defmodule Preme.Effects.VM do
 
   defp finish_face_down(result), do: result
 
+  # Pipeline continuation for `:exile_and_suspend` / `:counter_and_suspend`
+  # (CR 702.62a): adds `count` time counters to each card that reached `:exile`
+  # and grants suspend if it does not already have suspend.
   @doc false
   def resume_after_exile_and_suspend(
         state,
@@ -8057,6 +8248,8 @@ defmodule Preme.Effects.VM do
     end
   end
 
+  # Pipeline continuation for `:unearth_return` (CR 702.84a): grants haste and
+  # registers the one-shot delayed end-step exile trigger on the returned permanent.
   @doc false
   def resume_after_unearth(
         state,
@@ -8116,6 +8309,8 @@ defmodule Preme.Effects.VM do
     end
   end
 
+  # Pipeline continuation for `:investigate` (CR 701.16a): emits
+  # `%Events.Investigate{}` per player recording created Clue token IDs.
   @doc false
   def resume_after_investigate(
         state,
@@ -8139,6 +8334,9 @@ defmodule Preme.Effects.VM do
     apply_and_step(state, inv_events, rest, next_ctx, next_env, caller_events, on_complete)
   end
 
+  # Pipeline continuation for `apply_and_step/7`: updates `:let` captures and
+  # non-reversibility via `ExecutionContext.after_batch/4`, records mana-ability
+  # rollback state when finishing a mana ability, and resumes remaining frames.
   @doc false
   def resume_after_batch(
         state,
@@ -8164,13 +8362,18 @@ defmodule Preme.Effects.VM do
     step(state, rest, next_ctx, next_env, caller_events, completion)
   end
 
-  @doc "Effective runtime options for `{:create_token, ...}` as used by the VM."
+  @doc """
+  Returns the effective runtime options for `{:create_token, ...}` (`%{tapped?: boolean()}`).
+  """
   @spec effective_create_token_opts(map()) :: %{tapped?: boolean()}
   def effective_create_token_opts(opts \\ %{}) when is_map(opts) do
     %{tapped?: Map.get(opts, :tapped?, false)}
   end
 
-  @doc "Effective runtime options for `{:create_delayed_trigger, spec}` as used by the VM."
+  @doc """
+  Returns the effective runtime options for `{:create_delayed_trigger, spec}`
+  (`:filter`, `:once?`, and `:expires` defaults).
+  """
   @spec effective_delayed_trigger_opts(map()) :: %{
           filter: term(),
           once?: boolean(),
@@ -8184,7 +8387,10 @@ defmodule Preme.Effects.VM do
     }
   end
 
-  @doc "Effective runtime options for `{:grant_play_permission, ...}` as used by the VM."
+  @doc """
+  Returns the effective runtime options for `{:grant_play_permission, ...}`
+  (`:duration` and `:allow_lands?` defaults).
+  """
   @spec effective_grant_play_permission_opts(map()) :: %{
           duration: term(),
           allow_lands?: boolean()
@@ -8196,7 +8402,11 @@ defmodule Preme.Effects.VM do
     }
   end
 
-  @doc "Effective runtime options for `{:cast_from_objects, ...}` as used by the VM."
+  @doc """
+  Returns the effective runtime options for `{:cast_from_objects, ...}`
+  (`:without_paying?`, `:any_number?`, `:from_zone`, `:max_casts`, `:spell_filter`,
+  and `:max_mana_value` defaults).
+  """
   @spec effective_cast_from_exile_opts(map()) :: %{
           without_paying?: boolean(),
           any_number?: boolean(),
@@ -8219,7 +8429,10 @@ defmodule Preme.Effects.VM do
     }
   end
 
-  @doc "Effective runtime options for `{:copy_spell, subj, opts}` as used by the VM."
+  @doc """
+  Returns the effective runtime options for `{:copy_spell, subj, opts}`
+  (`:new_targets?` and `:count` defaults).
+  """
   @spec effective_copy_spell_opts(map()) :: %{new_targets?: boolean(), count: term()}
   def effective_copy_spell_opts(opts) when is_map(opts) do
     %{
@@ -8228,7 +8441,17 @@ defmodule Preme.Effects.VM do
     }
   end
 
-  @doc "Describe constant tap production whose only VM operation adds untracked mana."
+  @doc """
+  Fast-path analyzer for `Preme.PaymentPlanner` describing constant tap-only mana
+  production whose entire VM effect is an untracked `:add_mana` or
+  `:add_mana_choice` op with a positive integer multiplier.
+
+  Returns `{:ok, [{choice_key, ManaPool.t()}]}` (where `choice_key` is `nil` for
+  fixed production or the chosen mana-type atom for choice production), preserving
+  snow source status, resolved spending restrictions, and end-of-turn persistence.
+  Returns `:probe` whenever the effect has an `on_spend_effect`,
+  `any_combination?: true`, a dynamic count or chosen color, or any other op shape.
+  """
   def tap_production(state, pid, id, chars, {op, types, n})
       when op in [:add_mana, :add_mana_choice],
       do: tap_production(state, pid, id, chars, {op, types, n, %{}})
@@ -8279,7 +8502,10 @@ defmodule Preme.Effects.VM do
 
   defp constant_outputs(_, _, _, _), do: :probe
 
-  @doc "Effective runtime options for `{:add_mana, ..., opts}` as used by the VM."
+  @doc """
+  Returns the effective runtime options for `{:add_mana, ..., opts}`
+  (`:persist_until_eot?`, `:only_for`, and `:on_spend_effect`).
+  """
   @spec effective_add_mana_opts(map()) :: %{
           persist_until_eot?: boolean(),
           only_for: term(),
@@ -8293,7 +8519,10 @@ defmodule Preme.Effects.VM do
     }
   end
 
-  @doc "Effective runtime options for `{:may_pay_cost, payer, costs, branch_spec}` as used by the VM."
+  @doc """
+  Returns the effective runtime options for `{:may_pay_cost, payer, costs, branch_spec}`
+  (`:bind_players?` default is `:auto_for_non_controller_or_multi_player`).
+  """
   @spec effective_may_pay_opts(map()) :: %{
           bind_players?: boolean() | :auto_for_non_controller_or_multi_player
         }
@@ -8355,8 +8584,11 @@ defmodule Preme.Effects.VM do
     end
   end
 
-  # --- Batch 10 Handlers & Helpers ---
+  # --- Linked exile, play permissions, and keep-per-type handlers ---
 
+  # Pipeline continuation for `{:exile_until, subj, {:leaves_battlefield, :self}}`
+  # (CR 610.3a–b): records `{source_object_id, exiled_object_id}` links in
+  # `state.exile_links` when the source is still on the battlefield.
   @doc false
   def after_exile_until(
         state,
@@ -8408,6 +8640,8 @@ defmodule Preme.Effects.VM do
 
   defp exile_link_for_event(_state, _src_oid, _ev), do: []
 
+  # Serialized `:choose_objects` continuation for `{:grant_play_permission, ...}`
+  # when `opts.choose` selects specific cards to grant permission for (CR 601.3).
   @doc false
   def handle_choose_objects_to_play(
         %GameState{} = state,
@@ -8610,6 +8844,9 @@ defmodule Preme.Effects.VM do
      events}
   end
 
+  # Serialized `:choose_keep_per_type` continuation (CR 101.4 / CR 101.4b).
+  # Validates one candidate per listed permanent type, records unchosen permanents
+  # for simultaneous sacrifice, and exposes prior choices to subsequent players.
   @doc false
   def handle_choose_keep_per_type(
         %GameState{} = state,
@@ -8657,16 +8894,23 @@ defmodule Preme.Effects.VM do
   defp non_reversible_vm_events?(events), do: Events.non_reversible?(events)
 
   @doc """
-  `apply_and_step/7` for effect helpers outside the VM (`LibraryActions`): applies
-  `batch` through the pausable pipeline, then resumes the remaining frames.
+  Applies `batch` through `Preme.EventPipeline`'s pausable batch pipeline and
+  resumes the remaining VM `frames` once all replacements complete.
+
+  Used by delegated effect helpers (such as `Preme.Effects.LibraryActions`) that
+  need the same `:let` capture isolation and CR 616.1 pause support as internal
+  VM ops.
   """
   @spec apply_and_resume(GameState.t(), [Events.event()], list(), map(), map(), list(), term()) ::
           result()
   def apply_and_resume(state, batch, rest, ctx, env, events, on_complete),
     do: apply_and_step(state, batch, rest, ctx, env, events, on_complete)
 
-  # --- Batch R helpers & continuations (Cumulative Upkeep, Encore, Ninjutsu, Explore) ---
+  # --- Keyword resolution helpers (cumulative upkeep, myriad, encore, ninjutsu, explore) ---
 
+  # Pipeline continuation after placing an age counter during cumulative upkeep
+  # (CR 702.24a–b): scales `unit_costs` by current age counters and runs an
+  # optional-cost branch sacrificing `:self` if unpaid.
   @doc false
   def resume_after_cumulative_upkeep_age(
         state,
@@ -8774,6 +9018,8 @@ defmodule Preme.Effects.VM do
     end
   end
 
+  # Serialized `:confirm_may` continuation for `{:myriad}` (CR 702.116a).
+  # Records whether to create a copy attacking `meta.opponent_id` and advances.
   @doc false
   def handle_myriad(state, _prompt, answer, meta) when is_boolean(answer) do
     chosen = if answer, do: [meta.opponent_id | meta.chosen], else: meta.chosen
@@ -8782,6 +9028,8 @@ defmodule Preme.Effects.VM do
 
   def handle_myriad(_, _, _, _), do: {:error, :invalid_may_choice}
 
+  # Pipeline continuation after myriad copies enter: registers delayed end-of-combat
+  # exile cleanup via `Preme.Effects.Myriad.cleanup/4`.
   @doc false
   def resume_myriad(state, cont, events, batch) do
     {ctx, env} = ExecutionContext.after_batch(cont.ctx, cont.env, events, batch)
@@ -8790,12 +9038,15 @@ defmodule Preme.Effects.VM do
     apply_and_step(state, follow, cont.frames, ctx, env, events, cont.on_complete)
   end
 
+  # Pipeline continuation alias for `:encore_create_tokens`, delegating to
+  # `resume_temporary_tokens/4` (CR 702.141a).
   @doc false
   def resume_after_encore_tokens(state, cont, caller_events, batch_events),
     do: resume_temporary_tokens(state, cont, caller_events, batch_events)
 
-  # CR 702.141, 702.181. Track actual post-replacement IDs for sacrifice.
-  # Only Encore tokens carry an opponent ID for haste and attack requirements.
+  # Pipeline continuation for temporary combat tokens (encore CR 702.141a,
+  # mobilize CR 702.181a): tracks actual post-replacement token IDs for delayed
+  # end-step sacrifice, and grants haste plus must-attack effects for encore tokens.
   @doc false
   def resume_temporary_tokens(
         state,
@@ -8968,6 +9219,8 @@ defmodule Preme.Effects.VM do
     end
   end
 
+  # Pipeline continuation after `%Events.Explore{}` passes replacements
+  # (CR 701.44a): expands into `eff_count` sequential `:explore_single` frames.
   @doc false
   def resume_after_explore_event(
         state,
@@ -9067,6 +9320,9 @@ defmodule Preme.Effects.VM do
     end
   end
 
+  # Serialized `:confirm_may` continuation for a nonland explore reveal
+  # (CR 701.44a): optionally moves the revealed card to graveyard and emits
+  # `%Events.ExploreCompleted{}`.
   @doc false
   def handle_explore_may_graveyard(
         %GameState{} = state,
@@ -9113,8 +9369,10 @@ defmodule Preme.Effects.VM do
   def handle_explore_may_graveyard(_state, _prompt, _answer, _meta),
     do: {:error, :invalid_may_choice}
 
-  # --- Batch 13 helpers & continuations ---
+  # --- Control, protection, mana restrictions, and unless-action handlers ---
 
+  # Serialized `:choose_player` continuation for non-targeting opponent control
+  # changes (CR 115.10a): binds the chosen live opponent into Layer 2 modifications.
   @doc false
   def handle_choose_opponent_for_control(
         %GameState{} = state,
@@ -9155,6 +9413,8 @@ defmodule Preme.Effects.VM do
   def handle_choose_opponent_for_control(_state, _prompt, _answer, _meta),
     do: {:error, :invalid_player_choice}
 
+  # Serialized `:choose_color` continuation for `{:choose_color_and_grant_protection, ...}`
+  # (CR 105.4 / CR 702.16a): registers Layer 6 protection from the chosen color.
   @doc false
   def handle_choose_color_for_protection(
         %GameState{} = state,
@@ -9424,6 +9684,9 @@ defmodule Preme.Effects.VM do
     end
   end
 
+  # Serialized `:choose_option` continuation for `{:unless_player_acts, ...}`
+  # (CR 118.12a / CR 101.4). Accepts either the default option or a legal
+  # sacrifice/discard alternative (prompting for object selection when chosen).
   @doc false
   def handle_unless_option(
         %GameState{} = state,
@@ -9528,6 +9791,9 @@ defmodule Preme.Effects.VM do
   def handle_unless_option(_state, _prompt, _answer, _meta),
     do: {:error, :invalid_option_choice}
 
+  # Serialized `:sacrifice_objects` / `:discard` continuation for a chosen
+  # alternative in `{:unless_player_acts, ...}`; records the decision and advances
+  # APNAP gathering.
   @doc false
   def handle_unless_objects(
         %GameState{} = state,
@@ -9710,6 +9976,11 @@ defmodule Preme.Effects.VM do
     :handle_optional_named_cost
   ]
 
+  # `Preme.Determinize` checkpoint validation hook for VM-owned prompts.
+  # Resamples `:handle_scry` hidden library cards via `LibraryChoice.resample/3`,
+  # accepts single-seat prompts unchanged, rejects mid-batch multi-player prompts
+  # with `{:error, :batched_private_choices}`, and rejects unknown shapes with
+  # `{:error, :incompatible_checkpoint}`.
   @doc false
   @spec determinize_prompt(GameState.t(), Prompt.t(), map()) ::
           {:ok, Prompt.t()} | {:error, :batched_private_choices | :incompatible_checkpoint}

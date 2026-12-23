@@ -1,7 +1,12 @@
 defmodule Preme.Effects.Counters do
   @moduledoc """
-  Resolve recipients and build a single proposed event batch. The VM
-  retains prompt callbacks and applies the batch through EventPipeline.
+  Counter-event batch builders for `Preme.Effects.VM`.
+
+  Resolves recipients and constructs proposed counter-modification events (`AddCounter`,
+  `RemoveCounter`, `AddPlayerCounter`, `RemovePlayerCounter`) for standard counter changes,
+  divided counters, counter doubling (CR 701.9e), entering-with-counters (CR 122.6), and
+  proliferation (CR 701.34a). The VM owns prompt continuations and submits returned batches to
+  `Preme.EventPipeline`.
   """
   alias Preme.{Events, GameObject, GameState}
   alias Preme.Division
@@ -11,6 +16,13 @@ defmodule Preme.Effects.Counters do
   @typep result :: :skip | {:batch, [Events.event()]}
   @typep change :: {:object | :player, :add | :remove, term(), String.t(), term()}
 
+  @doc """
+  Evaluates a counter-change instruction and builds `{:batch, events}` when the amount is
+  positive, or `:skip` when non-positive or unknown.
+
+  Object targets resolve via `Eval.resolve_objects/4`; player targets resolve to live players
+  in APNAP order via `Eval.resolve_live_players_apnap/4`.
+  """
   @spec change(GameState.t(), change(), term(), map(), map()) :: result()
   def change(state, {type, dir, subj, kind, expr}, by_pid, ctx, env) do
     case Eval.eval_int_checked(state, expr, ctx, env) do
@@ -35,6 +47,10 @@ defmodule Preme.Effects.Counters do
     end
   end
 
+  @doc """
+  Builds `%Preme.Events.AddCounter{}` events from a pre-chosen `shares` division map
+  (CR 601.2d, CR 608.2b), skipping targets absent from `oids`.
+  """
   @spec divided([integer()], String.t(), map(), term()) :: [Events.event()]
   def divided(oids, kind, shares, by_pid) do
     targets = Enum.map(oids, &{:object, &1})
@@ -43,6 +59,10 @@ defmodule Preme.Effects.Counters do
         do: build_object_counter_event(:add, oid, kind, amt, by_pid)
   end
 
+  @doc """
+  Builds `%Preme.Events.AddCounter{}` events that add each selected counter kind's current
+  pre-replacement count on the live objects in `oids` (CR 701.9e).
+  """
   @spec double(GameState.t(), [integer()], :each | String.t(), term()) :: [Events.event()]
   def double(state, oids, selection, by_pid) do
     for oid <- oids,
@@ -51,6 +71,10 @@ defmodule Preme.Effects.Counters do
         do: build_object_counter_event(:add, oid, kind, current, by_pid)
   end
 
+  @doc """
+  Evaluates `{kind, expr}` pairs for counters an object enters with and merges positive amounts
+  via `Preme.Effects.CounterPlan.entering/1`. Returns `%{}` when `pairs` is not a list.
+  """
   @spec entering(GameState.t(), term(), map(), map()) :: CounterPlan.counts()
   def entering(state, pairs, ctx, env) when is_list(pairs) do
     pairs
@@ -60,6 +84,11 @@ defmodule Preme.Effects.Counters do
 
   def entering(_, _, _, _), do: %{}
 
+  @doc """
+  Builds the prompt options map (`%{min: 0, max: count, candidates: candidates}`) for
+  proliferate (CR 701.34a), listing battlefield permanents and live players with at least one
+  counter.
+  """
   @spec proliferate_options(GameState.t()) :: map()
   def proliferate_options(state) do
     permanents =
@@ -77,6 +106,10 @@ defmodule Preme.Effects.Counters do
 
   defp counter_kinds(subject), do: CounterPlan.kinds(subject.counters)
 
+  @doc """
+  Builds events adding one counter of every kind already present on each chosen permanent or
+  player (CR 701.34a).
+  """
   @spec proliferate(GameState.t(), list(), term()) :: [Events.event()]
   def proliferate(state, chosen, pid) do
     Enum.flat_map(chosen, fn

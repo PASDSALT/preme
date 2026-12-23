@@ -1,5 +1,8 @@
 defmodule Preme.Effects.Permissions do
-  @moduledoc false
+  @moduledoc """
+  Play-permission and cast-from-objects candidate filtering helpers for `Preme.Effects.VM`
+  (CR 601.3e, CR 702.35, CR 702.127a, CR 709.3a, CR 712.8e, CR 716.3a).
+  """
   alias Preme.Characteristics
   alias Preme.GameObject
   alias Preme.IR.Eval
@@ -7,6 +10,10 @@ defmodule Preme.Effects.Permissions do
   alias Preme.Stack
   alias Preme.Stack.CastPlans
 
+  @doc """
+  Resolves `target_subj` (following same-effect public zone moves) and returns object IDs
+  currently in `from` (`:exile` or `pid`'s graveyard for `:your_graveyard`).
+  """
   def play_permission_candidates(state, target_subj, from, pid, ctx, env) do
     state
     |> Eval.resolve_objects_tracking_zone_change(target_subj, ctx, env)
@@ -18,6 +25,15 @@ defmodule Preme.Effects.Permissions do
     end)
   end
 
+  @doc """
+  Filters `candidate_oids` to cards in the expected zone (`{:hand, pid}` or `:exile`) that
+  `pid` may cast under `opts` and `eff`.
+
+  When `:madness_cost` is present in `opts` (CR 702.35), any card in the expected zone passes.
+  Otherwise at least one non-land castable face must simultaneously satisfy casting
+  restrictions, the resolved mana-value ceiling, and `eff.spell_filter` (CR 601.3e,
+  CR 702.127a, CR 709.3a, CR 712.8e, CR 716.3a).
+  """
   def filter_eligible_cast_candidates(state, pid, candidate_oids, opts, ctx, eff) do
     is_madness? = Map.has_key?(opts, :madness_cost)
     expected_zone = if eff.from_zone == :hand, do: {:hand, pid}, else: :exile
@@ -34,6 +50,11 @@ defmodule Preme.Effects.Permissions do
     end)
   end
 
+  @doc """
+  Resolves the maximum mana value ceiling for casting from `opts[:max_spell_mv]` or
+  `eff.max_mana_value` (reading `:x` from `ctx[:x_value]`, defaulting to `0`), or `nil` when
+  uncapped.
+  """
   def resolve_cast_max_mv(opts, eff, ctx) do
     cond do
       is_integer(Map.get(opts, :max_spell_mv)) -> Map.get(opts, :max_spell_mv)
@@ -43,6 +64,9 @@ defmodule Preme.Effects.Permissions do
     end
   end
 
+  @doc """
+  Extracts non-`nil` `entity_id` values from `state.objects` for the given `hand_ids`.
+  """
   def hand_entity_ids(state, hand_ids) do
     Enum.flat_map(hand_ids, fn oid ->
       case Map.get(state.objects, oid) do

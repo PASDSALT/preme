@@ -1,5 +1,11 @@
 defmodule Preme.Effects.Copy do
-  @moduledoc false
+  @moduledoc """
+  Token-copy and spell-copy preparation helpers for `Preme.Effects.VM`.
+
+  Resolves copiable values (including last-known information and tracked same-effect zone
+  changes per CR 400.7j and CR 707.2), constructs uncommitted stack-spell copy templates
+  (CR 707.10), and enumerates or validates "choose new targets" answers (CR 115.7d–e).
+  """
   alias Preme.CardDefinition
   alias Preme.Characteristics
   alias Preme.Effects.ExecutionContext
@@ -9,9 +15,14 @@ defmodule Preme.Effects.Copy do
   alias Preme.Targeting
   alias Preme.TargetSpec
 
-  # CR 400.7j / CR 111.5: Prefer tracked destination objects (e.g. cards exiled earlier in the
-  # same effect), falling back to Eval.resolve_refs + LKI via Layers.copiable_values/2, and
-  # omit instant/sorcery copies (CR 111.5).
+  @doc """
+  Resolves `%Preme.CardDefinition{}` templates for creating token copies of `obj_subj`.
+
+  Prefers live objects, then objects tracked across public zone changes within the same effect
+  (CR 400.7j), falling back to last-known information through `Preme.Layers.copiable_values/2`.
+  Applies any copy exceptions in `exc` and omits instant and sorcery definitions, which cannot
+  be created as tokens on the battlefield (CR 111.5).
+  """
   def resolve_copy_token_definitions(state, obj_subj, exc, ctx, env) do
     tracked = Eval.resolve_objects_tracking_zone_change(state, obj_subj, ctx, env)
     raw_oids = for {:object, oid} <- Eval.resolve_refs(state, obj_subj, ctx, env), do: oid
@@ -60,6 +71,9 @@ defmodule Preme.Effects.Copy do
     end
   end
 
+  @doc """
+  Evaluates `count_expr` and returns the copy count when positive, or `0` otherwise.
+  """
   def eval_positive_copy_count(state, count_expr, ctx, env) do
     case Eval.eval_int_checked(state, count_expr, ctx, env) do
       {:ok, n} when is_integer(n) and n > 0 -> n
@@ -67,6 +81,14 @@ defmodule Preme.Effects.Copy do
     end
   end
 
+  @doc """
+  Finds the first stack spell matching `subj` to copy, returning
+  `{oid, base_def, stack_data, copy_flags}` or `nil`.
+
+  Immediately returns `nil` when `count <= 0`. Checks live stack objects (`:card` or `:copy`)
+  first and falls back to stack last-known information when the original spell has already left
+  the stack (CR 707.10b).
+  """
   def resolve_original_spell_for_copy(_state, _subj, count, _ctx, _env) when count <= 0, do: nil
 
   def resolve_original_spell_for_copy(state, subj, _count, ctx, env) do
@@ -120,6 +142,14 @@ defmodule Preme.Effects.Copy do
     end
   end
 
+  @doc """
+  Builds an uncommitted `%Preme.GameObject{kind: :copy, zone: :stack}` template for a spell copy.
+
+  Placeholder `object_id: 0`, `timestamp: 0`, and `entity_id: nil` values are populated when
+  the copy is placed onto the stack. Preserves copiable choices in `sd` while resetting
+  cast-only fields (`leave_stack_replacement`, `was_foretold?`, `cast_from_zone`,
+  `snow_mana_spent`) and recording `caster_id: controller` and `copy?: true` (CR 707.10).
+  """
   def build_spell_copy_template(orig_oid, base, sd, controller, copy_flags) do
     %GameObject{
       object_id: 0,
@@ -162,6 +192,12 @@ defmodule Preme.Effects.Copy do
     }
   end
 
+  @doc """
+  Enumerates active target slots on `copy` for a "choose new targets" prompt (CR 115.7d–e).
+
+  Includes each slot's current targets in `legal_targets` alongside relaxed alternative targets,
+  and preserves any existing damage/counter division metadata in `:kept_division`.
+  """
   def copy_target_slots(state, copy, controller) do
     sd = copy.stack_data || %{}
     targets = Map.get(sd, :targets, %{})
@@ -194,6 +230,13 @@ defmodule Preme.Effects.Copy do
     end)
   end
 
+  @doc """
+  Validates a player's answer to a spell-copy "choose new targets" prompt (CR 115.7d–e).
+
+  Accepts `:keep` (retaining each slot's current targets) or a proper flat list matching the
+  total number of active targets across `slots`. Returns `{:ok, slot_target_map}` or
+  `{:error, {:invalid_new_targets, answer}}`.
+  """
   def new_targets_from_answer(_state, _copy, slots, :keep, _pid),
     do: {:ok, Map.new(slots, &{&1.slot_id, &1.current})}
 

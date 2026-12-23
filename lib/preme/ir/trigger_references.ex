@@ -1,5 +1,24 @@
 defmodule Preme.IR.TriggerReferences do
-  @moduledoc "Computes the available trigger referents and checks their scope through nested IR."
+  @moduledoc """
+  Computes available trigger-referent capabilities and validates their use
+  across nested IR scopes.
+
+  Prevents silent no-ops by rejecting context-dependent referents
+  (`:triggering_object`, `:triggering_player`, `:grantor`,
+  `:sacrificed_cost_object`, `:was_cast`, `:was_cast_from_hand`,
+  `{:mana_spent_to_cast, _}`, trigger-amount references, `:copy_spell`,
+  `:spells_cast_before_this_turn`, `:lki_counter_count`, and
+  `tracked_source: :triggering_move`) wherever the enclosing ability or event
+  cannot supply them.
+
+  Traversal respects scope boundaries owned by `Preme.IR.EffectScope`: outer
+  arguments are validated against the enclosing capability map, isolated
+  sub-expressions are validated against `none/0`, and nested ability bodies are
+  validated independently in their own scope.
+
+  Imported by `Preme.IR.Validator` and queried by `Preme.Templates.Matcher`.
+  """
+
   use Preme.Templates.ClauseRecorder, functions: [:validate_trigger_referents]
   import Preme.IR.Validation, only: [validate_list: 2]
   alias Preme.IR.EffectScope
@@ -15,10 +34,22 @@ defmodule Preme.IR.TriggerReferences do
     allow_grantor?: false
   }
 
+  @doc """
+  Returns the empty referent-capability map disallowing all trigger and
+  granted-ability referents, used inside isolated sub-expressions and
+  non-triggered contexts.
+  """
   def none, do: @no_trigger_refs
 
-  # --- Contextual Trigger-Referent Checks (D18 / No Silent No-Ops) ---
+  # --- Trigger-event referent capabilities ---
 
+  @doc """
+  Computes the base referent-capability map supplied by trigger `event`.
+
+  Reports whether the event supplies `:triggering_object`,
+  `:triggering_player`, damage/life/event amounts (via
+  `Preme.IR.TriggerAmounts`), and `:cast_spell`-specific expressions.
+  """
   def trigger_event_refs(event) do
     %{
       allow_object?: supports?(event, :object),
@@ -38,8 +69,9 @@ defmodule Preme.IR.TriggerReferences do
   defp trigger_event_yields_cast_spell?(:cast_spell), do: true
   defp trigger_event_yields_cast_spell?(_), do: false
 
-  # Register each atom event together with its singular references. A batch
-  # may carry object IDs without naming one object for the whole ability.
+  # Register each scalar atom trigger event with the singular referent role(s)
+  # it names (`:object`, `:player`, `:both`, or `:neither`). A batched event may
+  # record object IDs internally without naming a single object for the ability.
   @subjects %{
     enters_battlefield: :object,
     dies: :both,
@@ -74,8 +106,15 @@ defmodule Preme.IR.TriggerReferences do
     last_time_counter_removed: :object
   }
 
+  @doc """
+  Returns the list of registered scalar atom trigger events supported by the
+  engine.
+  """
   def base_events, do: Map.keys(@subjects)
 
+  # For compound `{:any_of, events}`, every alternative must supply `ref`, and
+  # any damage arms must agree on whether `:triggering_object` names source or
+  # recipient (`Preme.IR.DamageTrigger.consistent_object?/1`).
   defp supports?({:any_of, events}, ref) when is_list(events),
     do:
       events != [] and Enum.all?(events, &supports?(&1, ref)) and
@@ -88,6 +127,13 @@ defmodule Preme.IR.TriggerReferences do
 
   defp supports?(event, ref), do: Map.get(@subjects, event) in [:both, ref]
 
+  @doc """
+  Returns `true` if `target_spec`'s normalized filter can match a player
+  reference.
+
+  Used by `triggered_eff_refs/2` and `Preme.IR.Validator` to detect when a
+  player-matching target claims player references in an ability's effect body.
+  """
   def target_spec_can_match_player?(%TargetSpec{filter: filter}) do
     filter |> Predicate.normalize() |> pred_can_match_player?()
   end
@@ -122,6 +168,16 @@ defmodule Preme.IR.TriggerReferences do
 
   defp pred_can_match_object?(_), do: true
 
+  # --- Recursive referent validation ---
+
+  @doc """
+  Validates that every trigger- or context-dependent referent inside `term` is
+  permitted by `allowed`, returning `:ok` or `{:error, {reason, root}}`.
+
+  Scope boundaries classified by `Preme.IR.EffectScope.classify/1` validate
+  `:outer` children under `allowed` and `:isolated` children under `none/0`.
+  Non-effect terms (`:transparent` or `:unknown`) are walked structurally.
+  """
   def validate_trigger_referents(:grantor, allowed, root) do
     if Map.get(allowed, :allow_grantor?, false) do
       :ok
@@ -227,7 +283,8 @@ defmodule Preme.IR.TriggerReferences do
     end
   end
 
-  # CR 603.7: `tracked_source: :triggering_move` requires a self-dies/leaves trigger context.
+  # CR 603.7: `tracked_source: :triggering_move` requires a dies/leaves/sacrificed
+  # trigger context that records the moved object.
   def validate_trigger_referents(
         {:create_delayed_trigger, %{tracked_source: :triggering_move} = spec},
         allowed,
@@ -270,6 +327,18 @@ defmodule Preme.IR.TriggerReferences do
 
   defp validate_transparent(_other, _allowed, _root), do: :ok
 
+  # --- Triggered ability condition & effect capability builders ---
+
+  @doc """
+  Derives the referent-capability map for a triggered ability's condition
+  (`:condition` / `:trigger_condition`) from its `event`, `filter`, and
+  `allow_grantor?` flag.
+
+  In addition to `trigger_event_refs/1`, sets `:allow_self_entry?` for
+  `:enters_battlefield` with `:self` filter, `:allow_self_move_trigger?` for
+  self-departure triggers (`:dies`, `:leaves_battlefield`, `:sacrificed`), and
+  `:allow_triggering_move_track?` for delayed-trigger move tracking.
+  """
   def triggered_cond_refs(event, filter, allow_grantor?) do
     event
     |> trigger_event_refs()
@@ -291,6 +360,15 @@ defmodule Preme.IR.TriggerReferences do
 
   defp trigger_event_allows_move_track?(_), do: false
 
+  @doc """
+  Narrows `cond_refs` for a triggered ability's effect body once `targets` are
+  declared.
+
+  Disallows `:triggering_object` on `:self`-filtered triggers that also declare
+  an object-matching target, and disallows `:triggering_player` whenever any
+  declared target can match a player, ensuring effect references bind to the
+  target slot rather than silently aliasing trigger context.
+  """
   def triggered_eff_refs(cond_refs, targets) do
     %{
       cond_refs

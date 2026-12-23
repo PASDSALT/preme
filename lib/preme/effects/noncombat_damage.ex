@@ -1,15 +1,29 @@
 defmodule Preme.Effects.NoncombatDamage do
   @moduledoc """
-  Resolve noncombat damage against one board snapshot. A skipped instruction
-  bypasses the pipeline. An empty batch still completes through the normal
-  event callback so bindings and payment history see the same boundary.
+  Noncombat damage event builders for `Preme.Effects.VM` (CR 120.3, CR 601.2d, CR 701.14).
+
+  Resolves recipients against a single board snapshot and delegates hit ordering to
+  `Preme.Effects.DamagePlan`. A `:skip` result bypasses `Preme.EventPipeline`, whereas
+  `{:batch, events}` (even when empty) completes through the normal event callback so
+  `:let` bindings and payment history observe a uniform boundary.
   """
   alias Preme.{Characteristics, Events, GameObject, GameState}
   alias Preme.Effects.{DamagePlan, ExecutionContext}
   alias Preme.IR.Eval
+
+  @typedoc "Outcome for the VM: `:skip` bypasses the pipeline; `{:batch, events}` runs it."
   @type result :: :skip | {:batch, [Events.event()]}
 
+  @typedoc "Object ID of the damage source, or `nil` when sourceless."
   @type source :: integer() | nil
+
+  @doc """
+  Builds `{:batch, events}` for divided noncombat damage from `source` using the division map
+  stored under `ctx[:divisions][slot]` (CR 601.2d, CR 608.2b).
+
+  Evaluates `subj` without following zone moves because division keys reference original
+  targets.
+  """
   @spec divided(GameState.t(), source(), term(), atom(), map(), map()) :: result()
   def divided(state, source, subj, slot, ctx, env) do
     chars = Characteristics.all(state)
@@ -21,6 +35,10 @@ defmodule Preme.Effects.NoncombatDamage do
     batch(DamagePlan.divided(source, refs, shares))
   end
 
+  @doc """
+  Evaluates `{subject, amount_expr}` damage pairs from `source` and merges all positive-amount
+  hits into a single simultaneous `{:batch, events}`.
+  """
   @spec groups(GameState.t(), source(), list(), map(), map()) :: result()
   def groups(state, source, pairs, ctx, env) do
     hits =
@@ -33,6 +51,10 @@ defmodule Preme.Effects.NoncombatDamage do
     batch(hits)
   end
 
+  @doc """
+  Resolves two battlefield creatures from `left` and `right` and builds `{:batch, events}`
+  for a fight (CR 701.14), or `:skip` if either side is not a live battlefield creature.
+  """
   @spec fight(GameState.t(), term(), term(), map(), map()) :: result()
   def fight(state, left, right, ctx, env) do
     with [a | _] <- Eval.resolve_objects(state, left, ctx, env),
@@ -56,6 +78,11 @@ defmodule Preme.Effects.NoncombatDamage do
     end
   end
 
+  @doc """
+  Evaluates `expr` and builds `{:batch, events}` dealing that damage from every source in
+  `ids` to all live damageable recipients matching `subj`, or `:skip` when `ids` is empty or
+  the evaluated amount is non-positive or unknown.
+  """
   @spec single(GameState.t(), [source()], term(), term(), map(), map()) :: result()
   def single(state, ids, subj, expr, ctx, env) do
     case Eval.eval_int_checked(state, expr, ctx, env) do

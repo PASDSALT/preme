@@ -1,12 +1,35 @@
 defmodule Preme.IR.Op do
   @moduledoc """
-  Closed, orthogonal Card Effect IR types (`ValueExpr`, `CondExpr`, `SubjectExpr`,
-  atomic `Op` and combinators, costs, modifications, and compiled ability shapes)
-  for PREME.
+  Closed, orthogonal Intermediate Representation (IR) AST specification for
+  compiled card abilities, effects, expressions, costs, continuous
+  modifications, replacement transforms, and deck-construction rules.
 
-  Level-0 pure AST specification module ported from `Pie.IR.Op` (D16) with zero
-  `{:mfa, _}` or `{:custom, _}` escape hatches (D18) and zero dependency on
-  `GameState`, `Characteristics`, or `Effects`.
+  ## Architectural Role
+
+  `Preme.IR.Op` is a pure specification module with no runtime dependency on
+  `Preme.GameState`, `Preme.Characteristics`, or `Preme.Effects`:
+
+    * Template compilation produces values conforming to `t:ability/0` and
+      `t:t/0`.
+    * `Preme.IR.Validator` structurally validates every AST node against closed
+      whitelists, rejecting unknown tags and forbidding arbitrary callback or
+      MFA escape hatches so no ability can silently no-op.
+    * `Preme.IR.Eval` evaluates `t:subject_expr/0`, `t:value_expr/0`, and
+      `t:cond_expr/0` against game state and execution context.
+    * `Preme.Effects.VM` interprets `t:t/0` (`t:atomic_op/0` and
+      `t:combinator_op/0`), and `Preme.Layers` applies `t:modification/0`.
+
+  ## Core AST Families
+
+    * **Expressions:** `t:value_expr/0` (integers), `t:cond_expr/0` (booleans),
+      `t:subject_expr/0` (object and player references), and `t:player_cond/0`
+      (per-player filters).
+    * **Effects:** `t:t/0`, composed from `t:atomic_op/0` and
+      `t:combinator_op/0` (`:seq`, `:if`, `:may`, `:let`, `:let_objects`,
+      `:let_int`).
+    * **Abilities & modifiers:** `t:ability/0`, `t:modification/0`,
+      `t:cost_element/0`, `t:trigger_event/0`, `t:replacement_transform/0`, and
+      `t:deck_rule/0`.
   """
 
   alias Preme.CardDefinition
@@ -15,11 +38,19 @@ defmodule Preme.IR.Op do
   alias Preme.Predicate
   alias Preme.TargetSpec
 
+  @typedoc "Single mana type atom (white, blue, black, red, green, or colorless; CR 106.1)."
   @type mana_type :: :W | :U | :B | :R | :G | :C
+
+  @typedoc "Integer comparison operator used in `t:cond_expr/0` and `t:player_cond/0`."
   @type cmp_op :: :eq | :neq | :lt | :lte | :gt | :gte
+
+  @typedoc "Lifetime of a registered continuous, replacement, or prevention effect (CR 611.2a)."
   @type duration :: :until_end_of_turn | :until_end_of_your_next_turn | :permanent
+
+  @typedoc "Destination zone tag accepted by zone-movement ops and count queries."
   @type zone_dest :: :hand | :graveyard | :exile | :battlefield | :library
 
+  @typedoc "Parameterless keyword ability atom recognized by the rules engine (CR 702)."
   @type keyword_atom ::
           :flying
           | :reach
@@ -103,6 +134,11 @@ defmodule Preme.IR.Op do
           | :jump_start
           | :aftermath
 
+  @typedoc """
+  Keyword ability entry on a card, token, or layer-6 grant: either a bare
+  `t:keyword_atom/0` or a parameterized keyword tuple (such as ward, crew,
+  protection, hexproof-from, or numeric/cost-bearing keywords).
+  """
   @type keyword_entry ::
           keyword_atom()
           | {:hexproof_from, Predicate.t()}
@@ -130,12 +166,22 @@ defmodule Preme.IR.Op do
           | {:protection, :everything | Predicate.t()}
           | {:protection, Predicate.t(), {:exempt, non_neg_integer()}}
 
+  @typedoc """
+  Layer-4 type-changing specification (CR 613.1d, CR 205.1a–b) controlling
+  whether card types and subtypes are kept, replaced (`:set`), or appended
+  (`:add`), plus whether all creature types are granted.
+  """
   @type type_change_spec :: %{
           optional(:card_types) => :keep | {:set | :add, [CardDefinition.card_type()]},
           optional(:subtypes) => :keep | {:set | :add, [String.t() | {:chosen, :creature_type}]},
           optional(:all_creature_types?) => boolean()
         }
 
+  @typedoc """
+  Single continuous-effect modification applied by `Preme.Layers` (layers 2–7;
+  CR 613.1), player-level keyword grants, or static game-rule restrictions and
+  permissions (`{:rule, ...}`).
+  """
   @type modification ::
           {:layer2,
            {:set_controller,
@@ -203,9 +249,14 @@ defmodule Preme.IR.Op do
              | {:cant_attack_player, :controller}
              | {:cant_attack_player_or_planeswalkers, :controller}}
 
+  @typedoc "Numeric characteristic or counter key readable via `{:object_stat, key, subj}`."
   @type object_stat_key ::
           :power | :toughness | :mana_value | :color_count | {:counters, String.t()}
 
+  @typedoc """
+  Integer-valued expression AST evaluated by `Preme.IR.Eval.eval_int_checked/4`
+  (and `{:divided, slot_id}` for divided effect distributions).
+  """
   @type value_expr ::
           {:entry_copy_count, term()}
           | integer()
@@ -243,6 +294,10 @@ defmodule Preme.IR.Op do
           | :snow_mana_spent
           | {:count_card_types, :all_graveyards | :your_graveyard | :opponents_graveyards}
 
+  @typedoc """
+  Per-player predicate evaluated against a candidate player in
+  `{:any_player_satisfies, scope, pcond}` and `{:players_matching, scope, pcond}`.
+  """
   @type player_cond ::
           {:life_cmp, cmp_op(), non_neg_integer()}
           | {:player_counter_cmp, String.t(), cmp_op(), non_neg_integer()}
@@ -255,6 +310,10 @@ defmodule Preme.IR.Op do
           | :lost_life_this_turn
           | :dealt_damage_this_turn
 
+  @typedoc """
+  Boolean condition expression AST evaluated by `Preme.IR.Eval.eval_bool_checked/4`
+  for intervening-if clauses, activation/static conditions, and `:if` branches.
+  """
   @type cond_expr ::
           boolean()
           | {:paid_cost?, :kicker}
@@ -288,6 +347,10 @@ defmodule Preme.IR.Op do
           | {:moved_matches?, {:var, atom()}, Predicate.t(), :before | :after}
           | {:player_sacrificed?, {:var, atom()}, subject_expr()}
 
+  @typedoc """
+  Subject expression AST resolving to object and/or player references via
+  `Preme.IR.Eval.resolve_refs/4` and its live/tracked wrappers.
+  """
   @type subject_expr ::
           :self
           | :your_top_card
@@ -327,9 +390,11 @@ defmodule Preme.IR.Op do
           | {:tracked, non_neg_integer() | :all}
           | {:linked_exiled, :self}
 
+  @typedoc "Mana production specification: a single type, chosen color, or typed quantity map."
   @type mana_spec ::
           mana_type() | {:chosen, :color} | %{optional(mana_type()) => pos_integer()}
 
+  @typedoc "Built-in predefined token kind recognized by the rules engine (CR 111.10)."
   @type predefined_token ::
           :treasure
           | :food
@@ -344,6 +409,10 @@ defmodule Preme.IR.Op do
           | :vibranium
           | :heartwood
           | :map
+  @typedoc """
+  Structured characteristics map for a non-predefined token created via
+  `{:custom, spec, keywords}` (CR 111.3).
+  """
   @type custom_token_spec :: %{
           required(:power) => integer() | nil,
           required(:toughness) => integer() | nil,
@@ -354,12 +423,18 @@ defmodule Preme.IR.Op do
           optional(:name) => String.t() | nil,
           optional(:abilities) => [ability()]
         }
+  @typedoc """
+  Token blueprint operand for `:create_token`: a predefined token, a structured
+  custom token spec with keywords, or a token copy of a referenced object
+  (optionally with copy exceptions; CR 707.9).
+  """
   @type token_spec ::
           {:predefined, predefined_token()}
           | {:custom, custom_token_spec(), [keyword_entry()]}
           | {:copy_of, subject_expr()}
           | {:copy_of, subject_expr(), map()}
 
+  @typedoc "Single non-compound trigger event recognized by `Preme.Triggers`."
   @type base_trigger_event ::
           :enters_battlefield
           | :dies
@@ -397,15 +472,23 @@ defmodule Preme.IR.Op do
           | {:step_begins,
              :upkeep | :draw | :beginning_of_combat | :end_of_combat | :end_step | :cleanup}
           | {:nth_card_drawn, pos_integer()}
+  @typedoc "Trigger event matcher: a single `t:base_trigger_event/0` or a disjunction `{:any_of, events}`."
   @type trigger_event :: base_trigger_event() | {:any_of, [base_trigger_event()]}
+
+  @typedoc "Trigger subject filter narrowing which object or player occurrence fires a trigger."
   @type trigger_filter :: :self | :controller | :opponent | :any | {:predicate, Predicate.t()}
 
+  @typedoc """
+  Self-contained effect payload for a delayed, reflexive, or tracked-mana
+  triggered ability (CR 603.7, CR 603.12).
+  """
   @type delayed_body :: %{
           required(:effect) => t(),
           optional(:targets) => [TargetSpec.t()],
           optional(:text) => String.t() | nil
         }
 
+  @typedoc "Event matcher for a replacement or prevention effect (CR 614, CR 615)."
   @type replacement_pattern ::
           {:damage, map()}
           | {:gain_life, :you}
@@ -419,6 +502,7 @@ defmodule Preme.IR.Op do
           | {:explore, Predicate.t()}
           | :destroy
 
+  @typedoc "Event transformation applied when a `t:replacement_pattern/0` matches."
   @type replacement_modification ::
           {:multiply_amount, pos_integer()}
           | {:add_amount, pos_integer()}
@@ -433,6 +517,10 @@ defmodule Preme.IR.Op do
              %{optional(:reveal?) => boolean(), optional(:shuffle?) => boolean()}}
           | [entry_part(), ...]
 
+  @typedoc """
+  Primitive effect instruction executed by `Preme.Effects.VM` (plus internal
+  runtime trigger ops such as `:madness_trigger` and `:suspend_cast_trigger`).
+  """
   @type atomic_op ::
           {:add_mana, mana_spec(), value_expr()}
           | {:add_mana, mana_spec(), value_expr(), map()}
@@ -593,6 +681,10 @@ defmodule Preme.IR.Op do
                optional(:from) => subject_expr()
              }}
 
+  @typedoc """
+  Control-flow and lexical-binding combinator wrapping child `t:t/0` effect
+  trees (`:seq`, `:if`, `:may`, `:let`, `:let_objects`, `:let_int`).
+  """
   @type combinator_op ::
           {:seq, [t()]}
           | {:if, cond_expr(), t(), t()}
@@ -601,8 +693,13 @@ defmodule Preme.IR.Op do
           | {:let_objects, atom(), subject_expr(), t()}
           | {:let_int, atom(), value_expr(), t()}
 
+  @typedoc "Any effect AST node (`nil` represents an empty no-op branch such as an omitted else)."
   @type t :: nil | atomic_op() | combinator_op()
 
+  @typedoc """
+  Single component of an activation, ward, additional, alternative, or optional
+  payment cost list (CR 118).
+  """
   @type cost_element ::
           :tap
           | {:mana, ManaCost.normalized() | :chosen_x}
@@ -633,18 +730,26 @@ defmodule Preme.IR.Op do
           | {:return_unblocked_attacker, pos_integer()}
           | :unpayable
 
+  @typedoc "Atomic modification applied as a permanent enters the battlefield (CR 614.1c)."
   @type entry_part ::
           :tapped
           | {:choose, :creature_type | :color}
           | {:grant, :haste}
           | {:counters, String.t() | :sunburst,
              value_expr() | :colors_spent | {:bloodthirst, pos_integer() | :x}}
+
+  @typedoc "Optional player decision offered during a self-entry replacement effect."
   @type entry_decision ::
           :riot
           | :unleash
           | {:pay_life, pos_integer()}
           | {:reveal, Predicate.t(), Predicate.t() | nil}
           | {:return, Predicate.t()}
+
+  @typedoc """
+  Self-replacement transform attached to `:enters_battlefield` or
+  `:turned_face_up` `:replacement` abilities (CR 614.1c–d).
+  """
   @type replacement_transform ::
           [entry_part(), ...]
           | {:optional, entry_decision(), [entry_part()], [entry_part()]}
@@ -653,6 +758,12 @@ defmodule Preme.IR.Op do
           | {:look_hand_and_choose_name, Predicate.t()}
           | {:enter_as_copy, Predicate.t(), map(), cond_expr() | nil}
 
+  @typedoc """
+  Compiled card or token ability map, discriminated by `:kind` (`:keyword`,
+  `:activated`, `:triggered`, `:spell`, `:static`, `:static_group`, `:enchant`,
+  `:replacement`, `:prevention`, cast/cost keyword abilities, `:opening_hand`,
+  and `:deck_rule`).
+  """
   @type ability ::
           %{
             required(:id) => term(),
@@ -889,12 +1000,22 @@ defmodule Preme.IR.Op do
               optional(:text) => String.t()
             }
 
+  @typedoc "Deck-construction copy-limit rule overriding the default four-copy limit (CR 100.2a)."
   @type deck_rule ::
           {:any_number_in_deck, String.t()} | {:max_in_deck, String.t(), pos_integer()}
 
   @doc """
-  Returns all reachable atomic ops inside `effect` (flattening `:seq`, `:if`,
-  `:may`, `:let`, and `:let_objects`).
+  Returns all directly reachable `t:atomic_op/0` nodes inside `effect` within
+  the enclosing ability scope.
+
+  Flattens control-flow combinators (`:seq`, `:if`, `:may`, `:let`,
+  `:let_objects`, `:let_int`) and includes both the outer op and inline
+  continuation branches of `:may_pay_cost` (when given an `if_paid` /
+  `if_not_paid` branch map) and `:remove_counter_if_you_do`. Nested ability
+  bodies (such as reflexive or delayed triggers) are not traversed.
+
+  Used by `Preme.Characteristics` (mana-ability classification; CR 605.1a),
+  `Preme.LegalActions`, and `Preme.Templates.DryRun`.
   """
   @spec reachable_ops(t()) :: [atomic_op()]
   def reachable_ops(nil), do: []

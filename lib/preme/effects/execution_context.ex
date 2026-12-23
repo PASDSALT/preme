@@ -1,5 +1,12 @@
 defmodule Preme.Effects.ExecutionContext do
-  @moduledoc false
+  @moduledoc """
+  Shared execution-context and environment helpers for `Preme.Effects.VM` and sibling
+  `Preme.Effects.*` modules.
+
+  Maintains `:let` batch capture recording, public zone-move identity tracking (CR 400.7j),
+  effect non-reversibility flags (CR 730.1), predicate evaluation contexts, and live-player
+  checks.
+  """
   alias Preme.Effects.Bindings
   alias Preme.Events
   alias Preme.GameObject
@@ -7,13 +14,23 @@ defmodule Preme.Effects.ExecutionContext do
   alias Preme.Player
   alias Preme.Predicate
 
-  @doc false
+  @doc """
+  Records `batch_events` into any active `:let` capture stack in `env` and tracks public-zone
+  object ID transitions in `:"$moved_objects"` (CR 400.7j).
+  """
   def record_batch_events(env, batch_events) when is_list(batch_events) do
     env
     |> Bindings.record(batch_events)
     |> record_public_zone_moves(batch_events)
   end
 
+  @doc """
+  Updates `{ctx, env}` after an `EventPipeline` batch completes.
+
+  Records `batch_events` in `env` via `record_batch_events/2` and sets
+  `ctx[:effect_non_reversible?]` to `true` if either `caller_events` or `batch_events`
+  contains a non-reversible event (CR 730.1).
+  """
   def after_batch(ctx, env, caller_events, batch_events) do
     env = record_batch_events(env, batch_events)
     {mark_ctx_non_reversible_if_needed(ctx, caller_events, batch_events), env}
@@ -57,6 +74,10 @@ defmodule Preme.Effects.ExecutionContext do
   defp public_zone_dest?({:graveyard, _}), do: true
   defp public_zone_dest?(_), do: false
 
+  @doc """
+  Resolves the source object's `entity_id` from `ctx[:source_entity_id]`, live
+  `state.objects`, or `state.lki`, returning `nil` if unavailable.
+  """
   def resolve_source_entity_id(state, src_oid, ctx) do
     Map.get(ctx, :source_entity_id) ||
       case src_oid && Map.get(state.objects, src_oid) do
@@ -71,6 +92,11 @@ defmodule Preme.Effects.ExecutionContext do
       end
   end
 
+  @doc """
+  Builds the base predicate evaluation context map for checking object predicates during
+  effect execution (`controller_id`, source identity, triggering player, `x_value`, `targets`,
+  and effective `choices`).
+  """
   def predicate_base_ctx(state, pid, ctx) do
     src_oid = Map.get(ctx, :source_object_id)
 
@@ -85,6 +111,10 @@ defmodule Preme.Effects.ExecutionContext do
     }
   end
 
+  @doc """
+  Extends `base_ctx` with battlefield-specific predicate fields (`in_combat?`, `attacking?`,
+  and `attached_to_source?`) for `obj`.
+  """
   def battlefield_pred_ctx(state, %GameObject{object_id: oid} = obj, base_ctx, ctx) do
     host = source_attached_host_oid(state, Map.get(base_ctx, :source_object_id), ctx)
 
@@ -115,7 +145,10 @@ defmodule Preme.Effects.ExecutionContext do
 
   defp source_attached_host_oid(_state, _src_oid, _ctx), do: nil
 
-  @doc false
+  @doc """
+  Merges saved choices on the source object (or its last-known snapshot) with overrides in
+  `ctx[:choices]`.
+  """
   def effective_vm_choices(state, src_oid, ctx) do
     src_choices =
       case (is_integer(src_oid) &&
@@ -128,6 +161,9 @@ defmodule Preme.Effects.ExecutionContext do
     Map.merge(src_choices, Map.get(ctx, :choices) || %{})
   end
 
+  @doc """
+  Returns `true` when `pid` is still a live player in `state`.
+  """
   def live_player?(state, pid) do
     Player.live?(state.players, pid)
   end

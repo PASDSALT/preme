@@ -1,5 +1,12 @@
 defmodule Preme.Effects.OptionalAction do
-  @moduledoc false
+  @moduledoc """
+  Optional-action (`{:may, ...}`) legality guarding, player-binding preparation, prompt option
+  formatting, and guard descriptions for `Preme.Effects.VM` and
+  `Preme.Templates.RuntimeSemantics` (CR 608.2d, CR 701.17b).
+
+  Prevents players from being offered impossible optional actions while preserving exemptions
+  such as drawing from an empty library (CR 121.3) and searching a library (CR 701.23a).
+  """
   alias Preme.Characteristics
   alias Preme.Effects.Bindings
   alias Preme.Effects.CounterMove
@@ -27,8 +34,12 @@ defmodule Preme.Effects.OptionalAction do
   defp replace_child({:let, _, _, _} = op, child), do: put_elem(op, 2, child)
   defp replace_child(op, child), do: put_elem(op, 3, child)
 
-  # CR 608.2d: the named move already has a yes/no decision. Preserve
-  # explicit minima above one and avoid a second optional prompt.
+  @doc """
+  Raises `:min` to at least `1` on a leading named-object `:choose_and_move` inside `:may`
+  when the same player makes both decisions (CR 608.2d).
+
+  Avoids a redundant second optional prompt while preserving any explicit `min > 1`.
+  """
   def maybe_force_may_named_move_min(subj, inner_op) do
     case leading(inner_op, []) do
       {{:choose_and_move, _, _, _, _, opts} = move, path} when is_map(opts) ->
@@ -63,13 +74,15 @@ defmodule Preme.Effects.OptionalAction do
     end
   end
 
-  # CR 608.2d & CR 701.17b: A player can't choose an illegal or impossible optional action
-  # (exempting drawing from an empty library per CR 121.3 and searching per CR 701.23a).
-  # Resolves the actual affected player(s) from `subj`, applying `bind_spec` rebinding rules
-  # so multi-player `:may` checks each prompted player while single-player `:may` targeting
-  # another player (e.g. "you may have target player mill two cards") checks that player's zone.
-  # Evaluates `:let_int` and `:let_objects` bindings into `env` while unwrapping so guarded
-  # inner ops see bound `{:var_int, _}` / `{:var, _}` values at run time.
+  @doc """
+  Returns `true` when `pid` may legally be offered the optional action `op` (CR 608.2d,
+  CR 701.17b).
+
+  Binds `pid` across the full `op` via `bind_consent/4`, evaluates enclosing `:let_int` and
+  `:let_objects` wrappers into `env`, and verifies that the leading guarded instruction can
+  legally be performed (returning `false` on `:no_information` or unmet prerequisites).
+  Drawing from an empty library (CR 121.3) and searching (CR 701.23a) remain unguarded.
+  """
   def may_option_legal?(state, pid, op, spec, ctx, env) do
     {first, path} = leading(bind_consent(op, [pid], spec, ctx), [])
 
@@ -79,8 +92,14 @@ defmodule Preme.Effects.OptionalAction do
     end
   end
 
-  # Resolve the entire operation before inspecting its leading cost. A later
-  # explicit payer can change the meaning of :controller in the first step.
+  @doc """
+  Rebinds `op` to the consenting `players` list via `Preme.Effects.PlayerBinding.bind/4`.
+
+  Resolves the entire operation before inspecting any leading cost because a later explicit
+  payer reference changes whether `:controller` is rebound. Leaves `op` unchanged only when
+  rebinding is disabled in `spec`, the sole consenting player is the effect controller, and
+  `op` has no explicit payer reference.
+  """
   def bind_consent(op, [_ | _] = players, spec, ctx) do
     {bind?, original} = OptionalPayment.unpack_bind_spec(spec)
 
@@ -360,12 +379,18 @@ defmodule Preme.Effects.OptionalAction do
     Eval.eval_int_checked(state, amt, ctx, env) != :no_information
   end
 
+  @doc """
+  Delegates to `Preme.Effects.ZoneMove.offer?/5` to check whether moving `oid` to `dest` may
+  be offered as an optional action (CR 111.8, CR 608.2d).
+  """
   defdelegate may_move_object_legal?(state, oid, dest, opts, ctx),
     to: Preme.Effects.ZoneMove,
     as: :offer?
 
-  # Preserve the leading tag used by decisions and decline events. Give
-  # projection the ordered actions without exposing the continuation.
+  @doc """
+  Builds the prompt options map (`%{action: tag}` plus `:action_steps` for multi-step bodies)
+  so projection can describe the offered sequence without inspecting the VM continuation.
+  """
   def prompt_options(op) do
     options = %{action: may_action_tag(op)}
 
@@ -384,6 +409,7 @@ defmodule Preme.Effects.OptionalAction do
 
   defp action_steps(op), do: [action_tag(op)]
 
+  # Extracts the leading action tag used in `:may` prompts and `OptionalActionDeclined` events.
   @doc false
   @spec may_action_tag(term()) :: atom()
   def may_action_tag(op) do
@@ -394,10 +420,9 @@ defmodule Preme.Effects.OptionalAction do
   defp action_tag({:change_life, :gain, _, _}), do: :gain_life
   defp action_tag({:change_life, :lose, _, _}), do: :lose_life
 
-  # SCENARIOS.md 2026-12-10: a named-object `:choose_and_move` / `:choose_and_sacrifice`
-  # inside `:may` is answered by `may`, so its prompt and `OptionalActionDeclined` tag
-  # carry the concrete action (`Descriptions.describe_may_action/1` has no entry for
-  # `:choose_and_sacrifice`, and "move object" is the named-object wording of `:move_zone`).
+  # A named-object `:choose_and_move` or `:choose_and_sacrifice` inside `:may` is decided
+  # directly by the `:may` prompt, so its prompt and `OptionalActionDeclined` event carry the
+  # concrete action tag (`:move_zone` or `:sacrifice`).
   defp action_tag({:choose_and_move, _subj, _from_zone, pred, _dest, opts})
        when is_map(opts) do
     if Predicate.names_single_object?(pred), do: :move_zone, else: :choose_and_move
@@ -412,8 +437,7 @@ defmodule Preme.Effects.OptionalAction do
 
   @doc """
   Describes the CR 608.2d / CR 701.17b impossible-action guard enforced by
-  `may_option_legal?/6` for `{:may, subj, inner_op}`, sharing the same wrapper
-  unwrapping as runtime execution so documentation and meaning dumps cannot drift.
+  `may_option_legal?/6` for `op`, unwrapping the same leading wrappers as runtime execution.
   """
   @spec effective_may_guard(term()) :: {:guarded, String.t()} | :unguarded
   def effective_may_guard({:choose_and_move, subj, _, _, _, _} = op),
@@ -421,6 +445,9 @@ defmodule Preme.Effects.OptionalAction do
 
   def effective_may_guard(op), do: effective_may_guard(nil, op)
 
+  @doc """
+  Describes the CR 608.2d / CR 701.17b impossible-action guard for `{:may, subj, op}`.
+  """
   def effective_may_guard(subj, {:choose_and_move, subj, _, pred, _, _} = move) do
     if Predicate.names_single_object?(pred), do: do_effective_may_guard(move), else: :unguarded
   end

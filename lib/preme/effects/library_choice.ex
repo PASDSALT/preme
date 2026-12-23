@@ -1,10 +1,12 @@
 defmodule Preme.Effects.LibraryChoice do
   @moduledoc """
-  Collects scry and surveil choices in the supplied APNAP order. Each player
-  sees the cards captured at the start of the effect. The caller applies the
-  completed batch only after every remaining player has answered.
+  Shared scry (CR 701.22) and surveil (CR 701.25) look-and-collect workflow for
+  `Preme.Effects.VM` (scry) and `Preme.Effects.LibraryActions` (surveil and card-partition
+  validation).
 
-  Prompt continuations retain their original owners and saved field names.
+  Top library cards are captured for all participating players before any private reveals or
+  prompts are emitted. Completion events are returned only after every remaining live player
+  has answered, while prompt continuations keep their original owner modules and field names.
   """
 
   alias Preme.Events
@@ -13,7 +15,12 @@ defmodule Preme.Effects.LibraryChoice do
   alias Preme.Prompt
   alias Preme.Zones
 
-  # CR 701.22c / 701.25a: Capture all libraries before emitting any private reveals.
+  @doc """
+  Captures up to the top `n` library object IDs for each player in `pids` and builds private
+  `%Preme.Events.CardsShown{}` events for non-empty captures (CR 701.22c, CR 701.25a).
+
+  All libraries are snapshotted before any private reveals are emitted.
+  """
   def look(state, kind, pids, n) do
     looked_by_player =
       Enum.map(pids, fn pid ->
@@ -33,7 +40,10 @@ defmodule Preme.Effects.LibraryChoice do
     {looked_by_player, shown_events}
   end
 
-  @doc "Every displayed card must occur exactly once across the two ordered lists."
+  @doc """
+  Returns `true` when `first` and `second` are proper lists whose concatenation contains every
+  card ID in `expected` exactly once.
+  """
   def partition?(first, second, expected) when is_list(first) and is_list(second) do
     if List.improper?(first) or List.improper?(second) do
       false
@@ -48,7 +58,13 @@ defmodule Preme.Effects.LibraryChoice do
 
   def partition?(_, _, _), do: false
 
-  # A player can leave after answering, before a later player responds.
+  @doc """
+  Collects scry or surveil answers sequentially across `[{player_id, cards}]` entries.
+
+  Empty libraries record an automatic completion without prompting (CR 701.22d, CR 701.25a),
+  and players who leave the game before all responses finish are omitted from the final
+  `{:complete, batch}` event list.
+  """
   def collect(state, kind, [], chosen, _resume, _callback, _events) do
     batch = for entry <- chosen, live?(state, entry.player_id), do: completion(kind, entry)
     {:complete, batch}
@@ -99,9 +115,13 @@ defmodule Preme.Effects.LibraryChoice do
   defp choice_key(:surveil), do: :chosen_surveils
 
   @doc """
-  Remap future players' captured library slots before any private answer.
-  An empty library produces a completion without a player decision.
-  Unknown checkpoint formats must not carry real hidden cards into a sample.
+  Remaps future players' captured library object IDs through `moves` during hidden-information
+  resampling.
+
+  Allows automatic empty-library completions already recorded in `chosen`, but returns
+  `{:error, :batched_private_choices}` if any real player decision has already been recorded,
+  or `{:error, :incompatible_checkpoint}` if the prompt continuation shape or library prefixes
+  do not match expected invariants.
   """
   @spec resample(GameState.t(), Prompt.t(), map()) ::
           {:ok, Prompt.t()} | {:error, :incompatible_checkpoint | :batched_private_choices}

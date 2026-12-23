@@ -1,8 +1,12 @@
 defmodule Preme.Effects.FaceDown do
   @moduledoc """
-  Manifest, cloak and manifest dread. Saved callbacks keep pointing at VM.
-  A completed loop returns a continuation for the VM to step directly, preserving
-  the distinction between stepping and resuming after a prompt.
+  Execution helpers for manifest (CR 701.40), cloak (CR 701.58), and manifest dread
+  (CR 701.62), invoked by `Preme.Effects.VM`.
+
+  Prompt and pipeline continuations keep pointing at `Preme.Effects.VM` (which delegates back
+  here) so serialized checkpoints retain stable callback targets. A completed player loop
+  returns `{:continue, state, frames, ctx, env, events, on_complete}` for the VM to step
+  directly, preserving the distinction between stepping and resuming after a prompt.
   """
   alias Preme.Effects.ExecutionContext
   alias Preme.EventPipeline
@@ -13,8 +17,15 @@ defmodule Preme.Effects.FaceDown do
   alias Preme.Prompt
   alias Preme.Zones
 
-  # --- Manifest / Cloak / Manifest Dread Helpers ---
+  # --- Manifest and cloak ---
 
+  @doc """
+  Executes a manifest (CR 701.40) or cloak (CR 701.58) instruction for `player_subj`.
+
+  Supports `{:library_top, count_expr}` (putting top library cards face down onto the
+  battlefield one at a time, stopping cleanly on an empty library per CR 701.40e / CR 701.58e)
+  and `:hand` (prompting each live player in APNAP order to choose a card from hand).
+  """
   def step_manifest_or_cloak(state, kind, player_subj, {:library_top, count_expr}, opts, vm) do
     case Eval.eval_int_checked(state, count_expr, vm.ctx, vm.env) do
       {:ok, n} when n > 0 ->
@@ -107,6 +118,7 @@ defmodule Preme.Effects.FaceDown do
     )
   end
 
+  # Pipeline callback delegated from Preme.Effects.VM after manifesting/cloaking one library card.
   @doc false
   def resume_after_manifest_or_cloak_top(
         state,
@@ -148,6 +160,7 @@ defmodule Preme.Effects.FaceDown do
     end
   end
 
+  # Pipeline callback delegated from Preme.Effects.VM after post-manifest counters are placed.
   @doc false
   def resume_after_manifest_counters(
         state,
@@ -187,7 +200,10 @@ defmodule Preme.Effects.FaceDown do
     end
   end
 
-  @doc false
+  @doc """
+  Steps through `pids` in order, prompting each live player with a non-empty hand to choose one
+  card to manifest or cloak face down onto the battlefield.
+  """
   def run_manifest_or_cloak_hand_players(state, _kind, [], _opts, vm) do
     {:continue, state, vm.frames, vm.ctx, vm.env, vm.events, vm.on_complete}
   end
@@ -240,6 +256,7 @@ defmodule Preme.Effects.FaceDown do
     end
   end
 
+  # Prompt callback delegated from Preme.Effects.VM for hand manifest/cloak selection.
   @doc false
   def handle_choose_manifest_or_cloak_from_hand(
         %GameState{} = state,
@@ -274,6 +291,7 @@ defmodule Preme.Effects.FaceDown do
   def handle_choose_manifest_or_cloak_from_hand(_state, _prompt, _answer, _meta),
     do: {:error, :invalid_object_choice}
 
+  # Pipeline callback delegated from Preme.Effects.VM after moving the chosen hand card.
   @doc false
   def resume_after_manifest_or_cloak_hand(
         state,
@@ -302,6 +320,16 @@ defmodule Preme.Effects.FaceDown do
     run_manifest_or_cloak_hand_players(state, kind, more_pids, opts, vm)
   end
 
+  # --- Manifest dread ---
+
+  @doc """
+  Steps through live players in APNAP order for manifest dread (CR 701.62a).
+
+  Each player looks at up to the top two cards of their library, manifests the sole card
+  automatically (or chooses one when two are present), moves any remaining looked-at card to
+  its owner's graveyard, and optionally attaches the source permanent when `opts[:attach_self?]`
+  is `true`.
+  """
   def run_manifest_dread_players(state, [], _opts, rest, ctx, env, events, on_complete) do
     {:continue, state, rest, ctx, env, events, on_complete}
   end
@@ -390,6 +418,7 @@ defmodule Preme.Effects.FaceDown do
     end
   end
 
+  # Prompt callback delegated from Preme.Effects.VM for choosing which looked-at card to manifest.
   @doc false
   def handle_choose_manifest_dread(
         %GameState{} = state,
@@ -424,8 +453,9 @@ defmodule Preme.Effects.FaceDown do
   def handle_choose_manifest_dread(_state, _prompt, _answer, _meta),
     do: {:error, :invalid_object_choice}
 
-  # CR 701.62a / CR 701.40f: Move every looked-at card that was NOT manifested (still in library)
-  # to its owner's graveyard, then optionally attach {SELF} to the manifested creature.
+  # CR 701.62a / CR 701.40f: Move every looked-at card still in the library to its owner's
+  # graveyard, then optionally attach the source permanent to the manifested creature.
+  # Pipeline callback delegated from Preme.Effects.VM.
   @doc false
   def resume_after_manifest_dread_entry(
         state,
@@ -482,6 +512,7 @@ defmodule Preme.Effects.FaceDown do
     end
   end
 
+  # Pipeline callback delegated from Preme.Effects.VM after the graveyard move in manifest dread.
   @doc false
   def resume_after_manifest_dread_gy(
         state,
@@ -539,6 +570,7 @@ defmodule Preme.Effects.FaceDown do
     end
   end
 
+  # Pipeline callback delegated from Preme.Effects.VM after optional attachment in manifest dread.
   @doc false
   def resume_after_manifest_dread_attach(
         state,

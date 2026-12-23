@@ -1,7 +1,38 @@
 defmodule Preme.IR.Eval do
   @moduledoc """
-  Pure evaluator kernel for `Preme.IR.Op` `SubjectExpr`, `ValueExpr`, and `CondExpr`
-  (Batches 2–4 subset ported from `Pie.IR.Eval`, D16).
+  Pure, read-only expression evaluator for `Preme.IR.Op` subject, numeric
+  value, and boolean condition ASTs.
+
+  Called throughout the rules engine—by `Preme.Effects.VM` and its effect
+  helpers during resolution, `Preme.Layers` and `Preme.Characteristics` for
+  static/layer conditions and characteristic-defining values,
+  `Preme.CostModifiers`, `Preme.Replacements`, `Preme.Stack`,
+  `Preme.Triggers.Queue`, and `Preme.PaymentPlanner.Capacity`.
+
+  ## Evaluation Semantics
+
+    * **Subject resolution (`resolve_refs/4` and wrappers):** Resolves
+      `t:Preme.IR.Op.subject_expr/0` into deduplicated object and/or player
+      references. Raw `resolve_refs/4` preserves departed object IDs and
+      non-live players for last-known information (LKI) reads and divided-effect
+      maps; `resolve_live_refs/4` filters to live objects and players;
+      `resolve_objects/4` and `resolve_recipients/4` additionally follow
+      same-effect public-zone moves (`env[:"$moved_objects"]`, CR 400.7j) and
+      madness graveyard links (CR 400.7k / CR 702.35c);
+      `resolve_objects_tracking_zone_change/4` also follows public-zone
+      destinations of a triggering `MoveZone` event (CR 400.7e–f, CR 603.6c).
+    * **Checked numeric & boolean evaluation (`eval_int_checked/4`,
+      `eval_bool_checked/4`):** Returns `{:ok, value}` or `:no_information`
+      whenever evaluation requires information about an illegal target slot or
+      an illegal bound variable (CR 608.2b), never silently coercing missing
+      target information to `0` or `false`. Boolean `:and` / `:or` use
+      three-valued short-circuiting (`false` short-circuits `:and`; `true`
+      short-circuits `:or`). Unchecked wrappers `eval_int/4` and `eval_bool/4`
+      default `:no_information` to `0` and `false` respectively.
+    * **Layer-safe characteristic reads:** When callers supply a precomputed
+      `ctx[:chars_map]` (such as the working layer snapshot inside
+      `Preme.Layers`), characteristic and graveyard card-type lookups read from
+      that map instead of re-entering `Preme.Characteristics.get/2`.
   """
 
   alias Preme.CardDefinition
@@ -23,9 +54,18 @@ defmodule Preme.IR.Eval do
   use Preme.Templates.ClauseRecorder,
     functions: [:do_resolve_refs, :eval_int_checked, :eval_bool_checked]
 
+  @typedoc "Resolved entity reference: either a game object ID or a player ID."
   @type ref :: {:object, GameObject.object_id()} | {:player, Player.id()}
 
-  @doc "Resolves `expr` into a deduplicated list of `{:object, oid} | {:player, pid}` refs."
+  @doc """
+  Resolves `expr` into a deduplicated list of `{:object, oid} | {:player, pid}`
+  references in deterministic order.
+
+  Preserves departed object IDs and players who may have left the game without
+  following zone moves, so callers that read last-known information (CR 608.2h)
+  or look up divided-effect distributions keyed by originally chosen targets
+  retain the original references.
+  """
   @spec resolve_refs(GameState.t(), Op.subject_expr() | nil, map(), map()) :: [ref()]
   def resolve_refs(%GameState{} = state, expr, ctx, env \\ %{}) do
     state
@@ -34,8 +74,12 @@ defmodule Preme.IR.Eval do
   end
 
   @doc """
-  Resolves `expr` into live object/player refs (filtering out objects that no
-  longer exist and players who have left the game).
+  Resolves `expr` into currently live object and player references, filtering
+  out objects absent from `state.objects` and players who have left the game.
+
+  Does not follow zone-change links; use `resolve_recipients/4` or
+  `resolve_objects/4` when same-effect public-zone moves (CR 400.7j) should be
+  followed.
   """
   @spec resolve_live_refs(GameState.t(), Op.subject_expr() | nil, map(), map()) :: [ref()]
   def resolve_live_refs(%GameState{} = state, expr, ctx, env \\ %{}) do
@@ -48,9 +92,12 @@ defmodule Preme.IR.Eval do
   end
 
   @doc """
-  Resolve recipients of an effect, following the same moves as resolve_objects/4
-  while retaining player references. Raw refs remain available for LKI and
-  division maps keyed by the originally chosen targets.
+  Resolves effect recipients for `expr`, retaining player references and
+  following the same zone-move links as `resolve_objects/4` (CR 400.7j and
+  CR 400.7k madness graveyard links) for object references.
+
+  Use `resolve_refs/4` instead when raw, pre-move references are required for
+  LKI lookups or target-division maps.
   """
   def resolve_recipients(state, expr, ctx, env) do
     state
@@ -62,7 +109,15 @@ defmodule Preme.IR.Eval do
     |> Enum.uniq()
   end
 
-  @doc "Resolves `expr` into a list of live object IDs (CR 400.7 / CR 400.7j / CR 608.2h)."
+  @doc """
+  Resolves `expr` into a deduplicated list of live object IDs (CR 400.7,
+  CR 400.7j, CR 400.7k, CR 608.2h).
+
+  For each object reference absent from `state.objects`, follows same-effect
+  public-zone moves recorded in `env[:"$moved_objects"]` and madness graveyard
+  links in `state.turn_history.madness_graveyard_links`, dropping objects that
+  cannot be located. Player references are ignored.
+  """
   @spec resolve_objects(GameState.t(), Op.subject_expr() | nil, map(), map()) ::
           [GameObject.object_id()]
   def resolve_objects(%GameState{} = state, expr, ctx, env \\ %{}) do
@@ -88,10 +143,15 @@ defmodule Preme.IR.Eval do
   defp resolve_live_or_moved_object(_state, _ref, _env), do: []
 
   @doc """
-  Resolves `expr` into live object IDs, applying CR 400.7j (earlier public-zone
-  moves within the same resolving effect) and CR 400.7e / CR 400.7f / CR 603.6c
-  zone-change tracking for abilities triggered by a `MoveZone` event into a
-  public zone.
+  Resolves `expr` into live object IDs with full zone-change tracking:
+
+    * Same-effect public-zone moves via `env[:"$moved_objects"]` (CR 400.7j).
+    * Public-zone destination tracking when the triggering `MoveZone` event
+      moved the referenced object (CR 400.7e, CR 400.7f, CR 603.6c).
+    * Madness exile-to-graveyard links (CR 400.7k, CR 702.35c).
+    * Source aura graveyard tracking when an enchanted permanent leaves the
+      battlefield and the aura moves to its owner's graveyard simultaneously or
+      via the CR 704.5m state-based action (CR 400.7f).
   """
   @spec resolve_objects_tracking_zone_change(
           GameState.t(),
@@ -125,7 +185,14 @@ defmodule Preme.IR.Eval do
 
   defp resolve_tracked_object(_state, _ref, _ctx, _env, _trigger_ev), do: []
 
-  @doc "Resolves `expr` into a list of player IDs."
+  @doc """
+  Resolves `expr` into a deduplicated list of player IDs, ignoring object
+  references.
+
+  Does not filter out players who have left the game; use
+  `resolve_live_players_apnap/4` when iterating over active players in APNAP
+  order.
+  """
   @spec resolve_players(GameState.t(), Op.subject_expr() | nil, map(), map()) :: [Player.id()]
   def resolve_players(%GameState{} = state, expr, ctx, env \\ %{}) do
     state
@@ -136,7 +203,11 @@ defmodule Preme.IR.Eval do
     end)
   end
 
-  @doc "Resolve the live players in active-player, nonactive-player order."
+  @doc """
+  Resolves live players matching `subj` ordered in active-player,
+  nonactive-player (APNAP) order (CR 101.4), excluding players who have left
+  the game.
+  """
   def resolve_live_players_apnap(state, subj, ctx, env) do
     resolved = MapSet.new(resolve_players(state, subj, ctx, env))
 
@@ -147,10 +218,19 @@ defmodule Preme.IR.Eval do
     end)
   end
 
+  # --- Numeric expression evaluation ---
+
   @doc """
-  Evaluates a numeric `ValueExpr`, returning `{:ok, integer()}` or
-  `:no_information` when evaluation requires information about an illegal
-  target (CR 608.2b, avoiding PIE finding #11).
+  Evaluates numeric expression `expr` (`t:Preme.IR.Op.value_expr/0`), returning
+  `{:ok, integer()}` or `:no_information` when evaluation depends on an illegal
+  target slot or an illegal bound variable (CR 608.2b).
+
+  Supports integer literals, `:x`, arithmetic and conditionals, object stats
+  (with CR 608.2h LKI fallback for departed objects), player life totals,
+  counts, turn/batch event aggregates, trigger amounts, and lexical integer
+  variables (`{:var_int, key}`).
+
+  Raises `ArgumentError` on unsupported expression shapes.
   """
   @spec eval_int_checked(GameState.t(), Op.value_expr(), map(), map()) ::
           {:ok, integer()} | :no_information
@@ -511,7 +591,10 @@ defmodule Preme.IR.Eval do
     raise ArgumentError, "unsupported value expression: #{inspect(other)}"
   end
 
-  @doc "Evaluates a numeric `ValueExpr` into an integer (`0` on `:no_information`)."
+  @doc """
+  Evaluates numeric expression `expr` (`t:Preme.IR.Op.value_expr/0`) into an
+  integer, coercing `:no_information` to `0`.
+  """
   @spec eval_int(GameState.t(), Op.value_expr(), map(), map()) :: integer()
   def eval_int(state, expr, ctx, env \\ %{}) do
     case eval_int_checked(state, expr, ctx, env) do
@@ -520,10 +603,19 @@ defmodule Preme.IR.Eval do
     end
   end
 
+  # --- Boolean condition evaluation ---
+
   @doc """
-  Evaluates a boolean `CondExpr`, returning `{:ok, boolean()}` or
-  `:no_information` when evaluation requires information about an illegal target
-  (CR 608.2b, avoiding PIE finding #11).
+  Evaluates boolean condition `expr` (`t:Preme.IR.Op.cond_expr/0` or `nil`),
+  returning `{:ok, boolean()}` or `:no_information` when evaluation requires
+  information about an illegal target slot or variable (CR 608.2b).
+
+  `nil` evaluates to `{:ok, true}` (unconditional). Compound `:and` / `:or`
+  apply three-valued short-circuit logic (`{:ok, false}` short-circuits `:and`
+  and `{:ok, true}` short-circuits `:or` even when another branch yields
+  `:no_information`).
+
+  Raises `ArgumentError` on unsupported condition shapes.
   """
   @spec eval_bool_checked(GameState.t(), Op.cond_expr() | nil, map(), map()) ::
           {:ok, boolean()} | :no_information
@@ -754,7 +846,7 @@ defmodule Preme.IR.Eval do
     {:ok, has_empty?}
   end
 
-  # CR 102.2 / D17: N-player existential opponent / any-player condition evaluation.
+  # CR 102.2: Multiplayer existential check over active opponents or all active players.
   def eval_bool_checked(state, {:any_player_satisfies, scope, pcond}, ctx, _env)
       when scope in [:opponent, :any_player] do
     ctrl = Map.get(ctx, :controller_id)
@@ -790,7 +882,7 @@ defmodule Preme.IR.Eval do
     {:ok, not is_nil(ctrl) and state.active_player_id == ctrl}
   end
 
-  # CR 702.30a / CR 603.4: Intervening-if condition for Echo: true iff the source
+  # CR 702.30a / CR 603.4: Intervening-if condition for echo: true iff the source
   # permanent came under `ctrl`'s control since the beginning of `ctrl`'s last upkeep.
   def eval_bool_checked(state, :came_under_control_since_last_upkeep, ctx, _env) do
     src_oid = Map.get(ctx, :source_object_id)
@@ -814,12 +906,10 @@ defmodule Preme.IR.Eval do
     end
   end
 
-  # CR 603.10a / CR 608.2h: Read live object characteristics while the object is still in
-  # its zone, falling back to last-known information once it has departed.
-  # CR 608.2h / CR 611.3a / CR 608.2b: Live-object characteristic/status test.
-  # Reads from `ctx[:chars_map]` (e.g. working layer map inside `Layers.condition_met?/3`)
-  # when present to avoid recursive `Characteristics.get/2` calls; returns `:no_information`
-  # for illegal target slots (PIE finding #11).
+  # CR 608.2b / CR 608.2h / CR 611.3a: Live-object characteristic and status test.
+  # Reads from `ctx[:chars_map]` (such as the working layer map inside `Preme.Layers`)
+  # when present to avoid re-entering `Characteristics.get/2`, and returns
+  # `:no_information` whenever `subj` or `pred` depends on an illegal target slot.
   def eval_bool_checked(state, {:matches, subj, pred}, ctx, env) do
     if illegal_target_slot?(subj, ctx, env) or predicate_has_illegal_target_slot?(pred, ctx, env) do
       :no_information
@@ -841,6 +931,9 @@ defmodule Preme.IR.Eval do
     end
   end
 
+  # CR 603.10a / CR 608.2h: Characteristic and status test that reads live object
+  # characteristics while the object is still in its zone, falling back to
+  # last-known information once it has departed.
   def eval_bool_checked(state, {:lki_matches, subj, pred}, ctx, env) do
     if illegal_target_slot?(subj, ctx, env) or predicate_has_illegal_target_slot?(pred, ctx, env) do
       :no_information
@@ -896,7 +989,10 @@ defmodule Preme.IR.Eval do
     raise ArgumentError, "unsupported condition expression: #{inspect(other)}"
   end
 
-  @doc "Evaluates a boolean `CondExpr` (`false` on `:no_information`)."
+  @doc """
+  Evaluates boolean condition `expr` (`t:Preme.IR.Op.cond_expr/0` or `nil`)
+  into a boolean, coercing `:no_information` to `false`.
+  """
   @spec eval_bool(GameState.t(), Op.cond_expr() | nil, map(), map()) :: boolean()
   def eval_bool(state, expr, ctx, env \\ %{}) do
     case eval_bool_checked(state, expr, ctx, env) do
@@ -1350,11 +1446,13 @@ defmodule Preme.IR.Eval do
     raise ArgumentError, "unsupported subject expression: #{inspect(other)}"
   end
 
-  @doc false
-  # CR 603.3d / CR 608.2b: Shared triggering-player resolver used by both `Preme.Triggers`
+  # --- Triggering object & player extraction ---
+
+  # CR 603.3d / CR 608.2b: Shared triggering-player resolver used by `Preme.Triggers.Queue`
   # and `Preme.IR.Eval` (`:triggering_player`). Inspects `triggering_subject` first, then
   # falls back to `triggering_event` (e.g. `DealDamage.target`, `BecomesTargeted`,
   # `DeclareAttackers`, `MoveZone` LKI controller, `StepChanged`).
+  @doc false
   @spec resolve_triggering_player_id(GameState.t(), term(), term(), map()) :: Player.id() | nil
   def resolve_triggering_player_id(state, triggering_subject, triggering_event, ctx \\ %{}) do
     case triggering_subject do
@@ -1364,16 +1462,16 @@ defmodule Preme.IR.Eval do
   end
 
   @doc """
-  CR 603.2 / CR 400.7: the `object_id` an instance's trigger event names — the object
-  "that creature" / "that permanent" / "that spell" resolves to at resolution time.
+  Returns the `object_id` named by a trigger occurrence's subject and event
+  (CR 603.2, CR 400.7)—the object that `:triggering_object` resolves to when
+  the triggered ability resolves.
 
-  `nil` when the trigger event names no object: player-only events (`:life_gained`,
-  `:draws_card`, ...), the aggregated `:sacrificed_batch` and `{:attacks_with_count, n}`
-  events (whose `triggering_subject` is the player), and synthetic contexts with no
-  extractable event object. A foretold card is identified separately from the player who foretold it.
-  Other player subjects never fall through to
-  `extract_event_object/1`: the batch and attacker-count events carry an event whose
-  extraction would name one object although the trigger event itself names none.
+  Returns `nil` when the trigger event names no single object: player-only
+  events (`:life_gained`, `:draws_card`, etc.), aggregated `:sacrificed_batch`
+  and `{:attacks_with_count, n}` triggers (whose `triggering_subject` is a
+  player), and synthetic contexts without an extractable event object.
+  `%Preme.Events.CardForetold{}` is the sole player-subject exception because
+  the event identifies both the player and the foretold card.
   """
   @spec triggering_object_id(term(), term()) :: GameObject.object_id() | nil
   def triggering_object_id({:object, oid}, _triggering_event) when is_integer(oid), do: oid
@@ -1386,6 +1484,8 @@ defmodule Preme.IR.Eval do
   def triggering_object_id(_triggering_subject, triggering_event),
     do: extract_event_object(triggering_event)
 
+  # Internal helper preferring an already-resolved `ctx[:triggering_player_id]` before
+  # delegating to `resolve_triggering_player_id/4`.
   @doc false
   @spec eval_triggering_player_id(GameState.t(), map()) :: Player.id() | nil
   def eval_triggering_player_id(state, ctx) do
@@ -1417,6 +1517,10 @@ defmodule Preme.IR.Eval do
   defp apply_int_op(:min, a, b), do: min(a, b)
   defp apply_int_op(:max, a, b), do: max(a, b)
 
+  # --- Illegal-target propagation & LKI info tracking ---
+
+  # CR 608.2b: Used by `Preme.Effects.Bindings.bind_objects/5` and internal evaluators
+  # to detect whether a subject expression depends on an illegal target slot or variable.
   @doc false
   @spec illegal_target_subject?(term(), map(), map()) :: boolean()
   def illegal_target_subject?(subj, ctx, env \\ %{}), do: illegal_target_slot?(subj, ctx, env)
@@ -1541,11 +1645,11 @@ defmodule Preme.IR.Eval do
 
   # CR 608.2h: When an effect asks for characteristics of an object that has
   # left the public zone it was expected to be in (battlefield, graveyard,
-  # stack, exile, command), read its last known information in that zone
-  # rather than following zone_moves into its destination zone (e.g., face-down
-  # permanent destroyed -> MV 0 on battlefield, not printed MV in graveyard;
-  # creature card reanimated as a copy -> MV in graveyard, not copied creature
-  # on battlefield; countered {X} spell -> MV on stack, not graveyard).
+  # stack, exile, command), read its last-known information in that zone
+  # rather than following zone moves into its destination zone (for example,
+  # a face-down permanent destroyed has mana value 0 on the battlefield rather
+  # than its printed mana value in the graveyard, and a countered X spell uses
+  # its stack mana value rather than its graveyard mana value).
   defp follow_info_object_id(state, oid, env) do
     case Map.get(state.lki, oid) do
       %LKI{zone: z} ->

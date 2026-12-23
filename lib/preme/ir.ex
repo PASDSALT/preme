@@ -1,13 +1,49 @@
 defmodule Preme.IR do
-  @moduledoc "Name-free features for policy code. Never execute this lossy representation."
+  @moduledoc """
+  Lossy, name-free mechanical feature projection for policy and ML consumers.
 
+  This module strips card names, flavor/rules text, line numbers, and struct
+  wrappers from compiled card abilities so downstream policy encoders observe
+  only mechanical structure without leaking card identities.
+
+  Unlike the executable IR subsystem—`Preme.IR.Op` (AST types),
+  `Preme.IR.Validator` (structural validation), and `Preme.IR.Eval` (runtime
+  expression evaluation)—values returned by `mechanical_abilities/1` are
+  deliberately lossy and **must never be validated or executed** by the rules
+  engine.
+  """
+
+  @doc """
+  Projects compiled `abilities` into a deterministic, name-free mechanical
+  representation suitable for policy features.
+
+  Recursively transforms maps, structs, lists, tuples, and `MapSet` values:
+
+    * Converts structs (such as `Preme.TargetSpec` and `Preme.ModeSpec`) to
+      plain maps, preserving mechanical fields and IDs without executable
+      struct tags.
+    * Drops identity and presentation keys (`:name`, `:names`, `:text`,
+      `:oracle_text`, `:description`, `:label`, `:line`, `:flavor_text`).
+    * Redacts name-bearing tuples (`{:name, _}`, `{:set_name, _}`,
+      `{:any_number_in_deck, _}`, and `{:max_in_deck, _, n}`) by replacing the
+      name element with `:redacted`.
+    * Normalizes 2- and 3-tuple `:add_mana` forms into the 4-tuple
+      `{:add_mana, spec, n, %{}}` shape.
+
+  The returned maps are lossy feature projections and cannot be passed back to
+  `Preme.IR.Validator`, `Preme.IR.Eval`, or `Preme.Effects.VM`.
+  """
   @spec mechanical_abilities([map()]) :: [map()]
   def mechanical_abilities(abilities) when is_list(abilities), do: clean(abilities)
 
+  # Redact card-name literals embedded in predicates, layer-3 modifications,
+  # and deck-construction copy-limit rules.
   defp clean({kind, _}) when kind in [:name, :set_name, :any_number_in_deck],
     do: {kind, :redacted}
 
   defp clean({:max_in_deck, _, n}), do: {:max_in_deck, :redacted, n}
+  # Canonicalize shorthand `:add_mana` arities so identical mana production
+  # hashes to the same feature tuple regardless of optional defaults.
   defp clean({:add_mana, spec}), do: clean({:add_mana, spec, 1, %{}})
   defp clean({:add_mana, spec, n}), do: clean({:add_mana, spec, n, %{}})
 

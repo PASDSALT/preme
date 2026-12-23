@@ -1,25 +1,46 @@
 defmodule Preme.IR.EffectScope do
   @moduledoc """
-  CR 603.7, 603.12, 603.3d and 114. Single owner for nested IR scope boundaries.
+  Single owner for nested IR scope boundaries (CR 114, CR 603.3d, CR 603.7,
+  CR 603.12).
 
-  Classifies every boundary construct into:
-    * `:nested_ability` — introduces an independent ability with its own target slots
-      and its own trigger scope (delayed triggers, reflexive triggers, granted abilities,
-      emblems, custom token specs, copy exceptions, tracked mana triggers).
-    * `:isolated` — belongs to the enclosing ability's target-slot scope, but carries
-      static or future-evaluated sub-expressions that have no outer trigger referents
-      (mana options, continuous/replacement filters, move-zone entry effects, static rules,
-      CDAs, protection/hexproof qualities).
-    * `:transparent` — ordinary effects evaluated in the enclosing scope.
-    * `:unknown` — rejected in effect position. Generic walkers also visit operands
-      such as subjects and values, which have no effect classification.
+  Classifies every effect-position construct and boundary operand into one of
+  four scope kinds:
 
-  Callers keep their own policy explicit: slot remapping stops at `:nested_ability`,
-  trigger referent validation checks `:outer` in the enclosing context and `:isolated`
-  with no trigger referents, and outer event-object discovery inspects `:outer` only.
+    * `{:nested_ability, parts}` — introduces an independent ability with its
+      own target-slot and trigger scope (delayed triggers, reflexive triggers,
+      granted abilities, emblems, custom token specs, copy exceptions, tracked
+      mana triggers).
+    * `{:isolated, parts}` — stays in the enclosing ability's target-slot
+      scope, but carries static or future-evaluated sub-expressions that cannot
+      reference outer trigger referents (mana restrictions/options, continuous
+      or replacement filters, move-zone entry effects, static rules,
+      characteristic-defining abilities, protection/hexproof qualities).
+    * `:transparent` — ordinary effect evaluated directly in the enclosing
+      scope.
+    * `:unknown` — rejected in effect position by `Preme.IR.Validator`.
+      Generic IR walkers also traverse non-effect operands (subjects,
+      predicates, values), which have no effect-level classification.
+
+  Callers keep their traversal policy explicit:
+    * `Preme.TargetSpec` stops target-slot remapping at `:nested_ability` via
+      `map_outer_ability/2`.
+    * `Preme.IR.TriggerReferences` validates `:outer` in the enclosing trigger
+      context and `:isolated` with no trigger referents.
+    * `Preme.Triggers.EventObject`, `Preme.Characteristics`, and
+      `Preme.Templates.Matcher` inspect `:outer` without crossing into nested
+      or isolated sub-expressions.
   """
 
+  @typedoc """
+  Partition of a scope-boundary construct's direct subterms into `:outer`
+  (evaluated in the enclosing ability's context) and `:isolated` (evaluated
+  without outer trigger referents).
+  """
   @type parts :: %{outer: [term()], isolated: [term()]}
+
+  @typedoc """
+  Scope classification returned by `classify/1` for an IR term.
+  """
   @type classification ::
           {:nested_ability, parts()} | {:isolated, parts()} | :transparent | :unknown
 
@@ -32,7 +53,18 @@ defmodule Preme.IR.EffectScope do
     :spend_any_mana
   ]
 
+  @doc """
+  Classifies an IR `term` as `{:nested_ability, parts}`, `{:isolated, parts}`,
+  `:transparent`, or `:unknown`.
+
+  Acts as the canonical scope boundary table for `Preme.IR.Validator`,
+  `Preme.IR.TriggerReferences`, `Preme.Triggers.EventObject`,
+  `Preme.Characteristics`, and `Preme.Templates.Matcher`. Does not validate
+  operand types or arity-internal shapes; callers run full structural
+  validation separately.
+  """
   @spec classify(term()) :: classification()
+  # --- Nested ability boundaries (independent target slots & trigger scope) ---
   def classify({:create_delayed_trigger, %{tracked_subject: subj}}),
     do: {:nested_ability, %{outer: [subj], isolated: []}}
 
@@ -63,6 +95,7 @@ defmodule Preme.IR.EffectScope do
   def classify({:copy_of, obj_subj, _exc}),
     do: {:nested_ability, %{outer: [obj_subj], isolated: []}}
 
+  # --- Isolated scopes (same target-slot scope, no outer trigger referents) ---
   def classify({tag, _m, mult, opts})
       when tag in [:add_mana, :add_mana_choice] and is_map(opts),
       do: {:isolated, %{outer: [mult], isolated: [opts]}}
@@ -131,6 +164,7 @@ defmodule Preme.IR.EffectScope do
   def classify({:layer7a, {:set_pt_cda_pair, p_expr, t_expr}}),
     do: {:isolated, %{outer: [], isolated: [p_expr, t_expr]}}
 
+  # --- Transparent effects (evaluated directly in the enclosing scope) ---
   def classify({tag, _, _}) when tag in [:add_mana, :add_mana_choice], do: :transparent
   def classify({:may_pay_cost, _, _, branch}) when is_map(branch), do: :transparent
   def classify({:move_zone, _, _, opts}) when is_map(opts), do: :transparent
@@ -255,9 +289,14 @@ defmodule Preme.IR.EffectScope do
   def classify(_), do: :unknown
 
   @doc """
-  Maps `fun` over direct children within the enclosing ability's scope, rewriting
-  outer arguments of `:nested_ability` boundaries while leaving nested abilities
-  untouched. Structs and scalar leaves are returned unchanged.
+  Maps `fun` over direct children within the enclosing ability's scope,
+  rewriting outer arguments of `:nested_ability` boundaries (such as
+  `tracked_subject`, emblem recipient, copy source subject, tracked-mana
+  multiplier, and reflexive-trigger payer/cost) while leaving nested ability
+  bodies, structs, and scalar leaves untouched.
+
+  Used by `Preme.TargetSpec` to remap target-slot identifiers without crossing
+  into independent nested abilities.
   """
   @spec map_outer_ability(term(), (term() -> term())) :: term()
   def map_outer_ability({:create_delayed_trigger, %{tracked_subject: subj} = spec}, fun),

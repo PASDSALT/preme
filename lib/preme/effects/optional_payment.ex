@@ -1,5 +1,9 @@
 defmodule Preme.Effects.OptionalPayment do
-  @moduledoc false
+  @moduledoc """
+  Optional-cost parsing, payability validation, payment-event construction, and paid/unpaid
+  branch frame preparation for `Preme.Effects.VM` and `Preme.Effects.Departure` (CR 118.12,
+  CR 119.4, CR 702.21).
+  """
   alias Preme.Characteristics
   alias Preme.CostSolver
   alias Preme.Effects.ExecutionContext
@@ -13,6 +17,14 @@ defmodule Preme.Effects.OptionalPayment do
   alias Preme.Predicate
   alias Preme.Zones
 
+  @doc """
+  Validates `{payer_id, event}` deferred payment pairs gathered before simultaneous
+  settlement, returning `{live_events, dropped_payers}`.
+
+  If any payment event for a payer is no longer valid (for example, the payer departed or a
+  sacrificed permanent left the battlefield), every deferred event for that payer is dropped
+  and `payer_id` is added to `dropped_payers` (CR 118.3, CR 800.4f).
+  """
   def filter_deferred_payment_events(state, payment_events) do
     chars_map = Characteristics.all(state)
 
@@ -75,6 +87,12 @@ defmodule Preme.Effects.OptionalPayment do
     ExecutionContext.live_player?(state, payer_id)
   end
 
+  @doc """
+  Builds the frame list (`[]` or `[bound_op]`) for a paid or unpaid branch of `:may_pay_cost`.
+
+  Rebinds `op` to `{:player_list, pids}` in `:branch` mode when `bind_spec` enables rebinding
+  or when `op` contains an explicit payer reference.
+  """
   def build_may_pay_branch_frame([], _op, _bind_spec), do: []
   def build_may_pay_branch_frame(_pids, nil, _bind_spec), do: []
 
@@ -92,6 +110,10 @@ defmodule Preme.Effects.OptionalPayment do
     end
   end
 
+  @doc """
+  Wraps `%Preme.Events.MoveZone{reason: :sacrifice}` events for `chosen_ids` as
+  `{pid, event}` pairs for deferred multi-payer settlement.
+  """
   def build_tagged_sacrifice_events(state, pid, chosen_ids) do
     Enum.flat_map(chosen_ids, fn oid ->
       case Map.get(state.objects, oid) do
@@ -113,6 +135,13 @@ defmodule Preme.Effects.OptionalPayment do
     end)
   end
 
+  @doc """
+  Builds payment events for `pid` covering mana spend, life payment, energy counter removal,
+  self-counter addition (`from_effect?: false`), and random discards (updating RNG state).
+
+  Accepts either a normalized `opt_costs` map or a bare integer life cost, and returns
+  `{next_state, events}`.
+  """
   def build_optional_payment_events(state, pid, mana_alloc, opt_costs, ctx) do
     player = Map.fetch!(state.players, pid)
     src_oid = Map.get(ctx, :source_object_id)
@@ -232,6 +261,9 @@ defmodule Preme.Effects.OptionalPayment do
     {next_state, evs}
   end
 
+  @doc """
+  Returns object IDs in `pid`'s hand not in `excluded` that match `pred` under `base_ctx`.
+  """
   def optional_discard_candidates(state, pid, pred, excluded, chars_map, base_ctx) do
     state
     |> Zones.ids({:hand, pid})
@@ -247,9 +279,19 @@ defmodule Preme.Effects.OptionalPayment do
     end)
   end
 
+  @doc """
+  Normalizes a bind specification (`{bind?, orig_subj}` or bare `bind?`) into
+  `{bind?, orig_subj | nil}`.
+  """
   def unpack_bind_spec({bind?, orig_subj}), do: {bind?, orig_subj}
   def unpack_bind_spec(bind?), do: {bind?, nil}
 
+  @doc """
+  Parses a list of optional-cost elements (`:mana`, `:pay_life`, `:pay_energy`,
+  `:discard_random`, `:add_counters`) into a normalized cost map.
+
+  Returns `{:ok, opt_costs}` or `{:error, {:unsupported_ward_cost_element, element}}`.
+  """
   def extract_optional_costs(costs) when is_list(costs) do
     init = %{mana: %{}, life: 0, energy: 0, discard_random: [], add_counters: []}
 
@@ -277,6 +319,10 @@ defmodule Preme.Effects.OptionalPayment do
 
   def extract_optional_costs(other), do: {:error, {:unsupported_ward_cost_element, other}}
 
+  @doc """
+  Extracts `meta.opt_costs` when present, or synthesizes a normalized cost map from fallback
+  `mana` and `life` fields.
+  """
   def meta_opt_costs(%{opt_costs: opt_costs}, _mana, _life) when is_map(opt_costs),
     do: opt_costs
 
@@ -284,10 +330,21 @@ defmodule Preme.Effects.OptionalPayment do
     %{mana: mana, life: life, energy: 0, discard_random: [], add_counters: []}
   end
 
+  @doc """
+  Returns `true` when `pid` can pay all non-mana components of `opt_costs`.
+  """
   def optional_non_mana_payable?(state, pid, opt_costs, ctx) do
     check_optional_non_mana_costs(state, pid, opt_costs, ctx) == :ok
   end
 
+  @doc """
+  Checks whether `pid` can pay all non-mana components of `opt_costs`: life (CR 119.4),
+  energy counters, adding counters to a live battlefield source, and disjoint random discards
+  (via `Preme.CostSolver.disjoint_assignable?/1`).
+
+  Returns `:ok`, `{:error, :insufficient_life}`, `{:error, :insufficient_energy}`, or
+  `{:error, :unpayable_cost}`.
+  """
   def check_optional_non_mana_costs(state, pid, opt_costs, ctx) do
     player = Map.fetch!(state.players, pid)
 
@@ -335,6 +392,13 @@ defmodule Preme.Effects.OptionalPayment do
     if CostSolver.disjoint_assignable?(demands), do: :ok, else: {:error, :unpayable_cost}
   end
 
+  @doc """
+  Attempts an unambiguous automatic mana payment from `player.mana_pool` for `mana_cost`.
+
+  Returns `{:ok, nil}` when `mana_cost` is zero, `{:ok, alloc}` when uniquely payable,
+  `{:error, :ambiguous_mana_payment}` when player input is required, or `{:error, reason}` if
+  the pool cannot pay the cost.
+  """
   def resolve_optional_mana_auto(player, mana_cost) do
     if ManaCost.zero?(mana_cost) do
       {:ok, nil}

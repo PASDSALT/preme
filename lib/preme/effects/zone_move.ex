@@ -1,16 +1,30 @@
 defmodule Preme.Effects.ZoneMove do
   @moduledoc """
-  Prepare simultaneous moves from resolved object IDs. Keep the original
-  chooser on selected entries. Only direct moves carry linked-exile
-  metadata. The VM owns the serializable continuations.
+  Zone-change event preparation for `Preme.Effects.VM` and `Preme.Effects.OptionalAction`
+  (CR 110.2a, CR 111.8, CR 400.3, CR 607.2a).
+
+  Builds simultaneous `%Preme.Events.MoveZone{}` batches from resolved object IDs or
+  `{chooser_player_id, object_id}` selection entries. Preserves the original chooser on
+  selected entries and attaches linked-exile source metadata only on direct moves;
+  `Preme.Effects.VM` owns the serializable continuations and submits returned events to
+  `Preme.EventPipeline`.
   """
   alias Preme.{Characteristics, Events, GameObject, GameState}
   alias Preme.Effects.{ExecutionContext, Movement, ZonePlan}
   alias Preme.IR.Eval
 
+  @typedoc "Object ID or `{chooser_player_id, object_id}` pair carried from player choices."
   @type entry :: integer() | {term(), integer()}
   @typep moves :: [Events.MoveZone.t()]
 
+  @doc """
+  Returns `true` when moving `id` to `dest` may be offered as an optional choice (CR 111.8,
+  CR 608.2d).
+
+  Verifies that `id` is a live object matching `opts[:from]`, passes `ZonePlan.offer?/3`, and
+  has a live destination controller (for `:battlefield`) or live owner (for `:owner_choice`
+  library placement).
+  """
   @spec offer?(GameState.t(), integer(), atom(), map(), map()) :: boolean()
   def offer?(state, id, dest, opts, ctx) do
     with %GameObject{} = obj <- state.objects[id],
@@ -34,6 +48,10 @@ defmodule Preme.Effects.ZoneMove do
     end
   end
 
+  @doc """
+  Resolves `{owner_id, object_id}` entries eligible for `:owner_choice` library placement,
+  grouped in APNAP order via `Preme.Effects.ZonePlan.owner_order/2`.
+  """
   @spec owner_choices(GameState.t(), term(), map(), map(), map()) :: [{term(), integer()}]
   def owner_choices(state, subj, opts, ctx, env) do
     opts = Map.put(opts, :from, Movement.effective_move_from(subj, opts))
@@ -46,11 +64,18 @@ defmodule Preme.Effects.ZoneMove do
     ZonePlan.owner_order(items, GameState.apnap_order(state, include_lost?: false))
   end
 
+  @doc """
+  Returns `true` when `owner` is still live and `id` still exists in `state.objects`.
+  """
   @spec pending?(GameState.t(), term(), integer()) :: boolean()
   def pending?(state, owner, id) do
     ExecutionContext.live_player?(state, owner) and Map.has_key?(state.objects, id)
   end
 
+  @doc """
+  Builds `%Preme.Events.MoveZone{}` events for surviving `{owner_id, object_id, position}`
+  library-placement choices.
+  """
   @spec positioned(GameState.t(), [{term(), integer(), atom()}]) :: moves()
   def positioned(state, chosen) do
     for {owner, id, pos} <- chosen,
@@ -58,6 +83,10 @@ defmodule Preme.Effects.ZoneMove do
         do: owner_move(id, owner, :library, %{position: pos})
   end
 
+  @doc """
+  Builds non-battlefield `%Preme.Events.MoveZone{}` events for player-chosen `entries`,
+  omitting entries whose chooser departed or whose object no longer exists.
+  """
   @spec chosen(GameState.t(), [entry()], atom(), map()) :: moves()
   def chosen(state, entries, dest, opts) do
     for entry <- entries,
@@ -66,6 +95,11 @@ defmodule Preme.Effects.ZoneMove do
         do: owner_move(id, owner, dest, opts)
   end
 
+  @doc """
+  Builds non-battlefield `%Preme.Events.MoveZone{}` events for directly resolved objects
+  matching the effective `:from` constraint, populating `enters_with_counters` and (for linked
+  enter/leave exile abilities per CR 607.2a) `link_to_source_id`.
+  """
   @spec direct(GameState.t(), term(), atom(), map(), map(), map(), map()) :: moves()
   def direct(state, subj, dest, opts, counters, ctx, env) do
     from = Movement.effective_move_from(subj, opts)
@@ -88,6 +122,11 @@ defmodule Preme.Effects.ZoneMove do
     %Events.MoveZone{object_id: id, to: to, controller_id: owner, reason: :effect, position: pos}
   end
 
+  @doc """
+  Builds battlefield-entry `%Preme.Events.MoveZone{}` events for `entries` not already on
+  `:battlefield` that satisfy `spec.from_req` and resolve to a live entering controller
+  (CR 110.2a).
+  """
   @spec battlefield(GameState.t(), [entry()], map()) :: moves()
   def battlefield(state, entries, spec) do
     for entry <- entries,

@@ -1,9 +1,17 @@
 defmodule Preme.Effects.Departure do
   @moduledoc """
-  Decides how an interrupted effect continues after a departure (CR 800.4).
-  A departing chooser leaves the choice unanswered. For a different player,
-  refresh the current offer or resume with the remaining participants.
-  The VM executes the decision and retains the saved prompt callbacks.
+  Continuation-recovery decisions when a player leaves a multiplayer game while an effect
+  prompt is pending (CR 800.4).
+
+  Called by `Preme.Effects.VM` on player departure:
+
+  - When the departed player owned the pending prompt (`owner/3`), their unanswered choice is
+    skipped or recorded as unpaid per CR 800.4f–g.
+  - When a different player departed, the remaining helper functions prune departed players and
+    objects from the active prompt offer and either refresh the prompt or advance the effect.
+
+  `Preme.Effects.VM` executes the returned directive and retains ownership of serialized prompt
+  callbacks.
   """
   alias Preme.Characteristics
   alias Preme.Effects.ExecutionContext
@@ -14,6 +22,14 @@ defmodule Preme.Effects.Departure do
   alias Preme.Player
   alias Preme.Projection.Descriptions
 
+  @doc """
+  Decides how `Preme.Effects.VM` should advance when `pid` (the owner of the pending prompt)
+  leaves the game (CR 800.4f–g).
+
+  Dispatches on the saved VM callback `fun` and continuation `meta`, returning a VM recovery
+  directive (such as `{:may, pids}`, `{:unpaid, pid, branch}`, `{:apply, events}`, or
+  `:resume`), or `:fallback` when `meta` does not carry standard VM continuation keys.
+  """
   def owner(pid, fun, %{frames: _, ctx: _, env: _, on_complete: _} = meta),
     do: skip(pid, fun, meta)
 
@@ -84,6 +100,9 @@ defmodule Preme.Effects.Departure do
 
   defp skip(_, _, _), do: :resume
 
+  @doc """
+  Filters `pids` to live players other than `departed`.
+  """
   def remaining(state, pids, departed) do
     Enum.filter(pids, &(&1 != departed and live?(state, &1)))
   end
@@ -94,6 +113,10 @@ defmodule Preme.Effects.Departure do
     {:refresh, %{prompt | options: Map.merge(prompt.options, changes)}, meta}
   end
 
+  @doc """
+  Refreshes an opponent-selection prompt with the remaining live `pids`, or returns `:resume`
+  if no live opponents remain.
+  """
   def opponents(_prompt, _meta, []), do: :resume
 
   def opponents(prompt, meta, pids),
@@ -102,6 +125,9 @@ defmodule Preme.Effects.Departure do
         players: pids
       })
 
+  @doc """
+  Refreshes a spell-copy new-targets prompt with recomputed target `slots`.
+  """
   def targets(prompt, meta, slots) do
     public =
       Enum.map(slots, &Map.take(&1, [:slot_id, :spec, :current, :legal_targets, :kept_division]))
@@ -109,11 +135,19 @@ defmodule Preme.Effects.Departure do
     refresh(prompt, %{meta | slots: slots}, %{slots: public})
   end
 
+  @doc """
+  Refreshes a cast-from-objects prompt with surviving candidate `ids`, or returns `:resume` if
+  none remain.
+  """
   def cast(_prompt, _meta, []), do: :resume
 
   def cast(prompt, meta, ids),
     do: refresh(prompt, %{meta | candidates: ids}, %{cards: ids})
 
+  @doc """
+  Prunes departed objects from a play-permission choice prompt, clamping `min` and `max` to
+  the remaining candidate count or returning `:resume` if no candidates remain.
+  """
   def play(state, prompt, meta) do
     ids = Enum.filter(meta.candidates, &Map.has_key?(state.objects, &1))
     count = min(Map.get(meta.opts, :choose, meta.max), length(ids))
@@ -133,6 +167,10 @@ defmodule Preme.Effects.Departure do
     end
   end
 
+  @doc """
+  Refreshes a sacrifice-choice prompt against surviving candidate `ids` and `pids`, or skips
+  to `{:sacrifice, pids}` when no legal sacrifices remain.
+  """
   def sacrifice(state, prompt, meta, pids, ids) do
     count = min(meta.count, length(ids))
 
@@ -152,6 +190,12 @@ defmodule Preme.Effects.Departure do
     end
   end
 
+  @doc """
+  Refreshes a keep-one-per-type sacrifice prompt from `{controlled, by_type, types}`.
+
+  Skips directly to `{:keep_types, pids, sac_oids}` when the player controls no permanents or
+  when no types can be kept (adding all controlled permanents to `sac_oids`).
+  """
   def keep_types(prompt, meta, pids, {controlled, by_type, types}) do
     all = Enum.map(controlled, &elem(&1, 0))
 
@@ -179,6 +223,10 @@ defmodule Preme.Effects.Departure do
     end
   end
 
+  @doc """
+  Refreshes a choose-and-move prompt with surviving `ids` and recalculated
+  `{minimum, maximum, suffix}`, or skips to `{:move, pids}` when nothing can be moved.
+  """
   def move(state, prompt, meta, pids, ids, {minimum, maximum, suffix}) do
     if ids == [] or maximum == 0 do
       {:move, pids}
@@ -201,7 +249,10 @@ defmodule Preme.Effects.Departure do
     end
   end
 
-  # Keep queued payers who left in the unpaid list for settlement (CR 800.4f).
+  @doc """
+  Removes `departed` and any non-live players from `branch.more_pids` and appends them to
+  `branch.unpaid_pids` so branch settlement treats them as unpaid (CR 800.4f).
+  """
   def prune_branch(state, branch, departed) do
     {live, dropped} = Enum.split_with(branch.more_pids, &(live?(state, &1) and &1 != departed))
     %{branch | more_pids: live, unpaid_pids: branch.unpaid_pids ++ dropped}
@@ -234,6 +285,12 @@ defmodule Preme.Effects.Departure do
 
   defp optional_candidates(state, pid, _, meta), do: controlled(state, pid, meta.candidates)
 
+  @doc """
+  Recomputes object candidates for an optional-cost prompt and prunes `meta.branch_acc`.
+
+  Marks the prompt owner `{:unpaid, player_id, branch}` if fewer than `meta.count` legal
+  candidates remain; otherwise refreshes the prompt with the updated candidate list.
+  """
   def optional_objects(state, prompt, meta, departed) do
     ids = optional_candidates(state, prompt.player_id, prompt.kind, meta)
     branch = prune_branch(state, meta.branch_acc, departed)
@@ -249,17 +306,29 @@ defmodule Preme.Effects.Departure do
     end
   end
 
+  @doc """
+  Refreshes an optional named-cost prompt when still legal (`true`), or returns
+  `{:declined, kind, {:unpaid, player_id, branch}}` when no longer payable (`false`).
+  """
   def named_cost(prompt, meta, branch, true),
     do: {:refresh, prompt, %{meta | branch_acc: branch}}
 
   def named_cost(prompt, meta, branch, false),
     do: {:declined, meta.kind, {:unpaid, prompt.player_id, branch}}
 
+  @doc """
+  Refreshes an optional named-move prompt when still legal (`true`), or returns
+  `{:declined, :move_zone, {:move, pids}}` when no longer possible (`false`).
+  """
   def named_move(prompt, meta, pids, true),
     do: {:refresh, prompt, %{meta | remaining_pids: pids}}
 
   def named_move(_prompt, _meta, pids, false), do: {:declined, :move_zone, {:move, pids}}
 
+  @doc """
+  Refreshes a choose-and-untap prompt with surviving `ids` (clamping `max` to
+  `meta.orig_max`), or returns `{:untap, pids}` when no candidates remain.
+  """
   def untap(_state, _prompt, _meta, pids, []), do: {:untap, pids}
 
   def untap(state, prompt, meta, pids, ids) do
@@ -277,9 +346,20 @@ defmodule Preme.Effects.Departure do
   defp candidate_field(%{kind: :discard}), do: :hand
   defp candidate_field(_), do: :candidates
 
+  @doc """
+  Builds the ordered option-tag list for an `:unless_player_acts` prompt (`legal` alternatives
+  followed by `default`).
+  """
   def unless_options(legal, default),
     do: Enum.map(legal, fn {alt, _} -> alt.option end) ++ [default.option]
 
+  @doc """
+  Refreshes either the top-level option prompt or the object-selection sub-prompt for an
+  `:unless_player_acts` choice.
+
+  If the player's previously selected alternative is no longer legal in `legal`, re-queues the
+  player onto `{:unless, [player_id | pids]}`.
+  """
   def unless_choice(prompt, %{legal_options: _} = meta, legal, pids) do
     options = unless_options(legal, meta.default_action)
     updated = %{meta | legal_alts: legal, legal_options: options, pending_players: pids}
@@ -298,6 +378,13 @@ defmodule Preme.Effects.Departure do
     end
   end
 
+  @doc """
+  Resolves a pending attachment prompt after a departure.
+
+  Applies `%Preme.Events.AttachPermanent{}` immediately when exactly one legal host remains,
+  refreshes the prompt when multiple hosts remain, or returns `:resume` when no legal
+  attachment pairs survive.
+  """
   def attach(_prompt, _meta, [_ | _] = srcs, [host]),
     do: {:apply, Enum.map(srcs, &%Events.AttachPermanent{object_id: &1, target_id: host})}
 
@@ -309,6 +396,9 @@ defmodule Preme.Effects.Departure do
 
   def attach(_, _, _, _), do: :resume
 
+  @doc """
+  Refreshes a `:may` confirmation prompt with the remaining live `pending_players`.
+  """
   def confirm(prompt, meta, pids),
     do: {:refresh, prompt, %{meta | pending_players: pids}}
 end

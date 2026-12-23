@@ -1,13 +1,60 @@
 defmodule Preme.IR.Validator do
   @moduledoc """
-  Total structural validator for canonical `Preme.IR.Op` ASTs, predicates,
-  target specs, continuous modifications, and compiled abilities (ported subset
-  of `Pie.IR.Validator`, D16 / D18).
+  Total structural validator for canonical PREME IR ASTs.
 
-  Rejects unknown ops, invalid mana types, non-positive literal counts,
-  domain-mismatched subjects, undeclared target slots, unknown keywords,
-  malformed costs, and any `{:mfa, _}` or `{:custom, _}` escape hatch—enforcing
-  zero silent no-ops.
+  Enforces a closed IR with zero silent no-ops and no arbitrary code-execution
+  escape hatches: every unknown constructor, malformed option map,
+  domain-mismatched subject, undeclared target slot, invalid mana/counter/zone
+  tag, non-positive literal count, or out-of-scope referent is rejected with
+  `{:error, reason}`.
+
+  ## Validated categories
+
+  - **Abilities** (`validate_ability/2`) — `:activated` (effect or modal,
+    including keyword-flagged activations), `:keyword`, `:triggered` (effect,
+    modal, multi-event `{:any_of, _}`, and `:state_trigger`), `:spell` (effect
+    or modal), `:static` (object- or player-scoped), `:static_group`,
+    `:enchant`, `:kicker`, `:conditional_flash_cost`,
+    `:conditional_flash_sacrifice`, `:cast_restriction`, `:flashback`,
+    `:bestow`, `:buyback`, `:dash`, `:morph`, `:disguise`, `:madness`,
+    `:suspend`, `:foretell`, `:plot`, `:cost_reduction`, `:additional_cost`
+    (single cost or multi-option choice), `:alternative_cost`,
+    `:cast_permission`, `:replacement` (self-ETB, self-turned-face-up, and
+    CR 614 static patterns), `:prevention` (CR 615), `:opening_hand`,
+    `:deck_rule`, and `:station_striation`.
+  - **Predicates and targets** (`validate_predicate/2`, `validate_target_spec/1`,
+    `validate_target_specs/1`, `validate_spell_target_budget/1`) — contextual
+    predicate modes (`:plain`, `:target_spec`, `:battlefield_objects`,
+    `:graveyard_objects`, `:trigger_filter`, `:cost_modifier`), positional slot
+    bounds, unique slot IDs, ordered cross-slot references, and per-face worst-case
+    positional slot budgets across `:spell` abilities.
+  - **Continuous modifications and layers** (`validate_modification/1`) —
+    Layers 2 through 7 (control, name, types/subtypes, colors, ability
+    removal/grants/protection, and power/toughness), `{:rule, _}` rule
+    modifications, and `{:player, _}` player keyword grants. Layer 1 copy
+    modifications are rejected (copy effects are validated as `:enter_as_copy`
+    replacement transforms or `:copy_of` token specs).
+  - **Keywords and costs** (`validate_keyword/1`, `validate_cost_list/1`,
+    `validate_cost_element/1`, `validate_spell_cost_list/1`,
+    `validate_ward_cost_list/1`, `validate_optional_cost_list/2`) — bare and
+    parameterized keywords, activated/spell/ward/optional/cycling/turn-face-up
+    costs, duplicate-cost checks via `Preme.CostLimits`, and face-up restrictions
+    via `Preme.TurnFaceUpCost`.
+  - **Effects, subjects, values, and conditions** (`validate_effect/3`,
+    `validate_subject_expr/4`, `validate_player_subject_expr/4`,
+    `validate_object_subject_expr/4`, `validate_value_expr/4`,
+    `validate_cond_expr/4`, `validate_reflexive_body/2`) — scope classification
+    via `Preme.IR.EffectScope`, lexical variable kinds (`:events`, `:objects`,
+    `:int`), delayed-trigger tracked scopes, `:divided` alignment, player-only
+    controller slot references, and trigger/grantor referent checks via
+    `Preme.IR.TriggerReferences`.
+
+  ## Manifest introspection
+
+  Uses `Preme.Templates.ClauseRecorder` and exports `manifest_tables/0` and
+  `supported_keywords/0` so `Preme.Templates.Manifest` and
+  `Preme.Templates.ManifestGaps` can cross-check validator vocabularies against
+  template loading and slot parsing tables.
   """
 
   # Lexical variables have atom names. The delayed scope must never alias one.
@@ -239,7 +286,13 @@ defmodule Preme.IR.Validator do
     :snow_swampwalk
   ]
 
-  @doc "Returns the closed list of supported keyword atoms."
+  @doc """
+  Returns the closed list of bare keyword atoms accepted by `validate_keyword/1`.
+
+  Parameterized keywords (such as `{:ward, costs}`, `{:crew, n}`, and
+  `{:protection, quality}`) are validated as tuples rather than appearing in
+  this list.
+  """
   @spec supported_keywords() :: [atom()]
   def supported_keywords, do: @keyword_atoms
 
@@ -254,8 +307,11 @@ defmodule Preme.IR.Validator do
   ]
 
   @doc """
-  Returns the closed lookup tables used by `Preme.IR.Validator` for mechanical
-  manifest gap detection against `Preme.Templates.Loader` and `Slots`.
+  Returns a map of the closed vocabulary tables defined in this module.
+
+  Consumed by `Preme.Templates.Manifest` and `Preme.Templates.ManifestGaps` to
+  detect vocabulary drift against `Preme.Templates.Loader` and
+  `Preme.Templates.Slots`.
   """
   @spec manifest_tables() :: map()
   def manifest_tables do
@@ -281,7 +337,28 @@ defmodule Preme.IR.Validator do
     }
   end
 
-  @doc "Validates a compiled ability map."
+  # --- Ability validation ---
+
+  @doc """
+  Validates a compiled ability map.
+
+  Accepts every supported ability `:kind`: `:activated`, `:keyword`,
+  `:triggered` (effect or modal), `:spell` (effect or modal), `:static`
+  (object- or player-scoped), `:static_group`, `:enchant`, `:kicker`,
+  `:conditional_flash_cost`, `:conditional_flash_sacrifice`, `:cast_restriction`,
+  `:flashback`, `:bestow`, `:buyback`, `:dash`, `:morph`, `:disguise`,
+  `:madness`, `:suspend`, `:foretell`, `:plot`, `:cost_reduction`,
+  `:additional_cost`, `:alternative_cost`, `:cast_permission`, `:replacement`,
+  `:prevention`, `:opening_hand`, `:deck_rule`, and `:station_striation`.
+
+  ## Options
+
+  - `:allow_grantor?` (`boolean()`, default `false`) — permits `:grantor`
+    object and cost references inside abilities granted by another permanent
+    (for example, via `{:layer6, {:grant_ability, ability}}`).
+
+  Returns `:ok` or `{:error, reason}`.
+  """
   @spec validate_ability(term(), keyword()) :: :ok | {:error, term()}
   def validate_ability(ab, opts \\ []) do
     do_validate_ability(ab, Keyword.get(opts, :allow_grantor?, false))
@@ -397,9 +474,9 @@ defmodule Preme.IR.Validator do
     end
   end
 
-  # CR 613.10 / CR 613.11: A static ability scoped to players (`{:player, :you | :opponents}`)
-  # carries player modifications (`{:player, _}`) or player-scoped rule statics
-  # (`:cost_reduction`, `:alt_cost_permission`).
+  # CR 613.10 / CR 613.11: A static ability scoped to players
+  # (`{:player, :you | :opponents | :all}`) carries only player-scoped
+  # modifications (`{:player, _}` grants or player-scoped `{:rule, _}` statics).
   defp do_validate_ability(
          %{kind: :static, filter: {:player, who}, modifications: mods} = ab,
          allow_grantor?
@@ -659,7 +736,7 @@ defmodule Preme.IR.Validator do
     {:error, {:unsupported_turned_face_up_replacement, rw, ab}}
   end
 
-  # CR 614.1 / CR 615.1: static replacement and prevention abilities.
+  # CR 614.1 / CR 615.1: Static replacement and prevention abilities.
   defp do_validate_ability(
          %{kind: kind, pattern: pattern, modification: modification} = ab,
          allow_grantor?
@@ -689,8 +766,8 @@ defmodule Preme.IR.Validator do
        when is_binary(name) and byte_size(name) > 0,
        do: :ok
 
-  # CR 100.2a: a card may set a finite copy limit of its own ("A deck can have up to N cards
-  # named <itself>."). The limit is the card's own text, never the default four.
+  # CR 100.2a: A card may override the four-copy deck limit with a finite cap of
+  # its own ("A deck can have up to N cards named <itself>.").
   defp do_validate_ability(
          %{kind: :deck_rule, rule: {:max_in_deck, name, limit}},
          _allow_grantor?
@@ -763,7 +840,20 @@ defmodule Preme.IR.Validator do
     end
   end
 
-  @doc "Validates a closed `Preme.Predicate` AST."
+  # --- Predicate and target validation ---
+
+  @doc """
+  Validates a closed `Preme.Predicate` AST in `:plain` context.
+
+  Context-restricted predicates (such as `:single_target`, `:was_dealt_damage`,
+  `:not_in_slot`, `:dealt_damage_by_self_this_turn`, `:put_in_graveyard_this_turn`,
+  and slot-bound references like `{:controller, {:slot, id}}`) are rejected here
+  and only accepted through their contextual entry points (target specs, zone
+  object queries, trigger filters, or cost modifiers).
+
+  When `root` is non-nil, it is attached as diagnostic context in returned
+  `{:error, reason}` tuples.
+  """
   @spec validate_predicate(term(), term()) :: :ok | {:error, term()}
   def validate_predicate(pred, root \\ nil), do: do_validate_predicate(pred, root, :plain)
 
@@ -796,7 +886,7 @@ defmodule Preme.IR.Validator do
   defp do_validate_predicate({:subtype, s}, _root, _mode) when is_binary(s) and byte_size(s) > 0,
     do: :ok
 
-  # CR 614.12a: a subtype chosen as the source entered ("of the chosen type").
+  # CR 614.12a: A subtype chosen as the source entered ("of the chosen type").
   defp do_validate_predicate({:subtype, {:chosen, :creature_type}}, _root, _mode), do: :ok
   defp do_validate_predicate({:supertype, st}, _root, _mode) when st in @supertypes, do: :ok
   defp do_validate_predicate({:color, c}, _root, _mode) when c in @card_colors, do: :ok
@@ -806,9 +896,9 @@ defmodule Preme.IR.Validator do
   defp do_validate_predicate({:controller, rel}, _root, _mode)
        when rel in [:you, :opponent, :triggering_player], do: :ok
 
-  # CR 608.2b / CR 601.2c: `{:controller, {:slot, id}}` is only valid in target-bearing
-  # `:battlefield` object queries and cross-slot `TargetSpec` filters (never in statics,
-  # enchant filters, replacements, library/hand/graveyard queries).
+  # CR 608.2b / CR 601.2c: `{:controller, {:slot, id}}` is only valid in
+  # target-bearing `:battlefield` object queries and cross-slot `TargetSpec`
+  # filters (never in statics, enchant filters, replacements, or other zones).
   defp do_validate_predicate({:controller, {:slot, id}}, root, mode)
        when is_atom(id) and mode in [:battlefield_objects, :target_spec] do
     if id in TargetSpec.slot_ids(),
@@ -927,7 +1017,16 @@ defmodule Preme.IR.Validator do
   defp predicate_error(tag, val, nil), do: {:error, {tag, val}}
   defp predicate_error(tag, val, root), do: {:error, {tag, val, root}}
 
-  @doc "Validates a single `%Preme.TargetSpec{}`."
+  @doc """
+  Validates a single `%Preme.TargetSpec{}` (CR 115.1).
+
+  Checks that `:id` is a valid positional slot in `Preme.TargetSpec.slot_ids/0`,
+  `:filter` is valid in `:target_spec` predicate context, `:count` is a
+  well-formed target count (positive integer, `{:up_to, n}`, `{:range, min, max}`,
+  or `{:if_kicked, kicked, base}`), `:constraint` is `nil`,
+  `:different_controllers`, or `:same_zone` (requiring an object-only filter),
+  and `:divide` is `nil`, `:x`, or a positive integer.
+  """
   @spec validate_target_spec(term()) :: :ok | {:error, term()}
   def validate_target_spec(
         %TargetSpec{id: id, filter: filter, count: count, constraint: constraint, divide: divide} =
@@ -951,7 +1050,15 @@ defmodule Preme.IR.Validator do
 
   def validate_target_spec(other), do: {:error, {:invalid_target_spec, other}}
 
-  @doc "Validates a list of `%Preme.TargetSpec{}` entries with unique slot IDs and well-ordered cross-slot predicates."
+  @doc """
+  Validates a proper list of `%Preme.TargetSpec{}` entries.
+
+  In addition to validating each entry via `validate_target_spec/1`, enforces
+  that all slot IDs are unique and that every cross-slot predicate reference
+  (`:not_in_slot`, `:attached_to_slot`, `:controller` slot) refers to an earlier
+  slot in declaration order—with `{:controller, {:slot, id}}` further requiring
+  that the referenced slot can match a player (CR 601.2c).
+  """
   @spec validate_target_specs(term()) :: :ok | {:error, term()}
   def validate_target_specs(specs) when is_list(specs) do
     if List.improper?(specs) do
@@ -1008,7 +1115,19 @@ defmodule Preme.IR.Validator do
     end) || :ok
   end
 
-  @doc "Validates a single continuous-effect modification."
+  # --- Continuous-effect modifications ---
+
+  @doc """
+  Validates a single continuous-effect modification in floating `:effect` scope
+  (CR 613).
+
+  Supports Layer 2 control changes, Layer 3 name changes, Layer 4 type/subtype
+  changes, Layer 5 color changes, Layer 6 ability removal, keyword/ability
+  grants, and protection grants, Layer 7b/7c power/toughness changes, `{:rule, _}`
+  rule modifications, and `{:player, _}` player keyword grants. Layer 1 copy
+  modifications and `:static`-only modifications (such as Layer 7a CDAs and
+  scaled Layer 7c modifiers) are rejected here.
+  """
   @spec validate_modification(term()) :: :ok | {:error, term()}
   def validate_modification(mod), do: validate_modification(mod, :effect, nil)
 
@@ -1211,7 +1330,7 @@ defmodule Preme.IR.Validator do
        ),
        do: :ok
 
-  # CR 613.1b: Control-changing effects.
+  # CR 613.1b: Layer 2 control-changing effects.
   defp validate_modification({:layer2, {:set_controller, :source_controller}}, _scope, _slots),
     do: :ok
 
@@ -1222,8 +1341,8 @@ defmodule Preme.IR.Validator do
        when not is_nil(pid),
        do: :ok
 
-  # Target slot / player subject controllers are only resolved when a spell or ability
-  # registers a floating continuous effect (never inside static or entering-effect mods).
+  # Target-slot and player-subject controllers are resolved when a spell or
+  # ability registers a floating continuous effect (`:effect` scope only).
   defp validate_modification({:layer2, {:set_controller, {:slot, id}}} = mod, :effect, slots)
        when is_atom(id) do
     cond do
@@ -1247,12 +1366,12 @@ defmodule Preme.IR.Validator do
     end
   end
 
-  # CR 612.8: Name-setting.
+  # CR 612.8: Layer 3 name-setting effects.
   defp validate_modification({:layer3, {:set_name, name}}, _scope, _slots)
        when is_binary(name) and name != "",
        do: :ok
 
-  # CR 205.1a–b: Type changes.
+  # CR 205.1a–b / CR 613.1d: Layer 4 type and subtype changes.
   defp validate_modification({:layer4, {:type_change, spec}}, _scope, _slots) when is_map(spec) do
     with :ok <- validate_type_part(Map.get(spec, :card_types, :keep), &(&1 in @card_types)),
          :ok <-
@@ -1277,7 +1396,7 @@ defmodule Preme.IR.Validator do
     end
   end
 
-  # CR 613.1e: Color changes (`[]` = colorless).
+  # CR 613.1e: Layer 5 color changes (`[]` represents colorless).
   defp validate_modification({:layer5, {:set_colors, colors}}, _scope, _slots)
        when is_list(colors) do
     if not List.improper?(colors) and Enum.all?(colors, &(&1 in @card_colors)) and
@@ -1286,7 +1405,7 @@ defmodule Preme.IR.Validator do
        else: {:error, {:invalid_colors, colors}}
   end
 
-  # CR 613.1f: Ability removal and granted abilities.
+  # CR 613.1f: Layer 6 ability removal and granted abilities.
   defp validate_modification({:layer6, :lose_all_abilities}, _scope, _slots), do: :ok
   defp validate_modification({:layer6, :grant_madness_equal_mana_cost}, _scope, _slots), do: :ok
 
@@ -1321,13 +1440,13 @@ defmodule Preme.IR.Validator do
   defp validate_modification({:layer6, {:grant_ability, ability}}, _scope, _slots),
     do: {:error, {:ungrantable_ability, ability}}
 
-  # CR 613.4b: Base power and toughness.
+  # CR 613.4b: Layer 7b base power and toughness.
   defp validate_modification({:layer7b, {:set_base_pt, {p, t}}}, _scope, _slots)
        when is_integer(p) and is_integer(t) and p >= 0 and t >= 0,
        do: :ok
 
-  # CR 613.1f / CR 702.16n: Static protection from quality list with Aura self-exemption,
-  # or protection from the source permanent's chosen color (with optional Aura self-exemption).
+  # CR 613.1f / CR 702.16n: Layer 6 static protection from a quality list with
+  # Aura self-exemption, or protection from the source permanent's chosen color.
   defp validate_modification({:layer6, {:grant_protection, preds, :exempt_self}}, _scope, _slots)
        when is_list(preds) and preds != [] do
     if List.improper?(preds) do
@@ -1341,7 +1460,7 @@ defmodule Preme.IR.Validator do
        when mode in [:normal, :exempt_self],
        do: :ok
 
-  # CR 613.10 / CR 702.11c / CR 702.16a / CR 702.18a: Keywords players can have (hexproof, shroud, protection).
+  # CR 613.10 / CR 702.11c / CR 702.16a / CR 702.18a: Keywords players can have.
   defp validate_modification({:player, {:grant_keyword, kw}}, _scope, _slots)
        when kw in [:hexproof, :shroud],
        do: :ok
@@ -1349,7 +1468,9 @@ defmodule Preme.IR.Validator do
   defp validate_modification({:player, {:grant_keyword, {:protection, pred}}}, _scope, _slots),
     do: validate_predicate(pred)
 
-  # CR 613.1a: no Foundations effect makes an existing object a copy; layer 1 is rejected.
+  # CR 613.1a: Layer 1 copy effects are not represented as continuous-effect
+  # modifications; copy effects are validated as `:enter_as_copy` replacement
+  # transforms or `:copy_of` token specs.
   defp validate_modification(other, _scope, _slots),
     do: {:error, {:unsupported_modification, other}}
 
@@ -1364,7 +1485,18 @@ defmodule Preme.IR.Validator do
 
   defp validate_type_part(other, _ok?), do: {:error, {:invalid_type_change_part, other}}
 
-  @doc "Validates a keyword atom or parameterized keyword tuple."
+  # --- Keywords and costs ---
+
+  @doc """
+  Validates a bare keyword atom (see `supported_keywords/0`) or parameterized
+  keyword tuple (such as `{:ward, costs}`, `{:hexproof_from, pred}`,
+  `{:protection, quality}`, `{:crew, n}`, `{:squad, cost}`,
+  `{:offspring, cost}`, and numeric keyword parameters).
+
+  Bare atoms for cost-bearing or parameterized keywords that are only valid in
+  `{:keyword, kw}` predicate queries (such as `:cycling` and `:morph`) are
+  rejected here.
+  """
   @spec validate_keyword(term()) :: :ok | {:error, term()}
   def validate_keyword(kw) when kw in @keyword_atoms, do: :ok
   def validate_keyword({:hexproof_from, pred}), do: validate_predicate(pred)
@@ -1397,9 +1529,9 @@ defmodule Preme.IR.Validator do
   def validate_keyword({:protection, pred}), do: validate_predicate(pred)
   def validate_keyword(other), do: {:error, {:unsupported_keyword, other}}
 
-  # CR 702.29 / 702.30 / 702.84 / 702.24 / 702.141 / 702.49 / 702.54: Parameterized keyword
-  # abilities may be queried via `{:keyword, kw}` predicates, but bare atoms are never valid
-  # in keyword grants.
+  # CR 702: Cost-bearing and parameterized keyword abilities may be queried by
+  # bare atom in `{:keyword, kw}` predicates, but bare atoms are never valid in
+  # keyword grants (`validate_keyword/1`).
   defp validate_queryable_keyword(kw)
        when kw in [
               :cycling,
@@ -1460,7 +1592,14 @@ defmodule Preme.IR.Validator do
   defp forbidden_cycling_cost_element?({:remove_counters, :self, _, _}), do: true
   defp forbidden_cycling_cost_element?(_), do: false
 
-  @doc "Validates a list of optional Ward cost elements (mana and pay-life only)."
+  @doc """
+  Validates a non-empty cost list for `:ward` keywords (CR 702.21a) and
+  `:counter_unless_pays` effects.
+
+  Permits only non-X mana costs (`{:mana, cost}`) and positive life payments
+  (`{:pay_life, n}`), then checks duplicate-cost limits via
+  `Preme.CostLimits.check/2`.
+  """
   @spec validate_ward_cost_list(term()) :: :ok | {:error, term()}
   def validate_ward_cost_list(costs) when is_list(costs) and costs != [] do
     if List.improper?(costs) do
@@ -1481,7 +1620,22 @@ defmodule Preme.IR.Validator do
   defp validate_ward_cost_element({:pay_life, n}) when is_integer(n) and n > 0, do: :ok
   defp validate_ward_cost_element(other), do: {:error, {:unsupported_ward_cost_element, other}}
 
-  @doc "Validates a list of optional `:may_pay_cost` cost elements for reflexive or branch mode."
+  @doc """
+  Validates a non-empty cost list for `:may_pay_cost` effects (and cumulative
+  upkeep unit costs in `:branch` mode).
+
+  ## Modes
+
+  - `:reflexive` (default) — permits activated mana costs (including `:X`),
+    positive life or energy payments, and random discard.
+  - `:branch` — permits single-element `{:discard, pred, count}` or
+    `{:sacrifice, pred, count}`, or lists of non-X mana costs (or `:chosen_x`),
+    positive life or energy payments, random discard, and self counter
+    additions.
+
+  Multi-element lists are checked for duplicate cost clauses via
+  `Preme.CostLimits.check/2`.
+  """
   @spec validate_optional_cost_list(term(), :reflexive | :branch) :: :ok | {:error, term()}
   def validate_optional_cost_list(costs, mode \\ :reflexive)
 
@@ -1564,7 +1718,16 @@ defmodule Preme.IR.Validator do
   defp validate_branch_optional_cost_element(other),
     do: {:error, {:unsupported_optional_cost_element, other}}
 
-  @doc "Validates a list of spell cost elements (`:flashback`, `:additional_cost`, `:alternative_cost`, `:cast_permission`)."
+  @doc """
+  Validates a non-empty list of spell cost elements used by `:flashback`,
+  `:bestow`, `:buyback`, `:madness`, `:morph`, `:disguise`,
+  `:additional_cost`, `:alternative_cost`, and `:cast_permission` abilities.
+
+  Permits activated mana costs, positive life payments, sacrifice, discard,
+  random discard, bounce, graveyard or permanent exile, hand reveal, counter
+  addition to other permanents, and counter removal among permanents, subject
+  to `Preme.CostLimits.check/2`.
+  """
   @spec validate_spell_cost_list(term()) :: :ok | {:error, term()}
   def validate_spell_cost_list(costs) when is_list(costs) and costs != [] do
     if List.improper?(costs) do
@@ -1652,7 +1815,11 @@ defmodule Preme.IR.Validator do
   defp validate_spell_cost_element(other),
     do: {:error, {:unsupported_spell_cost_element, other}}
 
-  @doc "Validates a list of activated ability cost elements."
+  @doc """
+  Validates a non-empty proper list of activated ability cost elements
+  (CR 602.1) via `validate_cost_element/1` and enforces duplicate-cost limits
+  via `Preme.CostLimits.check/2`.
+  """
   @spec validate_cost_list(term()) :: :ok | {:error, term()}
   def validate_cost_list(costs) when is_list(costs) and costs != [] do
     if List.improper?(costs) do
@@ -1666,7 +1833,11 @@ defmodule Preme.IR.Validator do
 
   def validate_cost_list(other), do: {:error, {:invalid_cost_list, other}}
 
-  @doc "Validates a single cost element."
+  @doc """
+  Validates a single activated ability cost element (tap, sacrifice, exile,
+  bounce, discard, counter addition or removal, loyalty delta, life or energy
+  payment, hand reveal, unblocked-attacker bounce, `:unpayable`, or mana cost).
+  """
   @spec validate_cost_element(term()) :: :ok | {:error, term()}
   def validate_cost_element(:tap), do: :ok
   def validate_cost_element({:sacrifice, :self}), do: :ok
@@ -1743,10 +1914,24 @@ defmodule Preme.IR.Validator do
 
   def validate_cost_element(other), do: {:error, {:unsupported_cost_element, other}}
 
+  # --- Effect AST validation ---
+
   @doc """
-  Validates a canonical `Preme.IR.Op.t()` effect AST (rejects `nil` — no silent
-  no-ops). `allowed_slots` is a `MapSet` or list of declared target slot atoms
-  that `{:slot, id}` references may name.
+  Validates a canonical `Preme.IR.Op` effect AST (rejecting `nil` and any
+  unrecognized constructor so there are no silent no-ops).
+
+  First verifies that `Preme.IR.EffectScope.classify/1` recognizes the effect
+  form, then validates all operands, nested predicates, option maps, durations,
+  target slot references, and lexical bindings.
+
+  ## Parameters
+
+  - `effect` — canonical effect tuple (or `:end_turn`).
+  - `allowed_slots` — `MapSet` or list of declared target slot atoms permitted
+    in `{:slot, id}` references (defaults to an empty `MapSet`).
+  - `bound_vars` — map of in-scope lexical bindings (`:events` from `:let`,
+    `:objects` from `:let_objects`, `:int` from `:let_int`, plus the internal
+    tracked-object marker inside delayed triggers).
   """
   @spec validate_effect(term(), MapSet.t(atom()) | [atom()], %{
           optional(atom()) => :events | :objects
@@ -1992,7 +2177,7 @@ defmodule Preme.IR.Validator do
     end
   end
 
-  # CR 707.2 / CR 707.9: a token that's a copy of an object (optionally with copiable exceptions).
+  # CR 707.2 / CR 707.9: A token copy of an object (optionally with copiable exceptions).
   defp do_validate_effect({:create_token, subj, {:copy_of, obj_subj}, amt} = eff, slots, vars) do
     with :ok <- validate_player_subject_expr(subj, eff, slots, vars),
          :ok <- validate_object_subject_expr(obj_subj, eff, slots, vars) do
@@ -2250,7 +2435,8 @@ defmodule Preme.IR.Validator do
          :ok <- validate_optional_cost_list(costs, :reflexive),
          :ok <- validate_target_specs(body_targets),
          :ok <- validate_trigger_referents(body_targets, @no_trigger_refs, eff),
-         # Reflexive triggers resolve later in a fresh VM env (no outer :let vars or trigger referents).
+         # CR 603.12: Reflexive triggers resolve later in a fresh VM env
+         # (no outer `:let` variables or trigger referents).
          :ok <- validate_effect(body_eff, slot_set(body_targets), %{}),
          :ok <- validate_divided_refs(body_eff, body_targets, eff),
          :ok <- validate_controller_slot_refs(body_eff, body_targets, eff) do
@@ -2258,7 +2444,7 @@ defmodule Preme.IR.Validator do
     end
   end
 
-  # Only a single payer can bind a single X for a non-reflexive paid branch.
+  # Only a single payer (`:controller`) can bind a single `:X` for a non-reflexive paid branch.
   defp do_validate_effect(
          {:may_pay_cost, :controller, [{:mana, %{X: 1} = mana}],
           %{if_paid: paid_op, if_not_paid: nil, bind_x?: true} = branch},
@@ -2289,7 +2475,7 @@ defmodule Preme.IR.Validator do
     end
   end
 
-  # CR 118.12a / CR 101.4: Multi-alternative "unless" choice per player.
+  # CR 118.12a / CR 101.4: Multi-alternative "unless" choice evaluated per player.
   defp do_validate_effect(
          {:unless_player_acts, player_subj,
           %{option: def_opt, kind: :lose_life, amount: amt} = def_act, alternatives} = eff,
@@ -2603,11 +2789,12 @@ defmodule Preme.IR.Validator do
     end
   end
 
-  # CR 603.7: a delayed triggered ability; its body was compiled in its own target scope.
   defp do_validate_effect({:sacrifice_by_controller, subj} = eff, slots, vars) do
     validate_object_subject_expr(subj, eff, slots, vars)
   end
 
+  # CR 603.7: Delayed triggered abilities; each body is validated in its own
+  # target scope while outer `:let_int` bindings remain available.
   defp do_validate_effect(
          {:create_delayed_trigger, %{event: :cast_spell} = spec} = eff,
          _slots,
@@ -2756,7 +2943,7 @@ defmodule Preme.IR.Validator do
     end
   end
 
-  # CR 106.6a / CR 605.1a: mana that creates a delayed trigger on being spent.
+  # CR 106.6a / CR 605.1a: Mana production that creates a delayed trigger when spent.
   defp do_validate_effect({:add_mana_tracked, mana, mult, spec} = eff, slots, vars)
        when is_map(mana) and not is_struct(mana) do
     with true <-
@@ -2768,7 +2955,7 @@ defmodule Preme.IR.Validator do
     end
   end
 
-  # CR 707.10: copy a spell (the one that triggered the ability), optionally N times.
+  # CR 707.10: Copy the triggering spell, optionally N times or with new targets.
   defp do_validate_effect({:copy_spell, :triggering_object, opts} = eff, slots, vars)
        when is_map(opts) and not is_struct(opts) do
     extra = Map.keys(opts) -- [:new_targets?, :count]
@@ -2796,7 +2983,7 @@ defmodule Preme.IR.Validator do
     validate_player_subject_expr(subj, eff, slots, vars)
   end
 
-  # CR 701.26a: Tap / Untap.
+  # CR 701.26a: Tap and untap effects.
   defp do_validate_effect({:tap, subj} = eff, slots, vars) do
     validate_object_subject_expr(subj, eff, slots, vars)
   end
@@ -2917,7 +3104,18 @@ defmodule Preme.IR.Validator do
   defp validate_grant_play_permission_choose(choose, eff),
     do: {:error, {:invalid_grant_play_permission_choose, choose, eff}}
 
-  @doc "Validates any `SubjectExpr`."
+  # --- Subject, value, and condition expressions ---
+
+  @doc """
+  Validates a `SubjectExpr` in either the player or object domain.
+
+  Accepts player atoms, `{:players_matching, scope, player_cond}`, object
+  atoms, declared `{:slot, id}` references, `{:controller_of | :owner_of, inner}`,
+  `{:objects_in, zone, pred}`, `{:created_tokens, {:var, k}}`, `{:tracked, idx}`
+  (inside delayed triggers with tracked objects), `{:linked_exiled, :self}`,
+  `{:exclude_var, inner, {:var, k}}`, and `{:var, k}` bound via `:let` or
+  `:let_objects`.
+  """
   @spec validate_subject_expr(term(), term(), MapSet.t(atom()), map()) :: :ok | {:error, term()}
   def validate_subject_expr(expr, root \\ nil, allowed_slots \\ MapSet.new(), bound_vars \\ %{})
 
@@ -3006,7 +3204,13 @@ defmodule Preme.IR.Validator do
   def validate_subject_expr(other, root, _slots, _vars),
     do: {:error, {:unsupported_subject, other, root}}
 
-  @doc "Validates a player-domain `SubjectExpr` (cannot resolve to an object like `:self`)."
+  @doc """
+  Validates a player-domain `SubjectExpr`.
+
+  Rejects object-only subjects (such as `:self` or `{:objects_in, _, _}`),
+  accepting player atoms, `{:players_matching, scope, player_cond}`, declared
+  `{:slot, id}` references, and `{:controller_of | :owner_of, object_subj}`.
+  """
   @spec validate_player_subject_expr(term(), term(), MapSet.t(atom()), map()) ::
           :ok | {:error, term()}
   def validate_player_subject_expr(
@@ -3036,7 +3240,16 @@ defmodule Preme.IR.Validator do
   def validate_player_subject_expr(other, root, _slots, _vars),
     do: {:error, {:non_player_subject, other, root}}
 
-  @doc "Validates an object-domain `SubjectExpr`."
+  @doc """
+  Validates an object-domain `SubjectExpr`.
+
+  Rejects player-only subjects (such as `:controller` or `:each_opponent`),
+  accepting object atoms, declared `{:slot, id}` references,
+  `{:objects_in, zone, pred}`, `{:created_tokens, {:var, k}}`, delayed-trigger
+  `{:tracked, idx}`, `{:linked_exiled, :self}`,
+  `{:exclude_var, inner, {:var, k}}`, and `{:var, k}` bound via `:let` or
+  `:let_objects`.
+  """
   @spec validate_object_subject_expr(term(), term(), MapSet.t(atom()), map()) ::
           :ok | {:error, term()}
   def validate_object_subject_expr(
@@ -3173,7 +3386,18 @@ defmodule Preme.IR.Validator do
   defp validate_singular_object_subject_expr(other, root, _slots, _vars),
     do: {:error, {:non_singular_object_subject, other, root}}
 
-  @doc "Validates a `ValueExpr`."
+  @doc """
+  Validates a `ValueExpr` (integer-valued IR expression).
+
+  Accepts integer literals, `:x`, `{:entry_copy_count, id}`, unary negation,
+  binary arithmetic (`:add`, `:sub`, `:mul`, `:min`, `:max`), conditional
+  expressions (`{:if, cond, a, b}`), object stats and counter counts, player
+  life queries, subject counts and stat aggregations (`:sum_stat`, `:max_stat`,
+  `:count_distinct`, `:count_card_types`), `:let` event aggregations
+  (`:count_destroyed`, `:count_moved`, `:sum_life_lost`, `:sum_excess_damage`,
+  `:sum_moved_stat`), `:let_int` variable references (`{:var_int, k}`),
+  turn/event counters, last-known counter counts, and cast-history queries.
+  """
   @spec validate_value_expr(term(), term(), MapSet.t(atom()), map()) :: :ok | {:error, term()}
   def validate_value_expr(expr, root \\ nil, slots \\ MapSet.new(), bound_vars \\ %{})
   def validate_value_expr(n, _root, _slots, _vars) when is_integer(n), do: :ok
@@ -3317,7 +3541,19 @@ defmodule Preme.IR.Validator do
   def validate_value_expr(other, root, _slots, _vars),
     do: {:error, {:unsupported_value_expr, other, root}}
 
-  @doc "Validates a `CondExpr`."
+  @doc """
+  Validates a `CondExpr` (boolean IR expression, or `nil` for an absent
+  optional condition).
+
+  Accepts boolean literals, cast/cost predicates (`:paid_cost?`, `:was_cast`,
+  `:was_cast_from_hand`, `:was_foretold?`, `:mana_spent_to_cast`,
+  `:cast_from_zone`, `:is_suspended`), turn-timing predicates, numeric
+  comparisons (`{:cmp, op, a, b}`), boolean connectives (`:and`, `:or`, `:not`),
+  turn-history and player checks, live and last-known object matches
+  (`:exists`, `:matches`, `:lki_matches`, `:targets_match`, `:evolve_larger`,
+  `:not_renowned`), and `:let` event predicates (`:moved_matches?`,
+  `:player_sacrificed?`).
+  """
   @spec validate_cond_expr(term(), term(), MapSet.t(atom()), map()) :: :ok | {:error, term()}
   def validate_cond_expr(expr, root \\ nil, slots \\ MapSet.new(), bound_vars \\ %{})
   def validate_cond_expr(nil, _root, _slots, _vars), do: :ok
@@ -3381,18 +3617,18 @@ defmodule Preme.IR.Validator do
     validate_subject_expr(subj, root, slots, vars)
   end
 
-  # CR 608.2h / CR 611.3a: Live-object characteristic/status test (e.g. "as long as it's attacking",
-  # "If that creature is a Cat").
+  # CR 608.2h / CR 611.3a: Live-object characteristic or status test
+  # (for example, "as long as it's attacking" or "if that creature is a Cat").
   def validate_cond_expr({:matches, subj, pred}, root, slots, vars) do
     with :ok <- validate_object_subject_expr(subj, root, slots, vars) do
       validate_predicate(pred, root)
     end
   end
 
-  # CR 603.10a: a test of an object's last-known characteristics (`:self` or `:triggering_object`).
   def validate_cond_expr(expr, _root, _slots, _vars) when expr in [:evolve_larger, :not_renowned],
     do: :ok
 
+  # CR 603.10a: Test of an object's last-known characteristics (`:self` or `:triggering_object`).
   def validate_cond_expr({:lki_matches, subj, pred}, root, slots, vars) do
     with :ok <- validate_object_subject_expr(subj, root, slots, vars) do
       validate_predicate(pred, root)
@@ -3457,7 +3693,7 @@ defmodule Preme.IR.Validator do
   defp validate_player_cond(other, root),
     do: {:error, {:unsupported_player_cond, other, root}}
 
-  # --- Helpers ---
+  # --- Target, modification, and trigger helpers ---
 
   defp validate_slot_ref(id, root, slots) do
     cond do
@@ -3717,11 +3953,13 @@ defmodule Preme.IR.Validator do
 
   @doc """
   Validates that all `:spell` abilities on a card face fit within
-  `length(TargetSpec.slot_ids())` in their worst case, and that at most one
-  modal `:spell` ability appears on a face.
+  `length(Preme.TargetSpec.slot_ids())` positional target slots in the worst
+  case, and that at most one modal `:spell` ability appears on the face.
 
-  Aura `:enchant` uses the dedicated `:enchant` slot (separate from positional
-  `TargetSpec.slot_ids/0`) and is not debited from this positional budget.
+  Aura `:enchant` abilities use a dedicated `:enchant` slot outside
+  `Preme.TargetSpec.slot_ids/0` and are not counted against this budget.
+  Expects modal abilities' `:modes` entries to be `%Preme.ModeSpec{}` structs
+  (normally called after per-ability `validate_ability/2`).
   """
   @spec validate_spell_target_budget([map()]) :: :ok | {:error, term()}
   def validate_spell_target_budget(abilities) when is_list(abilities) do
@@ -3772,7 +4010,7 @@ defmodule Preme.IR.Validator do
 
   # Modal abilities carry targets strictly inside their `%ModeSpec{targets: ...}`
   # entries; multi-paragraph modal spells represent prefix/suffix paragraphs as
-  # separate `:spell` abilities, and Auras use `kind: :enchant` (zero silent no-ops).
+  # separate `:spell` abilities, and Auras use `kind: :enchant`.
   defp validate_no_unsupported_modal_target_fields(root) do
     phantom_keys =
       Enum.filter(
@@ -4057,9 +4295,9 @@ defmodule Preme.IR.Validator do
     end
   end
 
-  # A delayed trigger's body is validated against its actual delayed trigger event:
+  # A delayed trigger's body is validated against its triggering event's referents:
   #   - `:cast_spell` yields `:triggering_object`, `:triggering_player`, and `cast_seq`
-  #   - `:mana_spent` (`%Events.SpendMana{}`) yields only `:triggering_object` (the paid spell)
+  #   - `:mana_spent` yields only `:triggering_object` (the spell paid for with that mana)
   defp validate_delayed_spec(spec, event_kind, root, int_vars \\ %{})
 
   defp validate_delayed_spec(
@@ -4124,12 +4362,14 @@ defmodule Preme.IR.Validator do
   defp validate_delayed_spec(other, _event_kind, root, _int_vars),
     do: {:error, {:invalid_delayed_trigger, other, root}}
 
-  # --- CR 614 / CR 615 patterns and modifications ---
+  # --- CR 614 / CR 615 replacement patterns and modifications ---
 
-  # `scope` is `:static` for a replacement ability of a permanent and `:floating` for an
-  # effect a resolving spell or ability creates. Only a floating effect has affected
-  # objects (its `affected_object_ids`), so `:affected` is refused in a static pattern,
-  # where it could never match (no silent no-ops).
+  # Internal CR 614 / CR 615 replacement-pattern validator (exposed for direct
+  # unit testing and manifest clause recording). `scope` is `:static` for a
+  # permanent's replacement ability and `:floating` for a replacement effect
+  # created by a resolving spell or ability. Only floating effects have locked
+  # affected objects (`affected_object_ids`), so `:affected` is rejected in
+  # `:static` scope where it could never match.
   @doc false
   def validate_replacement_pattern(
         {:damage, %{source_or_recipient: :self} = spec},
@@ -4199,6 +4439,8 @@ defmodule Preme.IR.Validator do
   def validate_replacement_pattern(other, root, _scope),
     do: {:error, {:unsupported_replacement_pattern, other, root}}
 
+  # Internal CR 614 / CR 615 replacement-modification validator (exposed for
+  # direct unit testing and manifest clause recording).
   @doc false
   def validate_replacement_modification({tag, n}, root)
       when tag in [:multiply_amount, :add_amount, :prevent_amount] do
@@ -4518,8 +4760,13 @@ defmodule Preme.IR.Validator do
   end
 
   @doc """
-  CR 603.12: Validates a reflexive triggered ability body (`targets`, `effect`,
-  divided references, and absence of disallowed trigger/grantor referents).
+  Validates a reflexive triggered ability body in an isolated target and
+  trigger-referent scope (CR 603.12).
+
+  Checks `targets` via `validate_target_specs/1`, validates `effect` against
+  only `targets`'s declared slots and empty lexical bindings, enforces
+  `:divided` and player-only controller slot alignment, and forbids outer
+  trigger or grantor referents.
   """
   @spec validate_reflexive_body(term(), term()) :: :ok | {:error, term()}
   def validate_reflexive_body(effect, targets) when is_list(targets) do
@@ -4688,7 +4935,7 @@ defmodule Preme.IR.Validator do
 
   defp do_validate_divided_refs(_other, _divided_slots, _root), do: :ok
 
-  # --- Batch 13 validation helpers ---
+  # --- Mana restrictions, unless-choices, slot checks, and option validators ---
 
   defp validate_mana_restriction(%{} = spec, root) when not is_struct(spec) do
     extra = Map.keys(spec) -- [:spell, :ability_source]
@@ -5325,8 +5572,8 @@ defmodule Preme.IR.Validator do
   defp validate_mode_spec(other, _base_refs, root),
     do: {:error, {:invalid_mode_spec, other, root}}
 
-  # CR 208.3: Creature and Vehicle tokens have non-negative integer P/T; noncreature
-  # non-Vehicle tokens have no P/T (`nil, nil`).
+  # CR 208.3: Creature and Vehicle tokens have non-negative integer P/T;
+  # noncreature non-Vehicle tokens have no P/T (`nil, nil`).
   defp validate_token_pt(power, toughness, types, subtypes, eff) do
     if :creature in types or "Vehicle" in subtypes do
       validate_non_neg_pt_pair(power, toughness, eff)

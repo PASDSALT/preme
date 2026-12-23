@@ -1,5 +1,24 @@
 defmodule Preme.Effects.PlayerBinding do
-  @moduledoc "Binds optional actions to their choosing player while preserving controller scope."
+  @moduledoc """
+  Rewrites player-subject placeholders inside effect IR operations to the player(s) who
+  consented to an optional action (`:may`) or paid/declined an optional cost branch
+  (`:branch`), while preserving `:controller` as the spell or ability controller when an
+  explicit payer reference is present (CR 109.5).
+
+  Called by `Preme.Effects.OptionalAction` and `Preme.Effects.OptionalPayment`.
+  """
+
+  @doc """
+  Rebinds player parameters in `op` to `subj` given the original player subject `orig` and
+  binding `mode` (`:may` or `:branch`).
+
+  Always rebinds `:may_player` and any player parameter equal to `orig`. Falls back to
+  rebinding `:controller` only when `explicit_payer?(op, orig)` is `false`: through compound
+  wrappers (`:seq`, `:let`, `:let_objects`, `:let_int`, `:if`) in `:may` mode, and only at
+  the top-level operation in `:branch` mode so multi-op cost branches keep `:controller`
+  referring to the spell or ability controller (CR 109.5). Two-player hand-inspection ops
+  never implicitly rebind `:controller`.
+  """
   def bind(op, subj, orig, mode) when mode in [:may, :branch] do
     # Only fall back to rebinding `:controller` when the op doesn't already
     # explicitly reference `orig` or `:may_player`. For `:may`, preserve that
@@ -265,6 +284,11 @@ defmodule Preme.Effects.PlayerBinding do
 
   defp rebind_player_param(p, _bound, _orig, _rebind_ctrl), do: p
 
+  @doc """
+  Returns `true` when `op` explicitly references `:may_player` or `orig` (when `orig` is
+  non-`nil` and not `:controller`) in a player-parameter position, recursing through `:seq`,
+  `:let`, `:let_objects`, `:let_int`, and `:if`.
+  """
   def explicit_payer?({:seq, ops}, orig) when is_list(ops),
     do: Enum.any?(ops, &explicit_payer?(&1, orig))
 

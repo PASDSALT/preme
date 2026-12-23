@@ -466,6 +466,20 @@ defmodule Preme.EntryGridTest do
     end
   end
 
+  test "Bloodthirst remains a separate first ordering option beside a literal bonus", c do
+    {s, id} =
+      board(
+        :cast,
+        free("Duskhunter Bat"),
+        {["Grumgully, the Generous", "Doubling Season"], [], []},
+        c
+      )
+
+    next = s |> act(:a, {:cast_spell, id}) |> act(:a, :pass_priority) |> act(:b, :pass_priority)
+    assert %{kind: :choose_replacement, options: %{candidates: candidates}} = next.pending_prompt
+    assert Enum.map(candidates, & &1.source_name) == ["Duskhunter Bat", "Grumgully, the Generous"]
+  end
+
   test "three identical doublers need no order", c do
     {s, id} =
       board(:cast, free("Clockwork Beetle"), {List.duplicate("Doubling Season", 3), [], []}, c)

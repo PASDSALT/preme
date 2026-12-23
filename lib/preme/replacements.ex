@@ -2352,7 +2352,11 @@ defmodule Preme.Replacements do
             info.controller_id
           )
 
-        if damage > 0, do: [{:counters, kind, if(spec == :x, do: damage, else: spec)}], else: []
+        # Keep the conditional amount distinct from a literal addition
+        # until CR 616.1 has offered the original ordering choices.
+        if damage > 0,
+          do: [{:counters, kind, {:bloodthirst, if(spec == :x, do: damage, else: spec)}}],
+          else: []
 
       part ->
         [part]
@@ -3380,6 +3384,9 @@ defmodule Preme.Replacements do
 
   defp entry_parts(state, ev, cand, [{:counters, kind, expr} | rest]),
     do: entry_parts(state, add_entry_counters(state, ev, cand, kind, expr), cand, rest)
+
+  defp add_entry_counters(state, ev, cand, kind, {:bloodthirst, amount}),
+    do: add_entry_counters(state, ev, cand, kind, amount)
 
   defp add_entry_counters(state, ev, cand, kind, count_expr) do
     choices =

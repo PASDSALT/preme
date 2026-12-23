@@ -12,7 +12,10 @@ defmodule Preme.Replacements.EntryOrder do
       # choice of which one to apply first cannot matter. A multiplier
       # that becomes applicable afterwards still gets its own round.
       identical =
-        Enum.all?(candidates, &match?(%{modification: [{:counters, _, _}]}, &1)) and
+        Enum.all?(
+          candidates,
+          &match?(%{modification: [{:counters, _, n}]} when is_integer(n), &1)
+        ) and
           length(Enum.uniq_by(candidates, & &1.modification)) == 1
 
       observer = not identical and length(additions) > 1 and newly_enabled.(additions)
@@ -79,6 +82,7 @@ defmodule Preme.Replacements.EntryOrder do
   defp writes(:tapped), do: [tapped: {:set, true}]
   defp writes({:choose, :creature_type}), do: [subtypes: :choose]
   defp writes({:choose, :color}), do: [{{:choice, :color}, :choose}]
+  defp writes({:counters, k, {:bloodthirst, n}}) when is_integer(n), do: [{{:counter, k}, :add}]
   defp writes({:counters, k, n}) when is_integer(n), do: [{{:counter, k}, :add}]
   defp writes({:grant, :haste}), do: [haste: {:set, true}]
   defp writes(choice) when choice in [:riot, :unleash], do: []

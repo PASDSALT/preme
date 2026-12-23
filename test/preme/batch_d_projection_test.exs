@@ -8,8 +8,8 @@ defmodule Preme.BatchDProjectionTest do
        blocked/unblocked, multiple blockers, first-strike & regular damage steps).
     4. Prompt cancellation (`cancellable?` derived from continuation, including
        cancellable vs. non-cancellable prompts of the same kind).
-    5. Other player's view of a prompt (`%{waiting_for, kind, source}` even for
-       `:acting_player_only`, never leaking options or hidden-zone sources).
+    5. Other player's view of a prompt (`%{waiting_for, kind, source}` without
+       ever leaking options or hidden-zone sources).
     6. Target bounds (`min_targets` / `max_targets` resolved via
        `Targeting.effective_count_bounds/2` on `:choose_targets`).
   """
@@ -1088,11 +1088,8 @@ defmodule Preme.BatchDProjectionTest do
       {:awaiting_input, :alice, %Prompt{kind: :scry} = scry_pr, st_scry, _} =
         Engine.handle_action(st3, :bob, :pass_priority)
 
-      # Mark :acting_player_only explicitly as well to verify non-nil waiting stub
-      st_scry_priv = %{st_scry | pending_prompt: %{scry_pr | visibility: :acting_player_only}}
-
-      for st_check <- [st_scry, st_scry_priv], viewer <- [:bob, :spectator] do
-        other_pr = Projection.for_player(st_check, viewer).pending_prompt
+      for viewer <- [:bob, :spectator] do
+        other_pr = Projection.for_player(st_scry, viewer).pending_prompt
 
         assert other_pr == %{
                  waiting_for: :alice,
@@ -1172,7 +1169,6 @@ defmodule Preme.BatchDProjectionTest do
         player_id: :bob,
         kind: :choose_mana,
         message: "Bob: Choose a color from Burst Lightning.",
-        visibility: :acting_player_only,
         options: %{allowed: [:R, :G], amount: 1},
         continuation:
           {Preme.Effects.VM, :handle_choose_mana,
@@ -3116,7 +3112,6 @@ defmodule Preme.BatchDProjectionTest do
         player_id: :alice,
         kind: :choose_modes,
         message: "Choose mode",
-        visibility: :acting_player_only,
         options: %{
           source_object_id: cub_oid,
           source_entity_id: cub_obj.entity_id,

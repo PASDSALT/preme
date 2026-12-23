@@ -654,7 +654,7 @@ defmodule Preme.EngineApiTest do
     assert done.players.bob.counters["poison"] == 2
   end
 
-  test "determinization fails closed on batched discards, unless-choices, hand moves, suspended prompts and unknown owners" do
+  test "determinization fails closed on batched discards, unless-choices, hand moves and unknown owners" do
     s = game()
 
     # 1. Simultaneous discard: after Alice chooses privately, Bob must not sample
@@ -704,13 +704,7 @@ defmodule Preme.EngineApiTest do
 
     assert {:error, :batched_private_choices} = Determinize.sample(u_bob, :bob, 1)
 
-    # 4. Non-empty suspended_prompts fails closed
-    frame = Preme.ContinuationFrame.new({Preme.Turn, :after_priority_sba, %{player_id: :alice}})
-
-    assert {:error, :suspended_prompts} =
-             Determinize.sample(%{s | suspended_prompts: [frame]}, :alice, 1)
-
-    # 5. Unknown prompt continuation module or handler fails closed
+    # 4. Unknown prompt continuation module or handler fails closed
     {:awaiting_input, :alice, _, pro_state, _} =
       VM.run(
         put_in(s.players.bob.counters, %{"poison" => 1}),

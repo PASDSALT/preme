@@ -463,7 +463,7 @@ defmodule Preme.Engine do
   end
 
   # CR 800.4a / CR 800.4f–h / CR 117.5: In a multiplayer game that continues after a
-  # concession, prune `suspended_prompts` for the departed player, resume any prompt
+  # concession, resume any prompt
   # continuation owned by the departed player (advancing opening hands, multi-player
   # continuations, resolving spells/abilities, cleanup, or legend-rule groups), restore
   # and refresh any surviving prompt/priority displaced by a CR 610.3 exile-return pause,
@@ -482,8 +482,7 @@ defmodule Preme.Engine do
        ) do
     state = %{
       state
-      | passed_priority: MapSet.delete(state.passed_priority, player_id),
-        suspended_prompts: prune_suspended_prompts(state.suspended_prompts, state.players)
+      | passed_priority: MapSet.delete(state.passed_priority, player_id)
     }
 
     surviving_prompt = surviving_prompt(state, k_ctx)
@@ -512,9 +511,6 @@ defmodule Preme.Engine do
           surviving_prio,
           events
         )
-
-      state.suspended_prompts != [] ->
-        resume_next_suspended_prompt(state, player_id, events)
 
       true ->
         {:ok, state, events}
@@ -548,22 +544,6 @@ defmodule Preme.Engine do
     end
   end
 
-  defp prune_suspended_prompts(frames, players) when is_list(frames) do
-    Enum.flat_map(frames, fn
-      %Preme.ContinuationFrame{owner_ids: []} = frame ->
-        [frame]
-
-      %Preme.ContinuationFrame{owner_ids: owners} = frame ->
-        case Enum.filter(owners, &Player.live?(players, &1)) do
-          [] -> []
-          remaining -> [%{frame | owner_ids: remaining}]
-        end
-
-      other ->
-        [other]
-    end)
-  end
-
   defp maybe_refresh_surviving_prompt(
          state,
          %Prompt{continuation: {mod, fun, ctx}} = prompt,
@@ -586,30 +566,22 @@ defmodule Preme.Engine do
   defp resume_departed_prompt(state, prompt, player_id, events) do
     case Prompt.owner_departed(state, prompt, events) do
       :fallback ->
-        resume_next_suspended_prompt(state, player_id, events)
+        pass_priority_after_departure(state, player_id, events)
 
       {:fallback, next_state, next_events} ->
-        resume_next_suspended_prompt(next_state, player_id, next_events)
+        pass_priority_after_departure(next_state, player_id, next_events)
 
       other ->
         other
     end
   end
 
-  defp resume_next_suspended_prompt(
-         %GameState{suspended_prompts: [%Preme.ContinuationFrame{mfa: {m, f, c}} | rest]} = state,
-         _player_id,
-         events
-       ) do
-    apply(m, f, [%{state | suspended_prompts: rest}, c, events])
-  end
-
-  defp resume_next_suspended_prompt(%GameState{status: :in_progress} = state, player_id, events) do
+  defp pass_priority_after_departure(%GameState{status: :in_progress} = state, player_id, events) do
     next_pid = GameState.next_player(state, player_id)
     Turn.grant_priority_with_sba(state, next_pid, events)
   end
 
-  defp resume_next_suspended_prompt(state, _player_id, events), do: {:ok, state, events}
+  defp pass_priority_after_departure(state, _player_id, events), do: {:ok, state, events}
 
   defp respond_to_prompt(%GameState{pending_prompt: nil}, _player_id, _prompt_id, _answer, _opts) do
     {:error, :no_pending_prompt}

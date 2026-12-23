@@ -129,7 +129,6 @@ defmodule Preme.VintageDredgeReviewTest do
     assert s.priority_player_id == :a
     assert is_nil(s.pending_prompt)
     assert s.zones.stack == []
-    assert s.suspended_prompts == []
   end
 
   test "CR 702.52a-b each printed number at N-1, N and N+1, taking both legal branches" do

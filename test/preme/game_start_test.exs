@@ -304,7 +304,7 @@ defmodule Preme.GameStartTest do
       refute Enum.any?(evs4, &match?(%Events.CardsShown{}, &1))
 
       # 4. :opening_hand (CR 103.6: public prompt for every live player in turn order)
-      {:awaiting_input, :alice, %Prompt{kind: :opening_hand, visibility: :public}, s5, _} =
+      {:awaiting_input, :alice, %Prompt{kind: :opening_hand}, s5, _} =
         Engine.handle_action(s4, :alice, {:respond, :keep})
 
       assert_round_trip(s5)
@@ -327,7 +327,7 @@ defmodule Preme.GameStartTest do
       assert v_spec5.pending_prompt == %{waiting_for: :alice, kind: :opening_hand, source: nil}
 
       # After Alice declines, Bob also receives :opening_hand (with candidates: []).
-      {:awaiting_input, :bob, %Prompt{kind: :opening_hand, visibility: :public} = pb, s6, _} =
+      {:awaiting_input, :bob, %Prompt{kind: :opening_hand} = pb, s6, _} =
         Engine.handle_action(s5, :alice, {:respond, []})
 
       assert pb.options.candidates == []

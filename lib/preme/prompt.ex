@@ -34,9 +34,6 @@ defmodule Preme.Prompt do
     * `:continuation` — pure MFA tuple (`t:continuation/0`) resumed on answer.
     * `:allow_mana_abilities?` — whether CR 605.3a mana abilities may be activated while
       this prompt is pending (defaults to `false`).
-    * `:visibility` — visibility tag (`t:visibility/0`, defaults to `:public`). Projection
-      currently redacts every prompt to a waiting stub for non-acting viewers regardless of
-      this value.
   """
 
   alias Preme.Player
@@ -103,11 +100,6 @@ defmodule Preme.Prompt do
   @type continuation :: {module(), atom(), map()}
 
   @typedoc """
-  Visibility tag stored on the prompt struct (`:public` or `:acting_player_only`).
-  """
-  @type visibility :: :public | :acting_player_only
-
-  @typedoc """
   Pending player-input prompt stored on `%Preme.GameState{}`.
   """
   @type t :: %__MODULE__{
@@ -117,8 +109,7 @@ defmodule Preme.Prompt do
           message: String.t(),
           options: map(),
           continuation: continuation(),
-          allow_mana_abilities?: boolean(),
-          visibility: visibility()
+          allow_mana_abilities?: boolean()
         }
 
   @enforce_keys [:id, :player_id, :kind, :message, :options, :continuation]
@@ -129,8 +120,7 @@ defmodule Preme.Prompt do
     :message,
     :options,
     :continuation,
-    allow_mana_abilities?: false,
-    visibility: :public
+    allow_mana_abilities?: false
   ]
 
   @doc """
@@ -154,8 +144,7 @@ defmodule Preme.Prompt do
   CR 800.4: Notifies `prompt`'s continuation owner that its player has left the game.
 
   Calls `mod.handle_player_departed(state, prompt, fun, ctx, events)` when exported, and
-  returns `:fallback` otherwise so the caller can resume any next suspended prompt or pass
-  priority.
+  returns `:fallback` otherwise so the caller can pass priority.
   """
   @spec owner_departed(Preme.GameState.t(), t(), list()) :: term()
   def owner_departed(state, %__MODULE__{continuation: {mod, fun, ctx}} = prompt, events) do

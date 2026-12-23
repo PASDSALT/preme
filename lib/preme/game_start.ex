@@ -452,8 +452,7 @@ defmodule Preme.GameStart do
       message: "#{chooser.name}: Choose which player takes the first turn.",
       options: %{players: players},
       continuation: {__MODULE__, :handle_choose_starting_player, %{}},
-      allow_mana_abilities?: false,
-      visibility: :public
+      allow_mana_abilities?: false
     }
 
     {:awaiting_input, chooser_id, prompt,
@@ -481,8 +480,7 @@ defmodule Preme.GameStart do
         hand: hand_oids
       },
       continuation: {__MODULE__, :handle_mulligan_decision, ctx},
-      allow_mana_abilities?: false,
-      visibility: :public
+      allow_mana_abilities?: false
     }
 
     {:awaiting_input, pid, prompt, %{state | priority_player_id: nil, pending_prompt: prompt},
@@ -505,8 +503,7 @@ defmodule Preme.GameStart do
         order: :top_to_bottom
       },
       continuation: {__MODULE__, :handle_mulligan_bottom, ctx},
-      allow_mana_abilities?: false,
-      visibility: :public
+      allow_mana_abilities?: false
     }
 
     {:awaiting_input, pid, prompt, %{state | priority_player_id: nil, pending_prompt: prompt},

@@ -24,7 +24,7 @@ defmodule Preme.Stack.UndoDiff do
          `replacement_effects`, `continuous_effects`, `turn_history`,
          `exile_links`, `combat`, and `turn_schedule` (`extra_phases_after`).
       2. *Caller- or rollback-managed*: `frozen_library_tops`,
-         `pending_prompt`, `suspended_prompts`, `priority_player_id`,
+         `pending_prompt`, `priority_player_id`,
          `passed_priority`, `rng`, `counters`, and `mandatory_loop_tracker`.
       3. *Immutable or turn-frame fields*: `format_version`, `seed`, `status`,
          `outcome`, `turn_number`, `turn_order`, `active_player_id`, `phase`,

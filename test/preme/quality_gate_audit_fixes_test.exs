@@ -11,7 +11,6 @@ defmodule Preme.QualityGateAuditFixesTest do
   alias Preme.CardLoader
   alias Preme.Characteristics
   alias Preme.CombatState
-  alias Preme.ContinuationFrame
   alias Preme.ContinuousEffect
   alias Preme.Effects.LibraryActions
   alias Preme.Effects.VM
@@ -363,7 +362,7 @@ defmodule Preme.QualityGateAuditFixesTest do
     end
   end
 
-  describe "F4: multiplayer :concede resumes continuations and prunes suspended_prompts" do
+  describe "F4: multiplayer :concede resumes continuations" do
     test "conceding in :pregame during :opening_hand advances to next player and starts :in_progress" do
       leyline = %CardDefinition{
         oracle_id: "f4-ley",
@@ -449,7 +448,7 @@ defmodule Preme.QualityGateAuditFixesTest do
       assert st3.priority_player_id == :alice
     end
 
-    test "conceding during :cleanup_discard completes cleanup (clears damage & expires EOT) and prunes suspended_prompts" do
+    test "conceding during :cleanup_discard completes cleanup (clears damage & expires EOT)" do
       cards = for i <- 1..8, do: %{card_def: vanilla_creature("f4-h#{i}", "Card #{i}")}
       bob_cre = vanilla_creature("f4-bc", "Damaged Bear", power: 3, toughness: 3)
 
@@ -467,13 +466,6 @@ defmodule Preme.QualityGateAuditFixesTest do
       bc_oid = oid_for(state, labels, :bc)
       state = put_in(state.objects[bc_oid].damage_marked, 2)
 
-      frame =
-        ContinuationFrame.new({Turn, :after_priority_sba, %{player_id: :alice}},
-          owner_ids: [:alice]
-        )
-
-      state = %{state | suspended_prompts: [frame]}
-
       {:ok, st1, _} = Engine.handle_action(state, :alice, :pass_priority)
       {:ok, st2, _} = Engine.handle_action(st1, :bob, :pass_priority)
 
@@ -481,10 +473,9 @@ defmodule Preme.QualityGateAuditFixesTest do
         Engine.handle_action(st2, :carol, :pass_priority)
 
       assert {:ok, st4, _} = Engine.handle_action(st3, :alice, :concede)
-      # Cleanup completed: damage cleared, turn advanced to Bob, Alice's suspended frame pruned.
+      # Cleanup completed: damage cleared, turn advanced to Bob.
       assert st4.objects[bc_oid].damage_marked == 0
       assert st4.active_player_id == :bob
-      assert st4.suspended_prompts == []
     end
   end
 

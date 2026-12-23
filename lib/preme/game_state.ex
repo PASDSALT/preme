@@ -24,8 +24,7 @@ defmodule Preme.GameState do
       their restoring player), `lki` (CR 608.2h last-known-information
       snapshots), and `predefined_tokens`.
     * **Allocators & continuations** — `counters` (`%Preme.GameState.Counters{}`),
-      `pending_prompt`, and `suspended_prompts` (`%Preme.ContinuationFrame{}`
-      stack).
+      and `pending_prompt`.
     * **Triggers & floating effects** — `pending_triggers`,
       `in_flight_state_triggers` (CR 603.8), `delayed_triggers` (CR 603.7),
       `replacement_effects` (CR 614–615), and `continuous_effects` (CR 611).
@@ -37,7 +36,6 @@ defmodule Preme.GameState do
 
   alias Preme.CardDefinition
   alias Preme.CombatState
-  alias Preme.ContinuationFrame
   alias Preme.ContinuousEffect
   alias Preme.GameObject
   alias Preme.GameState.Counters
@@ -110,7 +108,6 @@ defmodule Preme.GameState do
           lki: %{optional(GameObject.object_id()) => LKI.t()},
           counters: Counters.t(),
           pending_prompt: Prompt.t() | nil,
-          suspended_prompts: [ContinuationFrame.t()],
           pending_triggers: [PendingTrigger.t()],
           in_flight_state_triggers: MapSet.t({GameObject.object_id(), term()}),
           delayed_triggers: [term()],
@@ -162,7 +159,6 @@ defmodule Preme.GameState do
     lki: %{},
     counters: %Counters{},
     pending_prompt: nil,
-    suspended_prompts: [],
     pending_triggers: [],
     in_flight_state_triggers: MapSet.new(),
     delayed_triggers: [],
@@ -558,7 +554,7 @@ defmodule Preme.GameState do
   Walks integers conservatively across all live roots (`battlefield` objects,
   `phased_out` objects, `stack` objects, `exile_links`, `pending_triggers`,
   `delayed_triggers`, `continuous_effects`, `replacement_effects`,
-  `pending_prompt`, and `suspended_prompts`) and expands transitively through
+  and `pending_prompt`) and expands transitively through
   retained LKI entries so cross-step last-known information referenced by any
   live trigger, effect, link, or prompt is never dropped prematurely.
   """
@@ -582,8 +578,7 @@ defmodule Preme.GameState do
       state.delayed_triggers,
       state.continuous_effects,
       state.replacement_effects,
-      state.pending_prompt,
-      state.suspended_prompts
+      state.pending_prompt
     ]
 
     candidates = MapSet.new(Map.keys(lki))

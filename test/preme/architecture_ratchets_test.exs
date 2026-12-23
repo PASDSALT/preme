@@ -200,7 +200,6 @@ defmodule Preme.ArchitectureRatchetsTest do
     @game_state_caller_or_rollback MapSet.new([
                                      :frozen_library_tops,
                                      :pending_prompt,
-                                     :suspended_prompts,
                                      :priority_player_id,
                                      :passed_priority,
                                      :rng,

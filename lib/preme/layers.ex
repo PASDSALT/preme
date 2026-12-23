@@ -139,7 +139,6 @@ defmodule Preme.Layers do
     :rng,
     :seed,
     :status,
-    :suspended_prompts,
     :turn_schedule
   ]
 

@@ -1,6 +1,6 @@
 ## 10. PIE Modules Ported & Changes
 
-Core modules (`GameState`, `GameObject`, `LKI`, `Zones`, `Player`, `Events`, `EventPipeline`, `Prompt`, `ContinuationFrame`, `Engine`, `Characteristics`, `CardLoader`, `CardStore`, `Projection`, `Templates.*`, `Oracle.*`) are written fresh (D16, D18). Selective ports from PIE behind oracle scenarios:
+Core modules (`GameState`, `GameObject`, `LKI`, `Zones`, `Player`, `Events`, `EventPipeline`, `Prompt`, `Engine`, `Characteristics`, `CardLoader`, `CardStore`, `Projection`, `Templates.*`, `Oracle.*`) are written fresh (D16, D18). Selective ports from PIE behind oracle scenarios:
 
 | PIE Module | PREME Module | What Changes |
 | --- | --- | --- |

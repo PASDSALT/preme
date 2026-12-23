@@ -269,8 +269,7 @@ defmodule Preme.Turn do
           hand: hand_oids
         },
         continuation: {__MODULE__, :handle_opening_hand, %{remaining_players: rest}},
-        allow_mana_abilities?: false,
-        visibility: :public
+        allow_mana_abilities?: false
       }
 
       {:awaiting_input, pid, prompt, %{state | priority_player_id: nil, pending_prompt: prompt},

@@ -98,7 +98,7 @@ supplied digest. Treat ETF bundles as trusted private inputs.
   bonuses, conditional outputs and spending limits require the planner.
 * [Determinize.sample/4](../../lib/preme/determinize.ex) supports open
   decklists. Always handle an error, including another seat's private
-  choice, earlier private answers, non-empty `suspended_prompts`, incompatible
+  choice, earlier private answers, incompatible
   saved states or a changed observation. Discard the branch on error. Never
   substitute the true hidden state. Each prompt continuation owner implements
   `determinize_prompt/3` so unknown handlers or batched private choices fail

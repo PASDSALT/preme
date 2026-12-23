@@ -56,7 +56,6 @@ defmodule Preme.Determinize do
 
     * `{:error, :unknown_viewer}` — `viewer` is not a seat in `state.players`.
     * `{:error, :unsupported_pool}` — closed-decklist or custom-pool options were passed.
-    * `{:error, :suspended_prompts}` — `state.suspended_prompts` is non-empty.
     * `{:error, :other_player_choice}` — `state.pending_prompt` belongs to another player
       and is not a public combat prompt (`:declare_attackers`, `:declare_blockers`,
       `:assign_combat_damage`).
@@ -86,7 +85,6 @@ defmodule Preme.Determinize do
   end
 
   defp sample_world(state, viewer, seed) do
-    check_suspended(state)
     check_prompt_viewer(state.pending_prompt, viewer)
     snapshot = Characteristics.snapshot(state)
     before = Projection.for_player_with_snapshot(state, snapshot, viewer)
@@ -133,9 +131,6 @@ defmodule Preme.Determinize do
 
   defp search?(%{kind: :search_library}), do: true
   defp search?(_), do: false
-
-  defp check_suspended(%GameState{suspended_prompts: []}), do: :ok
-  defp check_suspended(%GameState{}), do: throw({:unsupported, :suspended_prompts})
 
   defp check_prompt_viewer(nil, _), do: :ok
 

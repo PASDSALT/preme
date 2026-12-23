@@ -258,27 +258,6 @@ defmodule Preme.EngineCoreTest do
                hidden?: false
              }
            }
-
-    # :acting_player_only prompt: opponent still sees waiting stub (never options or message).
-    priv_state = %{
-      state_with_pub_prompt
-      | pending_prompt: %{pub_prompt | visibility: :acting_player_only}
-    }
-
-    assert Projection.for_player(priv_state, :alice).pending_prompt.id == pub_prompt.id
-
-    assert Projection.for_player(priv_state, :bob).pending_prompt == %{
-             waiting_for: :alice,
-             kind: :pay_mana,
-             source: %{
-               object_id: pub_prompt.options.spell_id,
-               name: "Cub",
-               zone: :stack,
-               zone_key: :stack,
-               owner_id: :alice,
-               hidden?: false
-             }
-           }
   end
 
   test "CR 704.5a/c/d/f SBAs handle draw, poison, off-battlefield token cease with LKI, and zero toughness" do

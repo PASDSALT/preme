@@ -1127,8 +1127,7 @@ defmodule Preme.EventPipeline do
       continuation:
         {__MODULE__, :handle_graveyard_order,
          Map.merge(cont, %{cards: cards, pending_plans: rest_plans})},
-      allow_mana_abilities?: false,
-      visibility: :public
+      allow_mana_abilities?: false
     }
 
     {:awaiting_input, pid, prompt, %{state | pending_prompt: prompt, priority_player_id: nil},
@@ -2534,8 +2533,7 @@ defmodule Preme.EventPipeline do
         outcome: outcome,
         priority_player_id: nil,
         passed_priority: MapSet.new(),
-        pending_prompt: nil,
-        suspended_prompts: []
+        pending_prompt: nil
     }
 
     {next_state, reveal_evs ++ [ev]}

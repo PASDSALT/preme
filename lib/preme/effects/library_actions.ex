@@ -1333,7 +1333,7 @@ defmodule Preme.Effects.LibraryActions do
     }
   end
 
-  defp build_search_move_event(_dest, pid, oid, opts, _ctx) do
+  defp build_search_move_event(:battlefield, pid, oid, opts, _ctx) do
     eff = effective_search_library_opts(:any, opts)
 
     %Events.MoveZone{
@@ -1736,7 +1736,7 @@ defmodule Preme.Effects.LibraryActions do
     }
   end
 
-  defp build_look_pick_move_event(_dest, pid, oid, _tapped?) do
+  defp build_look_pick_move_event(:hand, pid, oid, _tapped?) do
     %Events.MoveZone{
       object_id: oid,
       to: {:hand, pid},
@@ -2534,7 +2534,12 @@ defmodule Preme.Effects.LibraryActions do
     if pids == [] do
       VM.resume(state, rest, ctx, env, events, on_complete)
     else
-      from = if zone == :your_hand, do: :hand, else: :graveyard
+      from =
+        case zone do
+          :your_hand -> :hand
+          :your_graveyard -> :graveyard
+        end
+
       move_events = Enum.flat_map(pids, &zone_to_library_events(state, &1, from))
       shuffle_events = Enum.map(pids, &%Events.ShuffleLibrary{player_id: &1})
 

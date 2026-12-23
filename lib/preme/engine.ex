@@ -1,12 +1,40 @@
 defmodule Preme.Engine do
   @moduledoc """
-  Single pure entry point for the PREME rules engine (D16).
+  Single pure entry point for the PREME rules engine.
 
-  Every state transition flows through `handle_action/3` / `handle_action/4`, returning:
+  Every state transition flows through `new_game/1`, `begin_game/1`, or
+  `handle_action/4`, returning a `t:result/0` tuple:
 
-    * `{:ok, new_state, events}`
-    * `{:awaiting_input, player_id, prompt, new_state, events}`
-    * `{:error, reason}` (caller keeps immutable prior `state`)
+    * `{:ok, new_state, events}` — transition completed.
+    * `{:awaiting_input, player_id, prompt, new_state, events}` — transition
+      paused for a decision from `player_id`; resume by passing
+      `{:respond, answer}` or `{:respond, prompt.id, answer}` to
+      `handle_action/4`.
+    * `{:error, reason}` — illegal action or invalid input; caller keeps the
+      unmodified prior `state`.
+
+  ## Entry points
+
+    * `new_game/1` and `begin_game/1` — run the standard CR 103 pregame flow
+      (starting-player choice, shuffles, mulligans) and enter Turn 1.
+    * `from_setup/1` — construct a starting `%Preme.GameState{}` directly from
+      a structured setup specification for scenario drivers and tests.
+    * `handle_action/4` — advance the game on a player action, prompt response,
+      cancellable rollback (`:cancel` / `{:cancel, [keep: ...]}`, CR 734.1), or
+      concession (`:concede`, CR 104.3a, accepted at any time regardless of
+      priority or pending prompts).
+    * `legal_actions/2` and `legal_actions_with_stats/2` — pure queries listing
+      every legal action available to a player.
+    * `quiescent?/1` — rollout stopping predicate outside combat with an empty
+      stack and no pending prompt.
+
+  ## Hidden information
+
+  Events returned by `new_game/1`, `begin_game/1`, and `handle_action/4` are
+  omniscient (unredacted). Drivers must project state with
+  `Preme.Projection.for_player/2` and filter events with
+  `Preme.Projection.filter_events/4` before presenting them to players or
+  spectators.
   """
 
   alias Preme.CardDefinition
@@ -31,13 +59,42 @@ defmodule Preme.Engine do
   alias Preme.TurnHistory
   alias Preme.Zones
 
-  @doc "Rollout stopping condition outside combat with an empty stack and no pending choice."
+  @doc """
+  Returns `true` when `state` is `:in_progress`, outside the `:combat` phase,
+  with an empty stack and no `pending_prompt`.
+
+  Intended as a rollout stopping condition where no combat or mid-action choice
+  is in flight. Returns `false` for `:pregame` or `:finished` games, during
+  `:combat`, while any object is on the stack, or while a prompt is pending.
+  """
   @spec quiescent?(GameState.t()) :: boolean()
   def quiescent?(%GameState{status: :in_progress, pending_prompt: nil, phase: phase} = s),
     do: phase != :combat and Zones.ids(s, :stack) == []
 
   def quiescent?(%GameState{}), do: false
 
+  @typedoc """
+  Player action accepted by `handle_action/4`:
+
+    * `:pass_priority` — pass priority (CR 117.3d).
+    * `:concede` — concede immediately at any time (CR 104.3a, CR 800.4a).
+    * `{:play_land, object_id}` / `{:play_land, object_id, opts}` — play a land
+      as a special action (CR 305.1); `opts` accepts `:face` (`1 | 2` for modal
+      double-faced cards) and `:with` (play-permission source object ID).
+    * `{:cast_spell, object_id}` / `{:cast_spell, object_id, opts}` — cast a
+      spell (CR 601.2); see `t:cast_action_opts/0`.
+    * `{:activate_ability, object_id, ability_id}` — activate a non-mana
+      activated ability (CR 602.2).
+    * `{:activate_mana_ability, object_id, ability_id}` — activate a mana
+      ability (CR 605.3a), permitted with priority or during prompts with
+      `allow_mana_abilities?: true`.
+    * `{:special_action, object_id, action_kind}` /
+      `{:special_action, object_id, action_kind, opts}` — perform a non-land
+      special action (CR 116.2).
+    * `{:respond, answer}` / `{:respond, prompt_id, answer}` — answer the
+      pending prompt; cancellable prompts also accept `:cancel` or
+      `{:cancel, [keep: :all | [integer()]]}` for CR 734.1 rollback.
+  """
   @type action ::
           :pass_priority
           | :concede
@@ -52,6 +109,22 @@ defmodule Preme.Engine do
           | {:respond, term()}
           | {:respond, pos_integer(), term()}
 
+  @typedoc """
+  Options map qualifying a `{:cast_spell, object_id, opts}` action:
+
+    * `:using` (required) — casting method (`:normal`, alternative/permission
+      methods, or face-down methods such as `:morph`, `:megamorph`,
+      `:disguise`).
+    * `:face` — face index to cast (`1` or `2`; split, adventure, and modal
+      double-faced cards).
+    * `:extra` — optional extra costs requested up front (such as `[:buyback]`).
+    * `:with` — object ID of the play-permission or flash-granting source.
+    * `:as` — card type slot consumed when a permission restricts casting by
+      type (`:artifact`, `:battle`, `:creature`, `:enchantment`, or
+      `:planeswalker`).
+    * `:targets_provided?` — when `true`, causes spells with no legal target
+      specifications to return `{:error, :unexpected_targets}`.
+  """
   @type cast_action_opts :: %{
           required(:using) =>
             :normal
@@ -75,6 +148,15 @@ defmodule Preme.Engine do
           optional(:targets_provided?) => boolean()
         }
 
+  @typedoc """
+  Legal-action descriptor returned by `legal_actions/2` and
+  `legal_actions_with_stats/2`.
+
+  Mirrors `t:action/0` except that an open prompt is reported as
+  `{:respond_prompt, prompt_id, prompt_kind}` (answered via `{:respond, answer}`
+  or `{:respond, prompt_id, answer}`), and `:cast_spell` / `:special_action`
+  entries always carry their options map.
+  """
   @type legal_action ::
           :pass_priority
           | :concede
@@ -87,11 +169,28 @@ defmodule Preme.Engine do
           | {:special_action, GameObject.object_id(), SpecialActions.action_kind(), map()}
           | {:respond_prompt, pos_integer(), Prompt.kind()}
 
+  @typedoc """
+  Standard return value of engine state transitions (`new_game/1`,
+  `begin_game/1`, `handle_action/4`).
+  """
   @type result ::
           {:ok, GameState.t(), [Events.event()]}
           | {:awaiting_input, Player.id(), Prompt.t(), GameState.t(), [Events.event()]}
           | {:error, term()}
 
+  @typedoc """
+  Input map accepted by `new_game/1`:
+
+    * `:turn_order` (required) — list of at least two unique player IDs.
+    * `:decks` (required) — map from each player ID to a list of playable
+      `%Preme.CardDefinition{}` structs.
+    * `:seed` (required) — deterministic PRNG seed (`t:Preme.GameState.seed/0`).
+    * `:chooser` — optional player ID choosing who goes first (CR 103.1); when
+      omitted or `nil`, chosen uniformly at random.
+    * `:player_names` — optional map of display names per player ID.
+    * `:predefined_tokens` — optional map of token key atoms to
+      `%Preme.CardDefinition{}` structs.
+  """
   @type new_game_spec :: %{
           required(:turn_order) => [Player.id()],
           required(:decks) => %{required(Player.id()) => [CardDefinition.t()]},
@@ -116,21 +215,25 @@ defmodule Preme.Engine do
   }
 
   @doc """
-  Pure query listing every legal action `player_id` can take in `state` (CR 104.3a,
-  CR 305.1, CR 601.2, CR 602.2, CR 605.3a, D13, D16).
+  Pure query listing every legal action `player_id` can take in `state`
+  (CR 104.3a, CR 305.1, CR 601.2, CR 602.2, CR 605.3a).
 
-  Includes unresolved possibilities when bounded search cannot decide.
-  Use `legal_actions_with_stats/2` to distinguish those actions. While a prompt is pending for
-  `player_id`, the list holds `{:respond_prompt, prompt.id, prompt.kind}`, plus
-  activatable mana abilities when `prompt.allow_mana_abilities?` is true, plus
-  `:concede`.
+  Includes unresolved possibilities when bounded search cannot decide
+  completability; use `legal_actions_with_stats/2` to inspect those actions.
+  While a prompt is pending for `player_id`, the list holds
+  `{:respond_prompt, prompt.id, prompt.kind}`, activatable mana abilities when
+  `prompt.allow_mana_abilities?` is `true`, and `:concede`.
   """
   @spec legal_actions(GameState.t(), Player.id()) :: [legal_action()]
   def legal_actions(%GameState{} = state, player_id) do
     LegalActions.for_player(state, player_id)
   end
 
-  @doc "Returns possible actions, unresolved actions, and the number of payment attempts."
+  @doc """
+  Same legal-action list as `legal_actions/2`, paired with search statistics
+  (`t:Preme.LegalActions.stats/0`: `payment_attempts`, `unsure_count`, and
+  `unsure_actions`).
+  """
   @spec legal_actions_with_stats(GameState.t(), Player.id()) ::
           {[legal_action()], LegalActions.stats()}
   defdelegate legal_actions_with_stats(state, player_id),
@@ -138,22 +241,27 @@ defmodule Preme.Engine do
     as: :for_player_with_stats
 
   @doc """
-  Starts a new game from each player's deck, turn order, seed, and optional CR 103.1
-  chooser, returning `{:awaiting_input, chooser_id, prompt, state, []}` paused at
-  `:choose_starting_player` (CR 103.1–103.6, 103.8a/c).
+  Starts a new game from each player's deck, turn order, seed, and optional
+  CR 103.1 chooser, returning `{:awaiting_input, chooser_id, prompt, state, []}`
+  paused at `:choose_starting_player` (CR 103.1–103.6, CR 103.8a/c).
 
-  Every card must satisfy `Preme.Deck.Pool.playable_card?/1`: deck *legality* is
-  `Preme.Deck`'s business (D14, scope is the Vintage pool), but a game only starts with cards
-  the engine can compile and play.
+  Every card must satisfy `Preme.Deck.Pool.playable_card?/1`: constructed deck
+  legality is validated separately by `Preme.Deck`, while `new_game/1` requires
+  only cards the engine can compile and play.
 
-  Returned events are omniscient (unredacted); drivers must not show raw events
-  directly to players or spectators as they are.
+  Returned events are omniscient (unredacted); drivers must filter them through
+  `Preme.Projection.filter_events/4` rather than exposing raw events directly.
   """
   @spec new_game(new_game_spec()) :: result()
   def new_game(spec), do: GameStart.start(spec)
 
   @doc """
-  Starts Turn 1 from a `:pregame` state (CR 103).
+  Starts Turn 1 from a `:pregame` state (CR 103), delegating to
+  `Preme.Turn.begin_game/1`.
+
+  Returned events are omniscient (unredacted) and must be filtered through
+  `Preme.Projection.filter_events/4` before presenting them to players or
+  spectators.
   """
   @spec begin_game(GameState.t()) :: result()
   def begin_game(%GameState{} = state), do: Turn.begin_game(state)
@@ -161,10 +269,22 @@ defmodule Preme.Engine do
   @doc """
   Pure rules transition for `player_id` taking `action` on `state`.
 
-  Returned events are omniscient (unredacted—for example, `%Events.MoveZone{}` and
-  `%Events.DrawCard{}` carry full card characteristics, `entity_id`, and exact
-  library order). Drivers must not forward returned events directly to players or
-  spectators as they are.
+  `:concede` and `{:respond, ...}` are accepted during both `:pregame` and
+  `:in_progress` games; all other actions require `status: :in_progress`
+  (`{:error, :game_not_in_progress}`), and non-mana priority actions fail with
+  `{:error, :prompt_pending}` while a prompt is open. On cancellable prompts,
+  answering `:cancel` or `{:cancel, [keep: :all | [integer()]]}` performs a
+  CR 734.1 rollback while optionally retaining specified mana activations.
+
+  Returns `{:error, :game_finished}`, `{:error, {:unknown_player, player_id}}`,
+  `{:error, :player_lost}`, or an action-specific `{:error, reason}` when the
+  action is illegal; the caller keeps the unmodified prior `state`.
+
+  Returned events are omniscient (unredacted—for example, `%Events.MoveZone{}`
+  and `%Events.DrawCard{}` carry full card characteristics, `entity_id`, and
+  exact library order). Drivers must filter returned events with
+  `Preme.Projection.filter_events/4` before forwarding them to players or
+  spectators.
 
   ## Options
 
@@ -172,9 +292,9 @@ defmodule Preme.Engine do
       (CR 201.4a), or
     * `:card_store` — `%Preme.CardStore{}` whose `:valid_card_names` is used.
 
-  Required when answering a `:choose_card_name` prompt; omitting both returns
-  `{:error, :missing_valid_card_names}` rather than silently narrowing CR 201.4a
-  validation to cards present in `state`.
+  Required when answering a `:choose_card_name` replacement prompt; omitting
+  both returns `{:error, :missing_valid_card_names}` rather than silently
+  narrowing CR 201.4a validation to cards present in `state`.
   """
   @spec handle_action(GameState.t(), Player.id(), action(), keyword()) :: result()
   def handle_action(state, player_id, action, opts \\ [])
@@ -333,6 +453,8 @@ defmodule Preme.Engine do
     {:error, {:unknown_action, action}}
   end
 
+  # Continuation invoked by `Preme.EventPipeline` after `%Events.PlayerConceded{}`
+  # and any CR 610.3 exile-return pauses finish.
   @doc false
   @spec after_concede_event(GameState.t(), map(), [Events.event()]) :: result()
   def after_concede_event(%GameState{} = state, %{} = k_ctx, concede_events) do
@@ -649,6 +771,8 @@ defmodule Preme.Engine do
     )
   end
 
+  # Announcement-refresh hook called by `Preme.Prompt.Announcement.refresh/4` to rebuild
+  # `:choose_play_permission` prompts after another player departs.
   @doc false
   @spec rebuild_announcement(GameState.t(), Prompt.t(), atom(), map()) :: result()
   def rebuild_announcement(state, prompt, :handle_choose_play_permission, ctx) do
@@ -715,6 +839,7 @@ defmodule Preme.Engine do
      %{state | priority_player_id: nil, pending_prompt: prompt}, []}
   end
 
+  # Queried by `Preme.Prompt.cancellable?/1` to advertise CR 734.1 rollback support.
   @doc false
   @spec cancellable_continuation?(atom(), map()) :: boolean()
   def cancellable_continuation?(:handle_choose_play_permission, %{pre_action_state: %GameState{}}),
@@ -722,6 +847,8 @@ defmodule Preme.Engine do
 
   def cancellable_continuation?(_fun, _ctx), do: false
 
+  # Continuation for `:choose_play_permission` when multiple per-type-per-turn
+  # permissions allow playing the same land.
   @doc false
   @spec handle_choose_play_permission(GameState.t(), Prompt.t(), term(), map()) :: result()
   def handle_choose_play_permission(
@@ -789,6 +916,8 @@ defmodule Preme.Engine do
     end
   end
 
+  # Continuation invoked by `Preme.EventPipeline` after `%Events.PlayLand{}` finishes,
+  # restoring `frozen_library_tops` and granting priority with SBAs.
   @doc false
   @spec after_play_land(GameState.t(), map(), [Events.event()]) :: result()
   def after_play_land(state, %{player_id: player_id} = ctx, events) do
@@ -887,6 +1016,8 @@ defmodule Preme.Engine do
     end
   end
 
+  # Shared with `Preme.LegalActions` to enumerate candidate land plays from hand,
+  # adventure exile, and play-permission zones.
   @doc false
   @spec candidate_land_plays(GameState.t(), Player.id(), Preme.Layers.snapshot()) :: [
           {:play_land, GameObject.object_id()}
@@ -990,11 +1121,44 @@ defmodule Preme.Engine do
     if :land in types, do: :ok, else: {:error, :not_a_land}
   end
 
-  # --- Setup Constructor (keeps %GameState{} opaque to drivers) ---
+  # --- Setup constructor (keeps %GameState{} opaque to drivers) ---
 
   @doc """
   Constructs a starting `%Preme.GameState{}` directly from a structured setup
-  specification, returning `{:ok, state, label_to_entity_id}` or `{:error, reason}`.
+  specification, returning `{:ok, state, label_to_entity_id}` or
+  `{:error, reason}`.
+
+  Intended for scenario drivers and tests so callers never construct
+  `%Preme.GameState{}` structs directly.
+
+  ## Setup specification keys
+
+    * `:turn_order` (required) — list of player IDs in seat order.
+    * `:players` (required) — map from player ID to per-player configuration:
+      `:name`, `:life` (default `20`), `:counters`, `:max_hand_size` (default
+      `7`), and optional zone entry lists `:battlefield`, `:hand`, `:library`,
+      `:graveyard`, and `:exile`.
+    * `:step` — starting step (`:pregame`, `:upkeep`, `:draw`,
+      `:precombat_main`, `:beginning_of_combat`, `:declare_attackers`,
+      `:declare_blockers`, `:combat_damage`, `:end_of_combat`,
+      `:postcombat_main`, or `:end_step`; defaults to `:precombat_main`).
+      Non-`:pregame` setups begin on `turn_number: 2` with `upkeeps_begun: 1`
+      so permanents without `sick?: true` are not summoning sick.
+    * `:active_player_id` — defaults to `hd(turn_order)`.
+    * `:seed` — deterministic PRNG seed (defaults to `0`).
+    * `:predefined_tokens` — map of token key atoms to
+      `%Preme.CardDefinition{}` structs (defaults to `%{}`).
+
+  Each zone entry is a map with `:card_def` (`%Preme.CardDefinition{}`) and
+  optional `:kind` (default `:card`), `:label` (recorded in the returned
+  `label_to_entity_id` map), `:tapped?`, `:sick?`, `:counters`, and
+  `:attached_to_label` (battlefield only; resolved with CR 613.7e topological
+  timestamp ordering).
+
+  Returns `{:error, {:unknown_starting_step, step}}`,
+  `{:error, {:invalid_setup_attachment, oid, host_label}}`,
+  `{:error, :cyclic_setup_attachments}`, or
+  `{:error, :attachment_outside_battlefield}` on invalid setup data.
   """
   @spec from_setup(map()) ::
           {:ok, GameState.t(), %{optional(String.t()) => pos_integer()}} | {:error, term()}
@@ -1261,6 +1425,7 @@ defmodule Preme.Engine do
     do_topo_sort(next_ready, next_indegree, dependents, index_of, [oid | acc], expected_count)
   end
 
+  # Determinization hook invoked by `Preme.Determinize` for prompts owned by this module.
   @doc false
   @spec determinize_prompt(GameState.t(), Prompt.t(), map()) ::
           {:ok, Prompt.t()} | {:error, :incompatible_checkpoint}

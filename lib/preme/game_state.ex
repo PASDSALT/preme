@@ -1,10 +1,38 @@
 defmodule Preme.GameState do
   @moduledoc """
-  Root immutable, `:safe`-serializable state of a Magic: The Gathering game.
+  Root immutable, `:safe`-serializable state of a *Magic: The Gathering* game.
+
+  Callers outside the rules engine should treat `%Preme.GameState{}` as opaque,
+  advancing it through `Preme.Engine` and reading player-visible or omniscient
+  views through `Preme.Projection`.
 
   All randomness uses an exported `:rand.export_state()` (`:exsss`) stored in
-  `rng` with no closures or runtime-minted atoms, and no Scryfall catalog is
-  embedded in the state.
+  `:rng`, with no closures, no runtime-minted atoms, and no embedded Scryfall
+  catalog, so any state can be round-tripped safely with `to_binary/1` and
+  `from_binary/1`.
+
+  ## State layout
+
+    * **Lifecycle & turns** — `format_version`, `seed`, `rng`, `status`,
+      `outcome`, `turn_number`, `turn_order` (retaining all starting players in
+      seat order even after concessions), `active_player_id`,
+      `priority_player_id`, `passed_priority`, `phase`, `step`, `turn_schedule`,
+      and `combat`.
+    * **Players, zones & objects** — `players`, `zones` (ordered `object_id`
+      lists per zone key), `objects` (live `%Preme.GameObject{}` map),
+      `phased_out` (CR 702.26b/d phased-out battlefield permanents paired with
+      their restoring player), `lki` (CR 608.2h last-known-information
+      snapshots), and `predefined_tokens`.
+    * **Allocators & continuations** — `counters` (`%Preme.GameState.Counters{}`),
+      `pending_prompt`, and `suspended_prompts` (`%Preme.ContinuationFrame{}`
+      stack).
+    * **Triggers & floating effects** — `pending_triggers`,
+      `in_flight_state_triggers` (CR 603.8), `delayed_triggers` (CR 603.7),
+      `replacement_effects` (CR 614–615), and `continuous_effects` (CR 611).
+    * **Per-turn tracking & invariants** — `turn_history`, `exile_links`
+      (CR 610.3 temporary-exile returns), `frozen_library_tops` (CR 401.5 /
+      CR 601.2 mid-announcement library-top freeze), and
+      `mandatory_loop_tracker` (CR 104.4b / CR 733.4–733.5).
   """
 
   alias Preme.CardDefinition
@@ -23,8 +51,13 @@ defmodule Preme.GameState do
 
   @format_version 10
 
+  @typedoc "High-level game lifecycle status."
   @type status :: :pregame | :in_progress | :finished
+
+  @typedoc "Final outcome of a finished game (`nil` while ongoing)."
   @type outcome :: {:win, Player.id()} | :draw | nil
+
+  @typedoc "Current turn phase (CR 500.1), or `:pregame` prior to Turn 1."
   @type phase ::
           :pregame
           | :beginning
@@ -32,6 +65,8 @@ defmodule Preme.GameState do
           | :combat
           | :postcombat_main
           | :ending
+
+  @typedoc "Current step within a phase (CR 500.1); main phases have `step: nil`."
   @type step ::
           :pregame
           | :untap
@@ -45,8 +80,11 @@ defmodule Preme.GameState do
           | :end_step
           | :cleanup
           | nil
+
+  @typedoc "Deterministic PRNG seed accepted by `init_rng/1`."
   @type seed :: integer() | {integer(), integer(), integer()}
 
+  @typedoc "Root immutable game state struct."
   @type t :: %__MODULE__{
           format_version: pos_integer(),
           seed: seed(),
@@ -137,9 +175,19 @@ defmodule Preme.GameState do
     mandatory_loop_tracker: nil
   ]
 
+  @doc """
+  Returns the current binary serialization format version enforced by
+  `to_binary/1` and `from_binary/1`.
+  """
   @spec format_version() :: pos_integer()
   def format_version, do: @format_version
 
+  @doc """
+  Initializes an exported `:exsss` PRNG state from `seed`.
+
+  An integer seed is expanded deterministically to `{seed, seed + 1, seed + 2}`;
+  a 3-integer tuple is passed directly to `:rand.seed_s/2`.
+  """
   @spec init_rng(seed()) :: :rand.export_state()
   def init_rng(seed) when is_integer(seed) do
     :rand.seed_s(:exsss, {seed, seed + 1, seed + 2}) |> :rand.export_seed_s()
@@ -150,7 +198,8 @@ defmodule Preme.GameState do
   end
 
   @doc """
-  Deterministically shuffles `list` using the state's explicit PRNG.
+  Deterministically shuffles `list` via Fisher–Yates using `state.rng`,
+  returning `{shuffled_list, updated_state}`.
   """
   @spec shuffle_list(t(), [term()]) :: {[term()], t()}
   def shuffle_list(%__MODULE__{rng: exported_rng} = state, list) when is_list(list) do
@@ -161,7 +210,7 @@ defmodule Preme.GameState do
 
   @doc """
   Deterministically picks one element uniformly at random from non-empty `list`
-  using the state's explicit PRNG.
+  using `state.rng`, returning `{element, updated_state}`.
   """
   @spec pick_random(t(), [term(), ...]) :: {term(), t()}
   def pick_random(%__MODULE__{rng: exported_rng} = state, [_ | _] = list) do
@@ -172,8 +221,12 @@ defmodule Preme.GameState do
 
   @doc """
   Deterministically picks `min(max(n, 0), length(list))` distinct elements
-  uniformly at random without replacement from `list` using the state's
-  explicit PRNG (Fisher–Yates).
+  uniformly at random without replacement from `list` using `state.rng`
+  (Fisher–Yates), returning `{selected, updated_state}`.
+
+  When `k == 0`, returns `{[], state}` without advancing `state.rng`. When
+  `k == length(list)`, returns `{list, state}` in its original order without
+  advancing `state.rng`.
   """
   @spec pick_random(t(), [term()], integer()) :: {[term()], t()}
   def pick_random(%__MODULE__{} = state, list, n) when is_list(list) and is_integer(n) do
@@ -213,11 +266,29 @@ defmodule Preme.GameState do
     {Tuple.to_list(shuffled_tuple), final_rng}
   end
 
+  @doc """
+  Serializes `state` into a version-tagged Erlang external term binary
+  (`{:preme_game_state, format_version, state}`).
+  """
   @spec to_binary(t()) :: binary()
   def to_binary(%__MODULE__{format_version: version} = state) do
     :erlang.term_to_binary({:preme_game_state, version, state})
   end
 
+  @doc """
+  Deserializes a binary produced by `to_binary/1` with
+  `:erlang.binary_to_term(binary, [:safe])`.
+
+  Validates that the outer tag and embedded struct both match
+  `format_version/0`, checks structural invariants on objects, phased-out
+  permanents, combat, turn history, and continuous-effect durations, and
+  upgrades compatible earlier saves within the current format version
+  (back-filling `:phased_out`, `:renowned?` designations, and departure
+  records).
+
+  Returns `{:ok, state}`, `{:error, {:unsupported_state_version, version}}`, or
+  `{:error, :invalid_saved_state}`.
+  """
   @spec from_binary(binary()) ::
           {:ok, t()} | {:error, {:unsupported_state_version, term()} | :invalid_saved_state}
   def from_binary(binary) when is_binary(binary) do
@@ -330,26 +401,45 @@ defmodule Preme.GameState do
   defp valid_continuous_duration?({:until_control_changes, _pid}), do: true
   defp valid_continuous_duration?(_), do: false
 
+  @doc """
+  Allocates the next monotonic zone-scoped object ID (CR 400.7) and returns
+  `{object_id, updated_state}`.
+  """
   @spec allocate_object_id(t()) :: {GameObject.object_id(), t()}
   def allocate_object_id(%__MODULE__{counters: %Counters{next_object_id: id} = counters} = state) do
     {id, %{state | counters: %{counters | next_object_id: id + 1}}}
   end
 
+  @doc """
+  Allocates the next monotonic internal entity ID (persistent across zone
+  changes) and returns `{entity_id, updated_state}`.
+  """
   @spec allocate_entity_id(t()) :: {GameObject.entity_id(), t()}
   def allocate_entity_id(%__MODULE__{counters: %Counters{next_entity_id: id} = counters} = state) do
     {id, %{state | counters: %{counters | next_entity_id: id + 1}}}
   end
 
+  @doc """
+  Allocates the next monotonic layer timestamp (CR 613.7) and returns
+  `{timestamp, updated_state}`.
+  """
   @spec allocate_timestamp(t()) :: {pos_integer(), t()}
   def allocate_timestamp(%__MODULE__{counters: %Counters{next_timestamp: ts} = counters} = state) do
     {ts, %{state | counters: %{counters | next_timestamp: ts + 1}}}
   end
 
+  @doc """
+  Allocates the next monotonic prompt ID and returns `{prompt_id, updated_state}`.
+  """
   @spec allocate_prompt_id(t()) :: {pos_integer(), t()}
   def allocate_prompt_id(%__MODULE__{counters: %Counters{next_prompt_id: id} = counters} = state) do
     {id, %{state | counters: %{counters | next_prompt_id: id + 1}}}
   end
 
+  @doc """
+  Allocates the next monotonic trigger ID and returns
+  `{trigger_id, updated_state}`.
+  """
   @spec allocate_trigger_id(t()) :: {pos_integer(), t()}
   def allocate_trigger_id(
         %__MODULE__{counters: %Counters{next_trigger_id: id} = counters} = state
@@ -357,11 +447,21 @@ defmodule Preme.GameState do
     {id, %{state | counters: %{counters | next_trigger_id: id + 1}}}
   end
 
+  @doc """
+  Allocates the next monotonic floating-effect ID and returns
+  `{effect_id, updated_state}`.
+  """
   @spec allocate_effect_id(t()) :: {pos_integer(), t()}
   def allocate_effect_id(%__MODULE__{counters: %Counters{next_effect_id: id} = counters} = state) do
     {id, %{state | counters: %{counters | next_effect_id: id + 1}}}
   end
 
+  @doc """
+  Fetches a live game object from `state.objects` by `object_id` (phased-out
+  permanents are excluded).
+
+  Returns `{:ok, object}` or `{:error, {:unknown_object, object_id}}`.
+  """
   @spec fetch_object(t(), GameObject.object_id()) ::
           {:ok, GameObject.t()} | {:error, {:unknown_object, GameObject.object_id()}}
   def fetch_object(%__MODULE__{objects: objects}, object_id) do
@@ -371,6 +471,11 @@ defmodule Preme.GameState do
     end
   end
 
+  @doc """
+  Fetches a player struct from `state.players` by `player_id`.
+
+  Returns `{:ok, player}` or `{:error, {:unknown_player, player_id}}`.
+  """
   @spec fetch_player(t(), Player.id()) ::
           {:ok, Player.t()} | {:error, {:unknown_player, Player.id()}}
   def fetch_player(%__MODULE__{players: players}, player_id) do
@@ -380,16 +485,32 @@ defmodule Preme.GameState do
     end
   end
 
-  @doc "CR 104.3a: a rollback snapshot is stale if a player has since left."
+  @doc """
+  Returns `true` if any player is marked `lost?: true` in `state` who was still
+  in the game in the earlier `saved` snapshot (CR 104.3a).
+
+  Used to detect when a CR 734.1 rollback snapshot has been invalidated by
+  another player's concession or loss.
+  """
   def departure_since?(%__MODULE__{players: players}, %__MODULE__{players: saved}) do
     Enum.any?(players, fn {pid, player} -> player.lost? and not Map.fetch!(saved, pid).lost? end)
   end
 
+  @doc """
+  Returns the IDs of all players in `state.turn_order` who have not lost.
+  """
   @spec active_players(t()) :: [Player.id()]
   def active_players(%__MODULE__{turn_order: order, players: players}) do
     Enum.reject(order, fn pid -> Map.fetch!(players, pid).lost? end)
   end
 
+  @doc """
+  Returns `state.turn_order` rotated so `state.active_player_id` comes first
+  (CR 101.4 APNAP order).
+
+  By default omits players with `lost?: true`; pass `include_lost?: true` to
+  retain all starting players in turn order.
+  """
   @spec apnap_order(t(), keyword()) :: [Player.id()]
   def apnap_order(
         %__MODULE__{turn_order: order, active_player_id: active_pid} = state,
@@ -405,6 +526,13 @@ defmodule Preme.GameState do
     end
   end
 
+  @doc """
+  Returns the next live player after `current_pid` in `state.turn_order`.
+
+  Expects `current_pid` to appear in `state.turn_order`. If `current_pid` is
+  the only live player remaining, returns `current_pid`; if no player is live,
+  returns `nil`.
+  """
   @spec next_player(t(), Player.id()) :: Player.id() | nil
   def next_player(%__MODULE__{turn_order: order, players: players}, current_pid) do
     rotated = rotate_to_first(order, current_pid)
@@ -423,10 +551,16 @@ defmodule Preme.GameState do
   end
 
   @doc """
-  Prunes `state.lki` entries not referenced by any live GC root: stack objects,
-  pending triggers, delayed triggers, continuous effects, floating replacement and
-  prevention effects, `pending_prompt`, or `suspended_prompts` (preserving cross-step
-  LKI per PIE finding #10).
+  Garbage-collects `state.lki` entries (CR 608.2h) and
+  `state.turn_history.madness_graveyard_links` entries not reachable from live
+  roots.
+
+  Walks integers conservatively across all live roots (`battlefield` objects,
+  `phased_out` objects, `stack` objects, `exile_links`, `pending_triggers`,
+  `delayed_triggers`, `continuous_effects`, `replacement_effects`,
+  `pending_prompt`, and `suspended_prompts`) and expands transitively through
+  retained LKI entries so cross-step last-known information referenced by any
+  live trigger, effect, link, or prompt is never dropped prematurely.
   """
   @spec prune_lki(t()) :: t()
   def prune_lki(
@@ -518,7 +652,10 @@ defmodule Preme.GameState do
   end
 
   @doc """
-  Rotates `list` cyclically so `target` becomes the first element (CR 103.1).
+  Rotates `list` cyclically so the first occurrence of `target` becomes the
+  head (CR 103.1).
+
+  Returns `list` unchanged when `target` is not present.
   """
   @spec rotate_to_first([term()], term()) :: [term()]
   def rotate_to_first(list, target) do

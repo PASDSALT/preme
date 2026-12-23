@@ -1,7 +1,17 @@
 defmodule Preme.LKI do
   @moduledoc """
-  Last-Known Information snapshot of an object at the moment it left a zone
-  (CR 608.2h, CR 704.8), capturing its **computed** `%Preme.Characteristics{}`.
+  Last-known information snapshot of an object at the moment it left a zone
+  (CR 400.7a, CR 608.2h, CR 704.8).
+
+  Captures the object's **computed** `%Preme.Characteristics{}` (including its
+  effective layer-2 `controller_id`), physical status, counters, damage, combat
+  participation (`attacking?` / `blocking?`), zone-scoped metadata, Layer 1a
+  `copy_base`, choices, linked exiled IDs, and echo control-acquisition history
+  so triggers, resolving abilities, and projection can inspect the object as it
+  last existed in its prior zone.
+
+  Stored in `state.lki` keyed by the departed `object_id` and pruned by
+  `Preme.GameState.prune_lki/1` once no longer referenced.
   """
 
   alias Preme.CardDefinition
@@ -11,6 +21,10 @@ defmodule Preme.LKI do
   alias Preme.Player
   alias Preme.Zones
 
+  @typedoc """
+  Snapshot of a departed `%Preme.GameObject{}` paired with its pre-departure
+  computed `%Preme.Characteristics{}` and combat participation flags.
+  """
   @type t :: %__MODULE__{
           object_id: GameObject.object_id(),
           entity_id: GameObject.entity_id() | nil,
@@ -78,6 +92,14 @@ defmodule Preme.LKI do
     blocking?: false
   ]
 
+  @doc """
+  Captures a last-known information snapshot for `object_id` from live `state`.
+
+  Fetches the `%Preme.GameObject{}`, computes its effective
+  `%Preme.Characteristics{}` via `Preme.Characteristics.get!/2`, and records
+  whether it is currently attacking or blocking in `state.combat`. Raises
+  `KeyError` if `object_id` is absent from `state.objects`.
+  """
   @spec capture(GameState.t(), GameObject.object_id()) :: t()
   def capture(%GameState{} = state, object_id) do
     obj = Map.fetch!(state.objects, object_id)
@@ -87,6 +109,7 @@ defmodule Preme.LKI do
     from_object(obj, chars, attacking?: attacking?, blocking?: blocking?)
   end
 
+  @doc "Returns `true` if `oid` is currently declared as an attacker in `state.combat`."
   @spec attacking_in_state?(GameState.t(), GameObject.object_id()) :: boolean()
   def attacking_in_state?(%GameState{combat: %Preme.CombatState{attackers: attackers}}, oid)
       when is_map(attackers) do
@@ -95,6 +118,7 @@ defmodule Preme.LKI do
 
   def attacking_in_state?(_state, _oid), do: false
 
+  @doc "Returns `true` if `oid` is currently declared as a blocker in `state.combat`."
   @spec blocking_in_state?(GameState.t(), GameObject.object_id()) :: boolean()
   def blocking_in_state?(%GameState{combat: %Preme.CombatState{blockers: blockers}}, oid)
       when is_map(blockers) do
@@ -103,6 +127,20 @@ defmodule Preme.LKI do
 
   def blocking_in_state?(_state, _oid), do: false
 
+  @doc """
+  Builds an `%Preme.LKI{}` from an already-fetched `%Preme.GameObject{}` and
+  its precomputed `%Preme.Characteristics{}`.
+
+  Records `chars.controller_id` (the effective layer-2 controller rather than
+  raw `obj.controller_id`) and mirrors `obj.meta.copy_base` and
+  `obj.meta.face_down_kind` onto the top-level snapshot fields alongside
+  `meta`.
+
+  ## Options
+
+    * `:attacking?` - whether the object was attacking (defaults to `false`)
+    * `:blocking?` - whether the object was blocking (defaults to `false`)
+  """
   @spec from_object(GameObject.t(), Characteristics.t(), keyword()) :: t()
   def from_object(%GameObject{} = obj, %Characteristics{} = chars, opts \\ []) do
     %__MODULE__{
@@ -140,9 +178,9 @@ defmodule Preme.LKI do
   end
 
   @doc """
-  Returns the effective base `%CardDefinition{}` for `lki`, honoring Layer 1a
-  `:enter_as_copy` overrides (`copy_base`) on face-up battlefield permanents
-  (CR 613.2a, CR 707.2–707.3).
+  Returns the effective base `%Preme.CardDefinition{}` for `lki`, honoring
+  Layer 1a `:enter_as_copy` overrides (`copy_base`) on face-up battlefield
+  permanents (CR 613.2a, CR 707.2–707.3).
   """
   @spec effective_copy_base(t()) :: CardDefinition.t() | nil
   def effective_copy_base(%__MODULE__{} = lki),

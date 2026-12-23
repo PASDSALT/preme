@@ -1,8 +1,12 @@
 defmodule Preme.Prompt.ActionFacts do
   @moduledoc """
-  Read-only facts used when exploring an action before committing it.
-  Stack owns the saved contexts. The explorer receives only the inputs
-  needed to bound X, inspect targets and decide whether probes can be reused.
+  Read-only queries over pending prompt continuations for action exploration and planning.
+
+  `Preme.Stack` owns the serialized continuation schemas; `Preme.LegalActions`,
+  `Preme.PaymentPlanner`, `Preme.Prompt.PaymentSpec`, and `Preme.Stack` read through this
+  module to inspect CR 605.3c mana-ability locks, bound X choices, detect target-dependent
+  cost reductions, and scope proven mana-shortage pruning without coupling to raw
+  continuation maps.
   """
 
   alias Preme.Prompt
@@ -10,9 +14,12 @@ defmodule Preme.Prompt.ActionFacts do
   alias Preme.Stack.CastCost
 
   @doc """
-  CR 605.3c: the mana abilities, as `{object_id, ability_id}`, that are still being
-  activated while `prompt` is pending. A cost being paid keeps them in Stack's own
-  context; an effect that pauses as it resolves keeps them in its execution context.
+  CR 605.3c: Returns the `MapSet` of `{object_id, ability_id}` mana abilities currently
+  mid-activation while `prompt` is pending.
+
+  A cost being paid keeps locks in its stack context; an effect paused during resolution
+  keeps them in its execution context. Returns an empty `MapSet` when `prompt` is `nil`
+  or carries no locks.
   """
   @spec locked_abilities(Prompt.t() | nil) :: MapSet.t()
   def locked_abilities(%Prompt{continuation: {_, _, ctx}}),
@@ -20,16 +27,23 @@ defmodule Preme.Prompt.ActionFacts do
 
   def locked_abilities(_), do: MapSet.new()
 
+  @doc "Returns `true` when no CR 605.3c mana-ability locks are active on `prompt`."
   def unlocked?(prompt), do: MapSet.size(locked_abilities(prompt)) == 0
 
+  @doc "Returns `true` when `prompt` is a spell `:choose_x` announcement."
   def spell_x?(%Prompt{continuation: {Stack, :handle_cast_choose_x, _}}), do: true
   def spell_x?(_), do: false
 
+  @doc "Returns `{:ok, base_cost}` for a spell `:choose_x` prompt, or `:none` otherwise."
   def spell_base_cost(%Prompt{continuation: {Stack, :handle_cast_choose_x, %{cast_ctx: cast}}}),
     do: {:ok, cast.base_cost}
 
   def spell_base_cost(_), do: :none
 
+  @doc """
+  Returns the `%Preme.TargetSpec{}` list attached to a spell or activated-ability
+  `:choose_x` prompt, or `[]` for other prompts.
+  """
   def x_targets(%Prompt{continuation: {Stack, :handle_cast_choose_x, ctx}}),
     do: get_in(ctx, [:cast_ctx, :target_specs]) || []
 
@@ -40,6 +54,13 @@ defmodule Preme.Prompt.ActionFacts do
 
   def x_targets(_), do: []
 
+  @doc """
+  Extracts cost and upper-bound facts for a spell or activated-ability `:choose_x` prompt.
+
+  Returns `{:spell, facts, max}` for spell casts, `{:ability, source_oid, mana_cost, max}`
+  for activated abilities, or `:unknown` for other prompts (including mana abilities and
+  special actions).
+  """
   def x_payment(%Prompt{
         continuation: {Stack, :handle_cast_choose_x, %{cast_ctx: cast, max: max}}
       }) do
@@ -73,6 +94,10 @@ defmodule Preme.Prompt.ActionFacts do
 
   def x_payment(_), do: :unknown
 
+  @doc """
+  Returns predicates from `{:targets_match, pred}` self-cost-reductions on a spell
+  `:choose_targets` prompt, or `[]` for other prompts.
+  """
   def target_reductions(%Prompt{
         continuation: {Stack, :handle_cast_choose_targets, %{cast_ctx: %{self_reductions: reds}}}
       })
@@ -85,6 +110,10 @@ defmodule Preme.Prompt.ActionFacts do
 
   def target_reductions(_), do: []
 
+  @doc """
+  Returns `true` when a spell `:choose_x` prompt has a self-cost-reduction referencing `:x`,
+  meaning mana cost need not be monotonic in X.
+  """
   def dynamic_x_cost?(prompt) do
     case x_payment(prompt) do
       {:spell, facts, _} -> Enum.any?(facts.self_reductions, &references_x?/1)
@@ -92,6 +121,7 @@ defmodule Preme.Prompt.ActionFacts do
     end
   end
 
+  @doc "Returns `true` when a target spec's `:filter` recursively references `:x`."
   def x_filter?(%{filter: filter}), do: references_x?(filter)
 
   defp references_x?(:x), do: true
@@ -100,8 +130,17 @@ defmodule Preme.Prompt.ActionFacts do
   defp references_x?(term) when is_map(term), do: references_x?(Map.values(term))
   defp references_x?(_), do: false
 
-  # Modes compose targets and effects. They do not change a fixed mana
-  # demand. Only apply this scope to a proven mana shortage.
+  @doc """
+  Determines how broadly a proven mana shortage during `:pay_mana` can prune sibling
+  branches in `Preme.LegalActions`.
+
+  Returns `:targets` when the mana demand cannot vary with chosen targets or target
+  divisions (any spell without target-reading self-reductions or cost-modifier filters,
+  and any activated ability), or `:branch` otherwise. Callers must only apply `:targets`
+  pruning to a proven mana shortage.
+  """
+  # Modes compose targets and effects without changing a fixed mana demand, so a target-
+  # independent spell shortage holds across all target combinations for the current branch.
   def shortage_scope(
         %Prompt{continuation: {Stack, :handle_pay_mana, %{cast_ctx: cast}}},
         snapshot
@@ -112,14 +151,14 @@ defmodule Preme.Prompt.ActionFacts do
        else: :branch
   end
 
-  # Activation payment uses the announced ability cost and any cycling
-  # reduction. Neither depends on the chosen targets or the division.
+  # Activation payment uses the announced ability cost and any cycling reduction;
+  # neither depends on chosen targets or division.
   def shortage_scope(%Prompt{continuation: {Stack, :handle_activate_pay_mana, _}}, _),
     do: :targets
 
   def shortage_scope(_, _), do: :branch
 
-  # Cost modifiers receive the selected targets through the predicate context.
+  # Cost modifiers and self-reductions receive chosen targets through these predicate ops.
   defp reads_targets?({op, _})
        when op in [:targets_match, :targets_object, :slot, :not_in_slot, :attached_to_slot],
        do: true

@@ -1,7 +1,14 @@
 defmodule Preme.Prompt.StackContext do
   @moduledoc """
-  Read-only view of a stack announcement. Keep the callback and serialized
-  context unchanged across cancellation, concession and nested mana prompts.
+  Read-only inspection and activation-serial bookkeeping for serialized stack and
+  announcement prompt continuations.
+
+  Centralizes knowledge of where action contexts (`:cast_ctx`, `:act_ctx`, `:mana_ctx`,
+  `:pay_ctx`, `:action_ctx`) and nested callbacks (`:mode`, `:on_complete`, `:k`,
+  `:on_illegal_filtered_discard`) live inside prompt continuations so `Preme.Stack`,
+  `Preme.Stack.Cancellation`, `Preme.Stack.ManaRollback`, `Preme.Engine`,
+  `Preme.Prompt.Announcement`, `Preme.LegalActions`, and `Preme.Playtest.Session` share
+  one consistent view without mutating continuation layouts.
   """
   alias Preme.{GameState, Prompt}
 
@@ -54,19 +61,31 @@ defmodule Preme.Prompt.StackContext do
   @by_function for {key, funs} <- @locations, fun <- funs, into: %{}, do: {fun, key}
   @nested Keyword.keys(@locations) -- [:direct]
 
-  # Reserve a serial at activation start so an interrupted parent and all
-  # its children have distinct identities. Only continuations carry the
-  # high-water mark. In particular it survives a nested snapshot restore.
+  @doc """
+  Returns the next monotonic activation serial for an enclosing prompt (`n + 1` when
+  `:activation_serial` is present, otherwise `1`).
+
+  Reserving a serial at activation start gives an interrupted parent mana ability and all
+  its nested child activations distinct identities even across nested snapshot restores.
+  """
   def next_activation_id(%Prompt{continuation: {_, _, %{activation_serial: n}}}), do: n + 1
   def next_activation_id(_), do: 1
 
+  @doc """
+  Carries the high-water `:activation_serial` `n` onto the restored outer prompt in an
+  `{:awaiting_input, ...}` transition.
+
+  Leaves the outer prompt untouched when `n` was reserved for a mana ability that was
+  cancelled before completing (and before any child completed) or when the prompt already
+  carries a higher serial. Passes non-`{:awaiting_input, ...}` results through unchanged.
+  """
   def carry_serial(
         {:awaiting_input, pid, %Prompt{continuation: {m, f, ctx}} = p, state, events},
         n
       )
       when n > 0 and is_map(ctx) do
-    # Cancelling the reserved activation before it completed (and before
-    # any child completed) restores the exact outer prompt.
+    # Cancelling the reserved activation before it completed (and before any child
+    # completed) restores the exact outer prompt without advancing its serial.
     unused =
       n == next_activation_id(p) and
         Enum.any?(
@@ -84,6 +103,13 @@ defmodule Preme.Prompt.StackContext do
 
   def carry_serial(result, _), do: result
 
+  @doc """
+  CR 734.1: Returns `true` when `fun` is a known cancellable `Preme.Stack` continuation
+  handler whose corresponding action context stores a `%Preme.GameState{}` under
+  `:pre_action_state`.
+
+  Delegated to by `Preme.Stack.cancellable_continuation?/2`.
+  """
   def cancellable?(fun, ctx) when is_map(ctx) do
     action =
       case Map.fetch(@by_function, fun) do
@@ -97,10 +123,18 @@ defmodule Preme.Prompt.StackContext do
 
   def cancellable?(_, _), do: false
 
+  @doc """
+  Unwraps the innermost action context map (`:cast_ctx`, `:act_ctx`, `:mana_ctx`,
+  `:pay_ctx`, or `:action_ctx`) from `ctx`, falling back to `ctx` itself.
+  """
   def action(ctx), do: nested(ctx) || Map.get(ctx, :action_ctx) || ctx
 
   defp nested(ctx), do: Enum.find_value(@nested, &Map.get(ctx, &1))
 
+  @doc """
+  Extracts `frozen_library_tops` from the saved `:pre_action_state` or `:pre_cast_state`
+  snapshot in `ctx` (or its unwrapped action context), returning `%{}` if none exists.
+  """
   def frozen_tops(ctx) do
     action = action(ctx)
 
@@ -111,10 +145,20 @@ defmodule Preme.Prompt.StackContext do
     end
   end
 
+  @doc """
+  CR 605.3c: Recursively extracts the `MapSet` of locked `{object_id, ability_id}` mana
+  abilities from `ctx` or its nested stack/VM sub-context, returning an empty `MapSet`
+  when absent.
+  """
   def locks(%{locked_abilities: locks}), do: locks
   def locks(ctx) when is_map(ctx), do: locks(nested(ctx) || Map.get(ctx, :ctx))
   def locks(_), do: MapSet.new()
 
+  @doc """
+  Reports the enclosing resumption target stored inside an interrupted mana-ability
+  continuation context: `{:outer_prompt, prompt}` when `mode` holds a saved outer prompt,
+  `{:on_complete, mfa}` when an `on_complete` callback is present, or `:none`.
+  """
   def interrupted(%{mode: {:prompt, %Prompt{} = outer}}), do: {:outer_prompt, outer}
   def interrupted(%{on_complete: {_, _, _} = callback}), do: {:on_complete, callback}
   def interrupted(ctx) when is_map(ctx), do: interrupted(nested(ctx))
@@ -134,8 +178,8 @@ defmodule Preme.Prompt.StackContext do
   ]
 
   @doc """
-  Returns true when `prompt` is itself cancellable or wraps a live cancellable
-  enclosing prompt (such as a non-cancellable VM/replacement prompt raised
+  Returns `true` when `prompt` is itself cancellable or wraps a live cancellable
+  enclosing prompt (such as a non-cancellable effect or replacement prompt raised
   during an outer announcement).
   """
   def announcement_open?(%Prompt{continuation: {_mod, _fun, ctx}} = prompt) do
@@ -162,8 +206,17 @@ defmodule Preme.Prompt.StackContext do
   defp has_cancellable_enclosing?(_), do: false
 
   @doc """
-  Identifies the announcement represented by a prompt or continuation context so
-  an enclosing cancellation after commit can be distinguished from cancelling this action.
+  Returns a canonical identifier for the announcement represented by a prompt or
+  continuation context so an enclosing cancellation after commit can be distinguished
+  from cancelling this action.
+
+  Possible return values:
+
+    * `{:spell, spell_id}`, `{:ability, stack_oid}`, `{:mana_ability, source_oid, ability_id}`,
+      `{:special, entity_id}`, `{:play_permission, entity_id}`, or `{:choose_mana, entity_id}`.
+    * `:none` for `:pay_optional_cost` — explicitly signals a non-announcement so
+      `Preme.Events.cancelled?/2` never treats an unrelated rollback as cancelling it.
+    * `nil` when no announcement identity can be derived.
   """
   def action_id(%Prompt{kind: :pay_optional_cost}), do: :none
 

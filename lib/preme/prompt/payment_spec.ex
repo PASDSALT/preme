@@ -1,10 +1,15 @@
 defmodule Preme.Prompt.PaymentSpec do
   @moduledoc """
-  Read-only interpretation of pending payments for the planner.
+  Read-only normalization of pending payment and `:choose_x` prompts for
+  `Preme.PaymentPlanner` and `Preme.LegalActions`.
 
-  A spell, an activation, a special action and an optional effect each keep
-  different continuation data. This module translates them into the same
-  payment constraints without resuming the action or changing its saved form.
+  Spell casts (`Preme.Stack`), activated and mana abilities (`Preme.Stack`), special
+  actions (`Preme.SpecialActions`), and optional effect costs (`Preme.Effects.VM`) each
+  store different continuation payloads. This module translates all four into a uniform
+  constraint spec (`t:t/0`) covering CR 106.6 spending contexts, `mana_of_any_type?`,
+  convoke/improvise/delve helpers, CR 605.3c mana-ability locks, source self-exclusions,
+  pending life costs, and post-payment conflicts — without resuming or mutating the
+  saved continuation.
   """
 
   alias Preme.Effects.VM
@@ -17,6 +22,26 @@ defmodule Preme.Prompt.PaymentSpec do
   alias Preme.Prompt.ActionFacts
   alias Preme.Stack
 
+  @typedoc """
+  Normalized payment constraints extracted from a pending `:pay_mana` or
+  `:pay_optional_cost` prompt:
+
+    * `:cost` — normalized mana cost map remaining to be paid.
+    * `:spend_context` — CR 106.6 mana spending context passed to `Preme.ManaPool`.
+    * `:any_type?` — whether mana may be spent as though it were mana of any type.
+    * `:life_cost` — total life required by pending non-mana costs.
+    * `:remaining_costs` — non-mana cost terms still due after mana payment.
+    * `:helpers` — map of `:has_convoke?`, `:has_improvise?`, `:has_delve?` flags.
+    * `:allow_mana_abilities?` — whether CR 605.3a mana abilities are open on the prompt.
+    * `:locked_abilities` — CR 605.3c `MapSet` of `{object_id, ability_id}` locks.
+    * `:self_tap_excluded` / `:self_leave_excluded` — source IDs that cannot be tapped or
+      removed from the battlefield while generating mana for this payment.
+    * `:self_counter_reqs` — counter counts that must remain on the source permanent.
+    * `:post_conflicts` — conflict sets (`:tap_or_leave`, `:leave`, `:counter_or_leave`)
+      computed by `Preme.PaymentConstraints` for subsequent non-mana costs.
+    * `:pay_kind` — `:pay_mana`, `:pay_optional`, or `{:pay_optional_x, x_value}`.
+    * `:snapshot` — evaluated layers snapshot used to derive the spec.
+  """
   @type t :: %{
           cost: map(),
           spend_context: map(),
@@ -34,6 +59,23 @@ defmodule Preme.Prompt.PaymentSpec do
           snapshot: map()
         }
 
+  @doc """
+  Extracts a normalized payment spec (`t:t/0`) from `state.pending_prompt` for `player_id`.
+
+  ## Options
+
+    * `:snapshot` — precomputed `Preme.Layers.evaluate_snapshot/1` result to reuse.
+    * `:x_value` — non-negative integer required when `:pay_optional_cost` has
+      `has_x?: true`; omitting it or supplying an invalid value returns
+      `{:error, :cannot_pay}`.
+
+  ## Errors
+
+    * `{:error, :no_pending_payment}` — no pending prompt, unsupported prompt kind, or
+      unrecognized continuation MFA.
+    * `{:error, :wrong_prompt_player}` — the pending prompt belongs to another player.
+    * `{:error, :cannot_pay}` — an X optional cost prompt lacked a valid `:x_value`.
+  """
   @spec from_state(GameState.t(), Player.id(), keyword()) ::
           {:ok, t()} | {:error, :no_pending_payment | :wrong_prompt_player | :cannot_pay}
   def from_state(%GameState{pending_prompt: nil}, _player_id, _opts) do
@@ -277,7 +319,15 @@ defmodule Preme.Prompt.PaymentSpec do
 
   defp optional_demands(meta), do: Enum.reject(Map.get(meta, :costs, []), &match?({:mana, _}, &1))
 
-  @doc "Live exclusions for a hypothetical X cost. Announcement costs themselves belong to Stack."
+  @doc """
+  Computes live spending context, helper permissions, CR 605.3c locks, life cost, and
+  source exclusions for probing a hypothetical X cost.
+
+  Reuses `from_state/3` (with `x_value: 0`) when a payment prompt is already open,
+  otherwise inspects `:choose_x` announcement continuations (`Preme.Stack` and
+  `Preme.SpecialActions`). Any matching keys supplied in `opts` override the derived
+  defaults, and `snapshot` is attached under `:snapshot`.
+  """
   def for_x(state, pid, snapshot, opts) do
     defaults = %{
       spend_context: %{kind: :optional_cost, chars: nil},
@@ -385,6 +435,10 @@ defmodule Preme.Prompt.PaymentSpec do
 
   defp pending_life_cost(_), do: 0
 
+  @doc """
+  Returns an empty post-payment conflict map (`:tap_or_leave`, `:leave`, and
+  `:counter_or_leave` set to empty `MapSet`s).
+  """
   def empty_conflicts do
     %{
       tap_or_leave: MapSet.new(),

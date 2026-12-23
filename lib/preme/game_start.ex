@@ -1,15 +1,30 @@
 defmodule Preme.GameStart do
   @moduledoc """
-  CR 103.1–103.5 Game Start & London Mulligan state machine.
+  Pregame setup and London mulligan state machine (CR 103.1–103.5, CR 103.5c).
 
-  Drives starting-player determination (CR 103.1), deck shuffling (CR 103.3),
-  starting life totals (CR 103.4), initial 7-card hands and London Mulligan
-  rounds (CR 103.5, CR 103.5c), and handoff to CR 103.6 opening-hand actions
-  (`Preme.Turn.begin_opening_hand_actions/2`).
+  Called by `Preme.Engine.new_game/1` to drive every pregame step prior to
+  opening-hand actions:
+
+    1. Validate the game specification (turn order, playable decks, PRNG seed,
+       optional chooser, display names, and predefined token definitions) and
+       build the initial `:pregame` `%Preme.GameState{}` with starting life 20
+       (CR 103.4) and unshuffled libraries.
+    2. Prompt the chooser (either supplied or selected uniformly at random) for
+       the starting player (`:choose_starting_player`, CR 103.1), then rotate
+       `turn_order` cyclically.
+    3. Shuffle every active player's library (CR 103.3) and draw an initial
+       7-card hand (CR 103.5).
+    4. Run simultaneous London mulligan rounds (`:mulligan_decision` in turn
+       order, simultaneous return/shuffle/draw-7, then `:mulligan_bottom` in
+       turn order — bottoming `k` cards in 2-player games and `max(0, k - 1)`
+       in multiplayer games per CR 103.5c).
+    5. Hand off to `Preme.Turn.begin_opening_hand_actions/2` (CR 103.6).
 
   All pregame continuation state lives inside `%Preme.Prompt{}` continuations
-  as plain terms so `%Preme.GameState{}` remains immutable and `:safe`-serializable
-  with zero extra struct fields.
+  as plain terms so `%Preme.GameState{}` remains immutable and
+  `:safe`-serializable with no extra pregame struct fields. Multiplayer
+  concessions during pregame are handled via `handle_player_departed/5` and
+  `handle_other_player_departed/5` (CR 800.4h).
   """
 
   alias Preme.CardDefinition
@@ -25,15 +40,34 @@ defmodule Preme.GameStart do
 
   @starting_hand_size 7
 
+  @typedoc "Standard engine transition result returned by `start/1` and pregame prompt continuations."
   @type result ::
           {:ok, GameState.t(), [Events.event()]}
           | {:awaiting_input, Player.id(), Prompt.t(), GameState.t(), [Events.event()]}
           | {:error, term()}
 
   @doc """
-  Validates `spec`, builds the initial `:pregame` state with each player's deck in
-  `{:library, pid}` (unshuffled prior to CR 103.3), determines the CR 103.1 chooser,
-  and pauses with `:choose_starting_player`.
+  Validates `spec`, builds the initial `:pregame` state with each player's deck
+  in `{:library, pid}` (unshuffled prior to CR 103.3) and starting life 20
+  (CR 103.4), resolves the CR 103.1 chooser, and pauses with a
+  `:choose_starting_player` prompt.
+
+  Expects a plain map matching `t:Preme.Engine.new_game_spec/0`:
+
+    * `:turn_order` — list of at least two unique player IDs (non-empty strings
+      or non-boolean, non-`nil`, non-`:spectator` atoms).
+    * `:decks` — map keyed by every player ID in `:turn_order`, each mapping to
+      a list of `%Preme.CardDefinition{}` structs satisfying
+      `Preme.Deck.Pool.playable_card?/1`.
+    * `:seed` — integer or 3-tuple integer PRNG seed.
+    * `:chooser` — optional player ID in `:turn_order` (or `nil` to pick
+      uniformly at random using the state's PRNG).
+    * `:player_names` — optional map of player ID to non-empty display name.
+    * `:predefined_tokens` — optional map of non-boolean, non-`nil` atom keys
+      to `%Preme.CardDefinition{}` structs.
+
+  Returns `{:awaiting_input, chooser_id, prompt, state, []}` on success, or
+  `{:error, reason}` if any input fails validation.
   """
   @spec start(map()) :: result()
   def start(spec) when is_map(spec) and not is_struct(spec) do
@@ -52,6 +86,8 @@ defmodule Preme.GameStart do
 
   def start(_other), do: {:error, :invalid_new_game_spec}
 
+  # Continuation for `:choose_starting_player` (CR 103.1, CR 103.3, CR 103.5):
+  # rotates turn order, shuffles active players' libraries, draws 7, and enters mulligans.
   @doc false
   @spec handle_choose_starting_player(GameState.t(), Prompt.t(), term(), map()) :: result()
   def handle_choose_starting_player(
@@ -103,6 +139,8 @@ defmodule Preme.GameStart do
     end
   end
 
+  # Continuation for `:mulligan_decision` (CR 103.5): records `:keep` or `:mulligan`
+  # for one undecided player before simultaneous redraws run at the end of the round.
   @doc false
   @spec handle_mulligan_decision(GameState.t(), Prompt.t(), term(), map()) :: result()
   def handle_mulligan_decision(
@@ -135,6 +173,8 @@ defmodule Preme.GameStart do
     {:error, :invalid_mulligan_decision}
   end
 
+  # Continuation for `:mulligan_bottom` (CR 103.5): validates chosen hand cards and moves
+  # them to the bottom of the player's library in top-to-bottom order.
   @doc false
   @spec handle_mulligan_bottom(GameState.t(), Prompt.t(), term(), map()) :: result()
   def handle_mulligan_bottom(
@@ -158,6 +198,7 @@ defmodule Preme.GameStart do
     {:error, :invalid_mulligan_bottom}
   end
 
+  # Departure hook invoked via `Preme.Prompt.owner_departed/3` when the prompt owner concedes.
   @doc false
   @spec handle_player_departed(GameState.t(), Prompt.t(), atom(), map(), [Events.event()]) ::
           result() | :fallback
@@ -193,6 +234,8 @@ defmodule Preme.GameStart do
 
   def handle_player_departed(_state, _prompt, _fun, _ctx, _events), do: :fallback
 
+  # Departure hook invoked by `Preme.Engine` when a non-owner player concedes during a
+  # pregame prompt, pruning the departed player from candidate choices or mulligan state.
   @doc false
   @spec handle_other_player_departed(
           GameState.t(),
@@ -235,7 +278,7 @@ defmodule Preme.GameStart do
      %{state | priority_player_id: nil, pending_prompt: prompt}, events}
   end
 
-  # --- Mulligan State Machine ---
+  # --- Mulligan state machine ---
 
   defp advance_mulligans(%GameState{status: :finished} = state, _ctx, events) do
     {:ok, state, events}
@@ -396,7 +439,7 @@ defmodule Preme.GameStart do
     end
   end
 
-  # --- Prompt Builders ---
+  # --- Prompt builders ---
 
   defp prompt_starting_player(state, chooser_id, players, events) do
     chooser = Map.fetch!(state.players, chooser_id)
@@ -470,7 +513,7 @@ defmodule Preme.GameStart do
      events}
   end
 
-  # --- Helpers & Rules ---
+  # --- Helpers and rules ---
 
   # CR 103.5 / CR 103.5c: In 2-player games, the k-th mulligan bottoms k cards;
   # in multiplayer games (> 2 starting players), the first mulligan is free.
@@ -558,7 +601,7 @@ defmodule Preme.GameStart do
     %{next_state | zones: Map.put(next_state.zones, zone_key, Enum.reverse(rev_oids))}
   end
 
-  # --- Input Validation ---
+  # --- Input validation ---
 
   defp validate_turn_order(order) when is_list(order) do
     cond do
@@ -682,6 +725,8 @@ defmodule Preme.GameStart do
     :handle_mulligan_decision
   ]
 
+  # Determinization hook invoked by `Preme.Determinize`: pregame prompts reference only
+  # public turn order or the acting player's own visible hand, so no remapping is required.
   @doc false
   @spec determinize_prompt(GameState.t(), Prompt.t(), map()) ::
           {:ok, Prompt.t()} | {:error, :incompatible_checkpoint}

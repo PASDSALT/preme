@@ -1,9 +1,45 @@
 defmodule Preme.RulesText do
-  @moduledoc "Shared wording for synthesized abilities and player-facing descriptions."
+  @moduledoc """
+  Pure, card-name-free rules-text renderer for compiled engine structures.
+
+  Formats keyword lists, hexproof/protection quality predicates,
+  `%Preme.TargetSpec{}` entries, normalized predicates, and compiled cost
+  lists/elements into player-facing English text. Called directly by
+  `Preme.Characteristics` to synthesize text for granted keyword abilities and
+  delegated by `Preme.Projection.Descriptions` for prompt descriptions and
+  projected game-state views.
+
+  ## Formatting contract
+
+  - Target specs, predicates, and costs expose paired `format_*` and
+    `describe_*` functions: `format_*` returns `{:ok, value} | {:error, reason}`
+    and never silently drops an unsupported node, while `describe_*` unwraps
+    `{:ok, value}` and raises `ArgumentError` on error.
+  - Predicates are normalized via `Preme.Predicate.Match.normalize/1` before
+    rendering; conjunctions are partitioned into pre-modifiers, head nouns,
+    and post-modifiers to emit idiomatic rules phrasing.
+  - An optional `ctx` map supplies dynamic context when available
+    (`:self_label`, `:grantor_label`, `:choices`, `:x_value`, `:source_power`,
+    `:kicked?`, `:retarget?`).
+  """
   alias Preme.ManaCost
   alias Preme.Predicate.Match
   alias Preme.TargetSpec
 
+  @typedoc """
+  Player-facing projection of a `%Preme.TargetSpec{}` slot for target
+  selection or retargeting prompts:
+
+  - `:id` — target slot identifier from `%Preme.TargetSpec{}`.
+  - `:description` — rendered English targeting phrase (e.g. `"any target"`,
+    `"up to two target creatures you control"`).
+  - `:min` / `:max` — effective inclusive bounds on how many targets must be
+    chosen.
+  - `:constraint` — multi-target constraint (`:different_controllers`,
+    `:same_zone`, etc.), or `nil` when at most one target can be chosen.
+  - `:divide` — positive integer quantity to divide among chosen targets
+    (CR 601.2d), or `nil` when not dividing or when retargeting.
+  """
   @type projected_target_spec :: %{
           id: TargetSpec.slot_id(),
           description: String.t(),
@@ -20,6 +56,8 @@ defmodule Preme.RulesText do
   @all_colors_set MapSet.new(Preme.ManaTypes.colors())
   @multicolored_pairs MapSet.new(Preme.QualityPredicates.color_pairs(), &MapSet.new/1)
 
+  # CR 702.21a: Pure-mana ward costs use a space (`"ward {2}"`), whereas
+  # non-mana or composite ward costs use an em-dash and trailing period.
   @pure_mana_regex ~r/\A(?:\{(?:0|[1-9][0-9]*|[WUBRGCSX]|2\/[WUBRG]|W\/U|W\/B|U\/B|U\/R|B\/R|B\/G|R\/G|R\/W|G\/W|G\/U)\})+\z/
 
   @any_target_norm Match.normalize(:any_target)
@@ -78,7 +116,21 @@ defmodule Preme.RulesText do
     "Arcane" => "Arcane"
   }
 
-  @doc false
+  # --- Keywords and quality predicates ---
+
+  @doc """
+  Formats a list of keyword atoms and parameterized keyword tuples into a
+  comma-separated keyword line with the first entry capitalized.
+
+  Supports numeric parameterized keywords (`:crew`, `:bushido`, `:soulshift`,
+  `:bloodthirst`, `:toxic`, `:afterlife`, `:dredge`, `:mobilize`, `:fabricate`,
+  `:renown`, `:modular`, `:graft`, `:devour`, `:rampage`, `:casualty`,
+  `:fading`, `:vanishing`, `:backup`), mana/text cost keywords (`:squad`,
+  `:offspring`, `:ward`), `:typecycling`, `:protection` (including exempt
+  variants), `:hexproof_from`, special spellings (`:for_mirrodin`,
+  `:jump_start`, `:bloodthirst_x`), and generic snake-case atoms. Returns `""`
+  for non-list inputs.
+  """
   @spec format_keywords([term()]) :: String.t()
   def format_keywords(kws) when is_list(kws) do
     kws
@@ -158,7 +210,17 @@ defmodule Preme.RulesText do
     kw |> Atom.to_string() |> String.replace("_", " ")
   end
 
-  @doc false
+  @doc """
+  Formats a quality predicate (or pre-formatted string) as the object of
+  `"hexproof from ..."` (CR 702.11d–f) or `"protection from ..."` (CR 702.16).
+
+  Recognizes individual colors, card types, subtypes, `:spell`, `:token`,
+  common compound spell and permanent filters, canonical color-cardinality
+  predicates from `Preme.QualityPredicates` (`"colored"`, `"colorless"`,
+  `"monocolored"`, `"multicolored"`), and `{:or, preds}` disjunctions joined
+  with `" and from "`. Falls back to `describe_predicate_plural/1` for other
+  predicates.
+  """
   @spec describe_hexproof_quality(term()) :: String.t()
   def describe_hexproof_quality(text) when is_binary(text), do: text
   def describe_hexproof_quality({:color, c}) when is_atom(c), do: Atom.to_string(c)
@@ -209,9 +271,28 @@ defmodule Preme.RulesText do
 
   def describe_hexproof_quality(other), do: describe_predicate_plural(other)
 
-  # --- Target Specs ---
+  # --- Target specifications ---
 
-  @doc false
+  @doc """
+  Projects a `%Preme.TargetSpec{}` and effective `{min_n, max_n}` bounds into
+  `{:ok, t:projected_target_spec/0}` or `{:error, reason}`.
+
+  Behavior depends on `ctx[:retarget?]`:
+
+  - When `false` (default, choose-target prompt), resolves `{:if_kicked, ...}`
+    counts via `ctx[:kicked?]`, resolves `:divide` (`:x` via `ctx[:x_value]`),
+    preserves printed count phrasing such as `"up to ..."` or
+    `"any number of ..."` when bounds match, and clears `:constraint` to `nil`
+    whenever at most one target can be chosen.
+  - When `true` (retargeting prompt, CR 115.7), derives count phrasing directly
+    from `{min_n, max_n}`, forces `:divide` to `nil`, and clears `:constraint`
+    when `max_n <= 1`.
+
+  Hoists `:other` and `{:not_in_slot, _}` out of top-level conjunctions so
+  `"another target ..."` / `"other target ..."` precedes `"target"`, applies
+  multi-target constraint wording (`:different_controllers`, `:same_zone`),
+  and joins plural two-branch disjunctions with `"and/or"`.
+  """
   @spec format_target_spec(
           TargetSpec.t(),
           {non_neg_integer(), non_neg_integer()},
@@ -272,6 +353,10 @@ defmodule Preme.RulesText do
     end
   end
 
+  # CR 601.2d: Dividing a positive quantity among "any number of targets"
+  # requires at least 1 target at runtime while retaining "any number of"
+  # wording; when a dynamic `:divide` resolves to `nil` (e.g. X = 0) and
+  # bounds collapse to `{0, 0}`, render zero targets.
   defp effective_choose_target_count(%TargetSpec{divide: raw_div}, _spec_count, nil, {0, 0})
        when not is_nil(raw_div),
        do: 0
@@ -298,7 +383,11 @@ defmodule Preme.RulesText do
     TargetSpec.count_bounds(%TargetSpec{id: :t1, filter: :any, count: spec_count})
   end
 
-  @doc false
+  @doc """
+  Same as `format_target_spec/3`, returning the `t:projected_target_spec/0`
+  directly or raising `ArgumentError` if the filter predicate cannot be
+  formatted.
+  """
   @spec describe_target_spec(
           TargetSpec.t(),
           {non_neg_integer(), non_neg_integer()},
@@ -356,6 +445,8 @@ defmodule Preme.RulesText do
     end
   end
 
+  # Hoist `:other` and `{:not_in_slot, _}` out of top-level conjunctions so
+  # `"another target ..."` / `"other target ..."` is placed before `"target"`.
   defp unwrap_target_filter(@any_target_norm), do: {:any_target, false}
   defp unwrap_target_filter(:other), do: {:other_only, true}
   defp unwrap_target_filter({:not_in_slot, _}), do: {:any_target, true}
@@ -489,7 +580,22 @@ defmodule Preme.RulesText do
 
   # --- Predicates ---
 
-  @doc false
+  @doc """
+  Normalizes `pred` via `Preme.Predicate.Match.normalize/1` and formats it
+  into an English noun phrase, returning `{:ok, String.t()}` or
+  `{:error, reason}` if any predicate node is unsupported.
+
+  ## Options
+
+  - `:plural?` — pluralize the rendered head noun (default `false`).
+  - `:and_or_plural?` — join two-branch `:or` disjunctions with `"and/or"`
+    instead of `"or"` (default `false`).
+
+  ## Context keys (`ctx`)
+
+  Consults `:self_label`, `:choices` (map of chosen color or subtype values),
+  `:x_value`, and `:source_power` when present.
+  """
   @spec format_predicate(term(), map(), keyword()) :: {:ok, String.t()} | {:error, term()}
   def format_predicate(pred, ctx \\ %{}, opts \\ []) do
     fmt_opts = %{
@@ -502,7 +608,10 @@ defmodule Preme.RulesText do
     |> do_format_predicate(ctx, fmt_opts)
   end
 
-  @doc false
+  @doc """
+  Singular wrapper around `format_predicate/3` (`plural?: false`), returning
+  the rendered string directly or raising `ArgumentError` on error.
+  """
   @spec describe_predicate(term(), map()) :: String.t()
   def describe_predicate(pred, ctx \\ %{}) do
     case format_predicate(pred, ctx, plural?: false) do
@@ -514,7 +623,10 @@ defmodule Preme.RulesText do
     end
   end
 
-  @doc false
+  @doc """
+  Plural wrapper around `format_predicate/3` (`plural?: true`), returning the
+  rendered string directly or raising `ArgumentError` on error.
+  """
   @spec describe_predicate_plural(term(), map()) :: String.t()
   def describe_predicate_plural(pred, ctx \\ %{}) do
     case format_predicate(pred, ctx, plural?: true) do
@@ -796,6 +908,8 @@ defmodule Preme.RulesText do
 
   defp do_format_predicate(other, _ctx, _opts), do: {:error, {:unsupported_predicate, other}}
 
+  # --- Conjunction classification and noun assembly ---
+
   defp flatten_and(preds) do
     Enum.flat_map(preds, fn
       {:and, inner} when is_list(inner) -> flatten_and(inner)
@@ -803,6 +917,11 @@ defmodule Preme.RulesText do
     end)
   end
 
+  # Partitions flattened `:and` conjuncts into pre-modifiers, color
+  # disjunctions, subtypes, head nouns, and post-modifiers. When paired with a
+  # compound `:or` head noun, color disjunctions move into a trailing relative
+  # clause (`"that's ..."` / `"that are ..."`) to avoid attachment ambiguity;
+  # `:put_in_graveyard_this_turn` fuses with an existing graveyard zone clause.
   defp format_conjunction(normalized_preds, ctx, %{plural?: plural?} = opts) do
     init = %{
       pre: [],
@@ -856,6 +975,9 @@ defmodule Preme.RulesText do
     end
   end
 
+  # Collapse canonical multi-conjunct expansions back into single adjectives
+  # (`:attacking_or_blocking` + `{:not, :attacking}` -> `:blocking`;
+  # colored + not-multicolored -> `:monocolored`).
   defp collapse_compound_conjuncts(preds) do
     preds
     |> collapse_blocking_conjuncts()
@@ -1469,9 +1591,12 @@ defmodule Preme.RulesText do
     "#{Enum.join(init, ", ")}, or #{last}"
   end
 
-  # --- Compiled Costs ---
+  # --- Compiled costs ---
 
-  @doc false
+  @doc """
+  Formats a list of compiled cost elements into a comma-separated cost string,
+  returning `{:ok, String.t()}` or the first `{:error, reason}` encountered.
+  """
   @spec format_cost_list([term()], map()) :: {:ok, String.t()} | {:error, term()}
   def format_cost_list(costs, ctx \\ %{}) when is_list(costs) do
     with {:ok, parts} <- map_ok(costs, &format_cost_element(&1, ctx)) do
@@ -1479,7 +1604,10 @@ defmodule Preme.RulesText do
     end
   end
 
-  @doc false
+  @doc """
+  Same as `format_cost_list/2`, returning the formatted string directly or
+  raising `ArgumentError` if any cost element is unsupported.
+  """
   @spec describe_cost_list([term()], map()) :: String.t()
   def describe_cost_list(costs, ctx \\ %{}) when is_list(costs) do
     case format_cost_list(costs, ctx) do
@@ -1491,7 +1619,20 @@ defmodule Preme.RulesText do
     end
   end
 
-  @doc false
+  @doc """
+  Formats a single compiled cost element into `{:ok, String.t()}` or
+  `{:error, reason}`.
+
+  Handles mana costs (`{:mana, map}`, `{:mana, :chosen_x}`,
+  `{:mana, :card_mana_cost}`, `:card_mana_cost`), `:tap`, life and energy
+  payments, loyalty deltas, unblocked-attacker return, revealing, discarding
+  (targeted or random), sacrificing, exiling, tapping, returning objects,
+  adding or removing counters, and `:unpayable`.
+
+  Consults `ctx[:self_label]` for `:self` references and requires a non-empty
+  `ctx[:grantor_label]` for `{:tap_object, :grantor}` (otherwise returning
+  `{:error, {:missing_grantor_label, {:tap_object, :grantor}}}`).
+  """
   @spec format_cost_element(term(), map()) :: {:ok, String.t()} | {:error, term()}
   def format_cost_element(elem, ctx \\ %{})
   def format_cost_element({:mana, mc}, _ctx) when is_map(mc), do: {:ok, ManaCost.format(mc)}
@@ -1760,7 +1901,10 @@ defmodule Preme.RulesText do
 
   def format_cost_element(other, _ctx), do: {:error, {:unsupported_cost_element, other}}
 
-  @doc false
+  @doc """
+  Same as `format_cost_element/2`, returning the formatted string directly or
+  raising `ArgumentError` on error.
+  """
   @spec describe_cost_element(term(), map()) :: String.t()
   def describe_cost_element(elem, ctx \\ %{}) do
     case format_cost_element(elem, ctx) do
@@ -1772,7 +1916,7 @@ defmodule Preme.RulesText do
     end
   end
 
-  # --- English Helpers ---
+  # --- English inflection helpers ---
 
   defp maybe_plural(noun, false), do: noun
   defp maybe_plural(noun, true), do: pluralize_noun(noun)
@@ -1799,6 +1943,8 @@ defmodule Preme.RulesText do
     end
   end
 
+  # Prepends an indefinite article, avoiding double determiners on `"another "`
+  # / `"any "` and fusing `"other "` into `"another "`.
   defp indefinite(phrase) when is_binary(phrase) do
     cond do
       String.starts_with?(phrase, ["another ", "any "]) ->

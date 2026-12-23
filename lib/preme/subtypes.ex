@@ -1,28 +1,43 @@
 defmodule Preme.Subtypes do
   @moduledoc """
-  Closed CR 205.3 subtype-set table (rules data, D18), used by layer-4
-  type-changing effects (CR 205.1a): a set of new subtypes replaces existing
-  subtypes of the same set only, and subtypes whose card type is gone are removed.
+  Closed Comprehensive Rules subtype taxonomy (CR 205.3) and subtype-set
+  helpers for layer-4 type-changing effects and template compilation.
 
-  Artifact (205.3g), enchantment (205.3h), land (205.3i), planeswalker (205.3j),
-  spell (205.3k), and battle (205.3q) types are listed; creature types (205.3m)
-  come from `Preme.Templates.CreatureTypes`. All lists are Comprehensive Rules
-  data (D18).
+  Under CR 205.1a and CR 205.3d, setting subtypes replaces existing subtypes
+  only within the same subtype set, and any subtype whose correlated card type
+  is no longer present is removed. `Preme.Layers` and `Preme.Layers.Base` use
+  `replace_within_sets/2`, `prune_uncorrelated/2`, and `correlated?/2` to
+  enforce those invariants, while `Preme.Templates.*` uses the membership
+  predicates and `singularize_permanent_subtype/1` to validate subtype words
+  in oracle text.
+
+  Covers all seven CR 205.3 subtype sets:
+
+  - `:artifact` — CR 205.3g
+  - `:enchantment` — CR 205.3h
+  - `:land` — CR 205.3i (accepts both straight and curly apostrophe forms of `"Urza's"`)
+  - `:planeswalker` — CR 205.3j (87 subtypes)
+  - `:spell` — CR 205.3k (correlated with instants and sorceries)
+  - `:creature` — CR 205.3m (delegated to `Preme.Templates.CreatureTypes`, correlated with creatures and kindred)
+  - `:battle` — CR 205.3q
   """
 
   alias Preme.Templates.CreatureTypes
 
+  # CR 205.3g artifact subtypes.
   @artifact_types MapSet.new(~w(Attraction Blood Bobblehead Book Clue Communicator
     Contraption Equipment Food Fortification Gold Heartwood Incubator Infinity Junk
     Lander Map Mutagen Powerstone Spacecraft Stone Treasure Vehicle Vibranium))
 
+  # CR 205.3h enchantment subtypes.
   @enchantment_types MapSet.new(~w(Aura Background Cartouche Case Class Curse Plan Role
     Room Rune Saga Shard Shrine))
 
+  # CR 205.3i land subtypes (both typographic and ASCII apostrophes for "Urza's").
   @land_types MapSet.new(~w(Cave Desert Forest Gate Island Lair Locus Mine Mountain Plains Planet
     Power-Plant Sphere Swamp Tower Town) ++ ["Urza’s", "Urza's"])
 
-  # Exact CR 205.3j planeswalker types from data/rules/MagicCompRules.txt (87 entries).
+  # CR 205.3j planeswalker subtypes (87 entries).
   @planeswalker_types MapSet.new(~w(Ajani Aminatou Angrath Arlinn Arzakon Ashiok Bahamut Basri
     Bolas Calix Chandra Comet Dack Dakkon Daretti Davriel Dellian Dihada Domri Dovin Dyfed
     Ellywick Elminster Elspeth Estrid Feroz Freyalise Garruk Gideon Greensleeves Grist Guff
@@ -32,16 +47,23 @@ defmodule Preme.Subtypes do
     Tibalt Tyvar Ugin Urza Venser Vivien Vraska Vronos Will Windgrace Worzel Wrenn Xenagos
     Yanggu Yanling Zariel))
 
+  # CR 205.3k spell subtypes (shared by instants and sorceries).
   @spell_types MapSet.new(~w(Adventure Arcane Lesson Omen Trap))
 
-  # Exact CR 205.3q battle types from data/rules/MagicCompRules.txt.
+  # CR 205.3q battle subtypes.
   @battle_types MapSet.new(~w(Siege))
 
+  @typedoc """
+  One of the seven disjoint CR 205.3 subtype categories used for type
+  correlation and within-set replacement (CR 205.1a).
+  """
   @type subtype_set ::
           :creature | :artifact | :enchantment | :land | :spell | :planeswalker | :battle
 
   @doc """
-  Closed membership check for CR 205.3j planeswalker subtypes.
+  Returns `true` if `subtype` is a closed CR 205.3j planeswalker subtype.
+
+  Returns `false` for non-binary inputs.
   """
   @spec planeswalker_subtype?(term()) :: boolean()
   def planeswalker_subtype?(subtype) when is_binary(subtype) do
@@ -50,13 +72,20 @@ defmodule Preme.Subtypes do
 
   def planeswalker_subtype?(_), do: false
 
-  @doc "Returns the sorted list of all closed CR 205.3j planeswalker subtypes."
+  @doc """
+  Returns all closed CR 205.3j planeswalker subtypes in alphabetical order.
+  """
   @spec all_planeswalker_subtypes() :: [String.t()]
   def all_planeswalker_subtypes do
     @planeswalker_types |> MapSet.to_list() |> Enum.sort()
   end
 
-  @doc "Closed membership check for CR 205.3k spell subtypes (instants and sorceries)."
+  @doc """
+  Returns `true` if `subtype` is a closed CR 205.3k spell subtype (instants
+  and sorceries).
+
+  Returns `false` for non-binary inputs.
+  """
   @spec spell_subtype?(term()) :: boolean()
   def spell_subtype?(subtype) when is_binary(subtype) do
     MapSet.member?(@spell_types, subtype)
@@ -64,13 +93,19 @@ defmodule Preme.Subtypes do
 
   def spell_subtype?(_), do: false
 
-  @doc "Returns the sorted list of all closed CR 205.3k spell subtypes."
+  @doc """
+  Returns all closed CR 205.3k spell subtypes in alphabetical order.
+  """
   @spec all_spell_subtypes() :: [String.t()]
   def all_spell_subtypes do
     @spell_types |> MapSet.to_list() |> Enum.sort()
   end
 
-  @doc "Closed membership check for CR 205.3q battle subtypes."
+  @doc """
+  Returns `true` if `subtype` is a closed CR 205.3q battle subtype.
+
+  Returns `false` for non-binary inputs.
+  """
   @spec battle_subtype?(term()) :: boolean()
   def battle_subtype?(subtype) when is_binary(subtype) do
     MapSet.member?(@battle_types, subtype)
@@ -78,16 +113,20 @@ defmodule Preme.Subtypes do
 
   def battle_subtype?(_), do: false
 
-  @doc "Returns the sorted list of all closed CR 205.3q battle subtypes."
+  @doc """
+  Returns all closed CR 205.3q battle subtypes in alphabetical order.
+  """
   @spec all_battle_subtypes() :: [String.t()]
   def all_battle_subtypes do
     @battle_types |> MapSet.to_list() |> Enum.sort()
   end
 
   @doc """
-  Closed membership check for non-planeswalker CR 205.3 permanent subtypes
-  (`CreatureTypes`, `@land_types`, `@artifact_types`, `@enchantment_types`,
-  `@battle_types`).
+  Returns `true` if `subtype` is a non-planeswalker CR 205.3 permanent subtype.
+
+  Checks creature (CR 205.3m), land (CR 205.3i), artifact (CR 205.3g),
+  enchantment (CR 205.3h), and battle (CR 205.3q) subtypes, excluding
+  planeswalker and spell subtypes. Returns `false` for non-binary inputs.
   """
   @spec non_planeswalker_permanent_subtype?(term()) :: boolean()
   def non_planeswalker_permanent_subtype?(subtype) when is_binary(subtype) do
@@ -101,9 +140,11 @@ defmodule Preme.Subtypes do
   def non_planeswalker_permanent_subtype?(_), do: false
 
   @doc """
-  Closed membership check for CR 205.3 permanent subtypes (`CreatureTypes`,
-  `@land_types`, `@artifact_types`, `@enchantment_types`, `@battle_types`,
-  `@planeswalker_types`), excluding CR 205.3k `@spell_types`.
+  Returns `true` if `subtype` is any CR 205.3 permanent subtype (creature,
+  land, artifact, enchantment, battle, or planeswalker), excluding CR 205.3k
+  spell subtypes.
+
+  Returns `false` for non-binary inputs.
   """
   @spec permanent_subtype?(term()) :: boolean()
   def permanent_subtype?(subtype) when is_binary(subtype) do
@@ -112,7 +153,10 @@ defmodule Preme.Subtypes do
 
   def permanent_subtype?(_), do: false
 
-  @doc "Returns the sorted list of all closed CR 205.3 permanent subtypes."
+  @doc """
+  Returns the deduplicated, alphabetically sorted list of all CR 205.3
+  permanent subtypes (excluding spell subtypes).
+  """
   @spec all_permanent_subtypes() :: [String.t()]
   def all_permanent_subtypes do
     (CreatureTypes.all() ++
@@ -125,6 +169,9 @@ defmodule Preme.Subtypes do
     |> Enum.sort()
   end
 
+  # Permanent subtypes whose plural form is identical to their singular form.
+  # Listed explicitly so `singularize_permanent_subtype/1` accepts the bare form
+  # and rejects invalidly suffixed forms like `"Plainses"` or `"Equipments"`.
   @invariant_plurals MapSet.new(
                        ~w(Aetherborn Astartes Aurochs Azra Bison Blood Borg Brushwagg Caribou
                           Custodes Dauthi Eldrazi Elk Equipment Ferengi Fish Gith Gold Jellyfish
@@ -134,6 +181,8 @@ defmodule Preme.Subtypes do
                          ["C'tan", "C’tan"]
                      )
 
+  # Irregular plural -> singular mappings that regular English suffix stripping
+  # cannot recover cleanly.
   @irregular_plurals %{
     "Children" => "Child",
     "Cybermen" => "Cyberman",
@@ -148,12 +197,18 @@ defmodule Preme.Subtypes do
   @irregular_singulars MapSet.new(Map.values(@irregular_plurals))
 
   @doc """
-  Maps a plural permanent subtype word (e.g. `"Gates"`, `"Goblins"`, `"Elves"`,
-  or invariant plurals such as `"Plains"`, `"Fish"`, `"Equipment"`, `"Brushwagg"`)
-  to its singular permanent subtype validated via `permanent_subtype?/1`.
+  Maps a plural permanent subtype word to `{:ok, singular}`, validated against
+  `permanent_subtype?/1`.
 
-  Rejects singular non-invariant subtypes (e.g. `"Gate"`, `"Elf"`) and
-  double-pluralized forms (e.g. `"Plainses"`, `"Equipments"`).
+  Handles regular English plural suffixes (`-s`, `-es`, `-ies`, `-ves`, e.g.
+  `"Gates"`, `"Goblins"`, `"Elves"`), irregular plurals (`"Mice"`, `"Loci"`,
+  `"Pegasi"`, `"Fungi"`, `"Oxen"`, `"Children"`, `"Cybermen"`, `"Homunculi"`),
+  and invariant plurals (`"Plains"`, `"Fish"`, `"Equipment"`, `"Treefolk"`).
+
+  Returns `:error` for non-binaries, strings shorter than 2 bytes, spell
+  subtypes, singular forms of non-invariant subtypes (e.g. `"Gate"`, `"Elf"`),
+  and invalidly suffixed forms of invariant or irregular subtypes (e.g.
+  `"Plainses"`, `"Equipments"`, `"Mouses"`).
   """
   @spec singularize_permanent_subtype(term()) :: {:ok, String.t()} | :error
   def singularize_permanent_subtype(word) when is_binary(word) and byte_size(word) >= 2 do
@@ -199,13 +254,22 @@ defmodule Preme.Subtypes do
     end
   end
 
+  # Exclude invariant and irregular singulars so forms like `"Equipments"` or
+  # `"Mouses"` are never accepted through regular suffix stripping.
   defp regular_singular_candidate?(candidate) do
     permanent_subtype?(candidate) and
       not MapSet.member?(@invariant_plurals, candidate) and
       not MapSet.member?(@irregular_singulars, candidate)
   end
 
-  @doc "Returns the CR 205.3 subtype set `subtype` belongs to."
+  @doc """
+  Returns the CR 205.3 `t:subtype_set/0` that `subtype` belongs to.
+
+  Checks creature, land, artifact, enchantment, battle, and spell sets in order
+  and returns `:planeswalker` for any remaining binary. Callers with unvalidated
+  strings should check `permanent_subtype?/1`, `planeswalker_subtype?/1`, or
+  `spell_subtype?/1` first.
+  """
   @spec set_of(String.t()) :: subtype_set()
   def set_of(subtype) when is_binary(subtype) do
     cond do
@@ -220,8 +284,12 @@ defmodule Preme.Subtypes do
   end
 
   @doc """
-  CR 205.1a: Returns `true` if a subtype of `set` is correlated with a card type
-  in `types` (creature types with Creature or Kindred, CR 205.3m).
+  Returns `true` if subtypes in `set` are correlated with at least one card
+  type in `types` (CR 205.1a, CR 205.3d).
+
+  Creature subtypes correlate with `:creature` or `:kindred` (CR 205.3m);
+  spell subtypes correlate with `:instant` or `:sorcery` (CR 205.3k); all
+  other sets correlate with their identically named card type.
   """
   @spec correlated?(subtype_set(), [atom()]) :: boolean()
   def correlated?(:creature, types), do: :creature in types or :kindred in types
@@ -233,8 +301,11 @@ defmodule Preme.Subtypes do
   def correlated?(:planeswalker, types), do: :planeswalker in types
 
   @doc """
-  CR 205.1a: Replaces the subtypes of each set that `new_subtypes` belong to,
-  keeping subtypes of every other set.
+  Replaces every subtype in `existing` that belongs to the same
+  `t:subtype_set/0` as any subtype in `new_subtypes`, keeping subtypes from
+  all other sets (CR 205.1a).
+
+  Returns the kept existing subtypes followed by `new_subtypes`, deduplicated.
   """
   @spec replace_within_sets([String.t()], [String.t()]) :: [String.t()]
   def replace_within_sets(existing, new_subtypes) do
@@ -243,7 +314,10 @@ defmodule Preme.Subtypes do
     Enum.uniq(kept ++ new_subtypes)
   end
 
-  @doc "CR 205.1a: Drops subtypes not correlated with any card type in `types`."
+  @doc """
+  Drops every subtype in `subtypes` whose `t:subtype_set/0` is not correlated
+  with any card type in `types` (CR 205.1a, CR 205.3d).
+  """
   @spec prune_uncorrelated([String.t()], [atom()]) :: [String.t()]
   def prune_uncorrelated(subtypes, types) do
     Enum.filter(subtypes, &correlated?(set_of(&1), types))

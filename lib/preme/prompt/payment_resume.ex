@@ -1,8 +1,17 @@
 defmodule Preme.Prompt.PaymentResume do
   @moduledoc """
-  Restores an enclosing payment prompt after a nested action (CR 605.3a, 734.1).
-  Full rollback returns the saved state verbatim. Partial rollback carries
-  retained activations into the outer payment before refreshing its mana pool.
+  Restores and refreshes an enclosing payment or mana-ability prompt after a nested
+  action completes, rolls back, or spans a player departure (CR 605.3a, CR 734.1,
+  CR 800.4a).
+
+  Used by `Preme.Stack`, `Preme.Stack.Cancellation`, `Preme.Prompt.Announcement`,
+  `Preme.SpecialActions`, `Preme.Engine`, and `Preme.Effects.VM`:
+
+    * Full rollback (`full_rollback/2`) returns the saved pre-action state verbatim.
+    * Partial rollback (`partial_rollback/5`) and normal completion (`completed/5`) carry
+      retained mana activations and irreversibility flags into the outer prompt's
+      continuation, reconcile any intervening player departure, and recompute live
+      mana-pool and helper options via `refresh/3`.
   """
 
   alias Preme.Effects.OptionalPayment
@@ -18,6 +27,13 @@ defmodule Preme.Prompt.PaymentResume do
   alias Preme.Stack.SpellPayment
   alias Preme.Stack.UndoDiff
 
+  @doc """
+  CR 734.1: Returns `pre_state` untouched after a full rollback.
+
+  Emits `{:awaiting_input, outer_pid, outer, pre_state, [cancel_ev]}` when `pre_state`
+  already had a pending prompt, or `{:ok, pre_state, [cancel_ev]}` when returning to
+  priority.
+  """
   def full_rollback(pre_state, cancel_ev) do
     case pre_state.pending_prompt do
       %Prompt{player_id: outer_pid} = outer ->
@@ -28,6 +44,13 @@ defmodule Preme.Prompt.PaymentResume do
     end
   end
 
+  @doc """
+  CR 734.1: Resumes `outer` on `state` after a partial rollback.
+
+  Propagates retained mana activations (`kept_newest_first`) and irreversibility into
+  `outer`'s continuation, then handles any intervening player departure or refreshes live
+  payment options.
+  """
   def partial_rollback(state, outer, kept_newest_first, cancel_ev, ctx) do
     irreversible? =
       Map.get(ctx, :non_reversible?, false) or Enum.any?(kept_newest_first, &(not &1.reversible?))
@@ -36,8 +59,15 @@ defmodule Preme.Prompt.PaymentResume do
     resume_after_action(state, updated, ctx.pre_action_state, [cancel_ev])
   end
 
-  # CR 800.4a: a departure in any resolution prompt is independent of
-  # the interrupted mana ability. Exclude it from the next undo diff.
+  @doc """
+  CR 800.4a: Rebases an interrupted mana ability's `before_self_state` after another
+  player departs while a resolution prompt is open.
+
+  Excludes the unrelated departure from the saved rollback baseline via
+  `Preme.Stack.UndoDiff` so cancelling the mana ability later does not undo the departure.
+  Returns `prompt` unchanged when it is not a `finish_mana_ability` continuation or
+  `before` is not a `%Preme.GameState{}`.
+  """
   def after_departure(
         state,
         %Prompt{
@@ -54,6 +84,13 @@ defmodule Preme.Prompt.PaymentResume do
 
   def after_departure(_, prompt, _), do: prompt
 
+  @doc """
+  Marks an interrupted mana ability's `finish_mana_ability` continuation via
+  `Preme.Stack.ManaRollback.interrupt/3` when a nested action interrupts it, separating
+  the parent's own pre-choice state from subsequent nested activations.
+
+  Returns `prompt` unchanged for all other prompts.
+  """
   def interrupt(
         state,
         %Prompt{
@@ -67,6 +104,12 @@ defmodule Preme.Prompt.PaymentResume do
 
   def interrupt(_state, prompt), do: prompt
 
+  @doc """
+  Resumes `outer` after a nested mana ability completes normally (CR 605.3a).
+
+  Prepends the completed rollback `entry`, propagates any irreversibility from `fin_ctx`,
+  and delegates to `resume_after_action/4`.
+  """
   def completed(state, outer, entry, fin_ctx, events) do
     new_entries = [entry | Map.get(fin_ctx, :mana_abilities_activated, [])]
     any_non_rev? = not entry.reversible? or Map.get(fin_ctx, :nested_non_reversible?, false)
@@ -74,8 +117,16 @@ defmodule Preme.Prompt.PaymentResume do
     resume_after_action(state, updated, Map.get(fin_ctx, :pre_action_state), events)
   end
 
-  # A departure during a nested choice can invalidate the enclosing
-  # announcement. Only recheck once we have its actual post-activation board.
+  @doc """
+  Resumes `prompt` on `state` after a nested action finishes or partially rolls back.
+
+  If any player departed between `before` and `state`, routes through departure recovery
+  (`Preme.Effects.VM.handle_other_player_departed/5` or
+  `Preme.Prompt.Announcement.refresh/4`); otherwise refreshes live payment options via
+  `refresh/3`.
+  """
+  # A departure during a nested choice can invalidate the enclosing announcement.
+  # Recheck only once the post-activation board is established.
   def resume_after_action(state, prompt, before, events) do
     if before && GameState.departure_since?(state, before) do
       refresh_after_departure(%{state | pending_prompt: prompt}, prompt, before, events)
@@ -104,6 +155,13 @@ defmodule Preme.Prompt.PaymentResume do
     end
   end
 
+  @doc """
+  Recomputes live payment options on `outer` (`:pool`, `:usable_pool`,
+  `:usable_snow_pool`, spell payment helpers, `mana_of_any_type?`, and
+  `:non_mana_payable?` for `:pay_optional_cost`), installs the updated prompt on `state`
+  with `priority_player_id: nil`, and returns
+  `{:awaiting_input, player_id, updated_prompt, next_state, events}`.
+  """
   def refresh(state, %Prompt{player_id: player_id} = outer, events) do
     resume(state, outer, player_id, events)
   end
@@ -116,6 +174,8 @@ defmodule Preme.Prompt.PaymentResume do
      %{state | priority_player_id: nil, pending_prompt: updated}, events}
   end
 
+  # Spell `:pay_mana` prompts also depend on live continuous effects for
+  # `mana_of_any_type?` and convoke/improvise/delve helper availability.
   defp refresh_pool(
          %Prompt{
            player_id: pid,
@@ -176,6 +236,8 @@ defmodule Preme.Prompt.PaymentResume do
 
   defp refresh_optional(prompt, _state), do: prompt
 
+  # Attach retained activations to either an interrupted mana ability's rollback
+  # frame (`finish_mana_ability`) or a payment prompt's continuation context.
   defp propagate_kept_mana_activations(
          state,
          %Prompt{

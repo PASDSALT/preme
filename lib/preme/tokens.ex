@@ -1,20 +1,51 @@
 defmodule Preme.Tokens do
   @moduledoc """
-  Constructs `%Preme.CardDefinition{}` records for creature tokens defined by
-  the text of the spell or ability that creates them (CR 111.1–111.4).
+  Constructs synthetic `%Preme.CardDefinition{}` records for custom tokens
+  defined by the text of the spell or ability that creates them
+  (CR 111.1–111.4).
 
-  Coexists with CR 111.10 predefined tokens (`:treasure`, `:food`) loaded from
-  Scryfall data into `GameState.predefined_tokens`.
+  Supports both creature tokens (with integer power and toughness) and
+  noncreature tokens (with `nil` power and toughness), optional explicit
+  names, supertypes, printed keywords, and extra compiled abilities. Called by
+  `Preme.Effects.VM` during token-creation instructions.
+
+  Coexists with CR 111.10 predefined tokens (such as `:treasure`, `:food`,
+  `:clue`, `:blood`, `:map`, `:powerstone`, and others) loaded via
+  `Preme.CardStore` into `GameState.predefined_tokens`.
   """
 
   alias Preme.CardDefinition
 
   @doc """
-  Builds a `%Preme.CardDefinition{}` from a validated custom token spec map and
-  printed keyword list (CR 111.3, CR 111.4).
+  Builds a `%Preme.CardDefinition{}` from a custom token specification map and
+  an optional list of printed keywords (CR 111.3, CR 111.4).
 
-  When `spec[:name]` is omitted or `nil`, sets `name` to
-  `Enum.join(subtypes, " ") <> " Token"` per CR 111.4.
+  ## Specification keys
+
+  - `:colors` (required) — list of color atoms (`Preme.ManaTypes.colors/0`).
+  - `:types` (required) — list of card-type atoms (e.g. `[:creature]`).
+  - `:subtypes` (required) — list of subtype strings (e.g. `["Warrior"]`).
+  - `:name` (optional) — explicit token name; when omitted, `nil`, or `""`,
+    defaults to `Enum.join(subtypes, " ") <> " Token"` (or `"Token"` when
+    `subtypes` is empty) per CR 111.4.
+  - `:power` / `:toughness` (optional) — integer base power and toughness for
+    creature tokens, or `nil` for noncreature tokens.
+  - `:supertypes` (optional) — list of supertype atoms (defaults to `[]`).
+  - `:abilities` (optional) — list of compiled ability maps granted to the
+    token (defaults to `[]`).
+
+  ## Ability IDs and defaults
+
+  Non-empty `keywords` are wrapped into a single `:keyword` ability stamped
+  with `id: {:line, 1}`. Any entries in `spec[:abilities]` are stamped
+  sequentially after it (`{:line, idx}`, with `:static_group` children stamped
+  `{:line, idx, sub_idx}`) so layer evaluation sees unique ability IDs.
+
+  The returned `%Preme.CardDefinition{}` always has `layout: "token"`,
+  `mana_cost: nil`, `mana_value: 0` (CR 111.3, CR 202.3a), `loyalty: nil`,
+  empty text fields, `supported?: true`, and a deterministic synthetic
+  `oracle_id` (`"token:..."`) incorporating a 12-hex-character SHA-256 hash
+  when extra abilities are present.
   """
   @spec build_definition(map(), [term()]) :: CardDefinition.t()
   def build_definition(
@@ -91,7 +122,9 @@ defmodule Preme.Tokens do
     }
   end
 
-  # CR 111.4: Default token name is its subtype(s) plus the word "Token".
+  # Assign unique `{:line, idx}` IDs (and `{:line, idx, sub_idx}` for
+  # `:static_group` children) so characteristics/layer evaluation can track
+  # each ability on a custom token independently.
   defp stamp_token_ability(%{kind: :static_group, statics: subs} = ab, idx) when is_list(subs) do
     stamped_subs =
       subs
@@ -114,9 +147,13 @@ defmodule Preme.Tokens do
     |> Map.put(:line, idx)
   end
 
+  # CR 111.4: Default token name is its subtype(s) plus the word "Token"
+  # (or `"Token"` when created with no subtypes).
   defp default_token_name([]), do: "Token"
   defp default_token_name(subtypes), do: Enum.join(subtypes, " ") <> " Token"
 
+  # Deterministic synthetic `oracle_id` keyed by token characteristics (plus a
+  # truncated SHA-256 digest of stamped extra abilities when present).
   defp synthetic_token_id(%{
          name: name,
          power: power,

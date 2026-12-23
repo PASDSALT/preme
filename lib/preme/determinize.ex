@@ -1,12 +1,73 @@
 defmodule Preme.Determinize do
   @moduledoc """
-  Seeded open-decklist sampling. Only unobserved hand/library slots are
-  exchangeable. Objects outside these zones (including face-down cards)
-  keep their identity. The sampled state is private to the simulator.
+  Hidden-information-safe world sampling (determinization) for open-decklist simulation
+  and tree search.
+
+  Given a live `%Preme.GameState{}`, a `viewer` seat, and an arbitrary `seed`, `sample/4`
+  produces a consistent concrete world private to the simulator in which `viewer`'s full
+  projection (`Preme.Projection.for_player/2`) is unchanged while unobserved cards are
+  deterministically resampled.
+
+  ## Guarantees and invariants
+
+    * **Exchangeable slots:** Independently per player, only face-up `:card` objects in
+      `{:hand, pid}` or `{:library, pid}` that are unobserved by `viewer` (not visible
+      under CR 400.2 / CR 401.5 and not revealed by the pending prompt, except during
+      `:search_library`) may exchange slots. Objects outside those zones, non-cards, and
+      face-down cards always retain their identity.
+    * **Observational invariance:** Each player's free card IDs are sorted before
+      shuffling with a SHA-256-derived seed and mapped onto the free slot positions, so
+      two underlying worlds indistinguishable to `viewer` map to the exact same sampled
+      world for a given `seed`.
+    * **Continuation-owner delegation (fail-closed):** Every active `%Preme.Prompt{}` —
+      and every enclosing prompt reachable through `mode: {:prompt, outer}`, nested
+      callbacks (`:on_complete`, `:k`, `:on_illegal_filtered_discard`), or nested action
+      contexts — must be owned by a module exporting `determinize_prompt/3`. Owners
+      reject batched multi-seat private state (`:batched_private_choices`) or unknown
+      shapes (`:incompatible_checkpoint`) and remap owner-private hidden references.
+    * **Rollback and RNG isolation:** The identical permutation is applied to
+      `frozen_library_tops` and recursively to every saved `%Preme.GameState{}` checkpoint
+      inside `pending_prompt` so CR 734.1 cancellations restore the sampled world rather
+      than real hidden cards. Both `seed` and `rng` are replaced from `{:play, seed}` so
+      future shuffles do not leak the live RNG stream.
+    * **Post-condition verification:** Before returning `{:ok, sampled}`, the module
+      verifies `Preme.Projection.for_player(sampled, viewer) == before`, failing closed
+      with `{:error, :observation_changed}` on any discrepancy.
+
+  ## Example
+
+      {:ok, sampled_state} = Preme.Determinize.sample(state, :alice, 42)
   """
+
   alias Preme.{Characteristics, GameState, Projection, Prompt, Zones}
   alias Preme.Projection.View
 
+  @doc """
+  Samples a hidden-information-consistent `%Preme.GameState{}` for `viewer` using `seed`.
+
+  ## Options
+
+    * `:open_decklists?` — must be `true` (default `true`). Any other value returns
+      `{:error, :unsupported_pool}`.
+    * `:pool_override` — currently unsupported; passing this key returns
+      `{:error, :unsupported_pool}`.
+
+  ## Failure modes
+
+    * `{:error, :unknown_viewer}` — `viewer` is not a seat in `state.players`.
+    * `{:error, :unsupported_pool}` — closed-decklist or custom-pool options were passed.
+    * `{:error, :suspended_prompts}` — `state.suspended_prompts` is non-empty.
+    * `{:error, :other_player_choice}` — `state.pending_prompt` belongs to another player
+      and is not a public combat prompt (`:declare_attackers`, `:declare_blockers`,
+      `:assign_combat_damage`).
+    * `{:error, :batched_private_choices}` — a continuation owner rejected the prompt
+      because private decisions from multiple seats are buffered or pending together.
+    * `{:error, :incompatible_checkpoint}` — a prompt owner does not export
+      `determinize_prompt/3`, has an unrecognized checkpoint format, or holds a saved
+      `%Preme.GameState{}` checkpoint whose permuted card IDs lie outside `:hand`/`:library`.
+    * `{:error, :observation_changed}` — post-condition check failed because
+      `Preme.Projection.for_player/2` changed after applying the permutation.
+  """
   @spec sample(GameState.t(), Preme.Player.id(), term(), keyword()) ::
           {:ok, GameState.t()} | {:error, term()}
   def sample(state, viewer, seed, opts \\ []) do
@@ -37,6 +98,8 @@ defmodule Preme.Determinize do
         acc ->
           ids = Zones.ids(state, {:hand, pid}) ++ Zones.ids(state, {:library, pid})
 
+          # During `:search_library`, the searching player views the entire library, so
+          # pinned cards remain exchangeable by slot while the multiset stays identical.
           free =
             Enum.reject(ids, fn id ->
               obj = state.objects[id]
@@ -46,6 +109,8 @@ defmodule Preme.Determinize do
                 viewer in View.visible_to_with_rules(state, id, snapshot.rules)
             end)
 
+          # Sort `free` before shuffling so the output permutation depends only on the
+          # set of hidden IDs and `seed`, not on the secret pre-sample slot order.
           rng = GameState.init_rng(random_seed({:shuffle, pid, seed}))
           {shuffled, _} = GameState.shuffle_list(%{state | rng: rng}, Enum.sort(free))
           Map.merge(acc, Map.new(Enum.zip(free, shuffled)))
@@ -74,6 +139,7 @@ defmodule Preme.Determinize do
 
   defp check_prompt_viewer(nil, _), do: :ok
 
+  # Combat declarations and damage assignment operate purely on public battlefield state.
   defp check_prompt_viewer(%{kind: k}, _)
        when k in [:declare_attackers, :declare_blockers, :assign_combat_damage], do: :ok
 
@@ -81,9 +147,9 @@ defmodule Preme.Determinize do
   defp check_prompt_viewer(_, _), do: throw({:unsupported, :other_player_choice})
 
   # Ask the prompt's continuation owner (and any live enclosing prompt reached
-  # through `mode: {:prompt, outer}` or `on_complete` chains) to reject
-  # batched/unsupported private state and remap owner-private hidden references.
-  # Unknown owners or shapes fail closed.
+  # through `mode: {:prompt, outer}`, nested callbacks, or nested action contexts)
+  # to reject batched/unsupported private state and remap owner-private hidden
+  # references. Unknown owners or shapes fail closed.
   defp prepare_prompt(%GameState{pending_prompt: nil} = state, _moves), do: state
 
   defp prepare_prompt(%GameState{pending_prompt: %Prompt{} = prompt} = state, moves) do
@@ -151,8 +217,9 @@ defmodule Preme.Determinize do
 
   defp prepare_nested_in_map(_state, other, _moves), do: other
 
-  # A cancellation must restore the sampled cards too. Apply the identical
-  # slot permutation to every checkpoint or reject incompatible histories.
+  # CR 734.1 cancellations must restore the sampled cards too. Apply the identical
+  # slot permutation to every saved `%GameState{}` checkpoint, failing closed if any
+  # permuted card was outside `:hand` or `:library` in that checkpoint.
   defp apply_moves(state, moves, seed) do
     {zones, objects} =
       Enum.reduce(state.zones, {state.zones, state.objects}, fn
@@ -189,6 +256,8 @@ defmodule Preme.Determinize do
     }
   end
 
+  # Walk nested prompt continuations to re-apply `apply_moves/3` to every embedded
+  # `%GameState{}` rollback snapshot without touching opaque `MapSet` internals.
   defp rewrite(%GameState{} = s, m, seed), do: apply_moves(s, m, seed)
 
   defp rewrite(%Prompt{continuation: {mod, fun, ctx}} = p, m, seed) do

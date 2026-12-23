@@ -1,9 +1,24 @@
 defmodule Preme.TurnHistory do
   @moduledoc """
-  Pure, `:safe`-serializable per-turn event history for intervening-`if` and
-  replacement conditions (CR 508.3a, CR 508.4, CR 603.4, CR 614.12, CR 700.4).
+  Pure, `:safe`-serializable historical tracking used by intervening-`if`
+  conditions, replacement conditions, activation/trigger limits, and spell-cast
+  predicates (CR 400.7, CR 508.3a, CR 508.4, CR 601.2i, CR 602.5b, CR 603.4,
+  CR 606.3, CR 614.12, CR 700.4).
 
-  Reset to `new/0` on every `%Preme.Events.TurnStarted{}` in `Preme.EventPipeline`.
+  Cleared at the start of each turn via `reset_for_turn/1` on
+  `%Preme.Events.TurnStarted{}` in `Preme.EventPipeline`, which resets all
+  per-turn fields while preserving cross-turn CR 400.7k
+  `madness_graveyard_links` (garbage-collected by
+  `Preme.GameState.prune_lki/1`).
+
+  History updates enter through two paths:
+
+    * `record_event/2`, invoked by `Preme.EventPipeline` Stage 2 after event
+      execution (attackers, zone departures/deaths, damage, life changes, and
+      discards)
+    * dedicated mutators called at the point an action executes (draws, cycles,
+      investigates, life-gain ordinals, spells cast, permission uses, and
+      ability activations/resolutions/triggers)
   """
 
   alias Preme.Events
@@ -11,6 +26,10 @@ defmodule Preme.TurnHistory do
   alias Preme.LKI
   alias Preme.Player
 
+  @typedoc """
+  Per-turn event counters, sets, and spell-cast log stored in
+  `state.turn_history`, plus cross-turn CR 400.7k `madness_graveyard_links`.
+  """
   @type t :: %__MODULE__{
           permanent_departures: %{optional(Player.id()) => pos_integer()},
           attack_window_closed?: boolean(),
@@ -110,14 +129,28 @@ defmodule Preme.TurnHistory do
   @doc """
   Updates `history` from an executed event in `Preme.EventPipeline` Stage 2.
 
-    * `DeclareAttackers` with `>= 1` attacker records `player_id` as having
-      attacked this turn (CR 508.3a / CR 508.4).
-    * `MoveZone{from: :battlefield, to: {:graveyard, _}}` increments
-      `creatures_died` when the departing object's pre-departure LKI has
-      `:creature` in `characteristics.types` (CR 700.4, including tokens before
-      CR 704.5d ceases them).
-    * `DealDamage{source_id, target: {:object, victim_oid}, amount}` with
-      `amount > 0` records `{source_id, victim_oid}` (CR 120.8).
+    * `DeclareAttackers` with at least one attacker records `player_id` in
+      `players_attacked` and increments `attack_counts` for each attacking
+      `object_id` (CR 508.3a, CR 508.4).
+    * `MoveZone` into `{:graveyard, _}` records `new_object_id` in
+      `put_in_graveyard_this_turn`, increments `permanent_departures` when
+      `from == :battlefield`, and increments `creatures_died` when a departing
+      battlefield object's LKI has `:creature` in `characteristics.types`
+      (CR 700.4, including tokens before CR 704.5d ceases them).
+    * `MoveZone` leaving `:battlefield` for another zone and `CeaseToExist`
+      from `:battlefield` increment `permanent_departures` for the departing
+      LKI's controller (CR 603.6c, CR 603.10a).
+    * `DealDamage` with `amount > 0` to `{:object, victim_oid}` records
+      `{source_id, victim_oid}` in `damage_dealt_this_turn` (CR 120.8).
+    * `DealDamage` with `amount > 0` to `{:player, victim_pid}` adds `amount`
+      to `damage_dealt_to_players` (combat and noncombat) and, when
+      `combat?: true`, records `{source_id, victim_pid}` in
+      `combat_damage_to_players` (CR 120.2a, CR 510.2, CR 702.54a–b).
+    * `LifeChange` with `delta > 0` adds `delta` to gross `life_gained`;
+      `delta < 0` adds `-delta` to gross `life_lost` (CR 119.3, CR 119.4,
+      CR 119.9).
+    * `DiscardCard` increments `cards_discarded` for `player_id` (CR 701.9a).
+    * All other events leave `history` unchanged.
   """
   @spec record_event(t(), Events.event()) :: t()
   def record_event(%__MODULE__{} = history, %Events.DeclareAttackers{
@@ -293,7 +326,10 @@ defmodule Preme.TurnHistory do
     Map.get(map, player_id, 0)
   end
 
-  @doc "Total damage dealt to all opponents of `controller_id` this turn (CR 702.54a–b, D17)."
+  @doc """
+  Total damage (combat and noncombat) dealt this turn to every player in
+  `turn_order` other than `ctrl_id` (CR 702.54a–b).
+  """
   @spec damage_dealt_to_opponents(t(), [Player.id()], Player.id()) :: non_neg_integer()
   def damage_dealt_to_opponents(%__MODULE__{damage_dealt_to_players: map}, turn_order, ctrl_id)
       when is_list(turn_order) do
@@ -354,20 +390,25 @@ defmodule Preme.TurnHistory do
     MapSet.member?(set, player_id)
   end
 
-  # Older v10 saves (including snapshots inside payment prompts) record at
-  # most one departure per controller. Older still, the field was absent.
+  # Compatibility migration for older snapshots whose `permanent_departures`
+  # field was stored as a `MapSet` of controllers (at most one per controller)
+  # or omitted altogether.
   @doc false
   def upgrade_departures(%{permanent_departures: %MapSet{} = controllers} = history),
     do: %{history | permanent_departures: Map.new(controllers, &{&1, 1})}
 
   def upgrade_departures(history), do: Map.put_new(history, :permanent_departures, %{})
 
-  @doc "How many permanents have left under this player's control this turn."
+  @doc """
+  Returns how many permanents have left the battlefield under `controller`'s
+  control this turn (CR 603.6c, CR 603.10a).
+  """
   def departure_count(history, controller),
     do: Map.get(upgrade_departures(history).permanent_departures, controller, 0)
 
-  # CR 603.6c, 603.10a, 734.1. Each activation must have its own
-  # reversible contribution, even when the condition was already true.
+  # CR 603.6c / CR 603.10a / CR 734.1: Track exact counts rather than a boolean
+  # set so each mana-ability or rollback undo can decrement its own contribution
+  # even when another permanent had already left earlier in the turn.
   defp record_departure(history, :battlefield, %LKI{controller_id: controller}) do
     history = upgrade_departures(history)
     counts = Map.update(history.permanent_departures, controller, 1, &(&1 + 1))

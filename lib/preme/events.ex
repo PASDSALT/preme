@@ -1,6 +1,51 @@
 defmodule Preme.Events do
   @moduledoc """
   Structured domain events routed through `Preme.EventPipeline`.
+
+  Every state mutation in the rules engine is represented as one or more structs
+  from this module. Submitted events pass through Stage 1 replacement and
+  prevention planning (`Preme.Replacements`), Stage 2 atomic execution
+  (`Preme.EventPipeline`), trigger collection (`Preme.Triggers`), and
+  viewer-scoped projection (`Preme.Projection.Events`).
+
+  ## Event catalog
+
+    * **Game setup and turn structure:** `StartingPlayerChosen`,
+      `MulliganDecision`, `TurnStarted`, `PhaseChanged`, `StepChanged`,
+      `ScheduleExtraPhase`
+    * **Zones, cards, and library actions:** `MoveZone`, `DrawCard`,
+      `DiscardCard`, `CardCycled`, `PlayLand`, `ScryCompleted`,
+      `SurveilCompleted`, `LibraryBottomPut`, `LibraryTopPut`,
+      `ShuffleLibrary`, `Explore`, `ExploreCompleted`, `CardForetold`,
+      `BecamePlotted`
+    * **Permanents, status, counters, tokens, and attachments:** `PhaseOut`,
+      `PhaseIn`, `TapPermanent`, `UntapPermanent`, `ControlChanged`,
+      `DestroyPermanent`, `RegeneratePermanent`, `CeaseToExist`,
+      `ClearDamage`, `BecomeRenowned`, `MoveCounter`, `AddCounter`,
+      `RemoveCounter`, `AddPlayerCounter`, `RemovePlayerCounter`,
+      `AttachPermanent`, `UnattachPermanent`, `CreateToken`, `Investigate`,
+      `CreateEmblem`, `TurnedFaceUp`
+    * **Spells, abilities, stack, and mana:** `CastSpell`,
+      `PutAbilityOnStack`, `ActivateAbility`, `ActionCancelled`,
+      `ResolveSpell`, `ResolveAbility`, `CreateSpellCopy`,
+      `CounterStackObject`, `RetargetStackObject`, `BecomesTargeted`,
+      `RecordAbilityResolution`, `AddMana`, `SpendMana`, `EmptyManaPool`
+    * **Combat, damage, and life:** `DeclareAttackers`, `DeclareBlockers`,
+      `DealDamage`, `LifeChange`
+    * **Continuous, replacement, and delayed effects:**
+      `RegisterContinuousEffect`, `ExpireContinuousEffects`,
+      `RegisterReplacementEffect`, `UpdatePreventionShield`,
+      `CreateDelayedTrigger`
+    * **Triggers:** `TriggerQueued`, `TriggerStacked`, `TriggerRemoved`
+    * **Outcomes, visibility, and engine notes:** `PlayerLost`, `PlayerWon`,
+      `PlayerConceded`, `GameEnded`, `CardsShown`, `ReplacementsOrdered`,
+      `OptionalActionDeclined`
+
+  ## Rollback helpers
+
+  `cancelled?/1`, `cancelled?/2`, and `non_reversible?/1` inspect emitted event
+  lists for CR 734.1 illegal-action rollbacks and non-reversible library
+  actions.
   """
 
   defmodule StartingPlayerChosen do
@@ -34,7 +79,8 @@ defmodule Preme.Events do
   end
 
   defmodule MoveZone do
-    @moduledoc "CR 400.7: Moves an object from its current zone to `to`, applying ETB replacements."
+    @moduledoc "CR 400.7: Moves an object from its current zone to `to`, applying entry replacements."
+    @typedoc "Zone-transition event struct with optional entry modifiers and zone-scoped `meta`."
     @type t :: %__MODULE__{}
     @enforce_keys [:object_id, :to]
     defstruct [
@@ -55,8 +101,8 @@ defmodule Preme.Events do
       enters_with_counters: %{},
       # CR 614.12a: "as enters" choices made before entering (e.g. a creature type).
       choices: %{},
-      # CR 611.2e: characteristic-defining continuous effects ("It has flying and is an
-      # Angel in addition to its other types") applied as the object enters.
+      # CR 611.2e: characteristic-defining continuous effects applied as the object enters
+      # (for example granting a keyword or an additional subtype).
       entering_effects: [],
       # CR 702.33d: whether the spell resolving onto `:battlefield` was kicked.
       kicked?: false,
@@ -64,7 +110,7 @@ defmodule Preme.Events do
       bestowed?: false,
       # CR 107.3m / CR 614.1c: announced X for spells entering the battlefield (0 if not cast).
       x_value: nil,
-      # CR 614.1a / CR 701.20a / CR 701.24a: reveal & shuffle flags for owner-library redirects.
+      # CR 614.1a / CR 701.20a / CR 701.24a: reveal and shuffle flags for owner-library redirects.
       reveal?: false,
       shuffle_after?: false,
       # CR 614.1c / CR 707.10: true only when a card spell resolves from `:stack` onto `:battlefield`.
@@ -74,19 +120,20 @@ defmodule Preme.Events do
       # CR 406.6 / CR 607.2a: source object to record the new exiled object_id on when final zone is `:exile`.
       link_to_source_id: nil,
       # CR 614.1a / CR 701.9a: true when lowered from `DiscardCard`, carrying the causing
-      # controller (`nil` for cleanup TBA).
+      # controller (`nil` for the cleanup turn-based action).
       discard?: false,
       caused_by_controller_id: nil,
       # CR 702.84a: true when returned to `:battlefield` by an unearth ability.
       unearthed?: false,
       # CR 702.88a: when rebound replaces `:resolve_spell`, exiles and creates the upkeep delayed trigger.
       rebound_controller_id: nil,
-      # CR 702.49c / CR 508.4: `{attack_target, defender_pid}` when entering tapped and attacking (e.g. Ninjutsu).
+      # CR 702.49c / CR 508.4: `{attack_target, defender_pid}` when entering tapped and attacking (e.g. ninjutsu).
       enters_attacking: nil,
       # CR 406.3 / CR 708 / CR 709 / CR 712 / CR 716 / CR 702.35 / 702.51 / 702.109 / 702.143 / 702.170:
       # optional zone-move metadata (`face_down?`, `face_down_kind`, `active_face`,
       # `on_adventure_for`, `convoked_by`, `dashed?`, `foretold_turn`, `foretold_cost`,
-      # `plotted_turn`, `madness_cost`, `madness_source`, `entry_copy_payments`).
+      # `plotted_turn`, `madness_cost`, `madness_source`, `entry_copy_payments`,
+      # `copy_base`, `copy_generation`, `snow_mana_spent`).
       meta: %{}
     ]
 
@@ -138,7 +185,7 @@ defmodule Preme.Events do
   end
 
   defmodule PhaseIn do
-    @moduledoc "CR 502.1: Restore phased-out permanents before untapping."
+    @moduledoc "CR 502.1: Restores phased-out permanents before untapping."
     @enforce_keys [:object_id]
     defstruct [:object_id]
   end
@@ -217,16 +264,18 @@ defmodule Preme.Events do
   end
 
   defmodule ControlChanged do
-    @moduledoc "CR 613.1b / CR 302.6 / CR 506.4: a permanent's layer-2 controller changed."
+    @moduledoc "CR 613.1b / CR 302.6 / CR 506.4: Emitted when a permanent's layer-2 controller changes."
     @enforce_keys [:object_id, :to]
     defstruct [:object_id, :from, :to]
   end
 
   defmodule ActionCancelled do
     @moduledoc """
-    CR 734.1 rollback of a pending cast or activation. Reversed mana abilities
-    are chronological. Private activation IDs identify completed payments
-    within the enclosing announcement, including interrupted payments.
+    CR 734.1: Emitted when a pending cast or activation rolls back.
+
+    `reversed_mana_abilities` lists reversed mana abilities in chronological
+    order. Private activation IDs identify completed payments within the
+    enclosing announcement, including interrupted payments.
     """
     @enforce_keys [:player_id, :reason]
     defstruct [:player_id, :reason, :entity_id, :action, reversed_mana_abilities: []]
@@ -245,12 +294,13 @@ defmodule Preme.Events do
   end
 
   defmodule AddMana do
-    @moduledoc "CR 106.4: Adds mana (optionally tagged, restricted, or persistent) to a player's mana pool."
+    @moduledoc "CR 106.4: Adds mana (optionally tagged, restricted, persistent, or snow-sourced) to a player's mana pool."
     @enforce_keys [:player_id, :mana_type]
     # `tag`: CR 106.6a — the unit carries a delayed trigger on being spent.
     # `restriction`: CR 106.6 — predicate restricting which spells this mana may pay for.
     # `on_spend_effect`: CR 106.6 — additional continuous effect applied when spent on a matching spell.
-    # `persist_until_eot?`: CR 106.4 / CR 500.5 — mana not lost as steps and phases end until EOT.
+    # `persist_until_eot?`: CR 106.4 / CR 500.5 — mana not lost as steps and phases end until end of turn.
+    # `snow_source?`: CR 107.4h — whether the producing source has the `:snow` supertype.
     defstruct [
       :player_id,
       :mana_type,
@@ -303,7 +353,7 @@ defmodule Preme.Events do
   end
 
   defmodule EmptyManaPool do
-    @moduledoc "CR 106.4: Lose unspent mana at a step or phase boundary or by effect."
+    @moduledoc "CR 106.4: Empties unspent mana from `player_id`'s mana pool at a step or phase boundary or by effect."
     @enforce_keys [:player_id]
     defstruct [:player_id, reason: :step_or_phase, removed: %{}]
   end
@@ -355,18 +405,18 @@ defmodule Preme.Events do
   end
 
   defmodule ClearDamage do
-    @moduledoc "Remove marked damage from one permanent (CR 702.89a) or all at cleanup (CR 514.2)."
+    @moduledoc "CR 514.2 / CR 702.89a: Clears marked damage from one permanent (`object_id`) or from all permanents at cleanup (`object_id: nil`)."
     defstruct object_id: nil, cleared_ids: []
   end
 
   defmodule BecomeRenowned do
-    @moduledoc "CR 702.112b: Mark this permanent as renowned."
+    @moduledoc "CR 702.112b: Marks `object_id` as renowned."
     @enforce_keys [:object_id]
     defstruct [:object_id]
   end
 
   defmodule MoveCounter do
-    @moduledoc "CR 122.5: Planned as a unit, executed as RemoveCounter and AddCounter."
+    @moduledoc "CR 122.5: Moves a counter of `kind` from `from` to `to` (planned as a unit, lowered to `RemoveCounter` and `AddCounter`)."
     @enforce_keys [:from, :to, :kind, :by_player_id]
     defstruct [:from, :to, :kind, :by_player_id]
   end
@@ -486,9 +536,10 @@ defmodule Preme.Events do
 
   defmodule ReplacementsOrdered do
     @moduledoc """
-    CR 616.1: the engine applied one of several interchangeable replacement or
-    prevention effects (same text and modification) without asking `player_id`,
-    since any order gives the same result. Names every candidate that competed.
+    CR 616.1: Records that the engine applied one of several interchangeable
+    replacement or prevention effects (identical text and modification) without
+    prompting `player_id`, since any order produces the same result. Lists
+    every competing candidate.
     """
     @enforce_keys [:player_id, :candidates]
     defstruct [:player_id, :event, :candidates, :applied]
@@ -496,22 +547,23 @@ defmodule Preme.Events do
 
   defmodule OptionalActionDeclined do
     @moduledoc """
-    CR 608.2d / CR 701.17b: the engine declined an optional ("you may") action
-    for `player_id` without prompting because taking the action was illegal or
-    impossible, leaving declining as the only legal answer.
+    CR 608.2d / CR 701.17b: Records that the engine declined an optional
+    ("you may") action for `player_id` without prompting because taking the
+    action was illegal or impossible, leaving declining as the only legal
+    answer.
     """
     @enforce_keys [:player_id, :action]
     defstruct [:player_id, :action]
   end
 
   defmodule LibraryBottomPut do
-    @moduledoc "CR 701.20 / D16: Places looked-at library cards on the bottom of a player's library (optionally in random order)."
+    @moduledoc "CR 701.20: Places looked-at library cards on the bottom of `player_id`'s library (optionally in random order)."
     @enforce_keys [:player_id, :object_ids]
     defstruct [:player_id, :object_ids, random?: false]
   end
 
   defmodule LibraryTopPut do
-    @moduledoc "CR 701.20 / D16: Places looked-at library cards on top of a player's library in order without revealing them."
+    @moduledoc "CR 701.20: Places looked-at library cards on top of `player_id`'s library in order without revealing them."
     @enforce_keys [:player_id, :object_ids]
     defstruct [:player_id, :object_ids]
   end
@@ -519,7 +571,7 @@ defmodule Preme.Events do
   defmodule DeclareAttackers do
     @moduledoc "CR 508.1 / CR 508.3a: Emitted when a player declares one or more attackers."
     @enforce_keys [:player_id, :attackers]
-    # Each optional Enlist payment links one attacker and ability ID to one helper.
+    # Each optional enlist payment links one attacker and ability ID to one helper.
     defstruct [:player_id, attackers: %{}, enlisted: %{}]
   end
 
@@ -625,7 +677,11 @@ defmodule Preme.Events do
   end
 
   defmodule CardsShown do
-    @moduledoc "D13 hidden-information seam: emitted for reveals, looks, searches, and face-up piles."
+    @moduledoc """
+    Hidden-information visibility event emitted whenever cards are revealed,
+    looked at, searched, or placed into face-up piles, recording which
+    `viewers` may observe `entity_ids`.
+    """
     @enforce_keys [:entity_ids, :viewers, :reason]
     defstruct [:entity_ids, :viewers, :reason, from_library?: false]
   end
@@ -666,6 +722,7 @@ defmodule Preme.Events do
     defstruct [:player_id, :object_id, :entity_id]
   end
 
+  @typedoc "Union of all domain event structs processed by `Preme.EventPipeline`."
   @type event ::
           %StartingPlayerChosen{}
           | %MulliganDecision{}
@@ -742,10 +799,22 @@ defmodule Preme.Events do
           | %BecamePlotted{}
           | %CardForetold{}
 
-  @doc "CR 734.1: a successful engine transition can be a rollback."
+  @doc """
+  Returns `true` if any event in `events` is an `%Preme.Events.ActionCancelled{}`
+  rollback (CR 734.1).
+
+  A transition that returns `:ok` can still have rolled back an illegal cast or
+  activation, so callers checking whether an announcement completed should
+  inspect the emitted events with `cancelled?/1` or `cancelled?/2`.
+  """
   def cancelled?(events), do: Enum.any?(events, &match?(%ActionCancelled{}, &1))
 
-  @doc "CR 734.1: whether `events` cancelled the specific announcement `action`."
+  @doc """
+  Returns `true` if `events` contains a CR 734.1 rollback matching `action`.
+
+  Passing `nil` delegates to `cancelled?/1`; passing `:none` always returns
+  `false`.
+  """
   def cancelled?(events, nil), do: cancelled?(events)
   def cancelled?(_events, :none), do: false
 
@@ -754,9 +823,14 @@ defmodule Preme.Events do
   end
 
   @doc """
-  CR 734.1: Returns `true` if any event in `events` moved cards to a library,
-  moved cards from a library to any zone other than the stack, caused a library
-  to be shuffled, or caused cards from a library to be revealed.
+  Returns `true` if any event in `events` is non-reversible under CR 734.1:
+  moving cards to a library, moving cards from a library to any zone other than
+  `:stack`, shuffling or reordering a library (`ShuffleLibrary`, `DrawCard`,
+  `ScryCompleted`, `SurveilCompleted`, `LibraryBottomPut`, `LibraryTopPut`),
+  revealing library cards (`CardsShown` with `from_library?: true` and reason
+  `:reveal` or `:explore`), or completing an explore (`ExploreCompleted`).
+
+  Non-list inputs return `false`.
   """
   @spec non_reversible?([event()] | term()) :: boolean()
   def non_reversible?(events) when is_list(events) do

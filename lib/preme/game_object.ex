@@ -1,13 +1,26 @@
 defmodule Preme.GameObject.Meta do
   @moduledoc """
-  Zone-scoped object metadata (CR 400.7) for move tracking, face-down kind,
-  adventure/foretell/plot exile designations, renown, convoke, and dash.
+  Zone-scoped metadata carried by `%Preme.GameObject{}` (CR 400.7).
+
+  Holds transient facts tied to a single object instance in its current zone:
+  move provenance and simultaneous-batch IDs (including face-up batch IDs for
+  the world rule, CR 704.5k), face-down kind (CR 708), exile designations for
+  adventure, foretell, and plot (CR 715, CR 702.143, CR 702.170), renown,
+  convoke contributors, dash, Layer 1a enter-as-copy overrides (`copy_base`),
+  and snow mana spent on casting (CR 107.4h).
+
+  All fields reset on a zone change via `Preme.GameObject.reset_for_zone/3`,
+  preserving only the values explicitly forwarded for the destination zone.
   """
 
   alias Preme.CardDefinition
   alias Preme.ManaCost
   alias Preme.Player
 
+  @typedoc """
+  Zone-scoped metadata struct embedded on `%Preme.GameObject{}` (and snapshotted
+  into `%Preme.LKI{}`).
+  """
   @type t :: %__MODULE__{
           move_reason: atom() | nil,
           move_batch_id: pos_integer() | nil,
@@ -46,14 +59,23 @@ end
 
 defmodule Preme.GameObject do
   @moduledoc """
-  A live object in a specific game zone (CR 109, CR 400.7).
+  A live object occupying a specific game zone (CR 109, CR 400.7).
 
-  Every zone change mints a fresh `object_id` while preserving `entity_id`
-  (the physical card/token/emblem identity) and `owner_id`. `kind` distinguishes
-  cards from tokens, emblems, abilities, and copies (CR 108.2b / 111.6).
+  ## Identity and zone changes
 
-  Rules logic must query effective characteristics through `Preme.Characteristics`
-  rather than reading `base` or `controller_id` directly.
+  Every zone transition mints a fresh `object_id` via `reset_for_zone/3` while
+  preserving `entity_id` (the underlying card, token, or emblem identity) and
+  `owner_id`, and recording the prior ID in `previous_object_id` (CR 400.7e–f).
+  `kind` distinguishes physical cards from tokens, emblems, stack abilities,
+  and spell copies (CR 108.2b, CR 111.6, CR 114).
+
+  ## Characteristics invariant
+
+  Rules logic must query effective characteristics and control through
+  `Preme.Characteristics` (and `Preme.Layers`) rather than reading `base` or
+  `controller_id` directly. Raw fields on this struct represent printed/base
+  data, physical status (tapped, damage, counters, attachment, face-down
+  state), and zone-scoped tracking state.
   """
 
   alias Preme.CardDefinition
@@ -61,12 +83,27 @@ defmodule Preme.GameObject do
   alias Preme.Player
   alias Preme.Zones
 
+  @typedoc "Unique identifier for one object instance in a single zone (CR 400.7)."
   @type object_id :: pos_integer()
+
+  @typedoc "Persistent identity of a physical card, token, or emblem across zone changes."
   @type entity_id :: pos_integer()
+
+  @typedoc "Object category distinguishing cards, tokens, emblems, abilities, and spell copies."
   @type kind :: :card | :token | :emblem | :ability | :copy
+
+  @typedoc "Mechanism that placed an object face down on the stack, battlefield, or in exile (CR 708)."
   @type face_down_kind ::
           :morph | :megamorph | :disguise | :manifest | :cloak | :foretold | :exile | nil
 
+  @typedoc """
+  Live object struct stored in `state.objects`, keyed by `object_id`.
+
+  Zone-scoped flags (`tapped?`, `damage_marked`, `choices`, `activations`,
+  `chosen_modes`, `kicked?`, `linked_exiled_ids`, `control_acquired_at_upkeep`,
+  `unearthed?`, `bestowed?`, `face_down?`, `active_face`, and `meta`) reset on
+  zone transitions according to `reset_for_zone/3`.
+  """
   @type t :: %__MODULE__{
           object_id: object_id(),
           entity_id: entity_id() | nil,
@@ -161,17 +198,40 @@ defmodule Preme.GameObject do
     # CR 406.3 / CR 708: whether an object on stack, battlefield, or in exile is face down;
     # preserved from `:stack` to `:battlefield` for face-down spells, reset otherwise (CR 400.7).
     face_down?: false,
-    # CR 709.3 / CR 712.6e / CR 716.3: active face (1 or 2) on `:stack` and `:battlefield`;
-    # reset to 1 on all other zone changes (CR 400.7).
+    # CR 709.3 / CR 712.6e / CR 716.3: active face (1, 2, or :both for fused split
+    # cards) on `:stack` and `:battlefield`; reset to 1 on all other zone changes (CR 400.7).
     active_face: 1,
-    # CR 400.7: zone-scoped metadata (move tracking, face-down kind, adventure/foretell/plot,
-    # convoke, dash).
+    # CR 400.7: zone-scoped metadata (move tracking, face-down kind, exile designations,
+    # convoke, renown, dash, copy overrides, snow mana spent).
     meta: %Meta{}
   ]
 
   @doc """
   Constructs the fresh CR 400.7 `%Preme.GameObject{}` produced when `old_obj`
   moves into `to_zone`.
+
+  Preserves `entity_id`, `definition_id`, `owner_id`, and `base`, links
+  `previous_object_id` to `old_obj.object_id`, clears damage, activations,
+  chosen modes, and linked exiled IDs, and forwards only the options valid for
+  `to_zone` (battlefield-only status/choices/copy metadata, stack-only
+  `stack_data`, stack/battlefield `bestowed?` and `active_face`,
+  stack/battlefield/exile `face_down?`, and exile-only adventure/foretell/plot
+  metadata).
+
+  ## Required options
+
+    * `:object_id` - freshly minted `t:object_id/0` for the new instance
+    * `:timestamp` - monotonic entry timestamp (CR 613.7)
+
+  ## Optional options
+
+    * `:controller_id` - defaults to `old_obj.owner_id`
+    * `:kind` - defaults to `old_obj.kind`
+    * `:entered_turn` - turn number of entry (defaults to `0`)
+    * `:counters` / `:counter_timestamps` - initial counters and per-kind
+      timestamps (defaulting each counter kind's timestamp to `:timestamp`)
+    * zone-scoped flags and `Preme.GameObject.Meta` fields (ignored when not
+      applicable to `to_zone`)
   """
   @spec reset_for_zone(t(), Zones.zone_key(), keyword()) :: t()
   def reset_for_zone(%__MODULE__{} = old_obj, to_zone, opts) do
@@ -237,9 +297,9 @@ defmodule Preme.GameObject do
   end
 
   @doc """
-  Returns the effective base `%CardDefinition{}` for `obj`, honoring Layer 1a
-  `:enter_as_copy` overrides (`meta.copy_base`) on face-up battlefield permanents
-  (CR 613.2a, CR 707.2–707.3).
+  Returns the effective base `%Preme.CardDefinition{}` for `obj`, honoring
+  Layer 1a `:enter_as_copy` overrides (`meta.copy_base`) on face-up battlefield
+  permanents (CR 613.2a, CR 707.2–707.3).
   """
   @spec effective_copy_base(t()) :: CardDefinition.t() | nil
   def effective_copy_base(%__MODULE__{meta: %Meta{copy_base: copy}} = obj),
@@ -247,7 +307,13 @@ defmodule Preme.GameObject do
 
   def effective_copy_base(%__MODULE__{base: base}), do: base
 
-  @doc "Apply the same copy rule to current or captured facts without consulting the board."
+  @doc """
+  Applies the Layer 1a copy-base selection rule to a live `%Preme.GameObject{}`
+  or `%Preme.LKI{}` snapshot given an explicit `copy_base` override.
+
+  Returns `copy_base` when the object is a face-up battlefield permanent and
+  `copy_base` is a `%Preme.CardDefinition{}`; otherwise falls back to `base`.
+  """
   @spec effective_copy_base(t() | Preme.LKI.t(), CardDefinition.t() | nil) ::
           CardDefinition.t() | nil
   def effective_copy_base(%{zone: :battlefield, face_down?: false}, %CardDefinition{} = copy),

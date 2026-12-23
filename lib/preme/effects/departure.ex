@@ -100,7 +100,7 @@ defmodule Preme.Effects.Departure do
 
   # Single decisions have no player loop to advance.
   defp skip(_, fun, _)
-       when fun in ~w(handle_choose_attach_host handle_choose_cast_from_exile handle_choose_color_for_protection handle_choose_exile_and_plot handle_choose_objects_to_play handle_choose_opponent_for_control handle_explore_may_graveyard handle_myriad handle_new_targets handle_proliferate handle_retarget_stack_object)a,
+       when fun in ~w(handle_choose_mana handle_choose_attach_host handle_choose_cast_from_exile handle_choose_color_for_protection handle_choose_exile_and_plot handle_choose_objects_to_play handle_choose_opponent_for_control handle_explore_may_graveyard handle_myriad handle_new_targets handle_proliferate handle_retarget_stack_object)a,
        do: :resume
 
   defp skip(_, fun, _),

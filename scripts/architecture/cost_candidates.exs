@@ -24,9 +24,14 @@ defmodule CostCandidateReplay do
       end)
 
     state = %{
+      turn_history: %Preme.TurnHistory{},
+      turn_number: 1,
       objects: objects,
       zones: %{:battlefield => [4, 2, 3, 1, 9], {:hand, 1} => [6, 5], {:graveyard, 1} => [8, 7]},
-      combat: %{blockers_declared?: true, unblocked_attackers: MapSet.new([1, 2, 3, 4])}
+      combat: %Preme.CombatState{
+        blockers_declared?: true,
+        unblocked_attackers: MapSet.new([1, 2, 3, 4])
+      }
     }
 
     cases =
@@ -141,4 +146,5 @@ defmodule CostCandidateReplay do
     IO.puts("#{name} #{length(results)} #{Base.encode16(digest, case: :lower)}")
   end
 end
+
 CostCandidateReplay.run(Preme.Stack.CostCandidates, Preme.Stack.CounterRemoval)

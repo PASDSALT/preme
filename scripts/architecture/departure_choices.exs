@@ -67,8 +67,7 @@ rows =
         candidates: oids
       },
       handle_scry: %{pending_players: [], chosen_scries: []},
-      handle_choose_mana: %{},
-      unknown: %{}
+      handle_choose_mana: %{}
     ]
 
     for {fun, fields} <- cases, who <- [:self, :other] do

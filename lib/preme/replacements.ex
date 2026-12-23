@@ -660,7 +660,7 @@ defmodule Preme.Replacements do
         chars
 
       nil ->
-        case Map.get(state.lki, sid) do
+        case Preme.ObjectInfo.record(state, sid) do
           %{characteristics: %{} = chars} -> chars
           _ -> nil
         end
@@ -2985,23 +2985,8 @@ defmodule Preme.Replacements do
   end
 
   defp object_matches?(state, chars, meta, pred, cand) do
-    src_obj =
-      case cand.source_object_id do
-        nil -> nil
-        oid -> Map.get(state.objects, oid) || Map.get(state.lki, oid)
-      end
-
-    src_choices =
-      case src_obj do
-        %{choices: c} when is_map(c) -> c
-        _ -> %{}
-      end
-
-    host_oid =
-      case src_obj do
-        %{attached_to: h} -> h
-        _ -> nil
-      end
+    src_choices = Preme.ObjectInfo.choices(state, cand.source_object_id) || %{}
+    host_oid = Preme.ObjectInfo.attached_to(state, cand.source_object_id)
 
     target_oid = Map.get(meta, :object_id)
 
@@ -3016,14 +3001,7 @@ defmodule Preme.Replacements do
     Predicate.matches_object?(chars, Predicate.normalize(pred), ctx)
   end
 
-  defp source_object_choices(_state, nil), do: %{}
-
-  defp source_object_choices(state, oid) do
-    case Map.get(state.objects, oid) || Map.get(state.lki, oid) do
-      %{choices: c} when is_map(c) -> c
-      _ -> %{}
-    end
-  end
+  defp source_object_choices(state, oid), do: Preme.ObjectInfo.choices(state, oid) || %{}
 
   # CR 113.7a / CR 608.2h: a damage source that has left uses its last-known information.
   defp source_chars(state, sctx, src_oid) do
@@ -3035,7 +3013,7 @@ defmodule Preme.Replacements do
         end
 
       nil ->
-        case Map.get(state.lki, src_oid) do
+        case Preme.ObjectInfo.record(state, src_oid) do
           %{characteristics: chars} = lki -> {chars, lki}
           _ -> nil
         end
@@ -3872,7 +3850,7 @@ defmodule Preme.Replacements do
         end
 
       _ ->
-        case Map.get(state.lki, oid) do
+        case Preme.ObjectInfo.record(state, oid) do
           %Preme.LKI{characteristics: %{} = chars} = lki -> {chars, lki}
           _ -> nil
         end

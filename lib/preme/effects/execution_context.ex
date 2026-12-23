@@ -75,21 +75,11 @@ defmodule Preme.Effects.ExecutionContext do
   defp public_zone_dest?(_), do: false
 
   @doc """
-  Resolves the source object's `entity_id` from `ctx[:source_entity_id]`, live
-  `state.objects`, or `state.lki`, returning `nil` if unavailable.
+  Uses the source entity id saved in the context, then asks `Preme.ObjectInfo`
+  for the live or departed source. Returns `nil` when neither supplies an id.
   """
   def resolve_source_entity_id(state, src_oid, ctx) do
-    Map.get(ctx, :source_entity_id) ||
-      case src_oid && Map.get(state.objects, src_oid) do
-        %GameObject{entity_id: eid} ->
-          eid
-
-        _ ->
-          case src_oid && Map.get(state.lki, src_oid) do
-            %{entity_id: eid} -> eid
-            _ -> nil
-          end
-      end
+    Map.get(ctx, :source_entity_id) || Preme.ObjectInfo.entity_id(state, src_oid)
   end
 
   @doc """
@@ -115,8 +105,8 @@ defmodule Preme.Effects.ExecutionContext do
   Extends `base_ctx` with battlefield-specific predicate fields (`in_combat?`, `attacking?`,
   and `attached_to_source?`) for `obj`.
   """
-  def battlefield_pred_ctx(state, %GameObject{object_id: oid} = obj, base_ctx, ctx) do
-    host = source_attached_host_oid(state, Map.get(base_ctx, :source_object_id), ctx)
+  def battlefield_pred_ctx(state, %GameObject{object_id: oid} = obj, base_ctx, _ctx) do
+    host = Preme.ObjectInfo.host_id(state, Map.get(base_ctx, :source_object_id))
 
     Predicate.context_for_object(
       obj,
@@ -130,34 +120,12 @@ defmodule Preme.Effects.ExecutionContext do
     )
   end
 
-  defp source_attached_host_oid(state, src_oid, ctx) when is_integer(src_oid) do
-    case Map.get(state.objects, src_oid) do
-      %GameObject{zone: :battlefield, attached_to: host_oid} ->
-        host_oid
-
-      _ ->
-        case Map.get(state.lki, src_oid) || Map.get(ctx, :source_lki) do
-          %{attached_to: oid} when is_integer(oid) -> oid
-          _ -> nil
-        end
-    end
-  end
-
-  defp source_attached_host_oid(_state, _src_oid, _ctx), do: nil
-
   @doc """
   Merges saved choices on the source object (or its last-known snapshot) with overrides in
   `ctx[:choices]`.
   """
   def effective_vm_choices(state, src_oid, ctx) do
-    src_choices =
-      case (is_integer(src_oid) &&
-              (Map.get(state.objects, src_oid) || Map.get(state.lki, src_oid))) ||
-             Map.get(ctx, :source_lki) do
-        %{choices: c} when is_map(c) -> c
-        _ -> %{}
-      end
-
+    src_choices = Preme.ObjectInfo.choices(state, src_oid) || %{}
     Map.merge(src_choices, Map.get(ctx, :choices) || %{})
   end
 

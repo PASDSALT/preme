@@ -533,7 +533,7 @@ defmodule Preme.IR.Eval do
           c
 
         _ ->
-          case lookup_lki(state, src_oid, ctx) do
+          case Preme.ObjectInfo.record(state, src_oid) do
             %LKI{counters: c} when is_map(c) -> c
             _ -> %{}
           end
@@ -623,7 +623,7 @@ defmodule Preme.IR.Eval do
   # CR 702.112b. A new object in another zone cannot inherit this designation.
   def eval_bool_checked(state, :not_renowned, ctx, _env) do
     oid = ctx.source_object_id
-    source = Map.get(state.objects, oid) || lookup_lki(state, oid, ctx)
+    source = Preme.ObjectInfo.fetch(state, oid)
     {:ok, match?(%{zone: :battlefield}, source) and not Map.get(source.meta, :renowned?, false)}
   end
 
@@ -631,9 +631,9 @@ defmodule Preme.IR.Eval do
   # If the entrant left, use its last battlefield values, not its entry values.
   def eval_bool_checked(state, :evolve_larger, ctx, _env) do
     chars = Map.get(ctx, :chars_map) || Characteristics.all(state)
-    source = lookup_chars_or_lki(state, chars, ctx.source_object_id, ctx)
+    source = Preme.ObjectInfo.characteristics(state, ctx.source_object_id, chars)
     entrant = triggering_object_id(ctx.triggering_subject, ctx.triggering_event)
-    other = lookup_chars_or_lki(state, chars, entrant, ctx)
+    other = Preme.ObjectInfo.characteristics(state, entrant, chars)
 
     larger? =
       not is_nil(source) and not is_nil(other) and
@@ -698,7 +698,7 @@ defmodule Preme.IR.Eval do
         is_integer(Map.get(ctx, :source_object_id)) ->
           oid = ctx.source_object_id
 
-          case Map.get(state.objects, oid) || lookup_lki(state, oid, ctx) do
+          case Preme.ObjectInfo.fetch(state, oid) do
             %GameObject{stack_data: %{was_foretold?: true}} -> true
             %{was_foretold?: true} -> true
             %{stack_data: %{was_foretold?: true}} -> true
@@ -733,7 +733,7 @@ defmodule Preme.IR.Eval do
         is_integer(Map.get(ctx, :source_object_id)) ->
           oid = ctx.source_object_id
 
-          case Map.get(state.objects, oid) || lookup_lki(state, oid, ctx) do
+          case Preme.ObjectInfo.fetch(state, oid) do
             %GameObject{stack_data: %{cast_from_zone: z}} -> z
             %{cast_from_zone: z} -> z
             %{stack_data: %{cast_from_zone: z}} -> z
@@ -890,7 +890,7 @@ defmodule Preme.IR.Eval do
 
     obj =
       if is_integer(src_oid),
-        do: Map.get(state.objects, src_oid) || lookup_lki(state, src_oid, ctx),
+        do: Preme.ObjectInfo.fetch(state, src_oid),
         else: nil
 
     player = ctrl && Map.get(state.players, ctrl)
@@ -918,7 +918,7 @@ defmodule Preme.IR.Eval do
       chars_map = Map.get(ctx, :chars_map)
       norm_pred = Predicate.normalize(pred)
       base_ctx = match_base_ctx(state, src, ctx)
-      host_oid = attached_source_host_oid(state, src, ctx)
+      host_oid = Preme.ObjectInfo.host_id(state, src)
       oids = live_match_object_ids(state, subj, src, ctx, env)
 
       matched? =
@@ -1041,7 +1041,7 @@ defmodule Preme.IR.Eval do
   # `deal_damage_from`, `copy_of`, `object_stat`) and CR 400.7j zone-move trackers work, while
   # live-only resolvers (`resolve_live_refs/4`, `resolve_objects/4`) drop departed objects.
   defp do_resolve_refs(state, :enchanted_object, ctx, _env) do
-    case attached_source_host_ref(state, Map.get(ctx, :source_object_id), ctx) do
+    case Preme.ObjectInfo.attached_to(state, Map.get(ctx, :source_object_id)) do
       oid when is_integer(oid) ->
         [{:object, oid}]
 
@@ -1060,7 +1060,7 @@ defmodule Preme.IR.Eval do
   # requiring the host to be a creature (live characteristics if still on the battlefield,
   # or LKI if the host itself departed its zone).
   defp do_resolve_refs(state, :equipped_creature, ctx, _env) do
-    case attached_source_host_ref(state, Map.get(ctx, :source_object_id), ctx) do
+    case Preme.ObjectInfo.attached_to(state, Map.get(ctx, :source_object_id)) do
       oid when is_integer(oid) ->
         if host_is_creature?(state, oid, ctx), do: [{:object, oid}], else: []
 
@@ -1081,7 +1081,7 @@ defmodule Preme.IR.Eval do
       Map.get(ctx, :owner_id) ||
         case Map.get(ctx, :source_object_id) do
           oid when is_integer(oid) ->
-            case Map.get(state.objects, oid) || lookup_lki(state, oid, ctx) do
+            case Preme.ObjectInfo.fetch(state, oid) do
               %{owner_id: o} -> o
               _ -> nil
             end
@@ -1184,7 +1184,7 @@ defmodule Preme.IR.Eval do
           resolved_objects: resolve_predicate_object_refs(state, pruned_pred, ctx, env, chars_map)
         }
 
-        host_oid = attached_source_host_oid(state, src_oid, ctx)
+        host_oid = Preme.ObjectInfo.host_id(state, src_oid)
 
         Enum.flat_map(
           objs,
@@ -1370,7 +1370,7 @@ defmodule Preme.IR.Eval do
           ids
 
         _ ->
-          case lookup_lki(state, src_oid, ctx) do
+          case Preme.ObjectInfo.record(state, src_oid) do
             %LKI{linked_exiled_ids: ids} when is_list(ids) -> ids
             _ -> []
           end
@@ -1435,7 +1435,7 @@ defmodule Preme.IR.Eval do
         [{:player, pid}]
 
       {:object, oid} ->
-        case Map.get(state.objects, oid) || lookup_lki(state, oid, ctx) do
+        case Preme.ObjectInfo.fetch(state, oid) do
           %{owner_id: pid} when not is_nil(pid) -> [{:player, pid}]
           _ -> []
         end
@@ -1504,7 +1504,7 @@ defmodule Preme.IR.Eval do
         ctrl
 
       {:error, _} ->
-        case lookup_lki(state, oid, ctx) do
+        case Preme.ObjectInfo.record(state, oid) do
           %{characteristics: %{controller_id: ctrl}} -> ctrl
           _ -> nil
         end
@@ -1651,7 +1651,7 @@ defmodule Preme.IR.Eval do
   # than its printed mana value in the graveyard, and a countered X spell uses
   # its stack mana value rather than its graveyard mana value).
   defp follow_info_object_id(state, oid, env) do
-    case Map.get(state.lki, oid) do
+    case Preme.ObjectInfo.record(state, oid) do
       %LKI{zone: z} ->
         if Zones.public?(z) do
           oid
@@ -1678,32 +1678,13 @@ defmodule Preme.IR.Eval do
   defp compare_ints(:gt, a, b), do: a > b
   defp compare_ints(:gte, a, b), do: a >= b
 
-  defp read_object_stat(state, oid, {:counters, kind}, ctx) when is_binary(kind) do
-    case Map.fetch(state.objects, oid) do
-      {:ok, %GameObject{counters: counters}} ->
-        Map.get(counters, kind, 0)
-
-      :error ->
-        case lookup_lki(state, oid, ctx) do
-          %LKI{counters: counters} when is_map(counters) -> Map.get(counters, kind, 0)
-          _ -> 0
-        end
-    end
+  defp read_object_stat(state, oid, {:counters, kind}, _ctx) when is_binary(kind) do
+    Map.get(Preme.ObjectInfo.counters(state, oid) || %{}, kind, 0)
   end
 
   defp read_object_stat(state, oid, stat, ctx)
        when stat in [:power, :toughness, :mana_value, :color_count] do
-    chars =
-      case fetch_live_chars(state, Map.get(ctx, :chars_map), oid) do
-        {:ok, c} ->
-          c
-
-        {:error, _} ->
-          case lookup_lki(state, oid, ctx) do
-            %LKI{characteristics: c} -> c
-            _ -> nil
-          end
-      end
+    chars = Preme.ObjectInfo.characteristics(state, oid, Map.get(ctx, :chars_map))
 
     case {chars, stat} do
       {%{colors: colors}, :color_count} when is_list(colors) ->
@@ -1720,22 +1701,6 @@ defmodule Preme.IR.Eval do
 
   defp read_object_stat(_state, _oid, stat, _ctx) do
     raise ArgumentError, "unsupported object stat: #{inspect(stat)}"
-  end
-
-  # CR 608.2h / CR 113.7a: Prefer `state.lki[oid]` (captured when the object actually
-  # left the battlefield) over trigger-time `ctx.source_lki`.
-  defp lookup_lki(state, oid, ctx) do
-    case Map.get(state.lki, oid) do
-      %LKI{} = lki ->
-        lki
-
-      _ ->
-        if Map.get(ctx, :source_object_id) == oid and is_struct(Map.get(ctx, :source_lki), LKI) do
-          ctx.source_lki
-        else
-          nil
-        end
-    end
   end
 
   defp extract_event_object(%Events.MoveZone{to: :battlefield, new_object_id: oid})
@@ -1818,7 +1783,7 @@ defmodule Preme.IR.Eval do
   # pre-departure effective controller from LKI (not its owner).
   defp extract_event_player(state, %event{object_id: old_oid, lki_snapshot: snap}, _ctx)
        when event in [Events.MoveZone, Events.CeaseToExist] and is_integer(old_oid) do
-    case snap || Map.get(state.lki, old_oid) do
+    case snap || Preme.ObjectInfo.record(state, old_oid) do
       %LKI{controller_id: ctrl} when not is_nil(ctrl) -> ctrl
       _ -> nil
     end
@@ -1912,8 +1877,8 @@ defmodule Preme.IR.Eval do
     end
   end
 
-  defp resolve_convoked_by_source(state, oid, ctx) when is_integer(oid) do
-    case Map.get(state.objects, oid) || lookup_lki(state, oid, ctx) do
+  defp resolve_convoked_by_source(state, oid, _ctx) when is_integer(oid) do
+    case Preme.ObjectInfo.fetch(state, oid) do
       %GameObject{stack_data: %{convoked_by: ids}} when is_list(ids) and ids != [] ->
         Enum.filter(ids, &is_integer/1)
 
@@ -1937,8 +1902,8 @@ defmodule Preme.IR.Eval do
     end
   end
 
-  defp resolve_snow_mana_spent_source(state, oid, ctx) when is_integer(oid) do
-    case Map.get(state.objects, oid) || lookup_lki(state, oid, ctx) do
+  defp resolve_snow_mana_spent_source(state, oid, _ctx) when is_integer(oid) do
+    case Preme.ObjectInfo.fetch(state, oid) do
       %GameObject{stack_data: %{snow_mana_spent: n}} when is_integer(n) and n >= 0 -> n
       %{meta: %{snow_mana_spent: n}} when is_integer(n) and n >= 0 -> n
       %{snow_mana_spent: n} when is_integer(n) and n >= 0 -> n
@@ -1987,7 +1952,8 @@ defmodule Preme.IR.Eval do
     with ^oid <- Map.get(ctx, :source_object_id),
          %Events.MoveZone{object_id: left_oid, from: :battlefield, batch_id: trig_batch} <-
            Map.get(ctx, :triggering_event),
-         %{attached_to: ^left_oid} <- Map.get(ctx, :source_lki) || Map.get(state.lki, oid),
+         %{attached_to: ^left_oid} <-
+           Map.get(ctx, :source_lki) || Preme.ObjectInfo.record(state, oid),
          {new_oid, %GameObject{}} <-
            Enum.find(state.objects, fn {_id, o} ->
              o.previous_object_id == oid and
@@ -2051,7 +2017,7 @@ defmodule Preme.IR.Eval do
         Predicate.matches_object?(chars, pred, pred_ctx)
 
       _ ->
-        case Map.get(state.lki, oid) do
+        case Preme.ObjectInfo.record(state, oid) do
           %LKI{characteristics: chars} = lki ->
             pred_ctx = Predicate.context_for_object(lki, base_ctx)
             Predicate.matches_object?(chars, pred, pred_ctx)
@@ -2063,23 +2029,8 @@ defmodule Preme.IR.Eval do
   end
 
   defp effective_choices(state, src_oid, ctx) do
-    Map.merge(lookup_source_choices(state, src_oid, ctx), Map.get(ctx, :choices) || %{})
+    Map.merge(Preme.ObjectInfo.choices(state, src_oid) || %{}, Map.get(ctx, :choices) || %{})
   end
-
-  defp lookup_source_choices(state, src_oid, ctx) when is_integer(src_oid) do
-    case Map.get(state.objects, src_oid) do
-      %GameObject{choices: c} when is_map(c) and map_size(c) > 0 ->
-        c
-
-      _ ->
-        case lookup_lki(state, src_oid, ctx) do
-          %LKI{choices: c} when is_map(c) -> c
-          _ -> %{}
-        end
-    end
-  end
-
-  defp lookup_source_choices(_state, _src_oid, _ctx), do: %{}
 
   defp combat_damaged_players_for(%GameState{turn_history: th}, src_oid)
        when is_integer(src_oid) do
@@ -2121,7 +2072,7 @@ defmodule Preme.IR.Eval do
          norm_pred,
          base_ctx
        ) do
-    case snap || Map.get(state.lki, oid) do
+    case snap || Preme.ObjectInfo.record(state, oid) do
       %LKI{characteristics: chars} = lki ->
         pred_ctx = Predicate.context_for_object(lki, base_ctx)
         Predicate.matches_object?(chars, norm_pred, pred_ctx)
@@ -2132,7 +2083,7 @@ defmodule Preme.IR.Eval do
   end
 
   defp moved_lki_stat(state, %Events.MoveZone{object_id: oid, lki_snapshot: snap}, stat) do
-    case snap || Map.get(state.lki, oid) do
+    case snap || Preme.ObjectInfo.record(state, oid) do
       %LKI{characteristics: chars} ->
         val = Map.get(chars, stat)
         if is_integer(val), do: val, else: 0
@@ -2142,8 +2093,8 @@ defmodule Preme.IR.Eval do
     end
   end
 
-  defp object_distinct_value(state, chars_map, oid, key, ctx) do
-    chars = lookup_chars_or_lki(state, chars_map, oid, ctx)
+  defp object_distinct_value(state, chars_map, oid, key, _ctx) do
+    chars = Preme.ObjectInfo.characteristics(state, oid, chars_map)
 
     case chars && Map.get(chars, key) do
       nil -> []
@@ -2153,36 +2104,10 @@ defmodule Preme.IR.Eval do
     end
   end
 
-  defp lookup_chars_or_lki(state, chars_map, oid, ctx) do
-    case lookup_chars_or_fast(state, chars_map, oid) do
-      nil ->
-        case lookup_lki(state, oid, ctx) do
-          %LKI{characteristics: chars} -> chars
-          _ -> nil
-        end
-
-      chars ->
-        chars
-    end
-  end
-
-  defp lookup_chars_or_fast(state, chars_map, oid) do
-    case Map.fetch(chars_map, oid) do
-      {:ok, c} ->
-        c
-
-      :error ->
-        case Map.get(state.objects, oid) do
-          %GameObject{} = obj -> Preme.Layers.fast_characteristics(obj)
-          _ -> nil
-        end
-    end
-  end
-
   defp source_kicked?(state, src, ctx), do: object_kicked?(state, src, ctx)
 
-  defp object_kicked?(state, oid, ctx) do
-    case Map.get(state.objects, oid) || lookup_lki(state, oid, ctx) do
+  defp object_kicked?(state, oid, _ctx) do
+    case Preme.ObjectInfo.fetch(state, oid) do
       %GameObject{zone: :stack, stack_data: %{kicked?: k}} -> k == true
       %GameObject{kicked?: k} -> k == true
       %LKI{zone: :stack, stack_data: %{kicked?: k}} -> k == true
@@ -2254,7 +2179,7 @@ defmodule Preme.IR.Eval do
 
   defp eval_lki_match_for_oid(state, target_oid, norm_pred, src, ctx) do
     base_ctx = match_base_ctx(state, src, ctx)
-    host_oid = attached_source_host_oid(state, src, ctx)
+    host_oid = Preme.ObjectInfo.host_id(state, src)
 
     case target_oid && Map.get(state.objects, target_oid) do
       %GameObject{} = obj ->
@@ -2295,12 +2220,12 @@ defmodule Preme.IR.Eval do
     end
   end
 
-  defp eval_departed_lki_match(state, target_oid, norm_pred, base_ctx, src, ctx, host_oid) do
+  defp eval_departed_lki_match(state, target_oid, norm_pred, base_ctx, src, _ctx, host_oid) do
     lki =
       if target_oid == src do
-        lookup_lki(state, src, ctx)
+        Preme.ObjectInfo.record(state, src)
       else
-        target_oid && Map.get(state.lki, target_oid)
+        target_oid && Preme.ObjectInfo.record(state, target_oid)
       end
 
     case lki do
@@ -2330,7 +2255,7 @@ defmodule Preme.IR.Eval do
          norm_pred,
          base_ctx
        ) do
-    case snap || Map.get(state.lki, oid) do
+    case snap || Preme.ObjectInfo.record(state, oid) do
       %LKI{characteristics: chars} = lki ->
         pred_ctx = Predicate.context_for_object(lki, base_ctx)
         Predicate.matches_object?(chars, norm_pred, pred_ctx)
@@ -2356,7 +2281,7 @@ defmodule Preme.IR.Eval do
          %Events.MoveZone{reason: :sacrifice, object_id: oid, lki_snapshot: snap},
          pids
        ) do
-    case snap || Map.get(state.lki, oid) do
+    case snap || Preme.ObjectInfo.record(state, oid) do
       %LKI{characteristics: %{controller_id: ctrl}} -> MapSet.member?(pids, ctrl)
       _ -> false
     end
@@ -2419,28 +2344,6 @@ defmodule Preme.IR.Eval do
       else: []
   end
 
-  defp attached_source_host_oid(state, src_oid, ctx) do
-    case attached_source_host_ref(state, src_oid, ctx) do
-      oid when is_integer(oid) -> oid
-      _ -> nil
-    end
-  end
-
-  defp attached_source_host_ref(state, src_oid, ctx) when is_integer(src_oid) do
-    case Map.get(state.objects, src_oid) do
-      %GameObject{zone: :battlefield, attached_to: host_ref} ->
-        host_ref
-
-      _ ->
-        case lookup_lki(state, src_oid, ctx) do
-          %LKI{attached_to: host_ref} when not is_nil(host_ref) -> host_ref
-          _ -> nil
-        end
-    end
-  end
-
-  defp attached_source_host_ref(_state, _src_oid, _ctx), do: nil
-
   defp host_is_creature?(state, oid, ctx) do
     case Map.get(state.objects, oid) do
       %GameObject{zone: :battlefield} ->
@@ -2453,30 +2356,17 @@ defmodule Preme.IR.Eval do
         false
 
       nil ->
-        case lookup_lki(state, oid, ctx) do
+        case Preme.ObjectInfo.record(state, oid) do
           %LKI{zone: :battlefield, characteristics: %{types: types}} -> :creature in types
           _ -> false
         end
     end
   end
 
-  defp lookup_object_name(state, chars_map, oid, ctx) do
+  defp lookup_object_name(state, chars_map, oid, _ctx) do
     case Map.fetch(chars_map, oid) do
       {:ok, %{name: n}} -> n
-      :error -> lookup_fallback_object_name(state, oid, ctx)
-    end
-  end
-
-  defp lookup_fallback_object_name(state, oid, ctx) do
-    case Map.get(state.objects, oid) do
-      %GameObject{} = obj ->
-        Preme.Layers.fast_characteristics(obj).name
-
-      nil ->
-        case lookup_lki(state, oid, ctx) do
-          %LKI{characteristics: %{name: n}} -> n
-          _ -> nil
-        end
+      :error -> Preme.ObjectInfo.name(state, oid, %{})
     end
   end
 

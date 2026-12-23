@@ -7025,7 +7025,7 @@ defmodule Preme.Effects.VM do
     src_name = resolve_source_name(after_alloc, src_oid, ctx)
 
     src_zone =
-      case src_oid && (Map.get(after_alloc.objects, src_oid) || Map.get(after_alloc.lki, src_oid)) do
+      case src_oid && Preme.ObjectInfo.fetch(after_alloc, src_oid) do
         %{zone: z} -> z
         _ -> :battlefield
       end
@@ -7052,7 +7052,7 @@ defmodule Preme.Effects.VM do
       targets: Map.get(body, :targets, []),
       effect: body.effect,
       x_value: effective_x,
-      source_lki: Map.get(ctx, :source_lki) || (src_oid && Map.get(after_alloc.lki, src_oid))
+      source_lki: Map.get(after_alloc.lki, src_oid)
     }
 
     queued_ev = %Events.TriggerQueued{
@@ -7438,16 +7438,10 @@ defmodule Preme.Effects.VM do
     end
   end
 
-  defp cascade_lki_mana_value(state, oid, ctx) do
-    case Map.get(ctx, :source_lki) do
-      %{characteristics: %{mana_value: mv}} when is_integer(mv) ->
-        mv
-
-      _ ->
-        case oid && Map.get(state.lki, oid) do
-          %{characteristics: %{mana_value: mv}} when is_integer(mv) -> mv
-          _ -> 0
-        end
+  defp cascade_lki_mana_value(state, oid, _ctx) do
+    case Preme.ObjectInfo.record(state, oid) do
+      %{characteristics: %{mana_value: mv}} when is_integer(mv) -> mv
+      _ -> 0
     end
   end
 
@@ -7647,7 +7641,7 @@ defmodule Preme.Effects.VM do
   defp lookup_source_name(_state, _oid), do: nil
 
   defp lookup_lki_source_name(state, oid) do
-    case Map.get(state.lki, oid) do
+    case Preme.ObjectInfo.record(state, oid) do
       %{characteristics: %{name: name}} -> name
       _ -> nil
     end
@@ -7764,7 +7758,7 @@ defmodule Preme.Effects.VM do
         p
 
       _ ->
-        case Map.get(state.lki, oid) do
+        case Preme.ObjectInfo.record(state, oid) do
           %{characteristics: %Characteristics{power: p}} when is_integer(p) -> p
           _ -> 0
         end
@@ -8963,21 +8957,9 @@ defmodule Preme.Effects.VM do
   end
 
   defp resolve_encore_copy_def(state, ctx) do
-    src_oid = Map.get(ctx, :source_object_id)
-
-    cond do
-      match?(%{base: %CardDefinition{}}, Map.get(ctx, :source_lki)) ->
-        ctx.source_lki.base
-
-      is_integer(src_oid) and match?(%{base: %CardDefinition{}}, Map.get(state.lki, src_oid)) ->
-        Map.fetch!(state.lki, src_oid).base
-
-      is_integer(src_oid) and
-          match?(%GameObject{base: %CardDefinition{}}, Map.get(state.objects, src_oid)) ->
-        Map.fetch!(state.objects, src_oid).base
-
-      true ->
-        nil
+    case Preme.ObjectInfo.fetch(state, Map.get(ctx, :source_object_id)) do
+      %{base: %CardDefinition{} = base} -> base
+      _ -> nil
     end
   end
 
@@ -9193,8 +9175,7 @@ defmodule Preme.Effects.VM do
 
       [] when target_subj in [:self, :triggering_object] ->
         for {:object, oid} <- Eval.resolve_refs(state, target_subj, ctx, env),
-            Map.has_key?(state.lki, oid) or
-              (target_subj == :self and Map.get(ctx, :source_lki) != nil),
+            not is_nil(Preme.ObjectInfo.record(state, oid)),
             do: oid
 
       [] ->
@@ -9202,20 +9183,10 @@ defmodule Preme.Effects.VM do
     end
   end
 
-  defp resolve_explorer_controller(state, oid, ctx) do
-    case Map.get(state.objects, oid) do
-      %GameObject{zone: :battlefield} ->
-        case Characteristics.get(state, oid) do
-          {:ok, %Characteristics{controller_id: ctrl}} -> ctrl
-          _ -> nil
-        end
-
-      _ ->
-        case Map.get(state.lki, oid) ||
-               (oid == Map.get(ctx, :source_object_id) && Map.get(ctx, :source_lki)) do
-          %{characteristics: %Characteristics{controller_id: ctrl}} -> ctrl
-          _ -> nil
-        end
+  defp resolve_explorer_controller(state, oid, _ctx) do
+    case Preme.ObjectInfo.fetch(state, oid) do
+      %GameObject{zone: zone} when zone != :battlefield -> nil
+      _ -> Preme.ObjectInfo.controller(state, oid, nil)
     end
   end
 

@@ -56,7 +56,6 @@ defmodule Preme.Targeting do
           optional(:source_object_id) => GameObject.object_id() | nil,
           optional(:source_entity_id) => non_neg_integer() | nil,
           optional(:source_chars) => Characteristics.t() | nil,
-          optional(:source_lki) => Preme.LKI.t() | nil,
           optional(:attachment?) => boolean(),
           optional(:triggering_player_id) => Player.id() | nil,
           optional(:x_value) => non_neg_integer() | nil,
@@ -425,25 +424,12 @@ defmodule Preme.Targeting do
     end
   end
 
-  defp resolve_lki_source_power(state, src_oid, ctx) do
-    case fetch_lki_characteristics(state, src_oid, ctx) do
-      {:ok, %Characteristics{power: power}, _lki} -> normalize_power(power)
-      :error -> nil
+  defp resolve_lki_source_power(state, id, _ctx) do
+    case Preme.ObjectInfo.record(state, id) do
+      %{characteristics: %{power: power}} -> normalize_power(power)
+      _ -> 0
     end
   end
-
-  defp fetch_lki_characteristics(state, src_oid, ctx) do
-    state_lki = if is_integer(src_oid), do: Map.get(state.lki, src_oid), else: nil
-
-    with :error <- lki_entry_characteristics(state_lki) do
-      lki_entry_characteristics(Map.get(ctx, :source_lki))
-    end
-  end
-
-  defp lki_entry_characteristics(%{characteristics: %Characteristics{} = chars} = lki),
-    do: {:ok, chars, lki}
-
-  defp lki_entry_characteristics(_), do: :error
 
   defp normalize_power(power) when is_integer(power), do: power
   defp normalize_power(_), do: 0
@@ -456,64 +442,14 @@ defmodule Preme.Targeting do
   end
 
   defp resolve_source_entity_id(state, ctx) do
-    case Map.get(ctx, :source_entity_id) do
-      eid when is_integer(eid) ->
-        eid
-
-      _ ->
-        src_oid = Map.get(ctx, :source_object_id)
-
-        case (is_integer(src_oid) &&
-                (Map.get(state.objects, src_oid) || Map.get(state.lki, src_oid))) ||
-               Map.get(ctx, :source_lki) do
-          %{entity_id: eid} when is_integer(eid) -> eid
-          _ -> nil
-        end
-    end
+    Map.get(ctx, :source_entity_id) ||
+      Preme.ObjectInfo.entity_id(state, Map.get(ctx, :source_object_id))
   end
 
-  defp resolve_source_chars_and_obj(state, src_oid, ctx, chars_map) do
-    case Map.get(ctx, :source_chars) do
-      %Characteristics{} = chars ->
-        {:ok, chars, lookup_source_obj_or_lki(state, src_oid, ctx)}
-
-      _ ->
-        resolve_source_chars_by_oid(state, src_oid, ctx, chars_map)
-    end
-  end
-
-  defp resolve_source_chars_by_oid(state, src_oid, ctx, chars_map) when is_integer(src_oid) do
-    case chars_map do
-      %{^src_oid => %Characteristics{} = chars} ->
-        {:ok, chars, lookup_source_obj_or_lki(state, src_oid, ctx)}
-
-      _ ->
-        resolve_live_or_lki_source_chars(state, src_oid, ctx)
-    end
-  end
-
-  defp resolve_source_chars_by_oid(_state, _src_oid, ctx, _chars_map) do
-    lki_entry_characteristics(Map.get(ctx, :source_lki))
-  end
-
-  defp lookup_source_obj_or_lki(state, src_oid, ctx) when is_integer(src_oid) do
-    Map.get(state.objects, src_oid) || Map.get(state.lki, src_oid) || Map.get(ctx, :source_lki)
-  end
-
-  defp lookup_source_obj_or_lki(_state, _src_oid, ctx) do
-    Map.get(ctx, :source_lki)
-  end
-
-  defp resolve_live_or_lki_source_chars(state, src_oid, ctx) do
-    case Map.fetch(state.objects, src_oid) do
-      {:ok, obj} ->
-        case Characteristics.get(state, src_oid) do
-          {:ok, chars} -> {:ok, chars, obj}
-          _ -> :error
-        end
-
-      :error ->
-        fetch_lki_characteristics(state, src_oid, ctx)
+  defp resolve_source_chars_and_obj(state, id, ctx, working) do
+    case Map.get(ctx, :source_chars) || Preme.ObjectInfo.characteristics(state, id, working) do
+      %Characteristics{} = chars -> {:ok, chars, Preme.ObjectInfo.fetch(state, id)}
+      _ -> :error
     end
   end
 
@@ -682,7 +618,7 @@ defmodule Preme.Targeting do
 
   defp maybe_put_ability_source(pred_ctx, _state, _obj, _ctx, _chars_map), do: pred_ctx
 
-  defp resolve_ability_source_chars_and_ctx(state, src_oid, sd, ctx, chars_map) do
+  defp resolve_ability_source_chars_and_ctx(state, src_oid, _sd, ctx, chars_map) do
     observer = Map.get(ctx, :controller_id)
     src_self = Map.get(ctx, :source_object_id)
 
@@ -701,7 +637,7 @@ defmodule Preme.Targeting do
         {:ok, src_chars, src_ctx}
 
       _ ->
-        lki = (is_integer(src_oid) and Map.get(state.lki, src_oid)) || Map.get(sd, :source_lki)
+        lki = is_integer(src_oid) and Preme.ObjectInfo.record(state, src_oid)
 
         case lki do
           %Preme.LKI{characteristics: %Characteristics{} = src_chars} ->
@@ -719,37 +655,13 @@ defmodule Preme.Targeting do
     end
   end
 
-  defp resolve_source_attached_host_oid(state, ctx) do
-    src_oid = Map.get(ctx, :source_object_id)
-
-    case is_integer(src_oid) and Map.get(state.objects, src_oid) do
-      %GameObject{zone: :battlefield, attached_to: host} when is_integer(host) ->
-        host
-
-      %GameObject{zone: :battlefield} ->
-        nil
-
-      _ ->
-        lki = (is_integer(src_oid) and Map.get(state.lki, src_oid)) || Map.get(ctx, :source_lki)
-
-        case lki do
-          %{attached_to: host} when is_integer(host) -> host
-          _ -> nil
-        end
-    end
-  end
+  defp resolve_source_attached_host_oid(state, ctx),
+    do: Preme.ObjectInfo.host_id(state, Map.get(ctx, :source_object_id))
 
   defp resolve_source_choices(state, ctx) do
     case Map.get(ctx, :choices) do
       choices when is_map(choices) -> choices
-      _ -> lookup_source_object_choices(state, Map.get(ctx, :source_object_id), ctx)
-    end
-  end
-
-  defp lookup_source_object_choices(state, src_oid, ctx) do
-    case lookup_source_obj_or_lki(state, src_oid, ctx) do
-      %{choices: choices} when is_map(choices) -> choices
-      _ -> %{}
+      _ -> Preme.ObjectInfo.choices(state, Map.get(ctx, :source_object_id)) || %{}
     end
   end
 
@@ -1057,7 +969,6 @@ defmodule Preme.Targeting do
       stack_object_id: stack_oid,
       source_object_id: source_oid,
       source_entity_id: Map.get(sd, :source_entity_id),
-      source_lki: Map.get(sd, :source_lki),
       triggering_player_id: Map.get(sd, :triggering_player_id),
       chosen_targets: chosen_by_slot,
       x_value: Map.get(sd, :x_value)
@@ -1855,17 +1766,15 @@ defmodule Preme.Targeting do
        ) do
     target_ctrl = Map.get(sd, :controller_id) || Map.fetch!(chars_map, stack_oid).controller_id
     source_oid = Map.get(sd, :source_object_id) || stack_oid
-    source_lki = Map.get(sd, :source_lki)
 
     source_chars =
-      resolve_retarget_source_chars(state, kind, stack_oid, source_oid, source_lki, chars_map)
+      resolve_retarget_source_chars(state, kind, stack_oid, source_oid, chars_map)
 
     ctx = %{
       controller_id: target_ctrl,
       stack_object_id: stack_oid,
       source_object_id: source_oid,
       source_entity_id: Map.get(sd, :source_entity_id),
-      source_lki: source_lki,
       source_chars: source_chars,
       triggering_player_id: Map.get(sd, :triggering_player_id),
       x_value: Map.get(sd, :x_value)
@@ -1879,17 +1788,9 @@ defmodule Preme.Targeting do
          :ability,
          _stack_oid,
          source_oid,
-         source_lki,
          chars_map
        ) do
-    if is_integer(source_oid) and Map.has_key?(chars_map, source_oid) do
-      Map.fetch!(chars_map, source_oid)
-    else
-      case fetch_lki_characteristics(state, source_oid, %{source_lki: source_lki}) do
-        {:ok, chars, _lki} -> chars
-        :error -> nil
-      end
-    end
+    Preme.ObjectInfo.characteristics(state, source_oid, chars_map)
   end
 
   defp resolve_retarget_source_chars(
@@ -1897,7 +1798,6 @@ defmodule Preme.Targeting do
          _kind,
          stack_oid,
          _source_oid,
-         _source_lki,
          chars_map
        ) do
     Map.get(chars_map, stack_oid)
@@ -1950,7 +1850,7 @@ defmodule Preme.Targeting do
         zone
 
       _ ->
-        case Map.get(state.lki, oid) do
+        case Preme.ObjectInfo.record(state, oid) do
           %{zone: zone} -> zone
           _ -> nil
         end
@@ -1993,7 +1893,7 @@ defmodule Preme.Targeting do
         ref_controller(state, ref, chars_map)
 
       _ ->
-        case Map.get(state.lki, oid) do
+        case Preme.ObjectInfo.record(state, oid) do
           %{controller_id: ctrl} when not is_nil(ctrl) -> ctrl
           _ -> ref_controller(state, ref, chars_map)
         end

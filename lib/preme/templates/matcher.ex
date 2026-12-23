@@ -2680,17 +2680,7 @@ defmodule Preme.Templates.Matcher do
     end
   end
 
-  defp op_subject_is_controller?({:change_life, _, :controller, _}), do: true
-  defp op_subject_is_controller?({:draw_cards, :controller, _}), do: true
-  defp op_subject_is_controller?({:discard_cards, :controller, _}), do: true
-  defp op_subject_is_controller?({:mill, :controller, _}), do: true
-  defp op_subject_is_controller?({:scry, :controller, _}), do: true
-  defp op_subject_is_controller?({:surveil, :controller, _}), do: true
-  defp op_subject_is_controller?({:create_token, :controller, _, _}), do: true
-  defp op_subject_is_controller?({:create_token, :controller, _, _, _}), do: true
-  defp op_subject_is_controller?({:investigate, :controller, _}), do: true
-  defp op_subject_is_controller?({:search_library, :controller, _, _}), do: true
-  defp op_subject_is_controller?(_), do: false
+  defp op_subject_is_controller?(op), do: Preme.Templates.Loader.hardcoded_controller_ir?(op)
 
   defp op_subject_is_self?({:deal_damage, _, _}), do: true
   defp op_subject_is_self?({:register_effect, :continuous, %{target: :self}}), do: true
@@ -3850,7 +3840,7 @@ defmodule Preme.Templates.Matcher do
       {:let, _, producer, body} ->
         introduces_object_op?([producer, body])
 
-      {:let_objects, _, _subj, body} ->
+      {wrapper, _, _, body} when wrapper in [:let_objects, :let_int] ->
         introduces_object_op?([body])
 
       {:remove_counter_if_you_do, _, _, _, body} ->

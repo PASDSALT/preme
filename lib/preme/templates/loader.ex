@@ -997,28 +997,30 @@ defmodule Preme.Templates.Loader do
     Regex.match?(~r/\A[A-Za-z]/, pat) and hardcoded_controller_ir?(ir)
   end
 
-  defp hardcoded_controller_ir?({:draw_cards, :controller, _}), do: true
-  defp hardcoded_controller_ir?({:discard_cards, :controller, _}), do: true
-  defp hardcoded_controller_ir?({:mill, :controller, _}), do: true
-  defp hardcoded_controller_ir?({:surveil, :controller, _}), do: true
-  defp hardcoded_controller_ir?({:scry, :controller, _}), do: true
-  defp hardcoded_controller_ir?({:change_life, _, :controller, _}), do: true
-  defp hardcoded_controller_ir?({:create_token, :controller, _, _}), do: true
-  defp hardcoded_controller_ir?({:create_token, :controller, _, _, _}), do: true
-  defp hardcoded_controller_ir?({:investigate, :controller, _}), do: true
-  defp hardcoded_controller_ir?({:search_library, :controller, _, _}), do: true
-  defp hardcoded_controller_ir?({:look_top_and_pick, :controller, _, _, _}), do: true
-  defp hardcoded_controller_ir?({:shuffle_zone_into_library, :controller, _}), do: true
-  defp hardcoded_controller_ir?({:choose_and_move, :controller, _, _, _, _}), do: true
-  defp hardcoded_controller_ir?({:choose_and_untap, :controller, _, _}), do: true
+  @doc false
+  def hardcoded_controller_ir?({:discard_cards_random, :controller, _}), do: true
+  def hardcoded_controller_ir?({:draw_cards, :controller, _}), do: true
+  def hardcoded_controller_ir?({:discard_cards, :controller, _}), do: true
+  def hardcoded_controller_ir?({:mill, :controller, _}), do: true
+  def hardcoded_controller_ir?({:surveil, :controller, _}), do: true
+  def hardcoded_controller_ir?({:scry, :controller, _}), do: true
+  def hardcoded_controller_ir?({:change_life, _, :controller, _}), do: true
+  def hardcoded_controller_ir?({:create_token, :controller, _, _}), do: true
+  def hardcoded_controller_ir?({:create_token, :controller, _, _, _}), do: true
+  def hardcoded_controller_ir?({:investigate, :controller, _}), do: true
+  def hardcoded_controller_ir?({:search_library, :controller, _, _}), do: true
+  def hardcoded_controller_ir?({:look_top_and_pick, :controller, _, _, _}), do: true
+  def hardcoded_controller_ir?({:shuffle_zone_into_library, :controller, _}), do: true
+  def hardcoded_controller_ir?({:choose_and_move, :controller, _, _, _, _}), do: true
+  def hardcoded_controller_ir?({:choose_and_untap, :controller, _, _}), do: true
 
-  defp hardcoded_controller_ir?({:create_delayed_trigger, %{body: %{effect: effect}}}),
+  def hardcoded_controller_ir?({:create_delayed_trigger, %{body: %{effect: effect}}}),
     do: hardcoded_controller_ir?(effect)
 
-  defp hardcoded_controller_ir?({:create_delayed_trigger, %{body: body}}),
+  def hardcoded_controller_ir?({:create_delayed_trigger, %{body: body}}),
     do: hardcoded_controller_ir?(body)
 
-  defp hardcoded_controller_ir?(_), do: false
+  def hardcoded_controller_ir?(_), do: false
 
   defp decode_subject_entry(
          %{"id" => id, "domain" => dom_str, "pattern" => pat, "ir" => raw_ir} = entry,

@@ -4721,7 +4721,7 @@ defmodule Preme.Templates.Slots do
   end
 
   defp slot_regex_fragment(:sentence_if_condition, _subs) do
-    "If (?:you attacked this turn|a creature died this turn|a permanent left the battlefield under your control this turn|an opponent lost life this turn|you've gained (?:[a-z]+|[1-9][0-9]*) or more life this turn|there are (?:[a-z]+|[1-9][0-9]*) or more cards in your graveyard|there are (?:[a-z]+|[1-9][0-9]*) or more creatures on the battlefield|creatures you control have total power (?:[a-z]+|[1-9][0-9]*) or greater|you control (?:[a-z]+|[1-9][0-9]*) or more (?:creatures|lands|artifacts|enchantments|permanents)|you control (?:another|a) creature with power (?:[a-z]+|[1-9][0-9]*) or greater|you control (?:another|an|a) (?:artifact|creature|enchantment|land|planeswalker|permanent|Time Lord|[A-Z][A-Za-z'’-]*)|" <>
+    "If (?:you attacked this turn|a creature died this turn|an opponent lost life this turn|you've gained (?:[a-z]+|[1-9][0-9]*) or more life this turn|there are (?:[a-z]+|[1-9][0-9]*) or more cards in your graveyard|there are (?:[a-z]+|[1-9][0-9]*) or more creatures on the battlefield|creatures you control have total power (?:[a-z]+|[1-9][0-9]*) or greater|you control (?:[a-z]+|[1-9][0-9]*) or more (?:creatures|lands|artifacts|enchantments|permanents)|you control (?:another|a) creature with power (?:[a-z]+|[1-9][0-9]*) or greater|you control (?:another|an|a) (?:artifact|creature|enchantment|land|planeswalker|permanent|Time Lord|[A-Z][A-Za-z'’-]*)|" <>
       hand_or_exile_condition_frag() <> ")"
   end
 
@@ -4930,7 +4930,7 @@ defmodule Preme.Templates.Slots do
       "|creatures you control have total power (?:[a-z]+|[1-9][0-9]*) or greater" <>
       "|you control no (?:creatures|lands|artifacts|enchantments|permanents)" <>
       "|you control (?:[a-z]+|[1-9][0-9]*) or more (?:(?:white|blue|black|red|green) )?(?:creatures|lands|artifacts|enchantments|permanents)" <>
-      "|you control an? (?:[A-Za-z'’-]+(?: [A-Za-z'’-]+)?)(?: or an? (?:[A-Za-z'’-]+(?: [A-Za-z'’-]+)?))?" <>
+      "|you control an? (?:(?:Time Lord|[A-Za-z'’-]+)(?: [A-Za-z'’-]+)?)(?: or an? (?:(?:Time Lord|[A-Za-z'’-]+)(?: [A-Za-z'’-]+)?))?" <>
       "|you have at least (?:[a-z]+|[1-9][0-9]*) life more than your starting life total" <>
       "|\\{SELF\\}'s (?:power|toughness) is (?:[a-z]+|[1-9][0-9]*) or (?:greater|less)" <>
       "|there are (?:[a-z]+|[1-9][0-9]*) or more (?:" <>
@@ -5851,7 +5851,7 @@ defmodule Preme.Templates.Slots do
 
       match =
           Regex.run(
-            ~r/^you control an? ([A-Za-z'’-]+(?: [A-Za-z'’-]+)?)(?: or an? ([A-Za-z'’-]+(?: [A-Za-z'’-]+)?))?$/u,
+            ~r/^you control an? ((?:Time Lord|[A-Za-z'’-]+)(?: [A-Za-z'’-]+)?)(?: or an? ((?:Time Lord|[A-Za-z'’-]+)(?: [A-Za-z'’-]+)?))?$/u,
             trimmed
           ) ->
         parse_ac_control_perm(match, raw)

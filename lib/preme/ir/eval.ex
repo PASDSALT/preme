@@ -2176,7 +2176,7 @@ defmodule Preme.IR.Eval do
         )
 
       _ ->
-        eval_departed_lki_match(state, target_oid, norm_pred, base_ctx, src, ctx, host_oid)
+        eval_departed_lki_match(state, target_oid, norm_pred, base_ctx, host_oid)
     end
   end
 
@@ -2202,15 +2202,8 @@ defmodule Preme.IR.Eval do
     end
   end
 
-  defp eval_departed_lki_match(state, target_oid, norm_pred, base_ctx, src, _ctx, host_oid) do
-    lki =
-      if target_oid == src do
-        Preme.ObjectInfo.record(state, src)
-      else
-        target_oid && Preme.ObjectInfo.record(state, target_oid)
-      end
-
-    case lki do
+  defp eval_departed_lki_match(state, target_oid, norm_pred, base_ctx, host_oid) do
+    case Preme.ObjectInfo.record(state, target_oid) do
       %LKI{characteristics: chars} = l ->
         pred_ctx =
           Predicate.context_for_object(

@@ -74,6 +74,27 @@ defmodule Architecture.StructureTest do
     assert error =~ "$moved_objects"
   end
 
+  test "oracle checks stay independent of ObjectInfo" do
+    graph = %{"lib/preme/oracle/checks.ex" => [{"lib/preme/object_info.ex", :runtime}]}
+    assert [error] = Boundaries.edges(graph, MapSet.new())
+    assert error =~ "independently"
+  end
+
+  test "only layer caching and projection enumeration can read all records" do
+    for code <- [
+          "Preme.ObjectInfo.records(s)",
+          "Map.get(ObjectInfo.records(s), id)",
+          "&ObjectInfo.records/1"
+        ] do
+      ast = Code.string_to_quoted!(code)
+      assert [_] = Boundaries.source("lib/preme/projection/details.ex", ast)
+
+      for path <- ~w(layers projection/view projection/events) do
+        assert [] = Boundaries.source("lib/preme/#{path}.ex", ast)
+      end
+    end
+  end
+
   test "only record owners can read last known information" do
     for code <- ["s.lki", "s[:lki]", "Map.get(s, :lki)", "%{lki: values} = s"] do
       ast = Code.string_to_quoted!(code)

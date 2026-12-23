@@ -56,6 +56,9 @@ defmodule Architecture.Boundaries do
 
   defp edge_violation(file, target, rules) do
     cond do
+      file == "lib/preme/oracle/checks.ex" and target == "lib/preme/object_info.ex" ->
+        "oracle checks must inspect the projection independently"
+
       file in rules and target not in rules ->
         "crosses the rule or policy boundary"
 
@@ -113,6 +116,11 @@ defmodule Architecture.Boundaries do
   defp name({:when, _, [head | _]}), do: name(head)
   defp name({name, _, _}), do: name
   defp name(_), do: nil
+
+  @record_consumers ~w(lib/preme/layers.ex lib/preme/projection/view.ex lib/preme/projection/events.ex)
+  defp forbidden?({:., _, [{:__aliases__, _, name}, :records]}, path, _) do
+    List.last(name) == :ObjectInfo and path not in @record_consumers
+  end
 
   @record_owners ~w(lib/preme/object_info.ex lib/preme/lki.ex lib/preme/event_pipeline.ex lib/preme/game_state.ex lib/preme/oracle/checks.ex lib/preme/stack/undo_diff.ex lib/preme/stack/mana_rollback.ex)
   defp forbidden?({:., _, [_, :lki]}, _, owner) when owner in [:omniscient, :layer_input_fields],

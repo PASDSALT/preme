@@ -3518,8 +3518,8 @@ defmodule Preme.Oracle.Checks do
   defp omni_oid_face_down?(st, oid) do
     match?(%{face_down?: true}, Map.get(st.after_omni.objects, oid)) or
       match?(%{face_down?: true}, Map.get(st.before_omni.objects, oid)) or
-      match?(%{face_down?: true}, Preme.ObjectInfo.record(st.after_omni, oid)) or
-      match?(%{face_down?: true}, Preme.ObjectInfo.record(st.before_omni, oid))
+      match?(%{face_down?: true}, Map.get(st.after_omni.lki, oid)) or
+      match?(%{face_down?: true}, Map.get(st.before_omni.lki, oid))
   end
 
   defp check_l3_event(%{type: type} = fev, %{allowed?: false}, viewer)

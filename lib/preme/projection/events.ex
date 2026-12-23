@@ -1131,7 +1131,7 @@ defmodule Preme.Projection.Events do
       |> Enum.sort_by(&elem(&1, 0))
       |> Enum.map(fn {aid, target} ->
         %{
-          attacker: make_card_ref(visible_oid(ctx, aid), resolve_name(ctx, aid, nil, nil)),
+          attacker: combatant_ref(ctx, aid),
           target: format_target_ref(ctx, target)
         }
       end)
@@ -1144,8 +1144,8 @@ defmodule Preme.Projection.Events do
       for {bid, aids} <- Enum.sort_by(blockers, &elem(&1, 0)),
           aid <- aids do
         %{
-          blocker: blocker_ref(ctx, bid),
-          attacker: make_card_ref(visible_oid(ctx, aid), resolve_name(ctx, aid, nil, nil))
+          blocker: combatant_ref(ctx, bid),
+          attacker: combatant_ref(ctx, aid)
         }
       end
 
@@ -1574,8 +1574,8 @@ defmodule Preme.Projection.Events do
 
   defp visible_oid(_ctx, _oid), do: nil
 
-  defp blocker_ref(ctx, bid) do
-    case {visible_oid(ctx, bid), resolve_name(ctx, bid, nil, nil)} do
+  defp combatant_ref(ctx, oid) do
+    case {visible_oid(ctx, oid), resolve_name(ctx, oid, nil, nil)} do
       {id, nil} when is_integer(id) -> %{object_id: id, name: nil}
       {id, name} -> make_card_ref(id, name)
     end

@@ -46,6 +46,25 @@ defmodule Preme.DamageGridTest do
     assert pair.attacker == %{object_id: ids.a, name: "Hill Giant"}
   end
 
+  test "a face-down attacker exposes only its public id in both declarations" do
+    {s, ids} =
+      game(%{alice: %{battlefield: [a: "Hill Giant"]}, bob: %{battlefield: [b: "Bear Cub"]}}, [
+        :alice,
+        :bob
+      ])
+
+    s = put_in(s.objects[ids.a].face_down?, true)
+    attack = %Events.DeclareAttackers{player_id: :alice, attackers: %{ids.a => {:player, :bob}}}
+    block = %Events.DeclareBlockers{player_id: :bob, blockers: %{ids.b => [ids.a]}}
+
+    assert [%{attackers: [entry]}, %{blockers: [pair]}] =
+             Projection.filter_events([attack, block], s, s, :bob)
+
+    assert entry.attacker == %{object_id: ids.a, name: nil}
+    assert pair.attacker == entry.attacker
+    assert pair.blocker == %{object_id: ids.b, name: "Bear Cub"}
+  end
+
   test "excess prevention leaves a choice of shield" do
     {s, _, hits} = simultaneous([{9001, 3}, {9002, 3}], [], 2)
     assert {:choose, :bob, :choose_replacement, _, _} = Preme.Replacements.plan_batch(s, hits)

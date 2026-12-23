@@ -69,6 +69,23 @@ defmodule Preme.PromptDispatchTest do
 
     partition(kinds, MapSet.union(shapes, MapSet.new(singles)), @custom, "prompt/choices.ex")
     assert MapSet.size(kinds) == 50
+
+    policy = "playtest/policy/heuristic"
+
+    answers =
+      heads(policy, [:default_prompt_answer], fn
+        {:kind, atom} when is_atom(atom) ->
+          [atom]
+
+        {:case, _, [{:kind, _, _}, [do: branches]]} ->
+          for {:->, _, [[atom], _]} when is_atom(atom) <- branches, do: atom
+
+        _ ->
+          []
+      end)
+
+    # The runner handles pay_mana through its automatic payment driver.
+    partition(kinds, answers, [:pay_mana], "#{policy}.ex default_prompt_answer")
   end
 
   defp partition(all, handled, exceptions, path) do
@@ -105,9 +122,13 @@ defmodule Preme.PromptDispatchTest do
 
           if name in functions do
             {_, tags} =
-              Macro.prewalk(if(name == :describe, do: body, else: head), acc, fn part, tags ->
-                {part, extract.(part) ++ tags}
-              end)
+              Macro.prewalk(
+                if(name in [:describe, :default_prompt_answer], do: [head, body], else: head),
+                acc,
+                fn part, tags ->
+                  {part, extract.(part) ++ tags}
+                end
+              )
 
             {node, tags}
           else

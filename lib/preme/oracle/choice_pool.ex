@@ -757,9 +757,13 @@ defmodule Preme.Oracle.ChoicePool do
         "#{pid}.trigger_targets.divide(#{inspect(div)})"
       end
 
+    # The whole ranking is consumed on round zero. A prevention can end
+    # the event before the lower-ranked competitors need another prompt.
     unused_replacements =
-      for {pid, %{rest: [_ | _] = rest}} <- replacements do
-        "#{pid}.replacement_order(remaining: #{inspect(rest)})"
+      for {pid, %{rest: rest, listed_eids: competitors}} <- replacements,
+          {label, eid} <- rest,
+          not MapSet.member?(competitors, eid) do
+        "#{pid}.replacement_order(remaining: #{inspect(label)})"
       end
 
     case unused_replacements ++ unused_legal ++ unused_illegal ++ unused_tt ++ unused_divide do

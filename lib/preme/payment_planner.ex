@@ -1,13 +1,35 @@
 defmodule Preme.PaymentPlanner do
   @moduledoc """
-  Pure, deterministic mana-payment planner formulated as a flow problem
-  (CR 106.6, CR 107.4e, CR 118.14, CR 601.2g–h, CR 602.2b, CR 605.3a/c).
+  Pure, deterministic mana-payment planner coordinator for CR 601.2g–h payment
+  windows (CR 106.6, CR 107.4e, CR 107.4h, CR 118.14, CR 602.2b, CR 605.3a/c).
 
-  Try the current pool first, then use integral flow for independent
-  supplies. Search unresolved interactions through the engine, including
-  helper payments under `:all_sources`. Verify every plan by submitting
-  explicit answers. A cutoff fails open for legal actions and closed for
-  automatic execution.
+  ## Planning pipeline
+
+    1. **Direct pool check** — unless `:fixed_helpers` pins non-empty helper
+       payments, attempts to pay strictly from the player's floating mana pool
+       via `Preme.PaymentPlanner.D1Solver` and verifies the transition through
+       `Preme.Engine.handle_action/3` (plus any `:continue` check).
+    2. **Source probing** — reconciles the player's mana-ability catalog via
+       `Preme.PaymentPlanner.Prober.probe_missing/4`, reusing cached entries
+       whose signatures and dependency scopes have not changed.
+    3. **Flow-exact solve** — partitions probed permanents into self-contained
+       flow sources versus set-aside interactions (using
+       `Preme.PaymentPlanner.Independence`) and solves over the exact network
+       in `Preme.PaymentPlanner.D1Solver` (`:optimal` lexicographic policy cost
+       or `:witness` fast feasibility).
+    4. **Bounded engine search & pruning** — hands unresolved interactions,
+       set-aside sources, nested CR 605.3c mana payments, or `:all_sources`
+       helper combinations (convoke, improvise, delve) to
+       `Preme.PaymentPlanner.Search`, then prunes redundant activations on
+       `:plan` queries.
+
+  ## Soundness contract
+
+  Every returned plan is engine-verified by executing its mana-ability
+  activations and submitting explicit payment answers. Any search or bundle
+  cutoff produces `{:error, {:unsure, reason}}`, which fails open for
+  legal-action feasibility (`can_pay?/3` returns `true`) and fails closed for
+  automatic execution (`auto_pay/3` returns the error rather than guessing).
   """
 
   alias Preme.CostSolver
@@ -35,11 +57,35 @@ defmodule Preme.PaymentPlanner do
 
   @max_x_cap 64
 
+  @typedoc """
+  Policy governing which mana abilities the planner may activate:
+
+    * `:auto` — side-effect-free battlefield `[:tap]` abilities only.
+    * `:lands_only` — subset of `:auto` restricted to lands.
+    * `:all_sources` — all controlled mana abilities, plus convoke, improvise,
+      and delve helper combinations.
+  """
   @type source_policy :: :auto | :lands_only | :all_sources
+
+  @typedoc """
+  Flow optimization mode: `:optimal` minimizes lexicographic policy cost via
+  SSAP; `:witness` stops at the first feasible flow for fast legality checks.
+  """
   @type solve_mode :: :optimal | :witness
+
+  @typedoc """
+  Planned mana-ability activation `{object_id, ability_id, chosen_mana}`,
+  where `chosen_mana` is a mana type, a color list for `any_combination?: true`
+  choices, or `nil` when no mana choice is needed.
+  """
   @type activation ::
           {GameObject.object_id(), term(), ManaCost.mana_type() | [ManaCost.mana_type()] | nil}
 
+  @typedoc """
+  Recorded inner-prompt answers replayed during a single planned activation
+  (`answers` for search-discovered sequences; `inner_pay`, `inner_tags`, and
+  `hybrid_choice` for flow-extracted filter and hybrid steps).
+  """
   @type step_detail :: %{
           optional(:answers) => [term()],
           optional(:inner_pay) => ManaPool.payment_allocation() | nil,
@@ -47,6 +93,12 @@ defmodule Preme.PaymentPlanner do
           optional(:hybrid_choice) => ManaCost.normalized() | nil
         }
 
+  @typedoc """
+  Verified mana payment plan containing ordered mana-ability `activations`,
+  paired `step_details`, outer pool `allocation` (and optional exact
+  `unit_allocation`), automatic CR 106.6 `tags`, and optional helper object IDs
+  (`convoke`, `improvise`, `delve`).
+  """
   @type plan :: %{
           optional(:convoke) => [integer()],
           optional(:improvise) => [integer()],
@@ -58,8 +110,14 @@ defmodule Preme.PaymentPlanner do
           step_details: [step_detail()]
         }
 
+  @typedoc """
+  Reason a payment query could not prove impossibility (`:set_aside_sources`
+  for unmodeled/truncated/budget-capped interactions, or `:verification_failed`
+  when candidate plans failed engine or `:continue` verification).
+  """
   @type unsure_reason :: :set_aside_sources | :verification_failed
 
+  @typedoc "Error returned when no verified payment plan can be produced."
   @type plan_error ::
           :no_pending_payment
           | :wrong_prompt_player
@@ -67,6 +125,7 @@ defmodule Preme.PaymentPlanner do
           | {:unsure, unsure_reason()}
           | term()
 
+  @typedoc "Cached catalog of probed mana abilities returned by `probe_sources/3`."
   @type probe_catalog :: Prober.probe_catalog()
 
   # --- Public API ---
@@ -101,6 +160,9 @@ defmodule Preme.PaymentPlanner do
   @doc """
   Plans and engine-verifies a deterministic mana payment for the pending
   `:pay_mana` or `:pay_optional_cost` prompt in `state` owned by `player_id`.
+
+  Accepts the same options as `plan_and_verify/3` and returns `{:ok, plan}` on
+  success or `{:error, reason}` when no verified plan is found.
   """
   @spec plan(GameState.t(), Player.id(), keyword()) :: {:ok, plan()} | {:error, plan_error()}
   def plan(%GameState{} = state, player_id, opts \\ []) when is_list(opts) do
@@ -111,16 +173,32 @@ defmodule Preme.PaymentPlanner do
   end
 
   @doc """
-  Same as `plan/3`, also returning the verified post-payment `Engine.handle_action/3`
-  result (with planned mana-ability activation events prepended in order) so callers
-  such as `Preme.LegalActions`, `Preme.Stack`, and `Preme.Effects.VM` can reuse the
-  verified transition directly without carrying out the plan a second time.
+  Same as `plan/3`, also returning the verified post-payment
+  `Preme.Engine.handle_action/3` result (with planned mana-ability activation
+  events prepended in order) so callers such as `Preme.LegalActions`,
+  `Preme.Stack`, and `Preme.Effects.VM` can reuse the verified transition
+  directly without replaying the plan a second time.
 
-  An optional `:source_filter` receives the object, live
-  characteristics and ability for every candidate, including nested activations.
-  `:fixed_helpers` pins the list of {keyword, object ID} payments (empty for none).
-  Only `:all_sources` chooses helpers on its own. `:prefer_pool` gives the
-  initially usable mana to prefer when allocating a helper payment.
+  ## Options
+
+    * `:sources` — `t:source_policy/0` (`:auto`, `:lands_only`, or
+      `:all_sources`; defaults to `:auto`). Only `:all_sources` selects helper
+      payments on its own.
+    * `:mode` — `t:solve_mode/0` (`:optimal` or `:witness`; defaults to
+      `:optimal`).
+    * `:probes` — shared `t:probe_catalog/0` reconciled incrementally via
+      `probe_missing/4`.
+    * `:snapshot` — pre-evaluated layers snapshot for `state`.
+    * `:source_filter` — `(obj, chars, ability -> boolean())` predicate
+      filtering every candidate mana ability, including nested activations.
+    * `:fixed_helpers` — pins a list of `{keyword, object_id}` helper payments
+      (`[]` disables helpers).
+    * `:prefer_pool` — initially usable mana map preferred when allocating a
+      helper payment.
+    * `:continue` — 1-arity (`(after_pay -> :yes | :no | :unknown)`) or
+      2-arity (`(after_pay, remaining_budget -> {answer, next_budget})`)
+      post-payment continuation predicate.
+    * `:search_budget` — maximum branch attempts for `Preme.PaymentPlanner.Search`.
   """
   @spec plan_and_verify(GameState.t(), Player.id(), keyword()) ::
           {:ok, plan(), term()} | {:error, plan_error()}
@@ -128,7 +206,14 @@ defmodule Preme.PaymentPlanner do
     elem(plan_with_catalog(state, player_id, opts), 0)
   end
 
-  @doc "Execute a verified automatic payment. Only a proven shortage is insufficient mana."
+  @doc """
+  Executes a verified automatic payment for `pid` in `state`.
+
+  Returns the verified post-payment engine transition on success, maps a proven
+  `:cannot_pay` shortage to `{:error, :insufficient_mana}`, and returns any
+  other error (including `{:error, {:unsure, _}}`) untouched so automatic
+  payment fails closed on uncertainty.
+  """
   def auto_pay(state, pid, opts) do
     case plan_and_verify(state, pid, opts) do
       {:ok, _, verified} -> verified
@@ -137,19 +222,24 @@ defmodule Preme.PaymentPlanner do
     end
   end
 
+  # Cross-module entry point returning `{result, updated_catalog}` for callers
+  # that reuse probes across multiple queries in the same state.
   @doc false
   def plan_with_catalog(state, pid, opts) do
     {result, probes, _} = plan_with_budget(state, pid, opts)
     {result, probes}
   end
 
+  # Cross-module entry point returning `{result, updated_catalog, remaining_budget}`
+  # for callers that thread a shared search budget across alternatives.
   @doc false
   def plan_with_budget(state, pid, opts) do
     run_query(state, pid, opts, Search.work(opts, :plan))
   end
 
-  # An existence query never returns an executable plan. Verification and
-  # the remaining continuation still run before reporting success.
+  # Existence-only query returning `{:ok, probes, remaining}` instead of a
+  # pruned plan. Full engine verification and `:continue` still run before
+  # reporting success.
   @doc false
   def feasibility_with_budget(state, pid, opts) do
     work = Search.work(opts, :feasibility)
@@ -192,6 +282,8 @@ defmodule Preme.PaymentPlanner do
     Search.resolve(state, spec, probes, initial, opts, work)
   end
 
+  # Internal flow-solve entry point shared with `Preme.PaymentPlanner.Search.resume/2`
+  # to re-solve after each searched mana-ability activation returns to the window.
   @doc false
   def solve_d1_payment(state, player_id, spec, policy, probes, mode, opts) do
     case check_pre_mana_costs_with_probes(state, player_id, spec, policy, probes) do
@@ -338,24 +430,30 @@ defmodule Preme.PaymentPlanner do
   end
 
   @doc """
-  Computes a mana bound for a normalized cost. Static X uses binary search
-  when spending permissions are independent of X. A callback is enumerated downwards, and requires a finite
-  prompt maximum to prove exactness. Constant maps retain X=0 by convention
-  unless the caller supplies a maximum. Unresolved sources can leave an
-  inexact lower bound or an unsure answer.
+  Computes a payable `X` bound for a normalized cost or cost callback.
 
-  `cost_or_fn` is either a `ManaCost.t()` (containing `:X`) or a pure
-  `(non_neg_integer() -> ManaCost.t())` function (for example backed by
-  `CostModifiers.compute_total_cost/4`).
+  For a static `ManaCost.t()`, uses binary search when CR 106.6 spending
+  permissions do not vary with `X` (CR 202.3e), or enumerates downward when
+  restricted mana can change usability as `X` changes. For a
+  `(non_neg_integer() -> ManaCost.t())` callback (for example backed by
+  `Preme.CostModifiers.compute_total_cost/4`), enumerates downward and requires
+  a finite `:max` to prove `exact?: true`. Constant maps retain `X = 0` by
+  convention unless `:max` is supplied. Unresolved or set-aside sources yield
+  an inexact lower bound (`exact?: false`) or `{:error, {:unsure, reason}}`.
 
-  `opts`:
-    * `:probes` — shared `probe_catalog()` from an engine payment window (required for source mana)
-    * `:spend_context` — CR 106.6 spending context (default `%{kind: :optional_cost, chars: nil}`)
-    * `:any_type?` — CR 118.14 mana-of-any-type flag (default `false`)
-    * `:locked_abilities` — CR 605.3c locked ability set (default `MapSet.new()`)
-    * `:sources` — policy (default `:all_sources`)
-    * `:max` — hard prompt upper bound (e.g. `0` under CR 107.3b)
-    * `:life_cost` — outer life cost (default `0`)
+  ## Options
+
+    * `:probes` — shared `t:probe_catalog/0` from an engine payment window
+      (required when `player_id` controls mana sources outside an active
+      payment prompt).
+    * `:spend_context` — CR 106.6 spending context (default
+      `%{kind: :optional_cost, chars: nil}`).
+    * `:any_type?` — CR 118.14 mana-of-any-type flag (default `false`).
+    * `:locked_abilities` — CR 605.3c locked ability set (default
+      `MapSet.new()`).
+    * `:sources` — `t:source_policy/0` (default `:all_sources`).
+    * `:max` — hard prompt upper bound (for example `0` under CR 107.3b).
+    * `:life_cost` — outer life cost required alongside mana (default `0`).
   """
   @spec max_payable_x(
           GameState.t(),
@@ -581,7 +679,7 @@ defmodule Preme.PaymentPlanner do
     end)
   end
 
-  # --- Core Solver (D1 Plain Flow + Engine Verification) ---
+  # --- Core Flow Solver & Engine Verification ---
 
   defp resolve_probes(state, player_id, spec, opts) do
     probe_opts = Keyword.put(opts, :snapshot, spec.snapshot)
@@ -668,7 +766,7 @@ defmodule Preme.PaymentPlanner do
     end)
   end
 
-  # --- Source Filtering & D1 / Set-Aside Partitioning ---
+  # --- Source Filtering & Flow / Set-Aside Partitioning ---
 
   defp has_battlefield_altering_source?(state, probes, spec, policy) do
     aborted? = Prober.unresolved?(state, probes, spec, policy)
@@ -927,6 +1025,8 @@ defmodule Preme.PaymentPlanner do
 
   # --- Engine Verification & Execution ---
 
+  # Internal replay helper used by `Preme.PaymentPlanner.Search.prune/4` to test
+  # whether dropping an activation still pays after re-solving the remaining pool.
   @doc false
   def verify_shorter_plan(state, pid, plan, opts) do
     steps = Enum.zip(plan.activations, plan.step_details)
@@ -957,6 +1057,8 @@ defmodule Preme.PaymentPlanner do
     end
   end
 
+  # Internal verification entry point shared with `Preme.PaymentPlanner.Search.attempt/3`
+  # to replay a candidate plan and submit its explicit payment answer through `Engine`.
   @doc false
   def verify_plan_through_engine(state, pid, plan, spec) do
     steps = Enum.zip(plan.activations, plan.step_details)

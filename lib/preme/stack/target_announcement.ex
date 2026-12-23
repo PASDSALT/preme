@@ -1,16 +1,39 @@
 defmodule Preme.Stack.TargetAnnouncement do
   @moduledoc """
-  Target and division questions for spells, activated abilities, and triggered
-  abilities. Read the current board for each question and answer. Callers retain
-  the serialized callbacks and commit accepted choices to the stack object.
+  Handles target selection and division prompts during spell casting
+  (CR 601.2c–d), activated ability announcement (CR 602.2b), and triggered
+  ability placement (CR 603.3d).
+
+  Every prompt and answer is evaluated against live board state. `choose/6` and
+  `divide/6` build prompts for spells and activated abilities on behalf of
+  `Preme.Stack`; `Preme.Triggers` uses `active_specs/2`, `choose_options/5`,
+  `select/5`, and `divide_spec/3` while building its own trigger prompts; and
+  `Preme.Prompt.Announcement` uses `valid_after_departure?/3` when a player
+  leaves the game mid-announcement (CR 800.4a). Callers retain the serialized
+  continuations and commit accepted choices to the stack object.
   """
   alias Preme.{Characteristics, GameState, Prompt, Targeting, TargetSpec}
   alias Preme.Stack.TargetPlan
 
+  @doc """
+  Filters `specs` to target slots whose effective `{min, max}` bounds in
+  `context` are not `{0, 0}` (CR 601.2d, CR 702.33g).
+
+  Callers replace the action's stored target specs with the returned list
+  before prompting so slot indexing and incremental rechecks stay aligned.
+  """
   def active_specs(specs, context) do
     Enum.reject(specs, &(Targeting.effective_count_bounds(&1, context) == {0, 0}))
   end
 
+  @doc """
+  Re-validates all previously chosen target slots on `action` after a player
+  leaves the game while a targeting or division `prompt` is open (CR 800.4a).
+
+  Walks `Preme.Stack.TargetPlan.rechecks/2` in declaration order, validating
+  each slot against only the choices from earlier slots. Returns `true` when
+  every already-chosen slot remains legal.
+  """
   def valid_after_departure?(state, prompt, action) do
     Enum.all?(TargetPlan.rechecks(prompt.kind, action), fn {spec, refs, prior} ->
       ctx = %{TargetPlan.context(prompt.player_id, action) | chosen_targets: prior}
@@ -18,7 +41,14 @@ defmodule Preme.Stack.TargetAnnouncement do
     end)
   end
 
-  # Reject a choice that makes a later cross-slot constraint impossible.
+  @doc """
+  Validates `answer` for `meta.spec` via `Preme.Targeting.validate_slot_selection/4`
+  and rejects choices that would make `meta.remaining_specs` unsatisfiable
+  under cross-slot constraints (CR 601.2c).
+
+  Returns `{:ok, updated_chosen_targets}` or `{:error, reason}` (including
+  `{:error, :no_legal_targets}` when remaining slots cannot be satisfied).
+  """
   def select(state, pid, action, %{spec: spec, remaining_specs: rest}, answer) do
     ctx = TargetPlan.context(pid, action)
 
@@ -31,6 +61,16 @@ defmodule Preme.Stack.TargetAnnouncement do
     end
   end
 
+  @doc """
+  Computes the `:choose_targets` prompt options map for the leading `spec` in
+  `[spec | rest]` against live `state` (accepting an optional precomputed
+  `chars` map).
+
+  Includes `slot_id`, `spec`, effective `min_targets`/`max_targets`,
+  1-based `slot_index` and `total_slots` (derived from `TargetPlan.specs(action)`,
+  which callers have already narrowed via `active_specs/2`), base bounds for
+  remaining slots, and `legal_targets`.
+  """
   def choose_options(state, pid, [spec | rest], action, chars \\ nil) do
     ctx = TargetPlan.context(pid, action)
     chars = chars || Characteristics.all(state)
@@ -56,6 +96,13 @@ defmodule Preme.Stack.TargetAnnouncement do
     }
   end
 
+  @doc """
+  Computes the chosen targets and positive integer division total for `spec`
+  on `action` (CR 601.2d).
+
+  Returns `{:ok, refs, total}`, or `:skip` when the slot has no chosen targets
+  or its division total is not a positive integer.
+  """
   def divide_spec(pid, spec, action) do
     refs = Map.get(action.chosen_targets, spec.id, [])
     total = Targeting.divide_total(spec, TargetPlan.context(pid, action))
@@ -65,6 +112,13 @@ defmodule Preme.Stack.TargetAnnouncement do
       else: {:ok, refs, total}
   end
 
+  @doc """
+  Builds and installs a `:choose_targets` `%Preme.Prompt{}` for a spell or
+  activated ability (attaching `:face_slots` for spells), with continuation
+  callback on `owner`.
+
+  Returns `{:awaiting_input, pid, prompt, next_state, events}`.
+  """
   def choose(state, pid, [spec | rest] = specs, action, owner, events) do
     options = choose_options(state, pid, specs, action)
 
@@ -85,6 +139,11 @@ defmodule Preme.Stack.TargetAnnouncement do
     )
   end
 
+  @doc """
+  Builds and installs a `:divide_among_targets` `%Preme.Prompt{}` for the
+  leading `spec` of a spell or activated ability, or returns `:skip` if
+  `divide_spec/3` indicates no division prompt is needed.
+  """
   def divide(state, pid, [spec | rest], action, owner, events) do
     case divide_spec(pid, spec, action) do
       :skip ->

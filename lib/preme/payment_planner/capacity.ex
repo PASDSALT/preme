@@ -1,8 +1,19 @@
 defmodule Preme.PaymentPlanner.Capacity do
   @moduledoc """
-  Optimistic supply for a shortage proof. Ignore activation conditions, spending
-  restrictions and competition between different costs. Within one resource
-  count the largest yield and allow every possible color simultaneously.
+  Optimistic mana-supply upper bound for `Preme.PaymentPlanner.Helpers.shortage?/5`.
+
+  Computes a sound over-approximation of total and per-mana-type supply from
+  the player's current mana pool plus probed mana abilities so impossible search
+  branches can be pruned without missing a valid payment:
+
+    * Ignores activation conditions, CR 106.6 spending restrictions, and
+      competition across unrelated costs.
+    * Credits each ability's maximum yield across all producible colors
+      simultaneously, subtracting only the minimum mana input from `:total`
+      (because filters can convert colors).
+    * Requires `Preme.PaymentPlanner.Independence.stable_inventory?/4` and
+      unchanging delve graveyard supply before returning a finite bound;
+      returns `:unknown` whenever any ability cannot be bounded safely.
   """
 
   alias Preme.Effects.VM
@@ -11,6 +22,15 @@ defmodule Preme.PaymentPlanner.Capacity do
   alias Preme.PaymentPlanner.Independence
   alias Preme.Zones
 
+  @doc """
+  Returns an optimistic supply map (`%{total: n, :W => ..., ...}`) for `pid`
+  from the current mana pool and `entries`, or `:unknown` if any source cannot
+  be safely upper-bounded.
+
+  Non-tap abilities are processed before tap abilities so `tap_bonus` can avoid
+  double-counting objects already credited to standalone sacrifice or discard
+  abilities.
+  """
   def upper(state, pid, spec, entries) do
     if entries == [] or
          (Independence.stable_inventory?(state, pid, spec.snapshot, entries) and
@@ -24,7 +44,8 @@ defmodule Preme.PaymentPlanner.Capacity do
     end
   end
 
-  # A sacrifice or discard may put another card in the graveyard.
+  # Under delve (CR 702.66), a sacrifice or discard can move another card into
+  # the graveyard and increase available delve payments.
   defp fixed_helpers?(%{helpers: %{has_delve?: true}}, entries),
     do: Enum.all?(entries, fn {_, entry} -> entry.ability.cost == [:tap] end)
 
@@ -47,8 +68,8 @@ defmodule Preme.PaymentPlanner.Capacity do
     end
   end
 
-  # Count at most one unit per input symbol, even for two-brid. A filter
-  # can convert colors, so subtract its input only from total supply.
+  # Count at most one unit per input symbol, including `{2/X}` (CR 107.4e).
+  # Filters can convert colors, so subtract minimum input only from `:total`.
   defp minimum_input([{:mana, cost}]) when is_map(cost) do
     cost |> Map.delete(:X) |> Map.values() |> Enum.sum()
   end
@@ -89,9 +110,10 @@ defmodule Preme.PaymentPlanner.Capacity do
 
   defp consume(_, _, _, _, _), do: {:halt, :unknown}
 
-  # First credit each object once for its best independent use. A tap
-  # that also consumes one of those objects can add only the difference
-  # over the least valuable eligible object, separately for each color.
+  # Non-tap sacrifice/discard abilities already credited each eligible object
+  # once under `{:leave, id}`. A tap that also consumes one of those objects
+  # can add at most the surplus over the least valuable eligible object, per
+  # color and total.
   defp tap_bonus(acc, [{kind, pred, 1}], bound, ctx) when kind in [:sacrifice, :discard] do
     ids = candidates(ctx, kind, pred)
 
@@ -147,6 +169,11 @@ defmodule Preme.PaymentPlanner.Capacity do
   defp production(state, pid, id, chars, effect),
     do: VM.tap_production(state, pid, id, chars, effect)
 
+  @doc """
+  Returns `true` if `op` is a constant controller-only damage or life-change
+  instruction that can accompany a mana-producing tap without altering mana
+  production or battlefield permanents.
+  """
   def life_effect?({:deal_damage, :controller, n}), do: is_integer(n)
   def life_effect?({:change_life, _, :controller, n}), do: is_integer(n)
   def life_effect?(_), do: false

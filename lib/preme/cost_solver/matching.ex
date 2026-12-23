@@ -1,13 +1,26 @@
 defmodule Preme.CostSolver.Matching do
   @moduledoc """
-  Exact assignment of distinct objects to ordered demands. For a shared
-  tap and crew pool, reserve enough power while assigning fixed counts.
-  All inputs are already filtered for eligibility and prior commitments.
+  Exact unit-capacity bipartite matching solvers for simultaneous pairwise-disjoint
+  non-mana cost assignments (CR 118.3, CR 601.2h, CR 602.2b, CR 702.122a).
+
+  Exposed through the `Preme.CostSolver` facade and called directly by
+  `Preme.Stack.TapPlan`, `Preme.Stack.HandPlan`, and `Preme.Stack.DeparturePlan`.
+  Provides two exact solvers over pre-filtered candidate lists:
+
+  - Unweighted disjoint matching (`disjoint_assignable?/1`,
+    `find_disjoint_assignment/1`) via Kuhn's DFS augmenting-path algorithm for
+    simultaneous tap, sacrifice, discard, exile, or return-to-hand costs.
+  - Minimum-weight tap-plus-crew matching (`tap_with_crew_assignable?/3`,
+    `find_tap_with_crew_assignment/3`) via BFS augmenting paths exploiting the
+    transversal-matroid property: minimizing total power consumed by fixed tap
+    slots maximizes remaining creature power available for crew.
   """
+
+  @typedoc "A demand `{count, candidates}` requiring `count` distinct objects from `candidates`."
   @type unit_demand :: {non_neg_integer(), [term()]}
 
   @doc """
-  Returns `true` iff every `{count, candidates}` demand in `demands` can be
+  Returns `true` if every `{count, candidates}` demand in `demands` can be
   simultaneously satisfied using pairwise-disjoint candidates.
   """
   @spec disjoint_assignable?([unit_demand()]) :: boolean()
@@ -17,8 +30,8 @@ defmodule Preme.CostSolver.Matching do
 
   @doc """
   Finds a pairwise-disjoint assignment satisfying every `{count, candidates}`
-  demand in `demands`, preserving input demand order, or returns `:error` when
-  no simultaneous assignment exists.
+  demand in `demands`, preserving input demand order and candidate ordering
+  within each demand, or returns `:error` when unsatisfiable.
   """
   @spec find_disjoint_assignment([unit_demand()]) :: {:ok, [[term()]]} | :error
   def find_disjoint_assignment([]), do: {:ok, []}
@@ -39,9 +52,10 @@ defmodule Preme.CostSolver.Matching do
   end
 
   @doc """
-  Returns `true` iff every `{count, candidates}` tap demand AND a Crew-style
-  `min_crew_power` demand over `crew_powers` (`%{oid => power}`) can be
-  simultaneously satisfied using pairwise-disjoint untapped permanents.
+  Returns `true` if every `{count, candidates}` tap demand and a crew-style
+  `min_crew_power` total-power demand over `crew_powers` (`%{oid => power}`)
+  can be simultaneously satisfied using pairwise-disjoint untapped permanents
+  (CR 702.122a).
   """
   @spec tap_with_crew_assignable?(
           [unit_demand()],
@@ -56,9 +70,11 @@ defmodule Preme.CostSolver.Matching do
 
   @doc """
   Finds a pairwise-disjoint assignment satisfying every `{count, candidates}`
-  tap demand AND leaving enough unmatched creatures in `crew_powers` with total
-  power at least `min_crew_power`. Returns `{:ok, tap_assignments, crew_oids}`
-  or `:error`.
+  tap demand while leaving unmatched creatures in `crew_powers` whose total
+  power is at least `min_crew_power` (CR 702.122a).
+
+  Returns `{:ok, tap_assignments, crew_oids}` (with `crew_oids == []` when
+  `min_crew_power == 0`) or `:error` if no simultaneous assignment exists.
   """
   @spec find_tap_with_crew_assignment(
           [unit_demand()],
@@ -194,7 +210,7 @@ defmodule Preme.CostSolver.Matching do
     end)
   end
 
-  # --- Min-weight bipartite matching for combined tap_objects + Crew ---
+  # --- Min-weight bipartite matching for combined tap_objects and crew ---
 
   defp solve_min_weight_tap_and_crew(demands, crew_powers, min_crew_power) do
     {adj, slots} = demand_graph(demands)
@@ -292,6 +308,8 @@ defmodule Preme.CostSolver.Matching do
     end
   end
 
+  # Exclude non-positive power creatures (cannot increase total toward a positive
+  # `min_crew_power`) and greedily pick highest-power creatures first for a minimal witness.
   defp pick_crew_oids(crew_powers, excluded_oids, min_crew_power) do
     {chosen, sum} =
       crew_powers

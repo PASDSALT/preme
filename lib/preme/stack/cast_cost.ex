@@ -1,7 +1,14 @@
 defmodule Preme.Stack.CastCost do
   @moduledoc """
-  Determines the locked cost and prepares the spell payment window (CR 601.2f–g).
-  Stack records the total on the spell and retains the continuation callbacks.
+  Locks a spell's total cost (CR 601.2f), opens the spell mana-payment prompt
+  window (CR 601.2g), and extracts mana and non-mana cost components from cast
+  contexts and cost lists.
+
+  Called by `Preme.Stack` (cost locking, prompt construction, and additional
+  cost calculation), `Preme.Stack.CastPlans` (extracting mana and non-mana
+  parts of alternative and permission costs), and `Preme.Prompt.ActionFacts`.
+  `Preme.Stack` writes the locked total onto the stack object and owns the
+  prompt continuation callbacks.
   """
 
   alias Preme.CostModifiers
@@ -15,7 +22,19 @@ defmodule Preme.Stack.CastCost do
   alias Preme.Stack.HandPlan
   alias Preme.Stack.SpellPayment
 
-  @doc "Return the locked cast context and the snapshot used to calculate it."
+  @doc """
+  Determines and locks the spell's total mana and non-mana costs under CR 601.2f.
+
+  Substitutes `X` into the base and additional mana costs (skipping separate
+  additional mana when `hybrid_includes_additional?` already folded it into
+  `base_cost`), applies any intrinsic `:base_cost_reduction` before external
+  cost modifiers, evaluates a fresh `Preme.Layers` snapshot, combines plan and
+  rule-effect mana-of-any-type permissions, computes the modified total via
+  `Preme.CostModifiers.compute_total_cost/4`, and orders non-mana costs via
+  `Preme.Stack.HandPlan.payment_order/1` so random discards run last.
+
+  Returns `{updated_cast_ctx, snapshot}`.
+  """
   def lock(state, player_id, cast_ctx) do
     x_val = cast_ctx.x_value || 0
     raw_base_mana = ManaCost.substitute_x(cast_ctx.base_cost, x_val)
@@ -80,7 +99,17 @@ defmodule Preme.Stack.CastCost do
     {updated_ctx, snapshot}
   end
 
-  @doc "Keep the plan permission separate from the live permission used to display the prompt."
+  @doc """
+  Builds and installs a `:pay_mana` prompt for `updated_ctx` (CR 601.2g) with
+  mana abilities enabled, live mana-pool availability, and cost-helper options
+  from `Preme.Stack.SpellPayment.helper_options/4`.
+
+  Stores `plan_mana_any?` separately from the live `mana_of_any_type?` flag in
+  the continuation so subsequent prompt refreshes can recompute rule-effect
+  permissions without losing the plan's own permission.
+
+  Returns `{:awaiting_input, player_id, prompt, next_state, events}`.
+  """
   def prompt(state, player_id, updated_ctx, plan_mana_any?, {module, callback}, events, chars) do
     total_mana = updated_ctx.total_cost
     spend_context = updated_ctx.spend_context
@@ -128,7 +157,11 @@ defmodule Preme.Stack.CastCost do
      %{state | priority_player_id: nil, pending_prompt: prompt}, events}
   end
 
-  @doc false
+  @doc """
+  Merges all un-substituted additional mana costs recorded on `cast_ctx`
+  (kicker, buyback, plan additional mana, mandatory additional costs, and
+  chosen additional costs) into a single normalized mana cost map.
+  """
   @spec raw_additional_mana(map()) :: ManaCost.normalized()
   def raw_additional_mana(cast_ctx) do
     kicker =
@@ -152,6 +185,10 @@ defmodule Preme.Stack.CastCost do
     end)
   end
 
+  @doc """
+  Returns the mana cost map from the first `{:mana, mana_cost}` element in
+  `cost`, or `nil` if `cost` contains no mana element.
+  """
   def first_mana(cost) when is_list(cost) do
     Enum.find_value(cost, fn
       {:mana, mc} -> mc
@@ -159,6 +196,11 @@ defmodule Preme.Stack.CastCost do
     end)
   end
 
+  @doc """
+  Collects all non-mana cost elements on `cast_ctx` in announcement order:
+  plan non-mana costs, mandatory additional costs, chosen additional costs,
+  and buyback non-mana costs.
+  """
   def non_mana_costs(cast_ctx) do
     cast_ctx.plan_non_mana ++
       non_mana(cast_ctx.mandatory_additional_costs) ++
@@ -166,15 +208,22 @@ defmodule Preme.Stack.CastCost do
       Map.get(cast_ctx, :buyback_non_mana, [])
   end
 
+  @doc """
+  Filters out `{:mana, _}` elements from a cost list, returning only non-mana
+  cost elements (or `[]` for non-list inputs).
+  """
   def non_mana(cost) when is_list(cost) do
     Enum.reject(cost, &match?({:mana, _}, &1))
   end
 
   def non_mana(_), do: []
 
-  # CR 702.143a / CR 107.3a / CR 601.2f: Apply intrinsic alternative-cost reductions
-  # (such as a foretell cost of the "mana cost reduced by {2}") after X is substituted into the
-  # alternative cost and before external cost increases/reductions.
+  # CR 702.143a / CR 107.3a / CR 601.2f: Apply intrinsic alternative-cost
+  # reductions (such as a foretell cost defined as the card's mana cost reduced
+  # by `{2}`) after X is substituted and before external cost modifiers. When
+  # hybrid selection already folded additional mana into `base_mana`, cap the
+  # generic reduction to the base-cost portion so it cannot eat into additional
+  # generic mana.
   defp apply_base_cost_reduction(base_mana, red, _cast_ctx, _x_val)
        when not is_map(red) or map_size(red) == 0 do
     base_mana

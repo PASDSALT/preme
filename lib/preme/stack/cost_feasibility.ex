@@ -1,7 +1,16 @@
 defmodule Preme.Stack.CostFeasibility do
   @moduledoc """
-  Checks joint non-mana costs before payment and after partial selections.
-  The pre-mana check intentionally considers only a subset of costs.
+  Verifies simultaneous non-mana cost feasibility before payment opens, during
+  open mana-payment windows (`before_mana/4`), and after each partial
+  interactive cost selection (CR 118.3, CR 601.2h, CR 602.2b).
+
+  Covers activated and mana abilities (`activation/6`,
+  `remaining_activation/4`), spell casting (`spell/5`, `viable_sacrifices/5`),
+  and special actions (`special_objects/5`). The pre-mana check
+  (`before_mana/4`) intentionally checks only the board-sensitive subset of
+  costs relevant while mana abilities are being activated; full feasibility is
+  enforced once mana payment finishes. Also exposes shared life and
+  self-exclusion helpers used across cost validation and event building.
   """
 
   alias Preme.Characteristics
@@ -17,6 +26,16 @@ defmodule Preme.Stack.CostFeasibility do
   alias Preme.Stack.CostDemands
   alias Preme.Stack.CounterRemoval
 
+  @doc """
+  Verifies that all non-mana elements of an activated or mana ability `cost`
+  can be paid simultaneously without resource conflicts.
+
+  Checks summed life cost, summed energy cost, self-resource conflicts (at most
+  one self-leaving cost per zone and no double-tapping self as both `:tap` and
+  grantor), joint object demands across battlefield-leaving, hand, graveyard,
+  counter-adding, and tap/crew costs, and joint counter removals. Returns `:ok`
+  or `{:error, reason}`.
+  """
   def activation(state, player_id, obj, ability, cost, chars_map) do
     excluded_leave = excluded_leavers(obj.object_id, cost)
     excluded_tap = excluded_taps(obj.object_id, ability)
@@ -41,7 +60,12 @@ defmodule Preme.Stack.CostFeasibility do
     if can_pay_life?(player.life, total_life), do: :ok, else: {:error, :insufficient_life}
   end
 
-  @doc "CR 119.4, 119.4b: a player needs that much life to pay it, but can always pay 0 life."
+  @doc """
+  Checks whether a player at `life` can pay `amount` life (CR 119.4, CR 119.4b).
+
+  A player needs at least `amount` life to pay a positive amount, but can
+  always pay `0` life regardless of their current life total.
+  """
   @spec can_pay_life?(integer(), integer()) :: boolean()
   defdelegate can_pay_life?(life, amount), to: Preme.LifePayment, as: :payable?
 
@@ -85,6 +109,13 @@ defmodule Preme.Stack.CostFeasibility do
     if CostSolver.disjoint_assignable?(demands), do: :ok, else: {:error, :unpayable_cost}
   end
 
+  @doc """
+  Verifies joint feasibility of hand and zone-leaving object costs for a
+  special action (such as turning a face-down permanent face up).
+
+  Returns `:ok`, `{:error, :unpayable_cost}`, or
+  `{:error, {:unsupported_cost_element, element}}`.
+  """
   def special_objects(state, player_id, ctx, costs, chars) do
     with {:ok, hand, leaves} <- CostDemands.special(state, player_id, ctx, costs, chars) do
       if HandPlan.feasible?(hand) and CostSolver.disjoint_assignable?(leaves),
@@ -177,6 +208,12 @@ defmodule Preme.Stack.CostFeasibility do
     end
   end
 
+  @doc """
+  Re-verifies joint feasibility of the remaining interactive and deferred
+  random-discard object costs (`rest` plus any `:discard_random` in
+  `pay_ctx.ability.cost`) after an activation cost choice is accepted,
+  excluding already-committed `selected_cost_oids` and `selected_tap_oids`.
+  """
   def remaining_activation(state, player_id, pay_ctx, rest) do
     remaining = HandPlan.remaining(rest, pay_ctx.ability.cost)
 
@@ -199,6 +236,18 @@ defmodule Preme.Stack.CostFeasibility do
     end
   end
 
+  @doc """
+  Verifies joint feasibility of a spell's locked or remaining `non_mana_costs`.
+
+  Enforces locked cost limits (`Preme.CostLimits.check/2`), validates supported
+  spell cost forms, and checks simultaneous satisfiability across `:tap_objects`,
+  summed `:pay_life` (against `available_life/3`), battlefield-leaving costs,
+  hand costs, `:exile_from_graveyard`, `:add_counters_other`, and
+  `:remove_counters_among` (subtracting already-removed counters). Accepts an
+  optional precomputed `chars_map`.
+
+  Returns `:ok` or `{:error, reason}`.
+  """
   def spell(state, player_id, cast_ctx, non_mana_costs, chars_map \\ nil)
 
   def spell(_state, _player_id, _cast_ctx, [], _chars_map), do: :ok
@@ -314,8 +363,12 @@ defmodule Preme.Stack.CostFeasibility do
     end
   end
 
-  # A weaker Casualty cost may precede a stronger one. Offer a single
-  # sacrifice only if the remaining costs still have a disjoint assignment.
+  @doc """
+  Filters single-permanent sacrifice `candidates` to those that still leave a
+  disjoint assignment for all remaining battlefield-leaving spell costs in
+  `rest` (for example, when an earlier weaker sacrifice or casualty cost
+  precedes a stricter sacrifice cost).
+  """
   def viable_sacrifices(state, player_id, cast_ctx, candidates, rest) do
     demands =
       CostDemands.spell_leaves(state, player_id, cast_ctx, rest, Characteristics.all(state))
@@ -391,6 +444,16 @@ defmodule Preme.Stack.CostFeasibility do
     end
   end
 
+  @doc """
+  Checks board-sensitive non-mana cost feasibility while a `:pay_mana` prompt
+  is open (such as after mana abilities have tapped or sacrificed permanents).
+
+  For spells, checks `:tap_objects`, battlefield-leaving costs, and
+  `:add_counters_other`. For activated and mana abilities whose source still
+  exists in `state.objects` or `state.lki`, checks self-resource conflicts and
+  joint object demands. For special actions, checks battlefield-leaving costs.
+  Returns `:ok` for all other prompts or missing sources.
+  """
   def before_mana(
         state,
         player_id,
@@ -469,10 +532,18 @@ defmodule Preme.Stack.CostFeasibility do
 
   def before_mana(_state, _player_id, _prompt, _snapshot), do: :ok
 
+  @doc """
+  Returns `player_id`'s current life total minus any `:cost` life payments
+  already reserved in `ctx.selected_cost_events`.
+  """
   def available_life(state, player_id, ctx) do
     Map.fetch!(state.players, player_id).life - paid_life(ctx.selected_cost_events, player_id)
   end
 
+  @doc """
+  Sums negative `:cost` `%Preme.Events.LifeChange{}` amounts for `player_id`
+  in `selected_events`.
+  """
   def paid_life(selected_events, player_id) do
     Enum.reduce(selected_events, 0, fn
       %Events.LifeChange{player_id: ^player_id, delta: d, reason: :cost}, acc when d < 0 ->
@@ -483,6 +554,11 @@ defmodule Preme.Stack.CostFeasibility do
     end)
   end
 
+  @doc """
+  Returns a `MapSet` containing `src_oid` if `cost` already moves `:self` out
+  of its current zone (`:sacrifice`, `:exile`, `:return_to_hand`, `:discard`,
+  or `:exile_from_graveyard`), or an empty `MapSet` otherwise.
+  """
   def excluded_leavers(src_oid, cost) when is_list(cost) do
     if Enum.any?(
          cost,
@@ -498,6 +574,11 @@ defmodule Preme.Stack.CostFeasibility do
   defp battlefield_leave_self_cost?({:discard, :self}), do: true
   defp battlefield_leave_self_cost?(_), do: false
 
+  @doc """
+  Returns a `MapSet` of object IDs already committed to tap by fixed cost
+  elements in `ability` (`src_oid` when `:tap` is present, plus
+  `ability.from_object_id` when `{:tap_object, :grantor}` is present).
+  """
   def excluded_taps(src_oid, ability) when is_map(ability) do
     cost = Map.get(ability, :cost, [])
     base = if taps_self?(cost), do: MapSet.new([src_oid]), else: MapSet.new()
@@ -512,6 +593,9 @@ defmodule Preme.Stack.CostFeasibility do
     end
   end
 
+  @doc """
+  Returns `true` when `cost` is a list containing the `:tap` self-tap symbol.
+  """
   def taps_self?(cost) when is_list(cost) do
     :tap in cost
   end

@@ -1,14 +1,36 @@
 defmodule Preme.Stack.Cancellation do
   @moduledoc """
-  CR 734.1. Reverse mana once and report one cancellation per action.
-  On full rollback the saved state already contains the original question.
-  On partial rollback undo the announcement on the live board without
-  emitting zone-change events. Nested payments resume without priority.
+  Handles illegal-action and player-initiated cancellation rollback (CR 734.1)
+  for spell casting, ordinary activated abilities, special actions, and mana
+  abilities.
+
+  Reverses eligible mana abilities once via `Preme.Stack.ManaRollback` and
+  emits a single `%Preme.Events.ActionCancelled{}` event per cancelled action:
+
+    * **Full rollback:** restores `pre_action_state` verbatim (which already
+      contains any enclosing prompt for spells and mana abilities).
+    * **Partial rollback:** keeps the live board state (when a non-reversible
+      mana ability ran or the player kept mana), undoes the uncompleted
+      announcement without emitting zone-change events, and either grants
+      priority with a state-based action check (`Preme.Turn.grant_priority_with_sba/3`)
+      or resumes an interrupted outer prompt without granting priority via
+      `Preme.Prompt.PaymentResume.partial_rollback/5`.
   """
   alias Preme.{Events, GameObject, GameState, Prompt, Turn}
   alias Preme.Prompt.{PaymentResume, StackContext}
   alias Preme.Stack.{ManaRollback, UndoDiff}
 
+  @doc """
+  Cancels an in-progress spell cast (CR 734.1).
+
+  `opts` may override `:non_reversible?` and `:mana_abilities_activated`
+  (defaulting to the values stored in `cast_ctx`). On full rollback, returns
+  `pre_action_state` via `Preme.Prompt.PaymentResume.full_rollback/2`. On
+  partial rollback, restores the spell object to its pre-cast state without
+  zone-change events, releases any next-spell continuous effects claimed by the
+  cancelled spell, and either resumes an interrupted outer prompt or grants
+  priority to `player_id`.
+  """
   def cast(state, player_id, cast_ctx, opts \\ []) do
     cancel_ctx = %{
       keep_mana: Map.get(cast_ctx, :keep_mana, []),
@@ -40,6 +62,14 @@ defmodule Preme.Stack.Cancellation do
     end
   end
 
+  @doc """
+  Cancels an in-progress ordinary activated ability (CR 734.1).
+
+  On full rollback, returns `{:ok, restored, [event]}` directly. On partial
+  rollback, removes the uncompleted ability object from `:stack` without
+  emitting zone-change events and grants priority to `pid` with state-based
+  actions.
+  """
   def activation(state, pid, ctx) do
     case reverse(
            state,
@@ -57,6 +87,14 @@ defmodule Preme.Stack.Cancellation do
     end
   end
 
+  @doc """
+  Cancels an in-progress special action (such as turning a face-down permanent
+  face up) (CR 734.1).
+
+  On full rollback, returns `{:ok, restored, [event]}`. On partial rollback,
+  clears the pending prompt and grants priority to `pid` with state-based
+  actions.
+  """
   def special(state, before, pid, eid, ctx) do
     case reverse(state, before, pid, eid, {:special, eid}, ctx) do
       {:full_rollback, restored, event, _} -> {:ok, restored, [event]}
@@ -64,6 +102,14 @@ defmodule Preme.Stack.Cancellation do
     end
   end
 
+  @doc """
+  Cancels an in-progress mana ability (CR 734.1).
+
+  On full rollback, restores `pre_action_state` (including any outer prompt)
+  via `Preme.Prompt.PaymentResume.full_rollback/2`. On partial rollback, grants
+  priority when `ctx.mode == :priority`, or resumes the enclosing prompt
+  without granting priority when `ctx.mode == {:prompt, outer}`.
+  """
   def mana(state, pid, ctx) do
     case reverse(
            state,
@@ -84,6 +130,15 @@ defmodule Preme.Stack.Cancellation do
     end
   end
 
+  @doc """
+  Cancels a mana ability while paused on an effect choice during its resolution
+  (CR 734.1).
+
+  Always undoes the interrupted mana ability's own costs using
+  `Preme.Stack.ManaRollback.before_choice/1` before delegating to `mana/3` so
+  that optional reversals apply only to completed mana activations nested
+  inside it.
+  """
   def cancel_mana_choice(player_id, meta, fin_ctx) do
     # CR 734.1: the interrupted ability's own costs must always be undone.
     # The optional reversals concern only the completed activations inside it.
@@ -154,6 +209,8 @@ defmodule Preme.Stack.Cancellation do
     end
   end
 
+  # Release any "the next spell you cast..." continuous effects that were
+  # unclaimed before casting began and became bound solely to `spell_id`.
   defp restore_claimed_next_spell_effects(restored_state, pre_state, spell_id) do
     unclaimed_pre =
       for eff <- pre_state.continuous_effects,

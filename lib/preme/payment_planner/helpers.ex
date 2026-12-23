@@ -1,5 +1,15 @@
 defmodule Preme.PaymentPlanner.Helpers do
-  @moduledoc "Candidate disjoint convoke, improvise and delve payments (CR 702.51, 702.126, 702.66)."
+  @moduledoc """
+  Candidate disjoint helper payments and optimistic shortage bounds for
+  convoke (CR 702.51), improvise (CR 702.126), and delve (CR 702.66).
+
+  Used by `Preme.PaymentPlanner` (when `:fixed_helpers` pins specific helpers)
+  and `Preme.PaymentPlanner.Search` (when searching helper combinations under
+  `:all_sources` or pruning impossible branches via `shortage?/5`). Each helper
+  object pays at most one symbol: convoke creatures pay a matching color or
+  `:generic`, improvise artifacts and delve graveyard cards pay `:generic`, and
+  no helper can pay `{C}` or `{S}`.
+  """
 
   alias Preme.CostSolver
   alias Preme.ManaCost
@@ -8,11 +18,18 @@ defmodule Preme.PaymentPlanner.Helpers do
   alias Preme.PaymentPlanner.Choices
   alias Preme.Zones
 
+  @doc "Returns `true` if `spec` enables convoke, improvise, or delve."
   def enabled?(spec), do: Enum.any?(spec.helpers, &elem(&1, 1))
 
-  # Upper bound. Count every permitted helper even if it overlaps a source or
-  # another cost. Each tap can supply its maximum yield, with all of
-  # its possible colors. Ignore restrictions. Unknown yields remain unbounded.
+  @doc """
+  Returns `true` when even an optimistic upper bound over `entries`, the mana
+  pool, and available (or `fixed`) helpers cannot cover any hybrid expansion of
+  `spec.cost`.
+
+  Counts every permitted helper even if it overlaps a mana source or another
+  cost, ignores spending restrictions, and returns `false` whenever
+  `Preme.PaymentPlanner.Capacity.upper/4` returns `:unknown`.
+  """
   def shortage?(state, pid, spec, entries, fixed \\ nil) do
     case Capacity.upper(state, pid, spec, entries) do
       :unknown ->
@@ -58,9 +75,15 @@ defmodule Preme.PaymentPlanner.Helpers do
 
   @residual_limit 64
 
-  # CR 702.51, 702.126, 702.66. Each named helper pays one symbol.
-  # Keep distinct remainders, not permutations. This is a proposal only.
-  # Search can still try the full helper solver after real activations.
+  @doc """
+  Computes distinct residual mana costs after subtracting one payable symbol
+  for each `{keyword, oid}` helper in `picks` across all hybrid expansions of
+  `spec.cost` (CR 702.51, CR 702.126, CR 702.66).
+
+  Deduplicates order permutations and caps each step at `#{@residual_limit}`
+  remainders; this is a proposal only, because search can still invoke the full
+  helper solver after real activations.
+  """
   def residuals(spec, picks) do
     costs =
       spec.cost
@@ -97,8 +120,18 @@ defmodule Preme.PaymentPlanner.Helpers do
 
   defp symbols(_, _), do: [:generic]
 
+  @doc "Groups `[{keyword, oid}]` helper picks into `%{keyword => [oid]}`."
   def grouped(picks), do: Enum.group_by(picks, &elem(&1, 0), &elem(&1, 1))
 
+  @doc """
+  Returns a lazy stream of solved helper-plus-pool payment plans (with no mana
+  activations) for `pid` under `spec`.
+
+  When `fixed` is `nil`, enumerates candidate helper subsets lazily; when
+  `fixed` is a non-empty list of `{keyword, oid}` picks, solves only that exact
+  helper set. `prefer_pool` biases `Preme.CostSolver.solve_pool_with_helpers/6`
+  toward spending initially floating mana first.
+  """
   def candidates(state, pid, spec, fixed \\ nil, prefer_pool \\ %{}) do
     pool = state.players[pid].mana_pool
     usable = ManaPool.usable_mana(pool, spec.spend_context)

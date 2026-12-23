@@ -1,20 +1,31 @@
 defmodule Preme.PaymentPlanner.Flow do
   @moduledoc """
-  Pure integer-capacitated directed flow network for `Preme.PaymentPlanner`.
+  Pure integer-capacitated directed flow network for `Preme.PaymentPlanner.D1Solver`.
 
-  Provides two exact polynomial-time algorithms over the same graph:
+  Provides two exact polynomial-time algorithms over the same residual graph:
 
     * `max_flow/4` — Edmonds-Karp (BFS shortest augmenting paths) for exact
       feasibility (Max-Flow Min-Cut and Integrality theorems).
     * `min_cost_max_flow/4` — Successive Shortest Augmenting Path (SSAP) with
       Johnson vertex potentials and Dijkstra for globally minimum-cost integral
-      payments (Successive Shortest Path Theorem; initial forward edge costs
-      are non-negative so `π = 0` is immediately valid).
+      payments (initial forward edge costs are non-negative, so `π = 0` is
+      immediately feasible).
+
+  ## Edge-pairing invariant
+
+  `add_edge/6` allocates edges in consecutive pairs: even `edge_id`s are
+  original forward edges and `id + 1` is the paired residual reverse edge with
+  capacity `0` and negated cost. `positive_forward_edges/1` relies on this
+  parity invariant to filter forward edges in deterministic insertion order.
   """
 
+  @typedoc "Arbitrary Erlang term identifying a vertex in the flow network."
   @type node_id :: term()
+
+  @typedoc "Sequential edge identifier; even IDs are forward edges, odd IDs are reverse edges."
   @type edge_id :: non_neg_integer()
 
+  @typedoc "Directed edge record stored in the residual graph."
   @type edge :: %{
           id: edge_id(),
           from: node_id(),
@@ -26,6 +37,7 @@ defmodule Preme.PaymentPlanner.Flow do
           meta: term()
         }
 
+  @typedoc "Residual flow network with adjacency lists, edge table, and next edge ID."
   @type t :: %__MODULE__{
           adj: %{optional(node_id()) => [edge_id()]},
           edges: %{optional(edge_id()) => edge()},
@@ -41,7 +53,7 @@ defmodule Preme.PaymentPlanner.Flow do
   @doc """
   Adds a directed edge `from -> to` with integer capacity `cap >= 0`,
   non-negative integer unit cost `cost >= 0`, and optional metadata `meta`,
-  together with its residual reverse edge.
+  together with its residual reverse edge. Zero-capacity edges are skipped.
   """
   @spec add_edge(t(), node_id(), node_id(), non_neg_integer(), non_neg_integer(), term()) :: t()
   def add_edge(%__MODULE__{} = graph, from, to, cap, cost \\ 0, meta \\ nil)
@@ -114,7 +126,10 @@ defmodule Preme.PaymentPlanner.Flow do
     do_ssap(graph, source, sink, target_flow, 0, %{})
   end
 
-  @doc "Returns all original forward edges (inserted via `add_edge`) with `flow > 0`."
+  @doc """
+  Returns all original forward edges (inserted via `add_edge/6`) carrying
+  positive flow, sorted by ascending `id` (insertion order).
+  """
   @spec positive_forward_edges(t()) :: [edge()]
   def positive_forward_edges(%__MODULE__{edges: edges}) do
     edges
@@ -156,6 +171,7 @@ defmodule Preme.PaymentPlanner.Flow do
         :none
 
       {{:value, u}, rest_q} ->
+        # Adjacency lists prepend on insert; reverse to preserve deterministic edge order.
         adj_ids = graph.adj |> Map.get(u, []) |> Enum.reverse()
         expand_bfs_neighbors(graph, sink, adj_ids, rest_q, visited, parent_edge)
     end
@@ -227,6 +243,7 @@ defmodule Preme.PaymentPlanner.Flow do
   end
 
   defp expand_dijkstra_node(graph, potentials, u, d_u, rest_pq, dist, parent_edge) do
+    # Skip stale priority-queue entries superseded by a shorter distance to `u`.
     if d_u > Map.get(dist, u) do
       dijkstra_loop(graph, potentials, rest_pq, dist, parent_edge)
     else

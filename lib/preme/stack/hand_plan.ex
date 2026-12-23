@@ -1,18 +1,46 @@
 defmodule Preme.Stack.HandPlan do
   @moduledoc """
-  CR 601.2h, 602.2b and 701.20b–c. Reveals can share cards with each
-  other and with discards. Reserve distinct cards for discards. Only
-  payment performs random selection.
+  Plans joint feasibility, payment ordering, and prompt witness answers for
+  hand-based non-mana costs: ordinary discards, random discards, and reveals
+  from hand (CR 601.2h, CR 602.2b, CR 701.20b–c).
+
+  Because reveals execute in-place before cards leave the hand, reveals may
+  share cards with each other and with discards (while still requiring distinct
+  cards within any single reveal demand), whereas discard demands reserve
+  mutually distinct cards. Random discards are deferred until after
+  interactive choices and resolved only when payment commits.
+
+  Used by `Preme.Stack.CastCost`, `Preme.Stack.CostCandidates`,
+  `Preme.Stack.CostFeasibility`, `Preme.Stack.CostAssignment`, and
+  `Preme.PaymentPlanner`.
   """
   alias Preme.CostSolver.Matching
+
+  @typedoc """
+  A hand-cost demand `{kind, count, candidate_ids}` where `kind` is `:discard`
+  (covering both chosen and random discards) or `:reveal_from_hand`.
+  """
   @type demand :: {:discard | :reveal_from_hand, non_neg_integer(), [term()]}
 
+  @doc """
+  Returns `true` when `kind` is a reveal-from-hand cost whose chosen cards
+  remain in hand and may be reused by other hand costs.
+  """
   @spec reusable?(atom()) :: boolean()
   def reusable?(kind), do: kind == :reveal_from_hand
 
+  @doc """
+  Combines remaining unprompted `interactive` costs with any `:discard_random`
+  elements from the `original` cost list so mid-payment checks keep reserving
+  cards for deferred random discards.
+  """
   @spec remaining(list(), list()) :: list()
   def remaining(interactive, original), do: interactive ++ Enum.filter(original, &random?/1)
 
+  @doc """
+  Orders non-mana `costs` so all non-random costs precede `:discard_random`
+  costs while preserving relative order within each group.
+  """
   @spec payment_order(list()) :: list()
   def payment_order(costs) do
     {random, ordinary} = Enum.split_with(costs, &random?/1)
@@ -22,9 +50,18 @@ defmodule Preme.Stack.HandPlan do
   defp random?({:discard_random, _, _}), do: true
   defp random?(_), do: false
 
+  @doc """
+  Returns `true` if all hand `demands` can be simultaneously satisfied (disjoint
+  cards across discards; distinct cards within each reveal).
+  """
   @spec feasible?([demand()]) :: boolean()
   def feasible?(demands), do: match?({:ok, _}, solve(demands))
 
+  @doc """
+  Finds a witness card ID list for the current demand `first` that keeps all
+  remaining hand demands `rest` simultaneously satisfiable. Returns
+  `{:ok, chosen_ids}` or `:error`.
+  """
   @spec answer(demand(), [demand()]) :: {:ok, list()} | :error
   def answer(first, rest) do
     case solve([first | rest]) do
@@ -33,7 +70,8 @@ defmodule Preme.Stack.HandPlan do
     end
   end
 
-  # A unique pool per reveal keeps distinctness within a single demand.
+  # Tagging each reveal demand with its own pool index enforces distinctness
+  # within that reveal while allowing overlap with other reveals and discards.
   defp solve(demands) do
     pools =
       Enum.with_index(demands, fn {kind, n, ids}, i ->

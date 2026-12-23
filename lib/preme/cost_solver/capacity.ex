@@ -1,10 +1,24 @@
 defmodule Preme.CostSolver.Capacity do
-  @moduledoc "Exact assignment when several demands may share a finite supply."
+  @moduledoc """
+  Exact capacitated bipartite flow solver for simultaneous cost demands sharing
+  finite resource buckets (CR 118.3, CR 122.1, CR 601.2h, CR 702.51a).
+
+  Exposed through the `Preme.CostSolver` facade and called directly by
+  `Preme.Stack.CounterPlan`. Used both for counter-removal costs shared across
+  permanents and for convoke/pool/land/snow mana allocation.
+
+  Multi-demand instances run an exact integer Ford-Fulkerson augmenting-path
+  search after upfront per-demand and union-capacity bounds checks; single-demand
+  instances take a direct greedy allocation fast path.
+  """
+
+  @typedoc "A demand `{count, bucket_keys}` requiring `count` total units drawn from `bucket_keys`."
   @type unit_demand :: {non_neg_integer(), [term()]}
+
   @doc """
-  Returns `true` iff every `{count, bucket_keys}` demand can be simultaneously
-  satisfied from `capacities` (`%{bucket_key => available_count}`), where
-  multiple demands may share a bucket key up to its available capacity.
+  Returns `true` if every `{count, bucket_keys}` demand in `demands` can be
+  simultaneously satisfied from `capacities` (`%{bucket_key => available_count}`),
+  where multiple demands may share a bucket key up to its available capacity.
   """
   @spec capacitated_assignable?([unit_demand()], %{optional(term()) => non_neg_integer()}) ::
           boolean()
@@ -14,9 +28,13 @@ defmodule Preme.CostSolver.Capacity do
   end
 
   @doc """
-  Finds a capacitated allocation satisfying every `{count, bucket_keys}` demand
-  from `capacities`, returning `{:ok, [%{bucket_key => taken}]}` in demand order
-  or `:error` when unsatisfiable.
+  Finds an exact allocation satisfying every `{count, bucket_keys}` demand in
+  `demands` from `capacities`.
+
+  Duplicate bucket keys within a single demand are deduplicated. Returns
+  `{:ok, allocations}` where each entry is a `%{bucket_key => taken}` map with
+  positive values (or `%{}` for a `0`-count demand) in input demand order, or
+  `:error` when unsatisfiable.
   """
   @spec find_capacitated_assignment([unit_demand()], %{optional(term()) => non_neg_integer()}) ::
           {:ok, [%{optional(term()) => pos_integer()}]} | :error
@@ -39,7 +57,7 @@ defmodule Preme.CostSolver.Capacity do
     end
   end
 
-  # --- Capacitated bipartite flow (for counter-removal costs) ---
+  # --- Capacitated bipartite flow (Ford-Fulkerson augmenting paths) ---
 
   defp allocate_single_capacitated(buckets, capacities, count) do
     {alloc, rem_need} =
@@ -91,6 +109,9 @@ defmodule Preme.CostSolver.Capacity do
       |> Enum.with_index()
       |> Map.new(fn {{_count, buckets}, idx} -> {idx, buckets} end)
 
+    # Residual network state: `rem_cap` tracks unused bucket capacity to the sink,
+    # `flow` tracks `{demand_idx, bucket} => pushed_units`, and `bucket_in` indexes
+    # demands currently pushing positive flow into each bucket for reverse traversal.
     net0 = %{rem_cap: capacities, flow: %{}, bucket_in: %{}}
 
     result =

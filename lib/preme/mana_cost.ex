@@ -1,14 +1,33 @@
 defmodule Preme.ManaCost do
   @moduledoc """
-  Pure mana-cost parsing, canonicalization, merging, color derivation (CR 202.2),
-  and mana value calculation (CR 202.3).
+  Pure mana-cost parsing, normalization, formatting, algebra, color derivation
+  (CR 202.2), mana value calculation (CR 202.3), hybrid expansion (CR 107.4e),
+  and cost reduction subtraction (CR 118.7).
 
-  Mana types use `:W | :U | :B | :R | :G | :C`; card colors derived from a mana
-  cost use `:white | :blue | :black | :red | :green` (CR 105.1 vs CR 106.1b).
+  ## Representation
+
+  A mana cost (`t:t/0`) is a map from `t:cost_key/0` to non-negative integer
+  counts, or `nil` for an absent/zero cost. Normalized costs (`t:normalized/0`)
+  omit zero entries and canonicalize two-color hybrid keys `{:hybrid, a, b}` in
+  WUBRG order (`rank(a) < rank(b)`).
+
+  Concrete mana types use `:W | :U | :B | :R | :G | :C` (CR 106.1b), whereas
+  derived card colors use `:white | :blue | :black | :red | :green` (CR 105.1).
+
+  ## Examples
+
+      iex> {:ok, cost} = Preme.ManaCost.parse("{2}{G/W}{R}")
+      iex> Preme.ManaCost.colors(cost)
+      [:white, :red, :green]
+      iex> Preme.ManaCost.mana_value(cost)
+      4
+      iex> Preme.ManaCost.format(cost)
+      "{2}{G/W}{R}"
   """
 
   @mana_colors Preme.ManaTypes.colored_symbols()
-  # CR 107.4 canonical hybrid mana symbol order and notation.
+  # CR 107.4e canonical two-color hybrid symbol sort rank and display notation
+  # (enemy pairs display clockwise around the color wheel, e.g. `{R/W}`, `{G/W}`, `{G/U}`).
   @cr107_hybrid_symbols %{
     {:W, :U} => {0, "W/U"},
     {:W, :B} => {1, "W/B"},
@@ -39,24 +58,48 @@ defmodule Preme.ManaCost do
     "X" => :X
   }
 
+  @typedoc "Colored mana symbol atom (`:W`, `:U`, `:B`, `:R`, or `:G`; CR 106.1a)."
   @type mana_color :: :W | :U | :B | :R | :G
+
+  @typedoc "Concrete mana type atom — the five colors plus colorless `:C` (CR 106.1b)."
   @type mana_type :: mana_color() | :C
+
+  @typedoc "Card color atom derived from colored or hybrid mana symbols (CR 105.1)."
   @type card_color :: :white | :blue | :black | :red | :green
+
+  @typedoc "Hybrid mana symbol key: two-color `{:hybrid, a, b}` or two-generic `{:hybrid_2, c}` (CR 107.4e)."
   @type hybrid_key :: {:hybrid, mana_color(), mana_color()} | {:hybrid_2, mana_color()}
+
+  @typedoc "Any valid key in a mana cost map, including cost-only requirements (`:generic`, `:S`, `:X`)."
   @type cost_key :: mana_type() | :generic | :S | :X | hybrid_key()
+
+  @typedoc "Mana cost map (possibly containing zero counts) or `nil` for no cost."
   @type t :: %{optional(cost_key()) => non_neg_integer()} | nil
+
+  @typedoc "Canonical mana cost map with strictly positive counts and WUBRG-ordered hybrid keys."
   @type normalized :: %{optional(cost_key()) => pos_integer()}
 
+  @doc "Returns all six concrete mana types in canonical WUBRG+C order (CR 106.1b)."
   @spec mana_types() :: [mana_type()]
   def mana_types, do: @mana_types
 
+  @doc "Returns the five card colors in canonical WUBRG order (CR 105.1)."
   @spec card_color_order() :: [card_color()]
   def card_color_order, do: @card_color_order
 
   @doc """
-  Parses a Scryfall mana cost string such as `"{3}{G}{G}{G}"`, `"{G/W}"`,
-  `"{X}{R}"`, or `""` without raising. Unsupported symbols (e.g. Phyrexian,
-  snow, 2-brid) return `{:error, {:unsupported_mana_symbol, sym}}`.
+  Parses a bracketed mana cost string (CR 107.4) into a normalized cost map
+  without raising.
+
+  Accepts `nil` or `""` (returning `{:ok, %{}}`) and sequences of `{...}` tokens
+  for colored (`{W}`..`{G}`), colorless (`{C}`), snow (`{S}`), variable (`{X}`),
+  generic integers (`{0}`, `{1}`, `{2}`, ...), two-color hybrid (`{W/U}`,
+  `{G/W}`, ...), and monocolored two-generic hybrid (`{2/W}`..`{2/G}`) symbols.
+  `{0}` contributes no key.
+
+  Returns `{:error, {:invalid_mana_cost_string, input}}` for non-strings or text
+  outside `{...}` braces, and `{:error, {:unsupported_mana_symbol, sym}}` for
+  unrecognized symbols (such as phyrexian `{W/P}` or colorless hybrid `{C/W}`).
   """
   @spec parse(String.t() | nil) :: {:ok, normalized()} | {:error, term()}
   def parse(nil), do: {:ok, %{}}
@@ -134,10 +177,12 @@ defmodule Preme.ManaCost do
     end
   end
 
+  @doc "Returns `true` if `cost` is `nil` or has no positive mana components."
   @spec zero?(t()) :: boolean()
   def zero?(nil), do: true
   def zero?(%{} = cost), do: not Enum.any?(cost, fn {_k, v} -> is_integer(v) and v > 0 end)
 
+  @doc "Returns `true` if `cost` contains a positive `:X` variable component."
   @spec has_x?(t()) :: boolean()
   def has_x?(cost) when is_map(cost) do
     case Map.get(cost, :X) do
@@ -149,7 +194,12 @@ defmodule Preme.ManaCost do
   def has_x?(_), do: false
 
   @doc """
-  CR 202.2 / CR 202.2d: Derives card colors from `cost` in WUBRG order.
+  Derives card colors from `cost` in canonical WUBRG order (CR 202.2,
+  CR 202.2d).
+
+  Colored symbols (`:W`..`:G`), two-color hybrid symbols (`{:hybrid, a, b}`),
+  and two-generic hybrid symbols (`{:hybrid_2, c}`) contribute their respective
+  colors; `:C`, `:S`, `:generic`, `:X`, and `nil` contribute no colors.
   """
   @spec colors(t()) :: [card_color()]
   def colors(nil), do: []
@@ -168,7 +218,16 @@ defmodule Preme.ManaCost do
   end
 
   @doc """
-  CR 202.3: Computes the mana value of a mana cost map.
+  Computes the mana value of `cost` (CR 202.3).
+
+  ## Options
+
+  - `:x_value` (`non_neg_integer()`, default `0`) — value assigned to each `:X`
+    symbol on the stack (CR 202.3e; outside the stack `X` is `0`).
+
+  Each `{:hybrid_2, _}` symbol contributes `2` (CR 202.3f); every other symbol
+  (`:W`..`:G`, `:C`, `:S`, `:generic`, `{:hybrid, _, _}`) contributes `1` per
+  unit. Returns `0` for `nil`.
   """
   @spec mana_value(t(), keyword()) :: non_neg_integer()
   def mana_value(cost, opts \\ [])
@@ -179,13 +238,17 @@ defmodule Preme.ManaCost do
 
     Enum.reduce(cost, 0, fn
       {:X, v}, acc when is_integer(v) and v > 0 -> acc + v * x_value
-      # CR 202.3f: Monocolored {2/C} hybrid uses its largest component (2).
+      # CR 202.3f: Monocolored `{2/c}` hybrid contributes its larger component (2).
       {{:hybrid_2, _c}, v}, acc when is_integer(v) and v > 0 -> acc + 2 * v
       {_k, v}, acc when is_integer(v) and v > 0 -> acc + v
       _, acc -> acc
     end)
   end
 
+  @doc """
+  Replaces `:X` in `cost` with `n * x_value` added to `:generic` and removes
+  `:X` and any non-positive entries (CR 107.3a).
+  """
   @spec substitute_x(t(), non_neg_integer()) :: normalized()
   def substitute_x(nil, _x_value), do: %{}
 
@@ -202,6 +265,14 @@ defmodule Preme.ManaCost do
     end
   end
 
+  @doc """
+  Validates and canonicalizes a mana cost map into `t:normalized/0`.
+
+  Drops zero-count entries and merges unordered two-color hybrid keys into
+  canonical WUBRG order (`{:hybrid, a, b}` with `rank(a) < rank(b)`). Returns
+  `{:ok, %{}}` for `nil` and `{:error, {:invalid_mana_cost, input}}` for
+  structs, non-maps, invalid keys, or negative/non-integer values.
+  """
   @spec normalize(term()) :: {:ok, normalized()} | {:error, term()}
   def normalize(nil), do: {:ok, %{}}
 
@@ -222,6 +293,10 @@ defmodule Preme.ManaCost do
 
   def normalize(other), do: {:error, {:invalid_mana_cost, other}}
 
+  @doc """
+  Validates a single mana-cost key and canonicalizes `{:hybrid, a, b}` into
+  WUBRG order. Returns `{:ok, canonical_key}` or `:error`.
+  """
   @spec canonicalize_key(term()) :: {:ok, cost_key()} | :error
   def canonicalize_key(k) when k in @concrete_keys or k == :X, do: {:ok, k}
   def canonicalize_key({:hybrid, a, b}), do: canonicalize_hybrid(a, b)
@@ -239,6 +314,13 @@ defmodule Preme.ManaCost do
     |> Map.new(fn {key, v} -> {key, v * k} end)
   end
 
+  @doc """
+  Sums matching mana components across `cost_a` and `cost_b`, dropping any
+  non-positive entries.
+
+  Assumes hybrid keys in both inputs are already canonicalized (e.g. via
+  `normalize/1` or `parse/1`).
+  """
   @spec merge(t(), t()) :: normalized()
   def merge(cost_a, cost_b) do
     a = cost_a || %{}
@@ -261,7 +343,7 @@ defmodule Preme.ManaCost do
     end)
   end
 
-  @doc "Returns `true` if `cost` contains any `{:hybrid_2, _}` monocolored 2-brid symbol."
+  @doc "Returns `true` if `cost` contains any positive `{:hybrid_2, _}` monocolored two-generic hybrid symbol."
   @spec has_hybrid_2?(t()) :: boolean()
   def has_hybrid_2?(nil), do: false
 
@@ -273,8 +355,10 @@ defmodule Preme.ManaCost do
   end
 
   @doc """
-  Formats a `ManaCost.t()` map into standard mana symbol notation (CR 107.4),
-  such as `"{3}{B}"`, `"{X}{R}"`, `"{W/U}"`, or `"{0}"` for an empty cost.
+  Formats `cost` into standard bracketed mana symbol notation (CR 107.4),
+  ordering symbols as `{X}`, `{N}`, `{C}`, `{2/c}` (WUBRG), `{a/b}` (CR 107.4e
+  order), `{W}`..`{G}`, and `{S}`, or returning `"{0}"` for an empty or `nil`
+  cost.
   """
   @spec format(t()) :: String.t()
   def format(nil), do: "{0}"
@@ -334,15 +418,19 @@ defmodule Preme.ManaCost do
   end
 
   @doc """
-  CR 107.4e / CR 601.2b: Expands any `{:hybrid, a, b}` and `{:hybrid_2, c}` symbols in
-  `cost` into the deduplicated list of concrete nonhybrid equivalent mana costs.
+  Expands all `{:hybrid, a, b}` and `{:hybrid_2, c}` symbols in `cost` into a
+  deduplicated list of concrete non-hybrid mana costs (CR 107.4e, CR 601.2b).
+
+  Hybrid symbol groups are sorted deterministically before expansion via
+  `Preme.HybridMana.expand/2`. Returns `[%{}]` for `nil`.
   """
   @spec expand_hybrid_costs(t()) :: [normalized()]
   def expand_hybrid_costs(cost), do: expand_cost(cost, :all)
 
   @doc """
-  Expands only `{:hybrid_2, c}` symbols in `cost` into `{c}` vs `{generic: 2}` branches,
-  preserving any two-color `{:hybrid, a, b}` symbols for fixed-demand flow solvers.
+  Expands only `{:hybrid_2, c}` symbols in `cost` into `{c}` versus
+  `{generic: 2}` branches while preserving `{:hybrid, a, b}` symbols for
+  fixed-demand flow solvers (CR 107.4e).
   """
   @spec expand_hybrid_2_costs(t()) :: [normalized()]
   def expand_hybrid_2_costs(cost), do: expand_cost(cost, :hybrid_2)
@@ -365,6 +453,11 @@ defmodule Preme.ManaCost do
     |> Enum.uniq()
   end
 
+  @doc """
+  Applies cost reduction map `delta` to `cost`, automatically enabling colored
+  and colorless reduction (with spillover to `:generic`) when `delta` contains
+  any concrete mana type per `Preme.ManaTypes.typed_reduction?/1` (CR 118.7a–d).
+  """
   def apply_reduction(cost, delta),
     do: subtract(cost, delta, Preme.ManaTypes.typed_reduction?(delta))
 
@@ -388,10 +481,18 @@ defmodule Preme.ManaCost do
   defp symbol_card_colors(_), do: []
 
   @doc """
-  CR 118.7 / CR 118.7a–d: Subtracts `delta` from `mana`.
-  Generic reductions affect only `:generic`, flooring at `0`.
-  Colored/colorless reductions (when `reduces_colored?` is true) reduce that
-  component first and spill any excess into `:generic`.
+  Subtracts reduction `delta` from `mana` (CR 118.7, CR 118.7a–d, CR 118.7g).
+
+  - `:generic` and `:S` entries in `delta` reduce only `:generic`, flooring at
+    `0` (CR 118.7a, CR 118.7g: a `{S}` reduction never reduces `{S}`).
+  - When `reduces_colored?` is `true`, positive entries for concrete mana types
+    (`:W`..`:G`, `:C`) reduce that component first and spill any excess into
+    `:generic` (CR 118.7b–d). When `false`, concrete mana entries in `delta` are
+    ignored.
+
+  Raises `ArgumentError` if `reduces_colored?` is `true` and `mana` still
+  contains unexpanded hybrid symbols (hybrid choices must be expanded first per
+  CR 601.2b).
   """
   @spec subtract(normalized(), map(), boolean()) :: normalized()
   def subtract(mana, delta, reduces_colored? \\ false) do

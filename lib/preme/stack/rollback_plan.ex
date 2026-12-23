@@ -1,19 +1,44 @@
 defmodule Preme.Stack.RollbackPlan do
   @moduledoc """
-  CR 734.1. Select the activation indices to retain. Walk newest first so
-  removing a consumer can free its producer. When two producers suffice
-  independently this order favors the earlier one.
+  Greedy activation-retention planner for partial CR 734.1 rollback, invoked by
+  `Preme.Stack.ManaRollback`.
 
-  An interrupted activation has a final entry and one or more prefixes.
-  Retry the whole group at each prefix, after reconsidering its children.
-  The caller decides whether a proposed history is still playable.
+  Walks the chronological activation log from newest to oldest so reversing a
+  later consumer can free its earlier producer; when two independent producers
+  each suffice for a retained consumer, this order reverses the later one and
+  retains the earlier one.
+
+  An interrupted mana activation is split into one or more `:prefix_of` parts
+  followed by a final entry sharing `:group`. All parts of a group are tested
+  and removed atomically; visiting an earlier prefix retries the whole group
+  after nested child activations between the prefix and final entry have been
+  reconsidered. Domain feasibility (resources, mana replay, object
+  dependencies) is delegated to the caller's `t:validator/0`.
   """
   alias Preme.Stack.PaymentRecovery
 
+  @typedoc "Activation log entry paired with its 0-based chronological index."
   @type indexed :: {map(), non_neg_integer()}
+
+  @typedoc "Set of 0-based chronological indices retained after partial rollback."
   @type indices :: MapSet.t(non_neg_integer())
+
+  @typedoc """
+  Caller predicate `(parts_to_remove, candidate_kept_indices -> boolean())`
+  confirming that removing `parts_to_remove` leaves `candidate_kept_indices`
+  playable and dependency-free.
+  """
   @type validator :: ([indexed()], indices() -> boolean())
 
+  @doc """
+  Selects the subset of chronological indices from `indexed` that must remain
+  after partial CR 734.1 rollback.
+
+  Entries forced to stay by `Preme.Stack.PaymentRecovery.retain?/2` (given
+  `keep`) or lacking an `:undo_diff` are never removed. When `snapshot_idx` is
+  non-nil, entries past that saved snapshot boundary are dropped directly
+  because the base board already excludes that suffix.
+  """
   @spec retained([indexed()], :all | list(), non_neg_integer() | nil, validator()) :: indices()
   def retained(indexed, keep, snapshot_idx, valid?) do
     all = MapSet.new(indexed, &elem(&1, 1))

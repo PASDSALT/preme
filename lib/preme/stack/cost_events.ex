@@ -1,8 +1,16 @@
 defmodule Preme.Stack.CostEvents do
   @moduledoc """
-  Builds cost events without applying them. Both activation paths reserve
-  selected cards, advance the game RNG for random discards and split taps
-  from the remaining events. Stack supplies the fixed ability cost events.
+  Constructs unapplied payment events (`%Preme.Events.LifeChange{}`,
+  `%Preme.Events.DiscardCard{}`, `%Preme.Events.TapPermanent{}`,
+  `%Preme.Events.MoveZone{}`, `%Preme.Events.AddCounter{}`,
+  `%Preme.Events.CardsShown{}`) for spell casting, activated and mana
+  abilities, and special actions (CR 601.2h, CR 602.2b).
+
+  Handles life-cost reservation during multi-step payment, assembly of
+  activation cost events (including advancing game RNG for random discards and
+  splitting tap events from other cost events), and canonical ordering via
+  `order/1` so in-place events precede zone-leaving events. `Preme.Stack`
+  supplies the fixed-cost event callback for activated and mana abilities.
   """
 
   alias Preme.Events
@@ -11,6 +19,12 @@ defmodule Preme.Stack.CostEvents do
   alias Preme.Stack.CostFeasibility
   alias Preme.Zones
 
+  @doc """
+  Checks remaining payable life (CR 119.4) and appends a negative `:cost`
+  `%Preme.Events.LifeChange{}` event to `ctx.selected_cost_events`.
+
+  Returns `{:ok, updated_ctx}` or `{:error, :unpayable_cost}`.
+  """
   def reserve_life(state, player_id, ctx, amount) when is_integer(amount) and amount > 0 do
     available = CostFeasibility.available_life(state, player_id, ctx)
 
@@ -33,6 +47,20 @@ defmodule Preme.Stack.CostEvents do
     end
   end
 
+  @doc """
+  Assembles unapplied cost events for an activated or mana ability, combining
+  fixed costs from `ability.cost` with already-chosen interactive `selected`
+  events.
+
+  Excludes self-leavers and already-selected discards from random and
+  whole-hand discards, processes discard costs in deterministic order
+  (`{:discard, :self}` -> `{:discard_random, _, _}` -> other fixed costs ->
+  `:discard_hand`) while advancing the RNG in `state` for random discards, and
+  invokes `fixed_events.(cost, state, player_id, obj, ability)` for all other
+  fixed cost elements.
+
+  Returns `{next_state, tap_events, ordered_other_events}`.
+  """
   def activation(state, player_id, obj, ability, selected, fixed_events) do
     excluded =
       for %Events.DiscardCard{object_id: oid} <- selected,
@@ -51,7 +79,8 @@ defmodule Preme.Stack.CostEvents do
     {next_state, taps, order(others)}
   end
 
-  # Reserve self before random choices. Discard the remaining hand last.
+  # Process `{:discard, :self}` before random discards so self is excluded from
+  # random picks, and process `:discard_hand` last to sweep remaining cards.
   defp discard_order({:discard, :self}), do: 0
   defp discard_order({:discard_random, _, _}), do: 1
   defp discard_order(:discard_hand), do: 3
@@ -90,8 +119,16 @@ defmodule Preme.Stack.CostEvents do
     {discards(ids, player_id, filtered?), {state, Enum.into(ids, excluded)}}
   end
 
+  @doc """
+  Returns `true` when a discard-cost predicate restricts which cards may be
+  discarded (anything other than `:any` or `:card`), indicating a filtered
+  discard cost whose chosen card must be revealed/validated (CR 701.9).
+  """
   def filtered_discard?(pred), do: pred not in [:any, :card]
 
+  @doc """
+  Builds `%Preme.Events.DiscardCard{reason: :cost}` events for `oids`.
+  """
   def discards(oids, player_id, filtered?) do
     Enum.map(oids, fn oid ->
       %Events.DiscardCard{
@@ -104,6 +141,13 @@ defmodule Preme.Stack.CostEvents do
     end)
   end
 
+  @doc """
+  Converts interactively chosen object IDs `oids` for a spell or ability cost
+  `kind` into unapplied cost events.
+
+  Handles `:add_counters_other`, `:discard`, `:tap`, `:sacrifice`, `:return`,
+  `:exile_from_graveyard`, `:exile_permanent`, and `:reveal_from_hand`.
+  """
   def selected(_state, player_id, :add_counters_other, oids, meta) do
     kind = Map.fetch!(meta, :counter_kind)
     Enum.map(oids, &add_counter(&1, player_id, kind, 1))
@@ -135,7 +179,11 @@ defmodule Preme.Stack.CostEvents do
     ]
   end
 
-  # Special actions use the selected zone key as the event ID.
+  @doc """
+  Converts interactively chosen object IDs `oids` for a special-action cost
+  `kind` into unapplied cost events, using each selected `oid` directly as the
+  moved object ID with `owner_id` looked up from `state.objects`.
+  """
   def special_action(state, _player_id, kind, oids, _filtered?)
       when kind in [:sacrifice, :return, :exile_from_graveyard, :exile_permanent] do
     Enum.map(oids, fn oid -> move(oid, Map.fetch!(state.objects, oid).owner_id, kind) end)
@@ -146,6 +194,11 @@ defmodule Preme.Stack.CostEvents do
     selected(state, player_id, kind, oids, %{filtered_cost?: filtered?})
   end
 
+  @doc """
+  Builds a `%Preme.Events.MoveZone{}` cost event for `obj` moving to its
+  destination zone for `kind` (`:sacrifice`, `:return`, `:exile_from_graveyard`,
+  or `:exile_permanent`).
+  """
   def move(obj, kind), do: move(obj.object_id, obj.owner_id, kind)
 
   defp move(oid, owner_id, kind) do
@@ -165,6 +218,10 @@ defmodule Preme.Stack.CostEvents do
     }
   end
 
+  @doc """
+  Builds an `%Preme.Events.AddCounter{from_effect?: false}` cost event putting
+  `amount` counters of `kind` onto `oid`.
+  """
   def add_counter(oid, player_id, kind, amount) do
     %Events.AddCounter{
       object_id: oid,
@@ -175,6 +232,11 @@ defmodule Preme.Stack.CostEvents do
     }
   end
 
+  @doc """
+  Stable-partitions `events` so in-place cost events (taps, reveals, counter
+  changes, life payments) precede zone-leaving events (`%Preme.Events.MoveZone{}`
+  and `%Preme.Events.DiscardCard{}`).
+  """
   def order(events) when is_list(events) do
     {in_place, leaving} =
       Enum.split_with(events, fn

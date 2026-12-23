@@ -1,10 +1,24 @@
 defmodule Preme.PaymentConstraints do
   @moduledoc """
-  Read-only queries for spending mana and reserving resources for later costs.
+  Read-only queries for mana-spending permissions, spending contexts, source
+  reservations, and conservative resource-conflict sets during payment planning
+  and execution (CR 106.6, CR 118.3, CR 601.2g–h, CR 602.2b).
 
-  Source constraints identify specific objects required by the ability. Conflict
-  sets include all candidates for a later choice, even if only one is needed.
-  Callers can supply the same layer snapshot used to plan payment.
+  Used by `Preme.Stack`, `Preme.SpecialActions`, `Preme.PaymentPlanner.Search`,
+  `Preme.Prompt.PaymentSpec`, and `Preme.Prompt.PaymentResume`. Callers can pass
+  the same precomputed `t:Preme.Layers.snapshot/0` used to plan payment so every
+  query evaluates against consistent layer characteristics without redundant
+  recomputation.
+
+  ## Resource reservation model
+
+  - **Source constraints** (`source_constraints/4`) identify specific objects
+    required by an ability's own costs (the source permanent itself and any
+    grantor permanent tapped by `{:tap_object, :grantor}`).
+  - **Conflict sets** (`conflicts/5`, `special_action_conflicts/4`) conservatively
+    collect every eligible candidate for subsequent non-mana costs — even when
+    only one candidate will ultimately be chosen — partitioned into
+    `tap_or_leave`, `leave`, and `counter_or_leave`.
   """
 
   alias Preme.Characteristics
@@ -19,7 +33,15 @@ defmodule Preme.PaymentConstraints do
   alias Preme.Stack.CostFeasibility
   alias Preme.Stack.CounterRemoval
 
-  # CR 601.2h checks spending permissions after mana abilities resolve.
+  @doc """
+  Returns `true` if `player_id` may spend mana as though it were mana of any
+  type to pay for `spell_id` at payment time (CR 118.14, CR 601.2h).
+
+  When `plan_any_type?` is `true` (an intrinsic permission on the cast plan
+  itself), returns `true` immediately. Otherwise checks live continuous
+  `RuleEffects` against `state` (or precomputed `snapshot`) so static spending
+  permissions are evaluated after CR 601.2g mana abilities resolve.
+  """
   @spec live_spell_mana_of_any_type?(
           GameState.t(),
           Player.id(),
@@ -63,6 +85,14 @@ defmodule Preme.PaymentConstraints do
 
   def live_spell_mana_of_any_type?(_state, _player_id, _spell_id, _plan, _snapshot), do: false
 
+  @doc """
+  Builds a `:spell` spending context map for `Preme.ManaPool` restriction and
+  on-spend-effect checks (CR 106.6, CR 109.2c).
+
+  Uses live characteristics from `snapshot` (or `Preme.Characteristics.get/2`)
+  when `spell_id` is present in `state.objects`; otherwise returns `fallback`
+  (or `%{kind: :spell, chars: nil}`).
+  """
   @spec spell_spend_context(
           GameState.t(),
           Player.id(),
@@ -95,7 +125,16 @@ defmodule Preme.PaymentConstraints do
     fallback || %{kind: :spell, chars: nil}
   end
 
-  # Ability costs can use last-known information. Spell costs use the saved fallback.
+  @doc """
+  Builds an `:ability` spending context map for `Preme.ManaPool` restriction
+  checks against ability source `src_oid` (CR 106.6, CR 109.2c).
+
+  Reads live characteristics from `snapshot` (or `Preme.Characteristics.get/2`)
+  when `src_oid` is still on the battlefield/in a zone, falling back to
+  last-known information in `state.lki` if the source has already left (e.g.
+  sacrificed while paying an earlier cost), or `%{kind: :ability, chars: nil}`
+  if unavailable.
+  """
   @spec ability_spend_context(
           GameState.t(),
           Player.id(),
@@ -141,6 +180,20 @@ defmodule Preme.PaymentConstraints do
     {Map.get(state.objects, id), chars}
   end
 
+  @doc """
+  Computes object-specific reservations required by an activated ability's own
+  cost list `ab_cost` and prompt options `pr_opts` (CR 602.2b).
+
+  Returns a map with:
+
+  - `:tap_excluded` — `MapSet` of object IDs that must remain untapped (e.g.
+    `src_oid` for `:tap` or `:source_requires_untapped?`, or a grantor object).
+  - `:leave_excluded` — `MapSet` of object IDs that must remain in their zone
+    (e.g. `src_oid` when `ab_cost` requires a live source, plus the grantor for
+    `{:tap_object, :grantor}`).
+  - `:counter_reqs` — `%{src_oid => true}` when `ab_cost` removes counters from
+    `:self` or spends negative loyalty; otherwise `%{}`.
+  """
   @spec source_constraints(
           GameObject.object_id() | nil,
           map(),
@@ -208,9 +261,29 @@ defmodule Preme.PaymentConstraints do
     Map.get(pr_opts, :source_requires_untapped?, false) or requires_live_source?(ab_cost)
   end
 
+  @doc """
+  Returns `true` if `cost` requires the ability's source object to remain live
+  in its zone rather than being satisfied via last-known information.
+  """
   @spec requires_live_source?([term()]) :: boolean()
   def requires_live_source?(cost), do: Preme.Stack.PaymentSource.requirement(cost) != :last_known
 
+  @doc """
+  Computes conservative conflict object-ID sets for upcoming non-mana `post_costs`
+  paid by `player_id` (optionally tied to source `src_oid`).
+
+  Returns `%{tap_or_leave: MapSet.t(), leave: MapSet.t(), counter_or_leave: MapSet.t()}`:
+
+  - `:tap_or_leave` — objects eligible for later tap or crew costs (must neither
+    be tapped nor leave the battlefield).
+  - `:leave` — objects eligible for later sacrifice, bounce, exile, discard,
+    reveal-from-hand, add-counters-other, or return-unblocked-attacker costs.
+  - `:counter_or_leave` — objects eligible for later counter-removal or crew
+    costs (removing counters could either exhaust counters or lower crew power).
+
+  Pass a precomputed `snapshot` when available to avoid recomputing
+  `Preme.Characteristics.all/1`.
+  """
   @spec conflicts(
           GameState.t(),
           Player.id(),
@@ -254,7 +327,8 @@ defmodule Preme.PaymentConstraints do
     %{acc | tap_or_leave: Enum.into(ids, acc.tap_or_leave)}
   end
 
-  # Crew needs both untapped creatures and their current power.
+  # Crew costs require both untapped creatures and preserving their current power
+  # (removing counters such as +1/+1 counters could reduce available total power).
   defp add_cost_conflict({:tap_creatures_total_power, n}, acc, ctx)
        when is_integer(n) and n > 0 do
     ids =
@@ -334,6 +408,10 @@ defmodule Preme.PaymentConstraints do
     end
   end
 
+  @doc """
+  Computes `conflicts/5` for the remaining `[:action_ctx, :non_mana_costs]` of a
+  special-action payment context `ctx`.
+  """
   @spec special_action_conflicts(GameState.t(), Player.id(), map(), Layers.snapshot() | nil) ::
           map()
   def special_action_conflicts(state, player_id, ctx, snapshot) do

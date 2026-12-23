@@ -1,21 +1,35 @@
 defmodule Preme.PaymentPlanner.D1Solver do
   @moduledoc """
-  Exact D1 plain-flow graph construction, solving, and filter-first plan
+  Exact plain-flow graph construction, solving, and filter-first plan
   extraction for `Preme.PaymentPlanner`.
 
-  Handles only what plain integer network flow (plus bounded choice-of-bundles
-  enumeration) represents with mathematical exactness:
-    * initial mana pool partitioned via `ManaPool.unit_class_counts/1`,
-    * single-use 1-mana self-only sources (`U_p`, including multi-outcome
+  Models every self-contained mana construct that integral network flow (plus
+  bounded choice-of-bundles enumeration) solves with mathematical exactness:
+
+    * initial mana pool partitioned via `Preme.ManaPool.unit_class_counts/1`
+      and priced by CR 106.6 bonus-tag categories,
+    * single-use 1-mana self-only sources (`:single`, including multi-outcome
       mutually exclusive sources with per-outcome edge costs),
-    * single-use fixed-bundle self-only sources (`B_p`),
+    * single-use fixed-bundle self-only sources (`:bundle`),
     * single-use choice-of-bundles self-only sources (`:bundle_choice`,
-      grouped by interchangeable outcomes for large products),
-    * independent color choices sharing one activation capacity,
-    * single-use 1-for-1 self-only filters (`F_j_in -> F_j_out`, including `{S}`),
-    * CR 106.6 restriction edges decided via `ManaPool.restriction_allows?/2`,
-    * CR 107.4h snow hubs (`M_outer(t, snow?)`) and `D(:S)` demands,
-    * native CR 107.4e hybrid demand nodes and CR 118.14 `any_type?` collapse.
+      pruned by outcome equivalence class and grouped into multiset streams
+      when the Cartesian product exceeds 64 combinations),
+    * compact `independent_colors` multi-mana choices sharing one activation
+      capacity,
+    * single-use 1-for-1 self-only filters (`:filter`, including `{S}`),
+    * CR 106.6 restriction edges decided via `Preme.ManaPool.restriction_allows?/2`,
+    * CR 107.4h snow hubs (`{:m_outer, type, snow?}`) and `{:demand, :S}`,
+    * native CR 107.4e hybrid demand nodes, `{2/X}` branch expansion, and
+      CR 118.14 `any_type?` collapse.
+
+  Minimum-cost solves minimize a strictly separated lexicographic integer
+  policy objective (from highest penalty to lowest): sacrifice > counter
+  removal > filter > creature > artifact/other > land > unrestricted source >
+  source flexibility > yield > object-ID rank > newly made mana over floating
+  pool mana > feeding bonus-tagged mana into a filter > wasting unused pool
+  bonuses > spending ordinary units over bonus-earning units > unit spend
+  order (restricted before unrestricted, colorless before colored, non-snow
+  before snow).
   """
 
   alias Preme.ManaCost
@@ -28,7 +42,10 @@ defmodule Preme.PaymentPlanner.D1Solver do
   @choice_budget 4096
   @fallback_attempts 64
 
-  # Strictly separated exact-integer policy-cost radices (§23.3).
+  # Strictly separated exact-integer policy-cost radices enforcing a total
+  # lexicographic preference order across permanent tiers, flexibility, yield,
+  # deterministic object-ID tie-breaking, pool-first spending, bonus-tag
+  # preservation (CR 106.6), and unit spend costs.
   @tier_sacrifice Integer.pow(10, 60)
   @tier_counter Integer.pow(10, 56)
   @tier_filter Integer.pow(10, 52)
@@ -55,6 +72,10 @@ defmodule Preme.PaymentPlanner.D1Solver do
   @unit_unrestricted_colored_snow 103
   @min_unit_spend_cost 10
 
+  @typedoc """
+  Flow-eligible source descriptor with all `:bundle_choice` sources already
+  resolved into fixed `:bundle` entries.
+  """
   @type expanded_d1_source ::
           %{
             kind: :single,
@@ -80,6 +101,10 @@ defmodule Preme.PaymentPlanner.D1Solver do
               outcomes: [Prober.outcome()]
             }
 
+  @typedoc """
+  Self-contained source descriptor accepted by the flow solver before
+  `:bundle_choice` expansion.
+  """
   @type d1_source ::
           expanded_d1_source()
           | %{
@@ -90,6 +115,13 @@ defmodule Preme.PaymentPlanner.D1Solver do
               outcomes: [Prober.outcome()]
             }
 
+  @typedoc """
+  Executable payment plan extracted from a flow solution.
+
+  `:fallback?` is an internal flag set when the per-unit heuristic fallback was
+  used instead of exact fixed-charge bundle enumeration; `Search.resolve/6`
+  strips it and runs post-solve activation pruning.
+  """
   @type extracted_plan :: %{
           optional(:fallback?) => boolean(),
           activations: [Preme.PaymentPlanner.activation()],
@@ -201,8 +233,9 @@ defmodule Preme.PaymentPlanner.D1Solver do
   end
 
   @doc """
-  Checks D1 feasibility (`max_flow == total_demand`) using Edmonds-Karp,
-  stopping at the first expanded combination that pays.
+  Checks exact flow feasibility (`max_flow == total_demand`) using Edmonds-Karp,
+  expanding any `{2/X}` branches (CR 107.4e) and stopping at the first expanded
+  combination that pays `cost`.
   """
   @spec feasible?(ManaPool.t(), [d1_source()], ManaCost.normalized(), map(), boolean()) ::
           boolean()
@@ -262,9 +295,10 @@ defmodule Preme.PaymentPlanner.D1Solver do
   end
 
   @doc """
-  Computes a minimum-policy-cost integral D1 payment using fixed-charge bundle
-  enumeration + SSAP (falling back to per-unit bundle SSAP past 64 active-bundle
-  combinations) and extracts the cheapest plan.
+  Computes a minimum-policy-cost integral flow payment using fixed-charge bundle
+  enumeration plus SSAP (falling back to per-unit bundle SSAP with
+  unsaturated-bundle refinement past `#{@max_bundle_combinations}` active-bundle
+  states) and extracts the cheapest plan.
   """
   @spec solve(ManaPool.t(), [d1_source()], ManaCost.normalized(), map(), boolean()) ::
           {:ok, extracted_plan()} | :infeasible
@@ -275,7 +309,7 @@ defmodule Preme.PaymentPlanner.D1Solver do
   end
 
   @doc """
-  Computes the minimum-policy-cost integral D1 payment across already-expanded
+  Computes the minimum-policy-cost integral flow payment across already-expanded
   source combinations and `{2/X}` branches, extracting ordered activations,
   step details, and outer allocation.
   """
@@ -385,10 +419,13 @@ defmodule Preme.PaymentPlanner.D1Solver do
   end
 
   @doc """
-  Computes any feasible integral D1 payment for a single expanded combination
-  using fast max-flow (falling back to SSAP only if a filter cycle forms).
-  Used by `Preme.LegalActions` (`mode: :witness`) so legal-action checks stop at
-  the first combination that pays instead of minimizing across all combinations.
+  Computes any feasible integral flow payment for a single expanded combination
+  using fast max-flow (falling back to SSAP only if a zero-cost filter cycle
+  forms in the positive forward edges).
+
+  Used in `:witness` mode so legal-action feasibility checks stop at the first
+  combination that pays instead of minimizing policy cost across all
+  combinations.
   """
   @spec solve_witness(
           ManaPool.t(),
@@ -441,10 +478,11 @@ defmodule Preme.PaymentPlanner.D1Solver do
   end
 
   @doc """
-  Computes all feasible integral D1 plans across already-expanded combinations
+  Computes all feasible integral flow plans across already-expanded combinations
   and `{2/X}` branches, deduplicated and ordered globally by ascending plan
-  policy cost. Used as a fallback only if the cheapest plan fails engine
-  verification.
+  policy cost.
+
+  Used as a fallback only if the cheapest plan fails engine verification.
   """
   @spec solve_combinations_ranked(
           ManaPool.t(),
@@ -1738,8 +1776,10 @@ defmodule Preme.PaymentPlanner.D1Solver do
 
   defp outcome_accepts_input?(_, _, _), do: false
 
-  # Filter-first ordering (#8): run filter feeders and active filters in
-  # topological order BEFORE direct sources that feed only M_outer.
+  # Filter-first ordering: execute filter feeders and active filters in
+  # topological order BEFORE direct sources that feed only `M_outer`, so filter
+  # chains receive their inputs in producer-before-consumer order without
+  # competing with later outer-only pool additions.
   defp order_extracted_steps(
          direct_steps,
          filter_steps,

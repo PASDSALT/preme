@@ -1,7 +1,14 @@
 defmodule Preme.Stack.CounterRemoval do
   @moduledoc """
-  Finds removable counters after earlier cost selections and validates allocations.
-  Stack checks the required total and orders the resulting events.
+  Queries battlefield permanents with removable counters for
+  `{:remove_counters_among, pred, counter_kind, count}` costs (CR 122.1,
+  CR 601.2h), accounting for counters already reserved by earlier cost events
+  in the same payment, and builds `Preme.Stack.CounterPlan` inputs for joint
+  feasibility checks (`Preme.Stack.CostFeasibility`) and automatic prompt
+  answers (`Preme.Stack.CostAssignment`).
+
+  `Preme.Stack` checks the required total and orders the resulting
+  `%Preme.Events.RemoveCounter{}` events.
   """
 
   alias Preme.Characteristics
@@ -9,6 +16,15 @@ defmodule Preme.Stack.CounterRemoval do
   alias Preme.GameObject
   alias Preme.Predicate
 
+  @doc """
+  Finds battlefield permanents matching `pred` that still have at least one
+  removable counter matching `counter_kind` (`:any` or a counter-name binary)
+  after subtracting removals already recorded in `cast_ctx.selected_cost_events`.
+
+  Controller restrictions are governed by `pred` rather than assumed
+  implicitly. Returns `[%{object_id: oid, counters: %{kind => remaining}, available: total}]`
+  in battlefield order.
+  """
   def candidates(
         state,
         player_id,
@@ -43,6 +59,10 @@ defmodule Preme.Stack.CounterRemoval do
     |> Enum.flat_map(&counter_removal_candidate(&1, lookup))
   end
 
+  @doc """
+  Aggregates `%Preme.Events.RemoveCounter{}` events in `cost_events` into a
+  `%{{object_id, kind} => total_amount}` map of counters already reserved.
+  """
   def already_removed(cost_events) do
     Enum.reduce(cost_events, %{}, fn
       %Events.RemoveCounter{object_id: oid, kind: k, amount: amt}, acc ->
@@ -89,10 +109,24 @@ defmodule Preme.Stack.CounterRemoval do
     end)
   end
 
+  @doc """
+  Validates a player-submitted counter-removal `allocation` against
+  `candidates` and `kind`. See `Preme.Stack.CounterPlan.validate/3`.
+  """
   defdelegate validate(allocation, candidates, kind), to: Preme.Stack.CounterPlan
+
+  # Delegates bucket construction to `Preme.Stack.CounterPlan.buckets/2`.
+  @doc false
   defdelegate buckets(candidates), to: Preme.Stack.CounterPlan
+
+  @doc false
   defdelegate buckets(candidates, capacities), to: Preme.Stack.CounterPlan
 
+  @doc """
+  Compiles a list of `{:remove_counters_among, pred, kind, n}` cost elements
+  into a `Preme.Stack.CounterPlan.t()` against the current board and
+  `already_removed` reservations.
+  """
   def flow_inputs(state, player_id, source_oid, rc_costs, already_removed, chars_map) do
     offers =
       for {:remove_counters_among, pred, kind, n} <- rc_costs do

@@ -1,8 +1,30 @@
 defmodule Preme.Stack.ManaRollback do
   @moduledoc """
-  Records mana activations and determines which ones can be reversed (CR 734.1).
-  A partial rollback replays retained mana gains and spending, consuming the same
-  classes of mana, tags and effects. The caller handles action cancellation.
+  Records mana ability activations during payment windows and executes CR 734.1
+  rollback on cancellation.
+
+  Collaborators and pipeline:
+
+    * Cost and resolution recording — `tap_gains/2`, `record_taps/2`,
+      `record_costs/4`, `deathtouch_hits/1`, `record_damage/2`, and
+      `record_batch/4` capture mana-pool, tap, counter, resource, and damage
+      metadata across `Preme.Stack` and `Preme.Effects.VM` pauses (CR 608.2g).
+    * Nested interruption splitting — `interrupt/3`, `resume/4`, and
+      `before_choice/1` partition an interrupted mana ability around nested
+      actions so each diff and mana boundary belongs to one entry in execution
+      order (called by `Preme.Prompt.PaymentResume` and
+      `Preme.Stack.Cancellation`).
+    * Entry finalization — `entry/5` classifies reversibility (CR 734.1) and
+      captures `Preme.Stack.UndoDiff.between/2` (or an `:after_state` snapshot
+      when irreversible).
+    * Rollback — `reverse/3` chooses whole-snapshot vs. selective reversal via
+      `Preme.Stack.PaymentRecovery`, plans retained indices via
+      `Preme.Stack.RollbackPlan` (validated against `Preme.Stack.ResourcePlan`,
+      `Preme.Stack.ManaReplay`, and `Preme.Stack.ObjectDependencies`), rebases
+      and undoes reversed diffs via `Preme.Stack.UndoDiff`, replays retained
+      mana pools via `Preme.Stack.ManaReplay`, and refreshes snapshots on
+      surviving entries. Action cancellation itself is owned by
+      `Preme.Stack.Cancellation`.
   """
 
   alias Preme.Events
@@ -15,6 +37,10 @@ defmodule Preme.Stack.ManaRollback do
   alias Preme.Stack.RollbackPlan
   alias Preme.Stack.UndoDiff
 
+  @doc """
+  Computes mana-pool gains produced between `before_s` and `after_taps` during
+  tap costs (before any initial mana spend runs).
+  """
   def tap_gains(nil, _after_taps), do: []
 
   def tap_gains(before_s, after_taps) do
@@ -23,13 +49,25 @@ defmodule Preme.Stack.ManaRollback do
     gains
   end
 
-  # Two activations can each set the same flag before the next SBA.
-  # Only the first changes its value, but either hit is sufficient (CR 704.5h).
+  @doc """
+  Returns object IDs dealt deathtouch damage in `events` (CR 704.5h).
+
+  Recorded on every hit even when the flag was already set, so
+  `Preme.Stack.UndoDiff.transfer_damage/2` can hand off the undo entry if an
+  earlier hit is reversed before the next state-based action check.
+  """
   def deathtouch_hits(events) do
     for %Events.DealDamage{target: {:object, id}, deathtouch?: true} <- events, do: id
   end
 
-  # Record even repeated hits. Only the first one appears in a set diff.
+  @doc """
+  Appends positive `{source_id, target_id}` object-damage pairs from `events`
+  to `log[:damage_pairs]`.
+
+  Tracks repeated hits (which do not appear in a set diff of
+  `TurnHistory.damage_dealt_this_turn`) so `Preme.Stack.UndoDiff.transfer_damage/2`
+  can transfer ownership when the first hit is reversed.
+  """
   def record_damage(log, events) do
     for %Events.DealDamage{source_id: src, target: {:object, target}, amount: amount} <- events,
         is_integer(src) and is_integer(target) and is_integer(amount) and amount > 0,
@@ -44,8 +82,16 @@ defmodule Preme.Stack.ManaRollback do
     end
   end
 
-  # A payment during resolution separates gains before the spend from
-  # gains after it. Keep those boundaries across VM pauses (CR 608.2g).
+  @doc """
+  Updates mana-ability completion context `fin` after a `Preme.Effects.VM`
+  event batch finishes.
+
+  Records life/energy requirements, deathtouch hits, and damage pairs. Whenever
+  `events` includes `%Preme.Events.SpendMana{}` (CR 608.2g), splits mana gains
+  before the spend from gains after it by prepending `{gains, spends}` onto
+  `fin[:resolution_payments]`, advancing `fin[:after_cost_pools]`, and marking
+  `:effect_non_reversible?` if mana decreased unexpectedly beforehand.
+  """
   def record_batch(fin, before_players, state, events) do
     requirements =
       PaymentResources.record(
@@ -77,9 +123,15 @@ defmodule Preme.Stack.ManaRollback do
     end
   end
 
-  # The interrupted ability can change the board both before and after a
-  # nested activation. Split at that boundary, so each diff and each mana
-  # change belongs to exactly one activation, in execution order.
+  @doc """
+  Splits an in-progress mana ability's completion context `fin` when a nested
+  action interrupts it at `prompt_id`.
+
+  Seals the work done so far into a `:prefix_of` entry (grouped by `group`),
+  prepends it to `fin.mana_abilities_activated`, propagates irreversibility to
+  `:self_cost_non_reversible?`, and resets per-segment accumulators so each
+  diff and mana transition belongs to exactly one chunk in execution order.
+  """
   def interrupt(fin, state, prompt_id) do
     group = Map.get(fin, :group, prompt_id)
     part = entry(state, fin.object_id, fin.ability_id, fin, [])
@@ -98,6 +150,13 @@ defmodule Preme.Stack.ManaRollback do
     |> Map.delete(:damage_pairs)
   end
 
+  @doc """
+  Resumes an interrupted mana ability's completion context `fin` after nested
+  child activations (`children`, newest-first) complete on `state`.
+
+  Rebases `before_self_state` and `after_cost_pools` to `state`, prepends
+  `children`, and propagates `irreversible?` to `:nested_non_reversible?`.
+  """
   def resume(fin, state, children, irreversible?) do
     %{
       fin
@@ -108,6 +167,14 @@ defmodule Preme.Stack.ManaRollback do
     }
   end
 
+  @doc """
+  Undoes an interrupted mana ability's own `:prefix_of` parts when its choice
+  prompt is cancelled (CR 734.1), returning `{state_before_own_costs, children}`.
+
+  Nested child activations remain in `children` (with cleared `:after_state`
+  snapshots) so `Preme.Stack.Cancellation.cancel_mana_choice/3` can roll them
+  back under normal retention rules.
+  """
   def before_choice(%{group: group} = fin) do
     own_part? = &(Map.get(&1, :prefix_of) == group)
 
@@ -118,6 +185,15 @@ defmodule Preme.Stack.ManaRollback do
 
   def before_choice(fin), do: {fin.before_self_state, fin.mana_abilities_activated}
 
+  @doc """
+  Builds a finalized rollback log entry for a completed mana ability (or prefix
+  segment) transitioning from `fin_ctx.before_self_state` to `state`.
+
+  Evaluates CR 734.1 reversibility (checking cost/effect flags, emitted events,
+  library/RNG mutations, and unexpected mana decreases). Stores an
+  `Preme.Stack.UndoDiff` when reversible, or saves `state` as `:after_state`
+  when irreversible.
+  """
   def entry(state, object_id, ability_id, fin_ctx, events) do
     before_s = fin_ctx.before_self_state
 
@@ -163,6 +239,8 @@ defmodule Preme.Stack.ManaRollback do
 
   defp activation_id(_), do: nil
 
+  # Emit one public cancellation entry per grouped activation (from its final
+  # record), omitting internal `:prefix_of` split segments.
   defp public_reversed_entry(%{prefix_of: _}), do: []
 
   defp public_reversed_entry(%{object_id: oid, ability_id: ab_id} = entry) do
@@ -175,8 +253,13 @@ defmodule Preme.Stack.ManaRollback do
   end
 
   @doc """
-  Returns the restored state, reversed activations in chronological order and
-  retained entries newest first, as expected by the enclosing payment prompt.
+  Executes CR 734.1 mana-activation rollback for a cancelled action.
+
+  Returns `{:full_rollback | :partial_rollback, restored_state, reversed_public, kept_newest_first}`:
+    * `reversed_public` — chronologically ordered summary maps of reversed
+      activations for `%Preme.Events.ActionCancelled{}`.
+    * `kept_newest_first` — surviving log entries ordered newest-first, matching
+      the format expected by enclosing payment prompts.
   """
   def reverse(state, pre_state, ctx) do
     activated = Map.get(ctx, :mana_abilities_activated, [])
@@ -197,7 +280,8 @@ defmodule Preme.Stack.ManaRollback do
 
   defp partial_reverse(state, pre_state, chron, keep) do
     indexed = Enum.with_index(chron)
-    # A snapshot taken inside a parent includes its unfinished prefix.
+    # A snapshot taken inside an interrupted parent includes its unfinished
+    # prefix; fall back to diff-based reversal on `state` whenever prefixes exist.
     {base_state, snapshot_idx} =
       if Enum.any?(chron, &Map.has_key?(&1, :prefix_of)),
         do: {state, nil},
@@ -282,6 +366,7 @@ defmodule Preme.Stack.ManaRollback do
         case rec do
           {_oid, _entry, new_oid, _zone} when is_integer(new_oid) -> new_oid
           {oid, _entry, nil, _zone} -> oid
+          # Backwards-compatible 3-tuple shape from older serialized diffs.
           {oid, _entry, _zone} -> oid
         end
       end
@@ -330,9 +415,10 @@ defmodule Preme.Stack.ManaRollback do
     {restore_legacy_departures(restored, newest_first), Enum.reverse(kept)}
   end
 
-  # Cycle 35 prompts recorded only the first departure per controller.
-  # If that one was reversed, a retained activation's own LKI can still
-  # establish revolt. Never infer it from unrelated objects in the game.
+  # Legacy serialized prompts recorded permanent departures as a set (only the
+  # first departure per controller). If that departure is reversed, a retained
+  # activation's own LKI can still establish that a permanent left the
+  # battlefield this turn without inferring it from unrelated game objects.
   defp restore_legacy_departures(state, entries) do
     retained =
       for {%{undo_diff: %{history_diff: diff, added_lki: ids}}, false} <- entries,
@@ -404,11 +490,14 @@ defmodule Preme.Stack.ManaRollback do
       end)
   end
 
-  # Keep the cost boundary even when resolution immediately undoes a tap
-  # or restores a counter. Net changes still capture uses during resolution.
-  # Taps run before sacrifice. Capture the actual transitions now, before
-  # the object leaves or a graveyard order prompt consumes the event list.
-  # Only an enclosing payment consumes the activation rollback log.
+  @doc """
+  Records permanent IDs that transitioned from untapped to tapped in `events`
+  on `context[:cost_taps]`.
+
+  Captured immediately after tap costs run — before sacrifice costs remove the
+  object or a CR 404.3 graveyard-order prompt consumes the event list. No-op
+  outside an enclosing payment prompt (`mode: :priority`).
+  """
   def record_taps(%{mode: :priority} = context, _events), do: context
 
   def record_taps(context, events) do
@@ -420,6 +509,14 @@ defmodule Preme.Stack.ManaRollback do
     if MapSet.size(ids) == 0, do: context, else: Map.put(context, :cost_taps, ids)
   end
 
+  @doc """
+  Records cost-phase tap and counter-removal dependency markers on
+  `fin[:cost_markers]`.
+
+  Preserves the cost boundary even if resolution immediately untaps the
+  permanent or restores the removed counters; net diffs at `entry/5` still
+  capture additional uses occurring during resolution.
+  """
   def record_costs(fin, after_costs, events, cost_context \\ %{}) do
     initial = {Map.get(cost_context, :cost_taps, MapSet.new()), MapSet.new()}
     {taps, removed} = compute_dependency_markers(fin.before_self_state, after_costs, initial)

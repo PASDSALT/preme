@@ -1,16 +1,28 @@
 defmodule Preme.Stack.PaymentResources do
   @moduledoc """
-  Life and energy dependencies of mana activations (CR 119.4, 107.14, 734.1).
+  Life and energy resource accounting for mana activations during CR 734.1
+  partial rollback (CR 119.4, CR 107.14).
 
-  For each payment, subtract gains already received in this part of the
-  activation and include prior spending. The largest such requirement is
-  the minimum starting balance that makes all its payments possible. A
-  subsequent refund changes the net balance but cannot lower this minimum.
+  Bridges `Preme.GameState` and `Preme.Events` with the pure balance planner in
+  `Preme.Stack.ResourcePlan`, called by `Preme.Stack` and
+  `Preme.Stack.ManaRollback`.
+
+  For each life or energy payment within an activation part, the required
+  starting balance is computed as `initial_balance - post_payment_balance`,
+  which automatically credits earlier gains and charges earlier spending in the
+  same part. Retaining the maximum across all payments yields the minimum
+  starting balance that keeps every payment legal; a later refund adjusts the
+  net delta in `changes/2` without lowering that watermark.
   """
 
   alias Preme.Events
   alias Preme.Stack.ResourcePlan
 
+  @doc """
+  Updates `requirements` with minimum starting life and energy balances derived
+  from `events`, measured relative to `initial` (and `after_batch` for energy
+  counter removals).
+  """
   def record(requirements, initial, after_batch, events) do
     Enum.reduce(events, requirements, fn
       %Events.LifeChange{reason: :cost, player_id: pid, delta: delta, new_life: left}, acc
@@ -29,6 +41,10 @@ defmodule Preme.Stack.PaymentResources do
     end)
   end
 
+  @doc """
+  Returns a map of non-zero net `{player_id, :life | :energy} => delta` changes
+  between `before` (or `nil`, returning `%{}`) and `state`.
+  """
   def changes(nil, _state), do: %{}
 
   def changes(before, state) do
@@ -45,8 +61,13 @@ defmodule Preme.Stack.PaymentResources do
 
   defp energy(player), do: Map.get(player.counters, "energy", 0)
 
+  @doc """
+  Returns `true` if the retained subset `kept` of `entries` satisfies all
+  recorded life and energy requirements starting from `state`.
+  """
   def payable?(state, entries, kept), do: ResourcePlan.payable?(balances(state), entries, kept)
 
+  @doc "Extracts starting `{player_id, :life | :energy} => balance` totals from `state`."
   def balances(state) do
     Enum.reduce(state.players, %{}, fn {pid, p}, acc ->
       acc |> Map.put({pid, :life}, p.life) |> Map.put({pid, :energy}, energy(p))

@@ -1,7 +1,28 @@
 defmodule Preme.CostLimits do
   @moduledoc """
-  Duplicate limits in diagnostic order. Text accepts a subset of executable
-  forms. At spell lock only the random discard limit spans multiple lines.
+  Duplicate cost-clause checks evaluated in deterministic diagnostic order.
+
+  Shared across three validation boundaries that accept different subsets of
+  cost tuples:
+
+  - `:text` — rules-text cost parsing (`Preme.Templates.Slots`), enforcing
+    single-occurrence limits on text-parsed cost forms.
+  - `:ir` — IR validation (`Preme.IR.Validator`), enforcing duplicate limits on
+    executable cost lists (activated abilities, spell costs, ward costs, and
+    optional costs).
+  - `:locked` — spell and ability cost lock (`Preme.Stack`,
+    `Preme.Stack.CostFeasibility`), where additional costs from separate sources
+    may legitimately combine and only duplicate random-discard clauses are
+    rejected across merged cost lines.
+  """
+
+  @doc """
+  Checks `costs` for disallowed duplicate cost clauses under `context`
+  (`:text`, `:ir`, or `:locked`).
+
+  Returns `:ok` when `costs` has fewer than two elements or satisfies every rule
+  applicable to `context`. Otherwise returns `{:error, {reason, costs}}` for the
+  first violated check in canonical diagnostic order.
   """
   @spec check(list(), :text | :ir | :locked) :: :ok | {:error, {atom(), list()}}
   def check([_, _ | _] = costs, context) do
@@ -16,6 +37,9 @@ defmodule Preme.CostLimits do
   defp applies?(:both, context), do: context in [:text, :ir]
   defp applies?(scope, context), do: scope == context
 
+  # Scope tags: `:all` applies in `:text`, `:ir`, and `:locked`; `:both` applies in
+  # `:text` and `:ir`; `:text` and `:ir` apply only to their respective stage.
+  # Ordering defines which diagnostic wins when multiple duplicate kinds appear.
   defp checks do
     [
       {:both, :duplicate_tap_cost, &(&1 == :tap)},

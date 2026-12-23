@@ -1,8 +1,13 @@
 defmodule Preme.Stack.SpellPayment do
   @moduledoc """
-  Validates an explicit spell payment against the locked cost and current resources.
-  Convoke, improvise and delve select deferred cost events. Stack owns the actual
-  transition and commits those events only after the remaining costs are selected.
+  Cost-helper discovery and explicit payment validation for spell casting
+  (CR 601.2h), covering convoke (CR 702.51), improvise (CR 702.126), and delve
+  (CR 702.66).
+
+  Invoked by `Preme.Stack`, `Preme.Stack.CastCost`, and
+  `Preme.Prompt.PaymentResume`. Helper payments produce deferred cost events
+  (permanent taps and graveyard exiles) stored on `cast_ctx.selected_cost_events`
+  so `Preme.Stack` commits them only after all remaining costs are selected.
   """
 
   alias Preme.Characteristics
@@ -12,7 +17,11 @@ defmodule Preme.Stack.SpellPayment do
   alias Preme.Layers
   alias Preme.ManaPool
 
-  @doc "CR 702.51, 702.126, 702.66: offer the same objects accepted by payment."
+  @doc """
+  CR 702.51, CR 702.126, CR 702.66: Computes keyword flags and eligible
+  candidate object IDs for a spell's `:pay_mana` prompt so the offered objects
+  match what `validate/6` accepts.
+  """
   def helper_options(state, player_id, spell_id, chars) do
     keywords =
       case Map.get(chars, spell_id) do
@@ -44,6 +53,16 @@ defmodule Preme.Stack.SpellPayment do
   defp candidates(true, state, eligible?), do: Enum.filter(state.zones.battlefield, eligible?)
   defp candidates(false, _, _), do: []
 
+  @doc """
+  Validates an explicit `%{pay: allocation}` spell payment answer (with
+  optional `:convoke`, `:improvise`, and `:delve` object-ID lists) against
+  `ctx.cost` and `pool`.
+
+  Returns `{:ok, %{allocation: map | nil, tags: term, units: term, context: map, convoked_by: list}}`
+  or `{:error, reason}`. When cost helpers are present, deferred tap and exile
+  events plus delve exclusions and `:convoked_by` are merged into
+  `ctx.cast_ctx`, and `allocation` is `nil` if helpers cover the entire cost.
+  """
   def validate(state, player_id, pool, ctx, %{pay: allocation} = answer, mana_opts) do
     helpers =
       {Map.get(answer, :convoke, []), Map.get(answer, :improvise, []),
@@ -179,6 +198,13 @@ defmodule Preme.Stack.SpellPayment do
     if length(Enum.uniq(oids)) == length(oids), do: :ok, else: {:error, err}
   end
 
+  @doc """
+  Validates requested cost helpers when a spell's locked total mana cost is
+  zero (`Preme.ManaCost.zero?/1`).
+
+  Returns `:ok` when no helpers are requested; otherwise reports any missing
+  keyword error before returning `{:error, :invalid_cost_helper_payment}`.
+  """
   def validate_zero_cost(_spell_chars, []), do: :ok
 
   def validate_zero_cost(spell_chars, requested_helpers) do
@@ -260,6 +286,8 @@ defmodule Preme.Stack.SpellPayment do
     end
   end
 
+  # Upper-bounds snow mana available inside `alloc_totals` for `CostSolver` by
+  # excluding units explicitly pinned to non-snow mana.
   defp effective_snow_in_helper_allocation(alloc_totals, usable_snow, pinned) do
     pinned_nonsnow =
       Enum.reduce(pinned, %{}, fn

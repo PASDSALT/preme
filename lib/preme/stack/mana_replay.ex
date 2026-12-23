@@ -1,14 +1,34 @@
 defmodule Preme.Stack.ManaReplay do
   @moduledoc """
-  Replay mana from a chronological activation log without running effects
-  or choosing new units. Tap gains precede the initial payment. Each
-  resolution payment is preceded by its own gains. Only after the last
-  spend may the remaining effect gains be used.
+  Deterministic mana-pool replay for partial CR 734.1 rollback, invoked by
+  `Preme.Stack.ManaRollback`.
+
+  Replays mana gains and spends directly from a chronological activation log
+  without re-running effects or substituting different mana units. Within each
+  retained activation entry, replay enforces four ordered stages:
+
+    1. Tap-cost mana gains (`:tap_mana_gains`) are added before the initial
+       cost payment.
+    2. The initial cost spend (`:mana_spend`) is applied.
+    3. Each resolution-time `{gains, spends}` pair (`:resolution_payments`)
+       adds the mana produced before that payment and then applies its spends
+       (CR 608.2g).
+    4. Remaining post-spend gains (`:effect_mana_gains`) are added only after
+       all spends in the entry succeed, so later gains cannot retroactively fund
+       earlier spends.
   """
   alias Preme.{Events, ManaPool, ManaCost}
 
+  @doc "Extracts a `%{player_id => Preme.ManaPool.t()}` snapshot from `players`."
   def pools(players), do: Map.new(players, fn {pid, p} -> {pid, p.mana_pool} end)
 
+  @doc """
+  Replays the entries in chronological log `chron` whose 0-based indices belong
+  to `kept_indices`, starting from `init_pools`.
+
+  Returns `{:ok, final_pools}` if every retained spend succeeds with its exact
+  recorded units, tags, and on-spend effects, or `:error` if any spend fails.
+  """
   def replay(init_pools, chron, kept_indices) do
     chron
     |> Enum.with_index()
@@ -33,6 +53,7 @@ defmodule Preme.Stack.ManaReplay do
 
     case result do
       {:ok, paid} ->
+        # Only expose post-spend effect mana after every spend in this entry succeeds.
         next = add_gains(paid, Map.get(entry, :effect_mana_gains, []))
         {:cont, {:ok, next}}
 
@@ -41,6 +62,11 @@ defmodule Preme.Stack.ManaReplay do
     end
   end
 
+  @doc """
+  Applies a sequence of spend records (`nil`, `%Preme.Events.SpendMana{}`, or
+  legacy serialized spend maps) to `pools`, halting with `:error` on the first
+  unsatisfied spend.
+  """
   def spend(pools, spends) do
     Enum.reduce_while(spends, {:ok, pools}, fn spend, {:ok, acc} ->
       spend_one(acc, spend) |> continue_replay()
@@ -74,7 +100,8 @@ defmodule Preme.Stack.ManaReplay do
     end
   end
 
-  # Saved activations predating exact unit records.
+  # Legacy serialized activations predating exact unit lists; fall back to
+  # tracked spending and verify that both spent tags and spent effects match.
   defp spend_one(
          pools,
          %{
@@ -109,6 +136,16 @@ defmodule Preme.Stack.ManaReplay do
     end
   end
 
+  @doc """
+  Diffs `before_pools` (or `nil`) against `after_players`, returning
+  `{gains, decreased?}`.
+
+  Each element of `gains` records positive mana-type count increases and added
+  tracked units for one player (`%{player_id: pid, counts: map, units: list}`).
+  `decreased?` is `true` if any mana count fell or any unit disappeared, which
+  `Preme.Stack.ManaRollback` uses to flag unexpected non-spend mana loss as
+  non-reversible.
+  """
   def gains(nil, _after_players), do: {[], false}
 
   def gains(before_pools, after_players) do

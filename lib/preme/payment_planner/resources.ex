@@ -1,7 +1,15 @@
 defmodule Preme.PaymentPlanner.Resources do
   @moduledoc """
-  Isolate a failed non-mana demand in the current window. A rejection of a
-  proposed plan alone proves nothing about another order of activations.
+  Non-mana cost failure diagnosis and repair-action narrowing for
+  `Preme.PaymentPlanner.Search`.
+
+  During a CR 601.2g payment window, rejecting one proposed plan does not prove
+  impossibility under another activation order. When non-mana costs remain
+  unpaid (`spec.remaining_costs`), this module identifies whether those costs
+  are provably `:unrepairable` or which missing resource (`:life`, `:energy`,
+  `:counters`, `:hand`, `:graveyard`, or `:battlefield`) an activation must
+  replenish, then narrows search branching to abilities capable of affecting
+  that resource.
   """
 
   alias Preme.Effects.OptionalPayment
@@ -12,6 +20,20 @@ defmodule Preme.PaymentPlanner.Resources do
   alias Preme.Stack.ActivationCost
   alias Preme.Stack.CostFeasibility
 
+  @doc """
+  Diagnoses whether the remaining non-mana costs in `node.spec.remaining_costs`
+  are currently failing.
+
+  Returns:
+
+    * `nil` — no remaining non-mana costs fail (or none can be isolated).
+    * `:unrepairable` — only pure mana taps remain in `actions`, no static
+      ability, continuous effect, or remaining cost inspects `:tapped`, and the
+      remaining non-mana costs already fail (CR 601.2g).
+    * a resource atom (`:life`, `:energy`, `:counters`, `:hand`, `:graveyard`,
+      or `:battlefield`) — the first grouped resource demand that currently
+      fails.
+  """
   def missing(%{spec: %{remaining_costs: []}}, _), do: nil
 
   def missing(node, actions) do
@@ -111,6 +133,16 @@ defmodule Preme.PaymentPlanner.Resources do
     end
   end
 
+  @doc """
+  Filters or orders candidate `actions` to prioritize mana abilities whose cost
+  or effect can replenish `resource`.
+
+  When `Preme.PaymentPlanner.Independence.stable_inventory?/4` holds, restricts
+  branching to abilities that can affect `resource` — unless any such ability is
+  conditional or non-tap (and may itself need an enabler), in which case the
+  remaining actions are appended after the direct repairs. Returns `actions`
+  unchanged when the inventory is not stable.
+  """
   def repairs(node, actions, resource) do
     if Independence.stable_inventory?(
          node.state,

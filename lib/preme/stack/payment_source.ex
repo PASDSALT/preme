@@ -1,11 +1,26 @@
 defmodule Preme.Stack.PaymentSource do
   @moduledoc """
-  What must remain of an ability's source after mana abilities have run?
-  A self cost in hand or graveyard requires the object to exist. A battlefield
-  self cost also requires control. Otherwise last known information suffices.
+  Classifies what must remain true of an activated ability's source object
+  after the CR 601.2g mana-ability window before paying remaining costs.
+
+  Called by `Preme.Stack.ActivationCost` and `Preme.PaymentConstraints`:
+
+    * `:controlled` — the source must still be on the battlefield under the
+      activating player's control (self tap, sacrifice, exile, bounce, counter,
+      or loyalty costs).
+    * `:present` — the source must still exist in its zone (hand/graveyard self
+      costs such as discarding, revealing from hand, or exiling from graveyard).
+    * `:last_known` — no live source object is required; last-known information
+      suffices (CR 113.7a).
   """
+
+  @typedoc "Strictest source-liveness requirement across an ability's cost elements."
   @type requirement :: :last_known | :present | :controlled
 
+  @doc """
+  Returns the strictest `t:requirement/0` needed across `costs`
+  (`:controlled` > `:present` > `:last_known`).
+  """
   @spec requirement([term()]) :: requirement()
   def requirement(costs) do
     Enum.reduce_while(costs, :last_known, fn cost, prior ->

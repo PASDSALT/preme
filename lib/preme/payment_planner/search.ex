@@ -1,9 +1,19 @@
 defmodule Preme.PaymentPlanner.Search do
   @moduledoc """
-  Bounded search of real CR 601.2g transitions. A node is a return to the
-  original window. Inner answers are recorded in order for activation replay.
-  Work and visited states are threaded through alternatives, never saved in
-  the game. A cutoff is evidence of uncertainty only.
+  Bounded backtracking search over real CR 601.2g mana-ability transitions for
+  `Preme.PaymentPlanner`.
+
+  Invoked when the initial flow solve cannot produce an engine-verified payment
+  (for example, set-aside non-self-only mana abilities, battlefield-altering
+  sources, interactive costs, nested CR 605.3c mana payments, helper
+  combinations under `:all_sources`, or post-payment `:continue` checks).
+
+  Each search node represents a return to the original outer payment prompt.
+  Inner-prompt answers are recorded in order for deterministic activation
+  replay. The work budget and visited-state set are threaded explicitly through
+  alternatives and never persisted into `Preme.GameState`. Any search cutoff
+  (work budget, depth cap, inner-prompt cap, or unsupported inner prompt)
+  produces `{:unknown, _}` rather than a false proof of impossibility.
   """
 
   alias Preme.Engine
@@ -25,6 +35,10 @@ defmodule Preme.PaymentPlanner.Search do
   @no {:no, :cannot_pay, :branch}
   @unknown {:unknown, :set_aside_sources}
 
+  @doc """
+  Initializes the threaded search work map for `:plan` or `:feasibility`
+  queries, defaulting `:search_budget` to `#{@limit}`.
+  """
   def work(opts, purpose),
     do: %{
       purpose: purpose,
@@ -32,6 +46,15 @@ defmodule Preme.PaymentPlanner.Search do
       seen: MapSet.new()
     }
 
+  @doc """
+  Applies an optional `:continue` continuation check to a verified payment
+  result, threading `work.remaining` when `:continue` has arity 2.
+
+  Translates `:yes` to the verified payment, `:no` to
+  `{:error, :unpayable_cost}`, and `:unknown` to
+  `{:error, {:unsure, :verification_failed}}`. Non-`{:ok, _, _}` inputs pass
+  through unchanged.
+  """
   def assess({:ok, _, after_pay} = paid, opts, work) do
     {answer, remaining} =
       case opts[:continue] do
@@ -52,6 +75,14 @@ defmodule Preme.PaymentPlanner.Search do
 
   def assess(error, _, work), do: {error, work}
 
+  @doc """
+  Resolves a payment query starting from the initial flow-solver outcome
+  `initial`, searching real engine transitions when needed.
+
+  Returns `{answer, catalog, remaining_budget}`. On `:plan` queries, when
+  search added steps or the plan came from the heuristic fallback solver,
+  greedily prunes any activation whose deletion still verifies on replay.
+  """
   def resolve(state, spec, cat, initial, opts, work) do
     policy = Keyword.get(opts, :sources, :auto)
 

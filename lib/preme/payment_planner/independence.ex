@@ -1,15 +1,29 @@
 defmodule Preme.PaymentPlanner.Independence do
   @moduledoc """
-  Detect dependencies between activation observations. Flow can propose a
-  verified plan in their presence, but a shortage needs further evidence.
+  Static dependency analysis over probed mana abilities and board state for
+  `Preme.PaymentPlanner`, `Preme.PaymentPlanner.Capacity`,
+  `Preme.PaymentPlanner.Prober`, and `Preme.PaymentPlanner.Resources`.
+
+  The flow solver can still propose and engine-verify a payment plan when
+  mana abilities interact, but proving impossibility (`:cannot_pay`,
+  shortage pruning) or exact `max_payable_x` bounds requires verifying that
+  activations cannot reveal new abilities or alter other abilities' conditions
+  and yields.
   """
 
   alias Preme.Characteristics
   alias Preme.Zones
 
-  # This check complements the individual source checks. A departure
-  # can expose an ability absent from the original inventory.
-  # A layer change or replacement could invalidate that argument.
+  @doc """
+  Returns `true` when activating probed abilities in `entries` cannot expose a
+  new mana ability or alter convoke/improvise/delve availability.
+
+  Complements per-source checks: requires no active CR 610.3 exile links,
+  replacement effects, delayed triggers, or continuous effects, and checks that
+  every battlefield permanent (plus cards in `pid`'s hand if any entry discards)
+  carries only abilities that cannot create new mana sources or helper keywords
+  on departure.
+  """
   def stable_inventory?(state, pid, snapshot, entries) do
     ids = Zones.ids(state, :battlefield)
 
@@ -55,6 +69,13 @@ defmodule Preme.PaymentPlanner.Independence do
 
   defp stable_modification?({layer, _}), do: layer in [:layer7b, :layer7c, :layer7d]
 
+  @doc """
+  Refines `cat.set_aside_abilities` after probing completes.
+
+  Clears all set-aside entries when every probed ability is unavailable, and
+  drops abilities blocked only by an invariant battlefield condition when every
+  available ability is a safe tap that cannot alter battlefield state.
+  """
   def unresolved(cat) do
     entries = Map.values(cat.entries)
 
@@ -79,8 +100,15 @@ defmodule Preme.PaymentPlanner.Independence do
       Enum.all?(entry.outcomes, & &1.auto_eligible?)
   end
 
-  # A safe observation alone does not rule out a conditional side effect
-  # after another activation. Require direct production for this proof.
+  @doc """
+  Returns `true` if `entry` is a complete, non-empty, auto-eligible `[:tap]`
+  ability whose effect is a direct constant-amount `:add_mana` or
+  `:add_mana_choice`.
+
+  A single safe observation does not rule out a conditional side effect after
+  another activation, so direct constant production is required before treating
+  the ability as a pure mana tap.
+  """
   def pure_mana_tap?(entry) do
     entry.outcomes != [] and safe_tap?(entry) and constant?(entry.ability.effect, false)
   end
@@ -90,6 +118,14 @@ defmodule Preme.PaymentPlanner.Independence do
     entry.blocked? and not is_nil(condition) and invariant?(condition, false)
   end
 
+  @doc """
+  Returns the `MapSet` of object IDs whose relevant mana abilities under
+  `policy` have activation conditions or production amounts that could change
+  when another relevant ability is activated.
+
+  Returns an empty set when fewer than two relevant entries exist or all
+  relevant entries are currently unavailable.
+  """
   def unstable(cat, policy) do
     entries = Enum.filter(cat.entries, fn {_, e} -> relevant?(e, policy) end)
 
@@ -137,6 +173,12 @@ defmodule Preme.PaymentPlanner.Independence do
 
   defp invariant?(_, _), do: false
 
+  @doc """
+  Returns `true` if `pred` inspects only immutable/static object classifications
+  (`:type`, `:subtype`, `:controller`, `:any`, `:card`, `:permanent`,
+  `:creature`, `:other`, and `:and`/`:or` combinations) and therefore remains
+  invariant under pure taps.
+  """
   def fixed_predicate?({op, parts}) when op in [:and, :or],
     do: Enum.all?(parts, &fixed_predicate?/1)
 

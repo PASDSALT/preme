@@ -1,8 +1,19 @@
 defmodule Preme.Stack.ActivationCost do
   @moduledoc """
-  Validates activation costs for ordinary and mana abilities (CR 602 and 605).
-  The first failing element in ability order determines the error. Only after
-  every element passes do we check whether they can all be paid together.
+  Validates activation costs for ordinary activated abilities (CR 602.2b) and
+  mana abilities (CR 605.3a), and resolves the ability's source object across
+  mana-ability windows and prompt refreshes.
+
+  Called by `Preme.Stack` (during legal-action prefiltering, activation
+  announcement, and post-mana revalidation) and `Preme.PaymentPlanner.Resources`.
+
+  Validation runs in two stages:
+
+    1. Each cost element is checked individually in printed ability order so the
+       first failing element determines the returned error reason.
+    2. Once every element passes individually, `Preme.Stack.CostFeasibility.activation/6`
+       verifies that all non-mana cost elements can be paid simultaneously without
+       resource conflicts.
   """
 
   alias Preme.Characteristics
@@ -13,7 +24,18 @@ defmodule Preme.Stack.ActivationCost do
   alias Preme.Stack.PaymentSource
   alias Preme.Zones
 
-  @doc "Fetch the source for post-mana costs and for a refreshed payment question."
+  @doc """
+  Fetches the source object and its effective characteristics for post-mana
+  cost payment or when refreshing an open payment prompt.
+
+  Uses `Preme.Stack.PaymentSource.requirement/1` to determine whether the
+  ability's cost still requires control (`:controlled`), mere zone presence
+  (`:present`), or only last-known information (`:last_known`) if a mana
+  ability already caused the source to leave its zone.
+
+  Returns `{:ok, object_or_lki, characteristics}`, `{:error, :not_controller}`,
+  or `{:error, {:unknown_object, id}}`.
+  """
   def fetch_source(state, pid, id, ability) do
     requirement = PaymentSource.requirement(Map.get(ability, :cost, []))
 
@@ -31,6 +53,18 @@ defmodule Preme.Stack.ActivationCost do
     end
   end
 
+  @doc """
+  Validates `ability`'s cost list for `player_id` activating `obj` (with
+  effective `chars`), first element-by-element in printed order and then
+  jointly via `Preme.Stack.CostFeasibility.activation/6`.
+
+  Mana affordability is not checked here because mana abilities may be
+  activated during payment (CR 602.2b, CR 601.2g); however, `{:mana, :card_mana_cost}`
+  verifies that the source actually has a mana cost. Accepts an optional
+  precomputed `chars_map`, defaulting to `Preme.Characteristics.all/1`.
+
+  Returns `:ok` or `{:error, reason}`.
+  """
   def validate(state, player_id, obj, chars, %{cost: cost} = ability, chars_map \\ nil)
       when is_list(cost) do
     chars_map = chars_map || Characteristics.all(state)
@@ -50,7 +84,14 @@ defmodule Preme.Stack.ActivationCost do
     end
   end
 
-  @doc "The prefilter checks the tap symbol early. Payment checks it in printed order."
+  @doc """
+  Fast prefilter check for the `:tap` cost symbol used during legal-action
+  discovery.
+
+  Returns `{:error, :already_tapped}` when `:tap` is in `cost` and `obj` is
+  already tapped, or `:ok` otherwise. Full payment validation via `validate/6`
+  checks `:tap` in printed cost order instead.
+  """
   def check_tap(obj, cost) do
     if :tap in cost, do: check_element(:tap, %{obj: obj}), else: :ok
   end
@@ -68,8 +109,8 @@ defmodule Preme.Stack.ActivationCost do
     if obj.tapped?, do: {:error, :already_tapped}, else: :ok
   end
 
-  # CR 701.26a: "Tap [grantor]" requires only that the grantor permanent be on the
-  # battlefield and untapped (not that the activating player controls it).
+  # CR 701.26a: Tapping a granting permanent requires only that the grantor be
+  # on the battlefield and untapped, regardless of who controls it.
   defp check_element({:tap_object, :grantor}, %{state: state, ability: ability}) do
     from_oid = Map.get(ability, :from_object_id)
 
@@ -85,8 +126,9 @@ defmodule Preme.Stack.ActivationCost do
     end
   end
 
-  # CR 701.26a / CR 302.6 / CR 118.3: Tap N untapped permanents matching `pred` controlled
-  # by the activating player (summoning sickness does not apply; self/grantor excluded if also tapped).
+  # CR 701.26a / CR 302.6 / CR 118.3: Tap `count` untapped permanents matching
+  # `pred` controlled by `player_id` (summoning sickness does not apply; self
+  # and grantor are excluded when already tapped by fixed cost elements).
   defp check_element(
          {:tap_objects, pred, count},
          %{state: state, player_id: player_id, obj: obj, ability: ability, chars_map: chars_map}
@@ -97,8 +139,9 @@ defmodule Preme.Stack.ActivationCost do
     require_count(CostCandidates.tap(state, player_id, obj, pred, excluded, chars_map), count)
   end
 
-  # CR 702.122a: Crew N — tap any number of other untapped creatures you control with
-  # total power N or greater (summoning sickness does not apply).
+  # CR 702.122a: Crew `n` requires any number of other untapped creatures
+  # controlled by `player_id` with total power `n` or greater (summoning
+  # sickness does not apply).
   defp check_element(
          {:tap_creatures_total_power, n},
          %{state: state, player_id: player_id, obj: obj, ability: ability, chars_map: chars_map}
@@ -154,6 +197,8 @@ defmodule Preme.Stack.ActivationCost do
     )
   end
 
+  # Putting counters on another permanent happens in-place before zone-leaving
+  # cost events execute, so self-leaving exclusions do not apply here.
   defp check_element(
          {:add_counters_other, pred, kind, count},
          %{state: state, player_id: player_id, obj: obj, chars_map: chars_map}

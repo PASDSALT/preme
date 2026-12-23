@@ -1,8 +1,78 @@
 defmodule Preme.Stack.UndoDiff do
   @moduledoc """
-  Captures and reverses the non-mana state changes of one mana activation.
-  The diff is stored in pending prompts. Its keys and value shapes are part
-  of the saved activation record. Mana pools are replayed by ManaRollback.
+  Captures and selectively reverses the non-mana state mutations of a single
+  mana activation (CR 734.1).
+
+  Mana-pool transitions are tracked and replayed separately by
+  `Preme.Stack.ManaReplay` and `Preme.Stack.ManaRollback`. The diff map
+  returned by `between/2` is embedded in pending prompts' activation logs, so
+  its keys and value shapes form part of the serialized prompt contract;
+  `restore/3` retains backwards-compatible handling for older serialized diff
+  shapes (3-tuple `phased_in_objects`, set-encoded `permanent_departures`,
+  partial turn-history count maps, and index-only zone positions).
+
+  ## Field-partition ratchets
+
+  `test/preme/architecture_ratchets_test.exs` enforces exhaustive, disjoint
+  field partitions so newly added struct fields cannot silently drift out of
+  rollback coverage:
+
+    * `Preme.GameState` fields are partitioned into three buckets:
+      1. *Tracked by `UndoDiff`*: `players` (life and player counters),
+         `zones`, `objects`, `phased_out`, `lki`, `pending_triggers`,
+         `in_flight_state_triggers`, `delayed_triggers`,
+         `replacement_effects`, `continuous_effects`, `turn_history`,
+         `exile_links`, `combat`, and `turn_schedule` (`extra_phases_after`).
+      2. *Caller- or rollback-managed*: `frozen_library_tops`,
+         `pending_prompt`, `suspended_prompts`, `priority_player_id`,
+         `passed_priority`, `rng`, `counters`, and `mandatory_loop_tracker`.
+      3. *Immutable or turn-frame fields*: `format_version`, `seed`, `status`,
+         `outcome`, `turn_number`, `turn_order`, `active_player_id`, `phase`,
+         `step`, and `predefined_tokens`.
+    * `Preme.GameObject` fields are partitioned into four buckets:
+      1. *Delta / specialized in-place diffing*: `tapped?`, `counters`,
+         `counter_timestamps`, `damage_marked`, `damaged_by_deathtouch?`,
+         `activations`, `attached_to`, and `linked_exiled_ids`.
+      2. *Value-diffed in place* (`@in_place_value_fields`): `controller_id`,
+         `observed_controller_id`, `controlled_since_turn_start`,
+         `control_acquired_at_upkeep`, `timestamp`, `face_down?`,
+         `active_face`, `chosen_modes`, `choices`, `base`, `stack_data`, and
+         `bestowed?`.
+      3. *Metadata value-diffed in place* (`@meta_fields`, covering every field
+         of `Preme.GameObject.Meta`): `move_reason`, `move_batch_id`,
+         `turned_face_up_batch_id`, `face_down_kind`, `on_adventure_for`,
+         `convoked_by`, `renowned?`, `dashed?`, `foretold_turn`,
+         `foretold_cost`, `plotted_turn`, `copy_base`, and `snow_mana_spent`.
+      4. *Identity or zone-move-only fields* (captured wholesale inside
+         `old_obj` on zone change/phasing): `object_id`, `entity_id`, `kind`,
+         `definition_id`, `owner_id`, `zone`, `entered_turn`,
+         `previous_object_id`, `kicked?`, and `unearthed?`.
+
+  ## Restoration and merging across retained mana activations
+
+  During partial rollback (`Preme.Stack.ManaRollback`), reversed entries are
+  applied newest-first while surviving later activations remain in execution
+  order:
+
+    * Additive deltas (life, counters, damage marked, activation counts,
+      turn-history counts, linked exile additions, extra phases, and prevention
+      shield consumption) commute, so each reversed diff subtracts only its own
+      contribution without clobbering retained activations.
+    * Overwrite and first-hit fields must be rebased onto the surviving suffix
+      before calling `restore/2`: `transfer_damage/2` hands off first-hit
+      `damage_dealt_this_turn` pairs and deathtouch flags to the earliest later
+      retained hit; `transfer_taps/2` and `transfer_field_changes/2` rebase
+      later retained writes onto this diff's pre-activation value so both
+      immediate partial restoration and any future outer cancellation stay
+      exact.
+    * Conditional guards on in-place field writes, counter timestamps, madness
+      links, and mutated continuous/trigger records avoid overwriting values
+      subsequently updated by a retained activation.
+    * CR 800.4a departure checks ensure restoration never resurrects objects,
+      phased-in permanents, triggers, or combat targets belonging to a player
+      who has since left the game.
+    * `Preme.TermIdentity.same?/2` skips unchanged subtrees by pointer identity
+      while building diffs.
   """
 
   alias Preme.CombatState
@@ -11,6 +81,12 @@ defmodule Preme.Stack.UndoDiff do
   alias Preme.TermIdentity
   alias Preme.TurnHistory
 
+  # --- Diff capture ---
+
+  @doc """
+  Computes the non-mana state diff from `before_s` to `after_s` (or returns
+  `nil` when `before_s` is `nil`).
+  """
   def between(nil, _after_s), do: nil
 
   def between(before_s, after_s) do
@@ -254,6 +330,8 @@ defmodule Preme.Stack.UndoDiff do
     end)
   end
 
+  # Value-diffed in-place `GameObject` fields; kept in sync with the
+  # GameObject field-partition ratchet in `architecture_ratchets_test.exs`.
   @in_place_value_fields [
     :controller_id,
     :observed_controller_id,
@@ -269,6 +347,8 @@ defmodule Preme.Stack.UndoDiff do
     :bestowed?
   ]
 
+  # Value-diffed `GameObject.Meta` fields; kept in sync with the Meta
+  # field-partition ratchet in `architecture_ratchets_test.exs`.
   @meta_fields [
     :move_reason,
     :move_batch_id,
@@ -602,7 +682,13 @@ defmodule Preme.Stack.UndoDiff do
     end)
   end
 
-  @doc "Undo the announcement move using the same zone, LKI and link rules as a cost move."
+  # --- Spell rollback and retained-activation rebasing ---
+
+  @doc """
+  Reverses a spell announcement's move from `origin_id` (in `before`) to
+  `spell_id` on `:stack` using the same zone-position, LKI, and `exile_links`
+  restoration rules as a cost move, without emitting zone-change events.
+  """
   def restore_spell(state, before, spell_id, origin_id) do
     if match?(%{zone: :stack}, state.objects[spell_id]) and
          Map.has_key?(before.objects, origin_id) do
@@ -617,8 +703,15 @@ defmodule Preme.Stack.UndoDiff do
     end
   end
 
-  # A later retained write determines the final tap state. Rebase its
-  # undo on the earlier value so a later outer cancellation also works.
+  @doc """
+  Rebases tap-state diffs against chronologically ordered later retained
+  activations (`newer`), returning `{remaining_diff, updated_newer}`.
+
+  When a later retained activation also toggled an object's tap state, its
+  final value takes precedence and its undo baseline is rebased onto `diff`'s
+  pre-activation tap state (or dropped if the round-trip cancels out) so a
+  subsequent outer cancellation still restores the original state.
+  """
   def transfer_taps(%{object_tapped_changes: []} = diff, newer), do: {diff, newer}
   def transfer_taps(diff, []), do: {diff, []}
 
@@ -644,8 +737,14 @@ defmodule Preme.Stack.UndoDiff do
     {%{diff | object_tapped_changes: remaining}, entries}
   end
 
-  # Rebase later retained writes to the same `{oid, field}` onto the earlier value
-  # so a subsequent outer cancellation restores the pre-activation state cleanly.
+  @doc """
+  Rebases `@in_place_value_fields` and `@meta_fields` changes against later
+  retained activations (`newer`), returning `{remaining_diff, updated_newer}`.
+
+  Mirrors `transfer_taps/2`: later retained writes to the same `{oid, field}`
+  inherit `diff`'s earlier baseline (or cancel out when before and final values
+  match) so both partial rollback and any later outer rollback stay exact.
+  """
   def transfer_field_changes(diff, []), do: {diff, []}
 
   def transfer_field_changes(diff, newer) do
@@ -691,9 +790,14 @@ defmodule Preme.Stack.UndoDiff do
   end
 
   @doc """
-  A damage pair and a deathtouch flag are each recorded on the first hit.
-  When reversing that hit, hand its undo to the earliest later retained hit.
-  A subsequent outer cancellation can then reverse the surviving hit too.
+  Transfers ownership of first-hit `damage_dealt` pairs and `deathtouch_changes`
+  flags to the earliest later retained activation in `newer` that also dealt a
+  matching hit, returning `{remaining_diff, updated_newer}`.
+
+  Because `TurnHistory.damage_dealt_this_turn` and `damaged_by_deathtouch?`
+  only record a diff on the first hit, handing the undo entry forward preserves
+  the surviving hit now and still allows a subsequent outer cancellation to
+  reverse it later.
   """
   def transfer_damage(diff, []), do: {diff, []}
 
@@ -727,7 +831,20 @@ defmodule Preme.Stack.UndoDiff do
     {entry, {MapSet.difference(pairs, shared), rest}}
   end
 
+  # --- State restoration ---
+
+  @doc """
+  Applies `diff` (or `nil` as a no-op) to `state`, reversing the activation's
+  non-mana mutations in dependency order (extra phases, created objects,
+  phased-in objects, moved objects, combat state, in-place object mutations,
+  player fields, and collections/turn history).
+  """
   def restore(state, diff), do: restore(state, diff, MapSet.new())
+
+  @doc """
+  Applies `diff` to `state` while preserving `damaged_by_deathtouch?` on any
+  object ID listed in `retained_hits`.
+  """
   def restore(state, nil, _hits), do: state
 
   def restore(state, diff, retained_hits) do
@@ -902,6 +1019,9 @@ defmodule Preme.Stack.UndoDiff do
     if Player.live?(state.players, pid), do: pid, else: GameState.next_player(state, pid)
   end
 
+  # CR 800.4a: Shared departure guard used by `ManaRollback.index_restorations/3`
+  # and `undo_moved_objects/2` so reversing a zone move never resurrects an
+  # object owned by a player who has since left the game.
   @doc false
   def restorable_move?(state, move) do
     not match?(%{lost?: true}, state.players[move.old_obj.owner_id])

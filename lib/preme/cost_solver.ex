@@ -1,16 +1,33 @@
 defmodule Preme.CostSolver do
   @moduledoc """
-  Pure, exact simultaneous-assignment solvers for combined non-mana costs
-  (CR 118.3, CR 601.2h, CR 602.2b, CR 701.26a, CR 701.21a, CR 701.9a, CR 122.1).
+  Exact simultaneous-assignment solvers for cost-payment helpers and contested
+  non-mana cost pools (CR 118.3, CR 122.1, CR 601.2h, CR 602.2b, CR 701.9a,
+  CR 701.21a, CR 701.26a, CR 702.51a, CR 702.66a, CR 702.122a, CR 702.126a).
 
-  Used identically across `Preme.Stack`, `Preme.LegalActions`, and
-  `Preme.PaymentPlanner` to verify upfront that all cost elements sharing a
-  contested resource pool can be paid simultaneously before any prompt opens,
-  and to produce valid witness assignments for multi-step prompts.
+  Used across `Preme.Stack.*`, `Preme.PaymentPlanner`, and
+  `Preme.Effects.OptionalPayment` to verify upfront that combined costs sharing
+  limited resources can be paid simultaneously and to construct witness
+  assignments for payment prompts.
+
+  ## Responsibilities
+
+  - **Mana-cost helper solving** (`validate_cost_helpers/6`,
+    `solve_pool_with_helpers/6`, `select_lands_for_helpers/7`): jointly assigns
+    convoke creatures, improvise artifacts, delve graveyard cards, floating
+    mana (including snow-source `{S}` units), and candidate mana lands against
+    concrete and hybrid mana costs.
+  - **Disjoint object & tap/crew matching**: delegates to
+    `Preme.CostSolver.Matching` (`disjoint_assignable?/1`,
+    `find_disjoint_assignment/1`, `tap_with_crew_assignable?/3`,
+    `find_tap_with_crew_assignment/3`).
+  - **Shared-supply capacitated flow**: delegates to
+    `Preme.CostSolver.Capacity` (`capacitated_assignable?/2`,
+    `find_capacitated_assignment/2`).
   """
 
   alias Preme.ManaCost
 
+  @typedoc "A demand `{count, candidates}` requiring `count` units satisfied from `candidates`."
   @type unit_demand :: {non_neg_integer(), [term()]}
 
   @color_to_mana %{
@@ -24,14 +41,27 @@ defmodule Preme.CostSolver do
   @non_generic_mana_types Preme.ManaTypes.types()
 
   @doc """
-  CR 702.51a / CR 702.126a / CR 702.66a / CR 601.2h: Validates whether the given
-  Convoke creatures (each represented by its effective card color list),
-  Improvise count (generic only), Delve count (generic only), and mana pool
-  `allocation` exactly pay `total_cost` (expanding `{:hybrid, a, b}` and
-  `{:hybrid_2, c}` first).
+  Validates whether convoke creatures (`convoke_colors`, each a list of
+  effective card colors), `improvise_count` (generic only), `delve_count`
+  (generic only), and mana pool `allocation` can jointly pay `total_cost`
+  (CR 107.4h, CR 601.2h, CR 702.51a, CR 702.66a, CR 702.126a).
 
-  Returns `{:ok, remaining_concrete_cost}` (the concrete mana cost portion to be
-  validated against the player's mana pool for `allocation`) or `{:error, reason}`.
+  Expands any `{:hybrid, a, b}` and `{:hybrid_2, c}` symbols in `total_cost`
+  before solving. Convoke creatures may cover generic mana or matching colored
+  symbols (never `:C` or `:S`).
+
+  ## Options
+
+  - `:any_type?` (`boolean()`, default `false`) — allows pool mana of any type
+    to satisfy colored/colorless demands while preserving `:S` (CR 118.14).
+  - `:snow_pool` (`map() | nil`) — per-type snow-source mana counts available
+    in `allocation`. When omitted (`nil`), all units in `allocation` are treated
+    as snow-eligible during helper matching (callers validating `{S}` against a
+    real pool should pass usable snow counts explicitly or re-check the returned
+    cost with `Preme.ManaPool.validate_payment_with_units/4`).
+
+  Returns `{:ok, remaining_concrete_cost}` (the mana-pool portion to validate
+  against `allocation`) or `{:error, :invalid_cost_helper_payment}`.
   """
   @spec validate_cost_helpers(
           ManaCost.normalized(),
@@ -78,10 +108,21 @@ defmodule Preme.CostSolver do
   end
 
   @doc """
-  Given a mana cost, convoke creature color lists, improvise/delve counts, and a
-  player's `usable_pool`, finds a valid mana `allocation` map (drawing from
-  `prefer_pool` first when filling generic mana) that satisfies
-  `validate_cost_helpers/6`, or returns `:error` if unsatisfiable.
+  Finds a concrete mana `allocation` drawn from `usable_pool` that, together
+  with `convoke_colors`, `improvise_count`, and `delve_count`, satisfies `cost`
+  (CR 601.2h, CR 702.51a, CR 702.66a, CR 702.126a).
+
+  ## Options
+
+  - `:any_type?` (`boolean()`, default `false`) — allows pool mana of any type
+    to cover colored/colorless demands (CR 118.14).
+  - `:prefer_pool` (`map()`, default `%{}`) — per-type mana counts preferred
+    first when filling generic or `:any_type?` slots (e.g. restricted mana).
+  - `:snow_pool` (`map() | nil`) — per-type snow-source counts in
+    `usable_pool`; omitting `:snow_pool` treats all units in `usable_pool` as
+    snow-eligible.
+
+  Returns `{:ok, allocation}` or `:error` if unsatisfiable.
   """
   @spec solve_pool_with_helpers(
           ManaCost.normalized(),
@@ -136,10 +177,23 @@ defmodule Preme.CostSolver do
   end
 
   @doc """
-  Given a mana cost, convoke/improvise/delve helpers, current `usable_pool`, and
-  candidate land mana sources (`[{oid, [mana_type]}]` or `[{oid, [mana_type], snow?}]`),
-  selects a minimal subset of lands whose mana plus `usable_pool` and helpers pays
-  `cost`, returning `{:ok, [{oid, chosen_mana_type}]}` or `:error`.
+  Selects a subset of candidate mana `land_sources` whose produced mana,
+  combined with `usable_pool` and convoke/improvise/delve helpers, pays `cost`
+  (CR 601.2g–h).
+
+  Each entry in `land_sources` is either `{oid, [mana_type]}` (assumed
+  non-snow) or `{oid, [mana_type], snow?}` with a non-empty list of producible
+  mana types.
+
+  ## Options
+
+  - `:any_type?` (`boolean()`, default `false`) — allows any mana type to cover
+    colored/colorless demands (CR 118.14).
+  - `:snow_pool` (`map() | nil`) — per-type snow-source counts in
+    `usable_pool`; omitting `:snow_pool` treats all units in `usable_pool` as
+    snow-eligible.
+
+  Returns `{:ok, [{oid, chosen_mana_type}]}` or `:error` when unsatisfiable.
   """
   @spec select_lands_for_helpers(
           ManaCost.normalized(),
@@ -248,7 +302,8 @@ defmodule Preme.CostSolver do
   defp take_any_from_pool(pool, _prefer, 0, acc), do: {acc, pool}
 
   defp take_any_from_pool(pool, prefer, need, acc) when need > 0 do
-    # Prefer mana types present in `prefer` first, then deterministic C/W/U/B/R/G order.
+    # Fill generic shortfall from `prefer` first, then fall back to remaining pool
+    # units in `:C`-first order so colorless mana is spent before more flexible colors.
     order = [:C, :W, :U, :B, :R, :G]
 
     {pref_acc, pref_pool, rem_need} =
@@ -316,6 +371,9 @@ defmodule Preme.CostSolver do
     |> Map.new(fn {_cs, idx} -> {{:convoke, idx}, 1} end)
   end
 
+  # Splits each pool mana type into distinct `:nonsnow` and `:snow` flow buckets
+  # so non-snow units are routed to typed demands before consuming snow units
+  # needed for `{S}` (CR 107.4h).
   defp pool_snow_caps(pool, snow_pool) do
     eff_snow = if is_map(snow_pool), do: snow_pool, else: pool
 
@@ -529,10 +587,11 @@ defmodule Preme.CostSolver do
     end
   end
 
-  # Caps total non-convoke flow into non-generic + {S} demands at `non_convoke_limit` by adding
-  # a slack demand absorbing `total_non_convoke_cap - non_convoke_limit` units from the
-  # non-convoke buckets, guaranteeing convoke creatures pay at least `convoke_count - rem_generic`
-  # non-generic mana symbols (CR 702.51a).
+  # Caps total non-convoke flow into non-generic and `{S}` demands at
+  # `non_convoke_limit` by adding a slack demand absorbing
+  # `total_non_convoke_cap - non_convoke_limit` units from non-convoke buckets,
+  # ensuring convoke creatures cover enough colored symbols that remaining
+  # convoke creatures do not exceed the remaining generic cost (CR 702.51a).
   defp solve_with_non_convoke_cap(demands, capacities, non_convoke_caps, non_convoke_limit) do
     non_convoke_total = Enum.reduce(non_convoke_caps, 0, fn {_k, v}, s -> s + v end)
     slack = max(non_convoke_total - non_convoke_limit, 0)
@@ -584,8 +643,10 @@ defmodule Preme.CostSolver do
   end
 
   @doc """
-  Returns `true` iff every `{count, candidates}` demand in `demands` can be
+  Returns `true` if every `{count, candidates}` demand in `demands` can be
   simultaneously satisfied using pairwise-disjoint candidates.
+
+  Delegates to `Preme.CostSolver.Matching.disjoint_assignable?/1`.
   """
   @spec disjoint_assignable?([unit_demand()]) :: boolean()
   defdelegate disjoint_assignable?(demands), to: Preme.CostSolver.Matching
@@ -594,14 +655,19 @@ defmodule Preme.CostSolver do
   Finds a pairwise-disjoint assignment satisfying every `{count, candidates}`
   demand in `demands`, preserving input demand order, or returns `:error` when
   no simultaneous assignment exists.
+
+  Delegates to `Preme.CostSolver.Matching.find_disjoint_assignment/1`.
   """
   @spec find_disjoint_assignment([unit_demand()]) :: {:ok, [[term()]]} | :error
   defdelegate find_disjoint_assignment(demands), to: Preme.CostSolver.Matching
 
   @doc """
-  Returns `true` iff every `{count, candidates}` tap demand AND a Crew-style
+  Returns `true` if every `{count, candidates}` tap demand and a crew-style
   `min_crew_power` demand over `crew_powers` (`%{oid => power}`) can be
-  simultaneously satisfied using pairwise-disjoint untapped permanents.
+  simultaneously satisfied using pairwise-disjoint untapped permanents
+  (CR 702.122a).
+
+  Delegates to `Preme.CostSolver.Matching.tap_with_crew_assignable?/3`.
   """
   @spec tap_with_crew_assignable?(
           [unit_demand()],
@@ -612,9 +678,11 @@ defmodule Preme.CostSolver do
 
   @doc """
   Finds a pairwise-disjoint assignment satisfying every `{count, candidates}`
-  tap demand AND leaving enough unmatched creatures in `crew_powers` with total
-  power at least `min_crew_power`. Returns `{:ok, tap_assignments, crew_oids}`
-  or `:error`.
+  tap demand while leaving unmatched creatures in `crew_powers` with total power
+  at least `min_crew_power` (CR 702.122a). Returns
+  `{:ok, tap_assignments, crew_oids}` or `:error`.
+
+  Delegates to `Preme.CostSolver.Matching.find_tap_with_crew_assignment/3`.
   """
   @spec find_tap_with_crew_assignment(
           [unit_demand()],
@@ -625,9 +693,11 @@ defmodule Preme.CostSolver do
     to: Preme.CostSolver.Matching
 
   @doc """
-  Returns `true` iff every `{count, bucket_keys}` demand can be simultaneously
+  Returns `true` if every `{count, bucket_keys}` demand can be simultaneously
   satisfied from `capacities` (`%{bucket_key => available_count}`), where
   multiple demands may share a bucket key up to its available capacity.
+
+  Delegates to `Preme.CostSolver.Capacity.capacitated_assignable?/2`.
   """
   @spec capacitated_assignable?([unit_demand()], %{optional(term()) => non_neg_integer()}) ::
           boolean()
@@ -637,6 +707,8 @@ defmodule Preme.CostSolver do
   Finds a capacitated allocation satisfying every `{count, bucket_keys}` demand
   from `capacities`, returning `{:ok, [%{bucket_key => taken}]}` in demand order
   or `:error` when unsatisfiable.
+
+  Delegates to `Preme.CostSolver.Capacity.find_capacitated_assignment/2`.
   """
   @spec find_capacitated_assignment([unit_demand()], %{optional(term()) => non_neg_integer()}) ::
           {:ok, [%{optional(term()) => pos_integer()}]} | :error

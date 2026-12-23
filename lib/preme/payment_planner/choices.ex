@@ -1,5 +1,10 @@
 defmodule Preme.PaymentPlanner.Choices do
-  @moduledoc "Lazy object and mana choices for engine continuations."
+  @moduledoc """
+  Lazy enumeration and prioritization of object selections, inner mana-ability
+  prompt answers, and mana-pool allocations for `Preme.PaymentPlanner.Search`,
+  `Preme.PaymentPlanner.Helpers`, `Preme.PaymentPlanner.Prober`, and
+  `Preme.PaymentPlanner`.
+  """
 
   alias Preme.ManaCost
   alias Preme.ManaPool
@@ -7,6 +12,13 @@ defmodule Preme.PaymentPlanner.Choices do
   alias Preme.Prompt.PaymentSpec
   alias Preme.Stack
 
+  @doc """
+  Returns a lazy stream of combinations of `items` whose sizes range from `min`
+  to `max` inclusive.
+
+  When `repeat` is `true`, generates combinations with repetition (multisets) in
+  non-decreasing list order; otherwise generates subsets without replacement.
+  """
   def subsets(items, min, max, repeat \\ false) do
     Stream.flat_map(min..max//1, &choose(items, &1, repeat))
   end
@@ -22,6 +34,13 @@ defmodule Preme.PaymentPlanner.Choices do
     end)
   end
 
+  @doc """
+  Returns a lazy stream of candidate object-ID lists for a `:pay_cost_objects`
+  prompt.
+
+  Tries the deterministic pick from `Preme.Stack.solve_pending_cost_prompt/2`
+  first, then enumerates remaining valid subsets in representative-first order.
+  """
   def objects(state, %{options: opts} = prompt) do
     first =
       case Stack.solve_pending_cost_prompt(state, prompt) do
@@ -50,9 +69,24 @@ defmodule Preme.PaymentPlanner.Choices do
 
   defp order_objects(_, opts, _), do: opts.candidates
 
+  @doc """
+  Wraps a search choice as an action accepted by `Preme.Engine.handle_action/3`.
+
+  Nested `{:activate_mana_ability, oid, ab_id}` actions pass through unchanged;
+  prompt answers are wrapped in `{:respond, answer}`.
+  """
   def action({:activate_mana_ability, _, _} = action), do: action
   def action(answer), do: {:respond, answer}
 
+  @doc """
+  Returns candidate answers for an inner `prompt` encountered while stepping
+  through a mana-ability activation during search.
+
+  Unbounded `:choose_x` prompts emit `min..(min + 15)` followed by an
+  `:unsupported` sentinel, and unrecognized prompt kinds emit `[:unsupported]`
+  so `Preme.PaymentPlanner.Search` reports uncertainty rather than a false
+  impossibility proof.
+  """
   def inner(_, %{kind: :choose_mana, options: %{any_combination?: true} = opts}) do
     n = opts[:count] || opts.amount
     subsets(opts.allowed, n, n, true)
@@ -77,8 +111,8 @@ defmodule Preme.PaymentPlanner.Choices do
   def inner(_, %{kind: :order_graveyard_cards, options: opts}), do: [opts.cards]
 
   def inner(state, %{kind: :pay_mana, player_id: pid, options: %{cost: cost}}) do
-    # Inner payments are mana ability activations. Preserve spell bonuses
-    # just as the flow solver does for a one-unit filter (CR 106.6).
+    # Inner payments belong to mana-ability activations; price the input so
+    # bonus-bearing pool mana is preserved for the outer spell (CR 106.6).
     pool = state.players[pid].mana_pool
     answers = payments(pool, cost)
 
@@ -94,8 +128,9 @@ defmodule Preme.PaymentPlanner.Choices do
 
   def inner(_, _), do: [:unsupported]
 
-  # Tag selection alone only orders units within one class. Price the
-  # input across classes too, retaining all alternatives for later demands.
+  # Tag ordering alone only breaks ties within a single unit class. Price the
+  # inner input across all unit classes via `D1Solver`, keeping all other
+  # allocations as fallbacks for later demands.
   defp preferred_input(state, pid, pool, cost) do
     {:ok, spec} = PaymentSpec.from_state(state, pid, [])
     context = spec.spend_context
@@ -109,6 +144,11 @@ defmodule Preme.PaymentPlanner.Choices do
     end
   end
 
+  @doc """
+  Returns a lazy stream of `%{pay: unit_allocation}` maps over `pool` whose
+  total unit count matches the mana value of at least one `{2/X}` expansion of
+  `cost` (CR 107.4e).
+  """
   def payments(pool, cost) do
     cost
     |> ManaCost.expand_hybrid_2_costs()

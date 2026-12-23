@@ -1,7 +1,14 @@
 defmodule Preme.Stack.CostAssignment do
   @moduledoc """
-  Chooses an answer to a pending Stack prompt while reserving resources for
-  later costs. The prompt continuation still belongs to Preme.Stack.
+  Synthesizes a valid witness answer for a pending non-mana cost prompt
+  (`:pay_cost_objects` or `:remove_counters`) while reserving eligible
+  resources for every remaining cost in the same payment (CR 601.2h, CR 602.2b).
+
+  Delegated to by `Preme.Stack.solve_pending_cost_prompt/3` (used by
+  payment-planning and automated prompt completion). Supports spell casts
+  (`Preme.Stack`), activated and mana abilities (`Preme.Stack`), and special
+  actions (`Preme.SpecialActions`); the owning module retains the serialized
+  prompt continuation.
   """
 
   alias Preme.Characteristics
@@ -14,6 +21,32 @@ defmodule Preme.Stack.CostAssignment do
   alias Preme.Stack.CostDemands
   alias Preme.Stack.CounterRemoval
 
+  @doc """
+  Finds a valid answer for `prompt` on `state` that leaves all remaining
+  non-mana costs in the prompt's continuation simultaneously satisfiable.
+
+  Dispatches on the prompt's `:kind` and continuation `{module, function, meta}`:
+
+    * Activated or mana ability `:pay_cost_objects` — delegates to
+      `Preme.Stack.DeparturePlan`, `Preme.Stack.HandPlan` (including deferred
+      random discards), `Preme.Stack.TapPlan` (counted taps and crew), or direct
+      selection for `:add_counters_other`.
+    * Spell `:pay_cost_objects` — delegates to `HandPlan`, `DeparturePlan`,
+      direct selection for `:add_counters_other`, or `Preme.CostSolver` for
+      disjoint object kinds such as tapping or graveyard exile.
+    * Special action `:pay_cost_objects` — delegates to `HandPlan` or
+      `DeparturePlan` via `Preme.Stack.CostDemands.special/5`.
+    * Spell `:remove_counters` — delegates to `Preme.Stack.CounterPlan.answer/2`
+      accounting for already-reserved counter removals.
+
+  Options:
+
+    * `:prefer_non_self` — an `object_id` (or `nil`) moved to the back of the
+      candidate list so non-self objects are chosen first when a solution exists.
+
+  Returns `{:ok, answer}` or `:error` when no valid assignment exists or the
+  prompt is not a supported cost prompt.
+  """
   def solve(
         state,
         %Prompt{

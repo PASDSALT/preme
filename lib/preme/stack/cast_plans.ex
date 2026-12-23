@@ -1,7 +1,16 @@
 defmodule Preme.Stack.CastPlans do
   @moduledoc """
-  Enumerates ways to cast a spell, including alternative costs and permissions.
-  Legal action discovery and casting apply the same filters in the same order.
+  Enumerates legal ways to cast a spell — combining normal mana costs,
+  alternative costs (face-down morph/megamorph/disguise, madness, foretell,
+  plot, flashback, bestow, dash, card-intrinsic alternative costs, and static
+  without-paying permissions), zone-casting permissions (adventure exile,
+  aftermath, retrace, jump-start, card-intrinsic permissions, and rule-effect
+  play permissions), and timing or conditional-flash variants (CR 601.2,
+  CR 601.3, CR 118.9).
+
+  Used by `Preme.Stack` for both legal-action discovery and spell casting so
+  both paths apply the same restrictions and filters in the same order, and by
+  `Preme.Effects.Permissions` for spell-level cast restriction checks.
   """
 
   alias Preme.CardDefinition
@@ -16,18 +25,36 @@ defmodule Preme.Stack.CastPlans do
   alias Preme.Turn.Timing
   alias Preme.TurnHistory
 
+  @doc """
+  Enumerates all legal cast plans for `player_id` casting `obj` (with effective
+  characteristics `chars`) under `opts`.
+
+  Enforces spell-intrinsic cast restrictions (`check_restrictions/4`), builds
+  zone- and mode-specific candidate plans, filters by `opts[:using]` and
+  `opts[:as]`, and expands or filters plans by timing and conditional flash
+  unless `opts[:ignore_timing?]` is `true`.
+
+  Returns `{:ok, plans}` or `{:error, reason}`.
+  """
   def available(state, player_id, obj, chars, opts) do
-    # CR 702.127a restricts the chosen half even when another effect
-    # offers to cast it for free or grants permission in a different zone.
+    # CR 702.127a restricts an aftermath half even when another effect offers
+    # to cast it for free or grants permission in a different zone.
     with :ok <- check_restrictions(state, player_id, obj.zone, chars),
          {:ok, plans} <- build_cast_plans(state, player_id, obj, chars, opts) do
       filter_plans_by_timing(state, player_id, obj, chars, plans, opts)
     end
   end
 
-  # CR 113.6e, 601.3 and 508.6. Permission to ignore ordinary timing
-  # or mana costs cannot waive a restriction on the spell itself.
-  @doc false
+  @doc """
+  Checks spell-intrinsic casting restrictions that cannot be waived by
+  alternative timing, zone, or free-cast permissions (CR 113.6e, CR 601.3).
+
+  Verifies that an aftermath half is cast only from a graveyard (CR 702.127a)
+  and that `:attacked_this_step` restrictions are met during the declare
+  attackers step (CR 508.6). Returns `:ok`,
+  `{:error, :aftermath_requires_graveyard}`, or
+  `{:error, :requires_attacked_this_step}`.
+  """
   def check_restrictions(state, player_id, zone, chars) do
     with :ok <- check_aftermath_zone(zone, chars) do
       if Enum.any?(
@@ -50,6 +77,8 @@ defmodule Preme.Stack.CastPlans do
 
   defp attacked_this_step?(_, _), do: false
 
+  # CR 702.127a: An aftermath half can only be cast from a graveyard (including
+  # another player's graveyard if another permission allows casting from it).
   @doc false
   def check_aftermath_zone({:graveyard, _}, _chars), do: :ok
 
@@ -124,7 +153,8 @@ defmodule Preme.Stack.CastPlans do
   end
 
   defp build_face_down_cast_plans(state, player_id, obj, fd_chars, kind, opts) do
-    # CR 702.37c / CR 118.9a: Cannot combine face-down {3} alternative cost with without_paying.
+    # CR 702.37c / CR 118.9a: A face-down `{3}` alternative cost cannot be
+    # combined with another alternative cost such as without-paying or madness.
     cond do
       Map.get(opts, :from_exile_free?, false) or Map.has_key?(opts, :madness_cost) ->
         {:error, :unavailable_cast_method}
@@ -282,6 +312,11 @@ defmodule Preme.Stack.CastPlans do
     }
   end
 
+  @doc """
+  Returns the base mana cost to display for `plan`, applying any intrinsic
+  `:base_mana_reduction` (such as a reduced-mana foretell cost) without
+  reducing colored symbols.
+  """
   def display_base_mana(plan) do
     case Map.get(plan, :base_mana_reduction, %{}) do
       red when is_map(red) and map_size(red) > 0 ->
@@ -323,9 +358,11 @@ defmodule Preme.Stack.CastPlans do
     end)
   end
 
-  # Non-hand zones: collect Flashback (CR 702.34), Adventure exile (CR 716.3d),
-  # Foretell (CR 702.143a), Plot (CR 702.170d), card's own :cast_permission
-  # abilities (CR 113.6f), and global RuleEffects.play_permissions (CR 601.3).
+  # Non-hand zones: collect adventure exile (CR 716.3d), foretell (CR 702.143a),
+  # plot (CR 702.170d), aftermath (CR 702.127a), retrace (CR 702.81a),
+  # jump-start (CR 702.133a), flashback (CR 702.34a), card-intrinsic
+  # `:cast_permission` abilities (CR 113.6f), global `RuleEffects` play
+  # permissions (CR 601.3), and bestow variants (CR 702.103).
   defp non_hand_cast_plans(state, player_id, obj, chars, snapshot, face) do
     bestow_plans =
       if has_bestow?(chars) do
@@ -360,7 +397,8 @@ defmodule Preme.Stack.CastPlans do
     if plans == [], do: {:error, :card_not_in_hand}, else: plans
   end
 
-  # CR 716.3d: A card exiled as an Adventure may be cast as its main face (face 1) from exile.
+  # CR 716.3d: A card exiled on an adventure may be cast as its main face
+  # (face 1) from exile.
   defp adventure_exile_cast_plans(
          state,
          player_id,
@@ -381,11 +419,13 @@ defmodule Preme.Stack.CastPlans do
 
   defp adventure_exile_cast_plans(_state, _player_id, _obj, _chars, _snapshot, _face), do: []
 
-  # CR 702.143a / CR 712.8c / CR 716.3a / CR 709.3a: A foretold card may be cast on a later
-  # turn for its foretell cost. When foretold via an effect granting `{:card_mana_cost_reduced, red}`,
-  # the foretell cost is the chosen face's mana cost reduced by `red` (with `{X}` substituted before
-  # reduction); land faces or faces without a mana cost cannot be cast. For a printed foretell cost
-  # on face 1 of an MDFC or Adventurer, face 2 is only eligible if face 2 itself has foretell.
+  # CR 702.143a / CR 712.8c / CR 716.3a / CR 709.3a: A foretold card may be cast
+  # on a later turn for its foretell cost. When foretold via an effect granting
+  # `{:card_mana_cost_reduced, red}`, the foretell cost is the chosen face's
+  # mana cost reduced by `red` (with `{X}` substituted before reduction); faces
+  # without a mana cost cannot be cast. For a printed foretell cost on face 1 of
+  # a modal double-faced card or adventurer card, face 2 is eligible only if
+  # face 2 itself has foretell.
   defp foretell_cast_plans(
          state,
          player_id,
@@ -508,8 +548,9 @@ defmodule Preme.Stack.CastPlans do
 
   defp has_bestow?(_), do: false
 
-  # Aftermath grants permission, not an alternative cost. Other permissions
-  # can still allow casts from a different player's graveyard.
+  # CR 702.127a: Aftermath grants casting permission from the owner's graveyard,
+  # not an alternative cost; other permissions can still allow casts from
+  # another player's graveyard.
   defp aftermath_cast_plans(state, player_id, obj, chars) do
     if obj.zone == {:graveyard, player_id} and :aftermath in chars.keywords do
       base_and_self_alt_plans(state, player_id, obj, chars, %{
@@ -523,8 +564,8 @@ defmodule Preme.Stack.CastPlans do
     end
   end
 
-  # CR 702.81a: the land discard belongs to this permission alone.
-  # Keep the normal mana cost, timing, additional costs and stack exit.
+  # CR 702.81a: Retrace grants graveyard casting permission with an additional
+  # land-discard cost, keeping normal mana cost, timing, and stack exit rules.
   defp retrace_cast_plans(state, player_id, obj, chars, snapshot) do
     if obj.zone == {:graveyard, player_id} and :retrace in chars.keywords do
       base_and_self_alt_plans(state, player_id, obj, chars, %{
@@ -540,8 +581,9 @@ defmodule Preme.Stack.CastPlans do
     end
   end
 
-  # CR 702.133a: Jump-start is a permission with an additional cost.
-  # Mark only plans derived from it, including a spell's own alternative costs.
+  # CR 702.133a: Jump-start grants graveyard casting permission with an
+  # additional card-discard cost and exile-on-leaving-stack replacement; tag
+  # only plans derived from this permission (including self alternative costs).
   defp jump_start_cast_plans(state, player_id, obj, chars, snapshot) do
     if obj.zone == {:graveyard, player_id} and :jump_start in chars.keywords and
          (:instant in chars.types or :sorcery in chars.types) do
@@ -813,7 +855,14 @@ defmodule Preme.Stack.CastPlans do
     end
   end
 
-  # D16: `opts[:with]` accepts only a public `object_id`, never an internal `entity_id`.
+  @doc """
+  Filters `plans` to those granted by a permission or conditional-flash source
+  with public object ID `with_oid`.
+
+  Accepts `nil` (no filtering) or an integer `object_id` — never an internal
+  `entity_id`. Returns `{:ok, matching}`, `{:error, :unavailable_cast_permission}`,
+  or `{:error, :invalid_cast_permission}`.
+  """
   def filter_by_permission(plans, nil), do: {:ok, plans}
 
   def filter_by_permission(plans, with_oid) when is_integer(with_oid) do

@@ -1,10 +1,30 @@
 defmodule Preme.PaymentPlanner.Prober do
   @moduledoc """
-  Engine-driven mana-source prober for `Preme.PaymentPlanner`.
+  Engine-driven mana-source prober and observation cache for `Preme.PaymentPlanner`.
 
-  Reconciles ability identities and measured outcomes in real payment
-  windows. Stack checks activation eligibility. VM describes simple tap
-  production. Other effects run through the actual activation continuations.
+  Discovers every mana ability controlled by `player_id` across the
+  battlefield, hand, graveyard, and exile inside a real payment window
+  (`pending_prompt.allow_mana_abilities?: true`), measures its mana output and
+  side effects, and classifies each outcome for the flow solver and
+  automatic-payment policies.
+
+  ## Observation paths and caching
+
+    * **Fast path (`Preme.Effects.VM.tap_production/5`)** — used for simple
+      battlefield `[:tap]` abilities when no replacement effects, delayed
+      triggers, or non-ETB listeners are present and
+      `Preme.Stack.quick_mana_ability_eligible?/7` passes (unless
+      `force_engine: true` is passed).
+    * **Engine continuation path** — activates the ability through
+      `Preme.Stack.activate_mana_ability/4` on a zeroed-pool copy of `state`
+      and steps through inner prompts (`:choose_mana`, `:choose_hybrid`,
+      `:pay_mana`, `:pay_cost_objects`, `:choose_x`, `:choose_replacement`,
+      `:order_graveyard_cards`) by invoking each prompt's continuation directly.
+    * **Dependency-scoped cache reuse** — each entry tracks an ability
+      signature plus a dependency scope (`:battlefield` for simple tap/mana
+      abilities with battlefield-only conditions, or `:general` for everything
+      else). Cached entries are reused across `probe_missing/4` calls whenever
+      their signature, CR 605.3c lock status, and dependency scope match.
   """
 
   @mana_types Preme.ManaTypes.types()
@@ -25,12 +45,23 @@ defmodule Preme.PaymentPlanner.Prober do
   alias Preme.Stack
   alias Preme.Zones
 
+  @typedoc "Interactive object-selection cost observed while probing a mana ability."
   @type object_cost_spec :: %{
           kind: atom(),
           count: pos_integer(),
           candidates: [GameObject.object_id()]
         }
 
+  @typedoc """
+  Single observed activation outcome of a mana ability, capturing its chosen
+  inner answers, required mana/object costs, produced `Preme.ManaPool`, state
+  diff flags, flow-model eligibility (`d1_self_only?`, `life_tap?`), and
+  automatic-payment policy flags (`auto_eligible?`, `lands_only_eligible?`).
+
+  When `:independent_colors` is present, the outcome compactly represents an
+  `any_combination?: true` multi-mana choice whose units share one activation
+  capacity across those colors.
+  """
   @type outcome :: %{
           optional(:independent_colors) => [ManaCost.mana_type()],
           oid: GameObject.object_id(),
@@ -54,6 +85,11 @@ defmodule Preme.PaymentPlanner.Prober do
           lands_only_eligible?: boolean()
         }
 
+  @typedoc """
+  Cached catalog of probed mana abilities for `player_id`, storing per-ability
+  entries, dependency-scope snapshots, engine-probe count, unresolved
+  `set_aside_abilities`, and outcomes indexed by `object_id`.
+  """
   @type probe_catalog :: %{
           player_id: Player.id(),
           entries: map(),
@@ -63,9 +99,20 @@ defmodule Preme.PaymentPlanner.Prober do
           outcomes_by_oid: map()
         }
 
-  @doc "Discover effective mana abilities, including currently unavailable ones."
+  @doc """
+  Probes every effective mana ability controlled by `pid` in `state`,
+  including currently unavailable or blocked abilities.
+
+  Accepts `:snapshot` (pre-evaluated layers snapshot), `:source_filter`
+  (`(obj, chars, ability -> boolean())`), and `:force_engine` (bypassing the
+  `VM.tap_production/5` fast path).
+  """
   def probe_sources(state, pid, opts \\ []), do: probe_missing(nil, state, pid, opts)
 
+  @doc """
+  Returns `true` iff `catalog` contains a reusable, non-stale entry for every
+  effective mana ability currently controlled by `pid` in `state`.
+  """
   def complete_for_state?(catalog, state, pid, opts \\ [])
 
   def complete_for_state?(%{player_id: pid, entries: entries} = catalog, state, pid, opts) do
@@ -79,6 +126,15 @@ defmodule Preme.PaymentPlanner.Prober do
 
   def complete_for_state?(_, _, _, _), do: false
 
+  @doc """
+  Incrementally reconciles `catalog` against `state` for `pid` inside a live
+  payment window (`pending_prompt.allow_mana_abilities?: true`).
+
+  Reuses entries whose signature, CR 605.3c lock state, and dependency scope
+  are unchanged, marks locked abilities as pending without probing them, and
+  probes only new or invalidated abilities. Returns an empty catalog if `state`
+  is not awaiting a mana-ability-capable prompt for `pid`.
+  """
   def probe_missing(catalog, state, pid, opts \\ [])
 
   def probe_missing(
@@ -121,7 +177,11 @@ defmodule Preme.PaymentPlanner.Prober do
     }
   end
 
-  @doc "Live candidates for a nested payment, with the entire active lock set."
+  @doc """
+  Returns `{:activate_mana_ability, oid, ab_id}` actions for all currently
+  eligible, unlocked mana abilities controlled by `pid` inside a nested
+  payment prompt (CR 605.3c).
+  """
   def nested_actions(state, pid, opts \\ []) do
     inv = inventory(state, pid, opts, nil)
 
@@ -435,6 +495,11 @@ defmodule Preme.PaymentPlanner.Prober do
   defp eligibility(:cannot_activate_mana_ability_for_own_cost), do: :incomplete
   defp eligibility(_), do: :unavailable
 
+  @doc """
+  Returns `true` if any live, unlocked set-aside ability in `probes` remains
+  relevant under `policy` and could not be fully measured, preventing a false
+  proof of impossibility.
+  """
   def unresolved?(state, probes, spec, policy) do
     probes
     |> Map.get(:set_aside_abilities, MapSet.new())
@@ -620,7 +685,7 @@ defmodule Preme.PaymentPlanner.Prober do
        )
        when is_list(cands) and is_integer(count) and count >= 0 and length(cands) >= count do
     # Prefer non-self candidates so we don't misclassify a general object cost
-    # (e.g. "Sacrifice a Goblin") as a fixed self-sacrifice or self-tap, while
+    # (e.g. sacrificing any creature) as a fixed self-sacrifice or self-tap, while
     # respecting any remaining interactive costs via the shared CostSolver.
     case Stack.solve_pending_cost_prompt(mid_state, pr, prefer_non_self: meta.oid) do
       :error ->
@@ -694,8 +759,8 @@ defmodule Preme.PaymentPlanner.Prober do
     end
   end
 
-  # CR 404.3: The owner arranges the cards a batch put into their graveyard at the same time.
-  # Any arrangement completes the payment, so the first one the engine offered is the probe.
+  # CR 404.3: The owner arranges cards put into their graveyard simultaneously.
+  # Any arrangement completes the payment, so the probe uses the offered order.
   defp drive_probe(
          {:awaiting_input, _prompt_pid,
           %Prompt{kind: :order_graveyard_cards, options: %{cards: cards}} = pr, mid_state,
@@ -805,8 +870,15 @@ defmodule Preme.PaymentPlanner.Prober do
 
   # --- Outcome Construction & Diff ---
 
-  # Even a measured safe choice can acquire a trigger or replacement after
-  # an earlier activation. Check the events of the actual transition too.
+  @doc """
+  Verifies that an executed mana-ability transition from `base` to `state`
+  respects `policy`.
+
+  Under `:all_sources`, requires only that the activation was not cancelled.
+  Under `:auto` and `:lands_only`, re-checks the actual state diff and events
+  so an ability that gained a trigger or replacement after an earlier
+  activation cannot violate automatic-payment safety.
+  """
   def safe_transition?(:all_sources, _, _, _, {oid, ab_id}, events),
     do: not Events.cancelled?(events, {:mana_ability, oid, ab_id})
 

@@ -1,10 +1,46 @@
 defmodule Preme.ManaPool do
   @moduledoc """
-  Encapsulated mana pool per player (CR 106) and pure mana-cost payment algebra
-  (CR 107.4e, CR 118, CR 601.2h).
+  Per-player mana pool representation (CR 106) and pure mana-payment algebra
+  (CR 107.4e, CR 107.4h, CR 118, CR 118.14, CR 601.2h, CR 734.1).
 
-  Backed by a color/colorless count map today, wrapped behind this module so
-  tagged/restricted mana units can be introduced later without changing callers.
+  ## Representation and invariants
+
+  A `%Preme.ManaPool{}` stores two synchronized fields:
+
+  - `:mana` — total count of each concrete mana type (`:W`, `:U`, `:B`, `:R`,
+    `:G`, `:C`), including both plain and special units.
+  - `:units` — list of `t:special_unit/0` entries tracking individual units that
+    carry delayed-trigger tags (CR 106.6a), spending restrictions (CR 106.6,
+    CR 109.2c), end-of-turn retention (CR 106.4, CR 500.5, CR 514.2),
+    conditional on-spend effects (CR 106.6), and/or snow-source origin
+    (CR 107.4h).
+
+  Every entry in `:units` represents one unit already counted in `mana[type]`;
+  the remaining `mana[type] - special_count(type)` units are plain mana.
+
+  ## Capabilities
+
+  - **Pool construction & emptying**: `new/0`, `from_map/1`, `add/3`,
+    `add_special/4`, `empty/1`, `empty/2`, and `expire_eot_persistence/1`.
+  - **Restriction & snow inspection**: `usable_mana/2`, `restriction_allows?/2`,
+    `restriction_counts/1`, `unit_class_counts/1`, `usable_snow_by_type/2`, and
+    `usable_snow_count/2`.
+  - **Payment feasibility & validation**: `can_pay?/3`, `payment_choices/4`,
+    `unambiguous_payment/3`, `validate_payment/4`, and
+    `validate_payment_with_units/4` (with `{S}` snow-unit witness
+    materialization).
+  - **Tracked spending & replay**: `spend/2`, `spend_tracked/5`,
+    `spend_tracked_with_effects/5`, `spend_tracked_detailed/5`, and
+    `replay_spend/3` (for CR 734.1 illegal-action reversal).
+
+  ## Examples
+
+      iex> pool = Preme.ManaPool.new() |> Preme.ManaPool.add(:G, 2) |> Preme.ManaPool.add(:W, 1)
+      iex> Preme.ManaPool.can_pay?(pool, %{G: 1, generic: 1})
+      true
+      iex> {:ok, next_pool} = Preme.ManaPool.spend(pool, %{G: 1, W: 1})
+      iex> Preme.ManaPool.non_zero_map(next_pool)
+      %{G: 1}
   """
 
   alias Preme.ManaCost
@@ -14,10 +50,22 @@ defmodule Preme.ManaPool do
   @mana_types Preme.ManaTypes.types()
   @max_payment_choices 16
 
+  @typedoc "Concrete mana type atom (`:W`, `:U`, `:B`, `:R`, `:G`, or `:C`; CR 106.1b)."
   @type mana_type :: ManaCost.mana_type()
+
+  @typedoc "Mana cost map accepted by payment queries and validators."
   @type mana_cost :: ManaCost.t()
+
+  @typedoc "Plain mana allocation mapping concrete mana types to non-negative amounts."
   @type allocation :: %{optional(mana_type()) => non_neg_integer()}
 
+  @typedoc """
+  Spending restriction attached to a mana unit (CR 106.6, CR 109.2c).
+
+  May be a spell predicate (`t:Preme.Predicate.t/0`), a negative spell filter
+  `{:forbid_spell, pred}`, or a composite map with `:spell` and/or
+  `:ability_source` predicates.
+  """
   @type mana_restriction ::
           Predicate.t()
           | {:forbid_spell, Predicate.t()}
@@ -26,12 +74,21 @@ defmodule Preme.ManaPool do
               optional(:ability_source) => Predicate.t()
             }
 
+  @typedoc """
+  Unit-class key selecting mana by `{type, restriction}` (2-tuple) or
+  `{type, restriction, snow_source?}` (3-tuple).
+  """
   @type unit_key ::
           {mana_type(), mana_restriction() | nil}
           | {mana_type(), mana_restriction() | nil, boolean()}
+
+  @typedoc "Allocation map keyed by `t:unit_key/0` pinning specific restricted/snow unit classes."
   @type unit_allocation :: %{optional(unit_key()) => non_neg_integer()}
+
+  @typedoc "Allocation map accepting plain `t:mana_type/0` keys, `t:unit_key/0` keys, or a mix."
   @type payment_allocation :: %{optional(mana_type() | unit_key()) => non_neg_integer()}
 
+  @typedoc "Per-unit metadata entry stored in `%Preme.ManaPool{}.units` for a non-plain mana unit."
   @type special_unit :: %{
           required(:type) => mana_type(),
           required(:tag) => term() | nil,
@@ -41,18 +98,22 @@ defmodule Preme.ManaPool do
           optional(:snow_source?) => boolean()
         }
 
+  @typedoc "Per-player mana pool struct containing total counts (`:mana`) and special units (`:units`)."
   @type t :: %__MODULE__{
           mana: %{required(mana_type()) => non_neg_integer()},
           units: [special_unit()]
         }
 
-  # CR 106.6 / CR 106.6a / CR 106.4: `units` tracks per-unit special properties (delayed-trigger
-  # `tag`, spending `restriction`, `on_spend_effect`, and/or `persist_until_eot?`). Each entry
-  # corresponds to 1 distinct unit already counted in `mana[type]`; remaining units of `type`
-  # are plain mana.
+  # CR 106.4 / CR 106.6 / CR 106.6a / CR 107.4h: `units` tracks per-unit special properties
+  # (delayed-trigger `tag`, spending `restriction`, `on_spend_effect`, `persist_until_eot?`,
+  # and `snow_source?`). Every entry corresponds to one unit already counted in `mana[type]`;
+  # remaining units of `type` are plain mana.
   defstruct mana: %{W: 0, U: 0, B: 0, R: 0, G: 0, C: 0}, units: []
 
-  @doc "Adds `amount` units of `type` carrying a CR 106.6 conditional additional effect."
+  @doc """
+  Adds `amount` units of `type` carrying a conditional on-spend effect
+  `effect_spec` (CR 106.6). Accepts optional `tag:` in `opts`.
+  """
   @spec add_on_spend_effect(t(), mana_type(), map(), pos_integer(), keyword()) :: t()
   def add_on_spend_effect(%__MODULE__{} = pool, type, effect_spec, amount \\ 1, opts \\ [])
       when type in @mana_types and is_map(effect_spec) and is_integer(amount) and amount > 0 do
@@ -73,7 +134,10 @@ defmodule Preme.ManaPool do
     pool |> add(type, amount) |> Map.update!(:units, &(&1 ++ entries))
   end
 
-  @doc "Adds `amount` units of `type` restricted to matching spells and/or ability sources (CR 106.6, CR 109.2c)."
+  @doc """
+  Adds `amount` units of `type` restricted to spells and/or ability sources
+  matching `restriction` (CR 106.6, CR 109.2c).
+  """
   @spec add_restricted(t(), mana_type(), mana_restriction(), pos_integer()) :: t()
   def add_restricted(%__MODULE__{} = pool, type, restriction, amount \\ 1)
       when type in @mana_types and is_integer(amount) and amount > 0 do
@@ -92,7 +156,10 @@ defmodule Preme.ManaPool do
     pool |> add(type, amount) |> Map.update!(:units, &(&1 ++ entries))
   end
 
-  @doc "Adds `amount` units of `type` not lost as steps and phases end until EOT (CR 106.4, 500.5)."
+  @doc """
+  Adds `amount` units of `type` retained as steps and phases end until end of
+  turn (CR 106.4, CR 500.5).
+  """
   @spec add_persistent(t(), mana_type(), pos_integer()) :: t()
   def add_persistent(%__MODULE__{} = pool, type, amount \\ 1)
       when type in @mana_types and is_integer(amount) and amount > 0 do
@@ -112,8 +179,13 @@ defmodule Preme.ManaPool do
   end
 
   @doc """
-  CR 514.2: Ends 'until end of turn' mana-retention effects without emptying the pool
-  (the mana empties when the cleanup step ends under CR 500.5).
+  Ends "until end of turn" mana-retention flags during cleanup without emptying
+  the pool itself (CR 514.2; the pool empties when the cleanup step ends per
+  CR 500.5).
+
+  Units whose only special property was `:persist_until_eot?` revert to plain
+  mana; units carrying other properties keep those properties with
+  `persist_until_eot?: false`.
   """
   @spec expire_eot_persistence(t()) :: t()
   def expire_eot_persistence(%__MODULE__{units: []} = pool), do: pool
@@ -312,7 +384,22 @@ defmodule Preme.ManaPool do
 
   def restriction_allows?(_pred, _spend_context), do: false
 
-  @doc "Adds `amount` units of `type` carrying any combination of special mana properties (CR 106.6, CR 107.4h)."
+  @doc """
+  Adds `amount` units of `type` carrying any combination of special mana
+  properties (CR 106.4, CR 106.6, CR 106.6a, CR 107.4h).
+
+  ## Options
+
+  - `:tag` (`term() | nil`) — delayed-trigger tag for CR 106.6a tracking.
+  - `:restriction` (`t:mana_restriction/0 | nil`) — spending restriction.
+  - `:persist_until_eot?` (`boolean()`, default `false`) — retains the mana as
+    steps and phases end until cleanup.
+  - `:on_spend_effect` (`map() | nil`) — conditional additional effect spec.
+  - `:snow_source?` (`boolean()`, default `false`) — marks the mana as produced
+    by a snow source for `{S}` payment (CR 107.4h).
+
+  When no special properties are set, falls back to plain `add/3`.
+  """
   @spec add_special(t(), mana_type(), pos_integer(), keyword()) :: t()
   def add_special(%__MODULE__{} = pool, type, amount \\ 1, opts \\ [])
       when type in @mana_types and is_integer(amount) and amount > 0 do
@@ -342,7 +429,7 @@ defmodule Preme.ManaPool do
     end
   end
 
-  @doc "Adds one unit of `type` carrying `tag` (CR 106.6a: one tag per unit)."
+  @doc "Adds one unit of `type` carrying delayed-trigger `tag` (CR 106.6a)."
   @spec add_tagged(t(), mana_type(), term()) :: t()
   def add_tagged(%__MODULE__{} = pool, type, tag) when type in @mana_types do
     entry = %{
@@ -356,25 +443,40 @@ defmodule Preme.ManaPool do
     pool |> add(type, 1) |> Map.update!(:units, &(&1 ++ [entry]))
   end
 
-  @doc "Prefer matching effects and delayed triggers when choosing interchangeable units."
+  @doc """
+  Returns preference entries (`tag` or `:on_spend_effect`) for every special unit
+  in `pool` whose bonus triggers or applies under `context` and
+  `matching_triggers`.
+
+  Used by the payment planner so interchangeable units automatically prefer
+  bonuses that this payment actually earns.
+  """
   def automatic_tags(pool, context, matching_triggers) do
     for unit <- pool.units,
         earns_bonus?(unit, context, matching_triggers),
         do: unit.tag || :on_spend_effect
   end
 
+  @doc "Returns `true` if `pool` contains any unit carrying a delayed-trigger tag or on-spend effect."
   def has_bonus?(pool), do: Enum.any?(pool.units, &bonus?/1)
 
   defp bonus?(unit), do: not is_nil(unit.tag) or not is_nil(unit.on_spend_effect)
 
-  @doc "Counts units carrying an unused bonus within each payment class."
+  @doc """
+  Counts tagged or on-spend-effect units not selected by `preferences`, grouped
+  by `{type, restriction, snow_source?}` payment class.
+  """
   def unpreferred_counts(pool, preferences) do
     pool.units
     |> Enum.filter(&(bonus?(&1) and not unit_preferred?(&1, preferences)))
     |> class_counts()
   end
 
-  @doc "Separate bonuses this payment earns from bonuses it would waste, by payment class."
+  @doc """
+  Partitions bonus-bearing units (tagged or carrying `:on_spend_effect`) into
+  `{earned_by_class, unused_by_class}` frequency maps keyed by
+  `{type, restriction, snow_source?}` for `context` and `matching_triggers`.
+  """
   def bonus_counts(pool, context, matching_triggers) do
     pool.units
     |> Enum.filter(&bonus?/1)
@@ -397,13 +499,15 @@ defmodule Preme.ManaPool do
   end
 
   @doc """
-  Spends `allocation` and returns the tags of the tagged units spent. Which units pay
-  is the player's choice: `prefer_tags` names the tagged units to spend (`[]` spends
-  untagged units where it can); `nil` spends a type's tagged units first.
-  `allocation` may use plain `mana_type()` keys, `{mana_type(), restriction | nil}` keys,
-  or `{mana_type(), restriction | nil, boolean()}` unit-class keys (or `prefer_units` may
-  be supplied separately) to select specific restricted/unrestricted and snow/non-snow
-  units (CR 106.6, CR 107.4h, CR 118.3a, CR 601.2h).
+  Spends `allocation` from `pool` and returns `{:ok, next_pool, spent_tags}` or
+  `{:error, :insufficient_mana}` (CR 106.6, CR 107.4h, CR 118.3a, CR 601.2h).
+
+  `allocation` may contain plain `t:mana_type/0` keys, 2-tuple
+  `{type, restriction}` keys, or 3-tuple `{type, restriction, snow_source?}`
+  keys; additional pinned unit requirements may also be supplied in
+  `prefer_units`. `prefer_tags` selects which tagged/on-spend-effect units to
+  consume (`[]` avoids them where possible; `nil` spends non-effect tagged and
+  matching on-spend-effect units first).
   """
   @spec spend_tracked(
           t(),
@@ -427,7 +531,11 @@ defmodule Preme.ManaPool do
   end
 
   @doc """
-  CR 106.6: Spends `allocation`, returning `{:ok, next_pool, spent_tags, spent_effects}`.
+  Spends `allocation` from `pool`, returning
+  `{:ok, next_pool, spent_tags, spent_effects}` or `{:error, :insufficient_mana}`
+  (CR 106.6, CR 601.2h).
+
+  Same semantics as `spend_tracked_detailed/5`, discarding the snow-unit count.
   """
   @spec spend_tracked_with_effects(
           t(),
@@ -454,9 +562,14 @@ defmodule Preme.ManaPool do
   end
 
   @doc """
-  CR 106.6 / CR 107.4h: Spends `allocation`, returning
-  `{:ok, next_pool, spent_tags, spent_effects, snow_spent}` where `snow_spent`
-  is the exact number of `snow_source?: true` mana units consumed.
+  Spends `allocation` from `pool`, returning
+  `{:ok, next_pool, spent_tags, spent_effects, snow_spent}` or
+  `{:error, :insufficient_mana}` (CR 106.6, CR 107.4h, CR 601.2h).
+
+  `snow_spent` is the exact count of `snow_source?: true` units consumed. Pinned
+  unit keys from `allocation` and `prefer_units` are satisfied first (3-tuple
+  pins before 2-tuple pins) before filling any remaining per-type amount
+  according to `prefer_tags` and unit-preservation priority.
   """
   @spec spend_tracked_detailed(
           t(),
@@ -594,8 +707,9 @@ defmodule Preme.ManaPool do
   defp unit_usable_in_context?(%{restriction: pred}, spend_context),
     do: restriction_allows?(pred, spend_context)
 
-  # CR 106.6: Spend non-effect tagged -> matching on_spend_effect -> matching
-  # restricted -> plain -> persistent -> non-matching on_spend_effect.
+  # CR 106.6: Default unit priority when no explicit `prefer_tags` are supplied:
+  # non-effect tagged -> matching on-spend effect -> restricted (non-snow, then
+  # snow) -> plain -> untagged snow -> persistent -> non-matching on-spend effect.
   defp choose_special_units(usable_special, amt, plain_count, nil, spend_context) do
     {usable_non_eff_tagged, rest_usable} =
       Enum.split_with(usable_special, fn unit ->
@@ -717,8 +831,12 @@ defmodule Preme.ManaPool do
   end
 
   @doc """
-  CR 106.6 / CR 601.2h: the tagged units a `:pay_mana` answer names (`tags`), or `nil`
-  when it names none (a type's tagged units are then spent first).
+  Extracts the optional `:tags` preference list from a `:pay_mana` prompt answer
+  (CR 106.6, CR 601.2h).
+
+  Returns `{:ok, tags}` for a proper list, `{:ok, nil}` when `:tags` is `nil` or
+  absent (falling back to default unit priority), or `{:error, :invalid_mana_tags}`
+  for malformed values.
   """
   @spec answer_tags(term()) :: {:ok, [term()] | nil} | {:error, :invalid_mana_tags}
   def answer_tags(%{tags: tags}) when is_list(tags) do
@@ -729,15 +847,17 @@ defmodule Preme.ManaPool do
   def answer_tags(%{tags: _}), do: {:error, :invalid_mana_tags}
   def answer_tags(_answer), do: {:ok, nil}
 
+  @doc "Returns the six concrete mana types in canonical WUBRG+C order (CR 106.1b)."
   @spec mana_types() :: [mana_type()]
   def mana_types, do: @mana_types
 
+  @doc "Returns a new empty `%Preme.ManaPool{}`."
   @spec new() :: t()
   def new, do: %__MODULE__{}
 
   @doc """
-  Constructs a `%Preme.ManaPool{}` from a partial or complete map of concrete
-  mana types without exposing the struct's internal representation to callers.
+  Constructs a `%Preme.ManaPool{}` containing plain mana from a partial or
+  complete map of concrete mana types, ignoring non-positive or non-mana keys.
   """
   @spec from_map(map()) :: t()
   def from_map(map) when is_map(map) and not is_struct(map) do
@@ -750,27 +870,40 @@ defmodule Preme.ManaPool do
     end)
   end
 
+  @doc "Adds `amount` (default `1`) plain units of concrete mana `type` to `pool` (CR 106.4)."
   @spec add(t(), mana_type(), pos_integer()) :: t()
   def add(%__MODULE__{mana: mana} = pool, type, amount \\ 1)
       when type in @mana_types and is_integer(amount) and amount > 0 do
     %{pool | mana: Map.update!(mana, type, &(&1 + amount))}
   end
 
+  @doc "Returns the total number of units (plain and special) of `type` in `pool`."
   @spec count(t(), mana_type()) :: non_neg_integer()
   def count(%__MODULE__{mana: mana}, type) when type in @mana_types do
     Map.fetch!(mana, type)
   end
 
+  @doc "Returns the total amount of mana across all six types in `pool`."
   @spec total(t()) :: non_neg_integer()
   def total(%__MODULE__{mana: mana}), do: mana |> Map.values() |> Enum.sum()
 
+  @doc "Returns `true` if `pool` contains no mana of any type."
   @spec empty?(t()) :: boolean()
   def empty?(%__MODULE__{} = pool), do: total(pool) == 0
 
+  @doc "Empties `pool` as a step or phase ends (equivalent to `empty(pool, :step_or_phase)`; CR 106.4, CR 500.5)."
   @spec empty(t()) :: {t(), %{optional(mana_type()) => pos_integer()}}
   def empty(pool), do: empty(pool, :step_or_phase)
 
-  # CR 106.4: Mana retained as steps and phases end can still be lost by effect.
+  @doc """
+  Empties `pool` and returns `{remaining_pool, removed_non_zero_map}` (CR 106.4,
+  CR 500.5).
+
+  - `:step_or_phase` — retains units marked `persist_until_eot?: true` and
+    removes all other mana.
+  - `:effect` — removes all mana unconditionally, including mana retained as
+    steps and phases end (CR 106.4).
+  """
   @spec empty(t(), :step_or_phase | :effect) :: {t(), %{optional(mana_type()) => pos_integer()}}
   def empty(pool, :effect), do: {new(), non_zero_map(pool)}
 
@@ -791,9 +924,11 @@ defmodule Preme.ManaPool do
     {%__MODULE__{mana: kept_mana, units: kept_units}, removed}
   end
 
+  @doc "Returns the full six-key `%{W: ..., U: ..., B: ..., R: ..., G: ..., C: ...}` total count map."
   @spec to_map(t()) :: %{required(mana_type()) => non_neg_integer()}
   def to_map(%__MODULE__{mana: mana}), do: mana
 
+  @doc "Returns a map containing only concrete mana types with strictly positive counts in `pool`."
   @spec non_zero_map(t()) :: %{optional(mana_type()) => pos_integer()}
   def non_zero_map(%__MODULE__{mana: mana}) do
     mana
@@ -801,6 +936,20 @@ defmodule Preme.ManaPool do
     |> Map.new()
   end
 
+  @doc """
+  Returns `true` if `pool` can pay `cost` under `opts` (CR 106.6, CR 107.4e,
+  CR 107.4h, CR 118.14).
+
+  ## Options
+
+  - `:spend_context` (`map() | nil`) — context used to filter restricted mana
+    units; spending restrictions are never waived by `:any_type?`.
+  - `:any_type?` (`boolean()`, default `false`) — treats colored and colorless
+    requirements as generic while preserving `{S}` snow demands (CR 118.14).
+
+  Returns `true` for `nil` cost and `false` for invalid costs or costs with
+  unsubstituted `:X`.
+  """
   @spec can_pay?(t(), mana_cost(), keyword()) :: boolean()
   def can_pay?(pool, cost, opts \\ [])
   def can_pay?(%__MODULE__{}, nil, _opts), do: true
@@ -819,6 +968,18 @@ defmodule Preme.ManaPool do
     end
   end
 
+  @doc """
+  Checks whether `pool` has exactly one distinct plain-mana allocation paying
+  `cost` under `opts`.
+
+  Returns:
+
+  - `{:ok, allocation}` when exactly one concrete allocation exists (or
+    `{:ok, %{}}` when `cost` is `nil`).
+  - `:ambiguous` when two or more distinct allocations exist.
+  - `{:error, :insufficient_mana}` when `cost` is valid but unpayable.
+  - `{:error, reason}` when `cost` is invalid or contains unsubstituted `:X`.
+  """
   @spec unambiguous_payment(t(), mana_cost(), keyword()) ::
           {:ok, allocation()} | :ambiguous | {:error, term()}
   def unambiguous_payment(pool, cost, opts \\ [])
@@ -838,6 +999,14 @@ defmodule Preme.ManaPool do
     end
   end
 
+  @doc """
+  Validates `allocation` against `pool` and `cost` under `opts`, returning
+  `{:ok, plain_allocation}` or `{:error, reason}` (CR 106.6, CR 107.4h,
+  CR 601.2h).
+
+  Accepts the same key shapes and options as `validate_payment_with_units/4`,
+  discarding the pinned unit witness map.
+  """
   @spec validate_payment(t(), mana_cost(), term(), keyword()) ::
           {:ok, allocation()} | {:error, term()}
   def validate_payment(pool, cost, allocation, opts \\ []) do
@@ -848,11 +1017,19 @@ defmodule Preme.ManaPool do
   end
 
   @doc """
-  CR 106.6 / CR 107.4h / CR 118.3a / CR 601.2h: Validates `allocation` against `pool`
-  and `cost`, accepting plain `mana_type()` keys, `{mana_type(), restriction | nil}` keys,
-  and `{mana_type(), restriction | nil, boolean()}` unit-class keys. Returns
-  `{:ok, plain_allocation, pinned_units}` where `pinned_units` is `nil` when no unit keys
-  were given (and no snow witness was needed) or a `unit_allocation()` map.
+  Validates `allocation` against `pool` and `cost` under `opts` (`:spend_context`,
+  `:any_type?`), accepting plain `t:mana_type/0` keys, `{type, restriction}`
+  2-tuple keys, and `{type, restriction, snow_source?}` 3-tuple keys (CR 106.6,
+  CR 107.4h, CR 118.3a, CR 601.2h).
+
+  Returns `{:ok, plain_allocation, pinned_units}` where `pinned_units` is `nil`
+  when no unit-class keys were supplied and no `{S}` snow witness needed to be
+  materialized, or a `t:unit_allocation/0` map suitable for `spend_tracked_detailed/5`.
+
+  Returns `{:error, reason}` with `:invalid_mana_allocation`,
+  `:insufficient_mana`, `:mana_allocation_wrong_total`,
+  `:mana_allocation_does_not_satisfy_cost`, `:unsubstituted_x_in_cost`, or
+  `{:invalid_mana_cost, cost}`.
   """
   @spec validate_payment_with_units(t(), mana_cost(), term(), keyword()) ::
           {:ok, allocation(), unit_allocation() | nil} | {:error, term()}
@@ -878,15 +1055,29 @@ defmodule Preme.ManaPool do
   def validate_payment_with_units(_pool, _cost, _other, _opts),
     do: {:error, :invalid_mana_allocation}
 
+  @doc """
+  Spends `allocation` from `pool` with no spending context (`spend_context = nil`)
+  and default unit priority, returning `{:ok, next_pool}` or
+  `{:error, :insufficient_mana}`.
+
+  Restricted units that require a spell or ability context are not usable via
+  this shorthand; use `spend_tracked/5` or `spend_tracked_detailed/5` when a
+  spending context or tag preference applies.
+  """
   @spec spend(t(), allocation()) :: {:ok, t()} | {:error, :insufficient_mana}
   def spend(%__MODULE__{} = pool, allocation) do
     with {:ok, next_pool, _tags} <- spend_tracked(pool, allocation, nil), do: {:ok, next_pool}
   end
 
   @doc """
-  CR 734.1: Replay a completed payment without selecting different units.
-  Special units must match in full and the remaining counts must cover all
-  unspent special units, so ordinary mana cannot be replaced by special mana.
+  Replays a previously completed payment without substituting different special
+  units during CR 734.1 illegal-action reversal.
+
+  Subtracts `allocation`'s totals from `pool.mana` and delegates special-unit
+  multiset subtraction and per-type coverage verification to
+  `Preme.ManaUnits.remaining/3`, ensuring ordinary mana is never silently
+  replaced by a special unit. Returns `{:ok, next_pool}` or
+  `{:error, :insufficient_mana}`.
   """
   def replay_spend(%__MODULE__{} = pool, allocation, spent_units) do
     with {:ok, totals, _pinned} <- parse_payment_allocation(allocation),
@@ -915,6 +1106,13 @@ defmodule Preme.ManaPool do
 
   defp spend_counts(%__MODULE__{}, _other), do: {:error, :insufficient_mana}
 
+  @doc """
+  Enumerates up to `limit` (default `16`) distinct plain-mana allocations in
+  `pool` that can pay `cost` under `opts` (`:spend_context`, `:any_type?`).
+
+  Returns `[]` if `cost` is invalid, contains unsubstituted `:X`, or cannot be
+  paid.
+  """
   @spec payment_choices(t(), mana_cost(), pos_integer(), keyword()) :: [allocation()]
   def payment_choices(%__MODULE__{} = pool, cost, limit \\ @max_payment_choices, opts \\ [])
       when is_integer(limit) and limit > 0 do
@@ -938,7 +1136,8 @@ defmodule Preme.ManaPool do
       if length(acc) >= limit do
         {:halt, {acc, seen}}
       else
-        # Request slightly more to account for cross-branch dedup.
+        # Request up to the full `limit` per branch (rather than `limit - length(acc)`)
+        # so cross-branch deduplication cannot hide distinct allocations from later branches.
         candidates = concrete_payment_choices(usable, snow_usable, c_cost, limit)
         {:cont, append_unique_allocations(candidates, acc, seen, limit)}
       end
@@ -956,13 +1155,12 @@ defmodule Preme.ManaPool do
     end)
   end
 
-  # --- Hybrid Expansion & Concrete Algebra ---
+  # --- Hybrid expansion and concrete payment algebra ---
 
-  # Fails closed on unsubstituted :X or unknown cost keys; expands CR 107.4e
-  # hybrid symbols into concrete mana cost alternatives. When `any_type?: true`
-  # (CR 118.14 / CR 609.4b, "mana of any type can be spent"), converts each
-  # concrete cost to pure generic of equal mana value while leaving spent pool
-  # units' real types and tags intact.
+  # Fails closed on unsubstituted `:X` or unknown cost keys; expands CR 107.4e
+  # hybrid symbols into concrete alternatives. With `:any_type?` enabled
+  # (CR 118.14, CR 609.4b), converts colored/colorless requirements to `:generic`
+  # while keeping `{S}` snow requirements and real spent unit properties intact.
   defp expand_payable_costs(cost, opts) do
     with {:ok, expanded} <- do_expand_payable_costs(cost) do
       if Keyword.get(opts, :any_type?, false) do
@@ -1024,7 +1222,10 @@ defmodule Preme.ManaPool do
   defp add_if_positive(map, _key, 0), do: map
   defp add_if_positive(map, key, n), do: Map.update(map, key, n, &(&1 + n))
 
-  # CR 107.4h: Exact feasibility via Hall's condition for `{S}` + typed demands.
+  # CR 107.4h: Exact feasibility via Hall's condition for `{S}` plus typed demands.
+  # After satisfying `concrete_cost[t]` using as many non-snow units of `t` as
+  # possible, at most `min(snow_usable[t], usable[t] - concrete_cost[t])` snow
+  # units of type `t` remain free to pay `{S}`.
   defp concrete_can_pay?(usable, snow_usable, concrete_cost) do
     specific_ok? =
       Enum.all?(@mana_types, fn type ->
@@ -1135,7 +1336,15 @@ defmodule Preme.ManaPool do
   defp put_split_take(map, _color, 0), do: map
   defp put_split_take(map, color, take), do: Map.put(map, color, take)
 
-  @doc false
+  @doc """
+  Parses a `t:payment_allocation/0` map into `{:ok, plain_totals, pinned_units}`
+  or `{:error, :invalid_mana_allocation}`.
+
+  Accepts plain concrete mana-type keys, `{type, restriction}` 2-tuple keys, and
+  `{type, restriction, snow_source?}` 3-tuple keys with non-negative integer
+  amounts (dropping zero entries). Used internally and by
+  `Preme.Stack.SpellPayment`.
+  """
   @spec parse_payment_allocation(term()) ::
           {:ok, map(), map()} | {:error, :invalid_mana_allocation}
   def parse_payment_allocation(allocation)
@@ -1554,7 +1763,10 @@ defmodule Preme.ManaPool do
     Map.merge(a, b, fn _k, v1, v2 -> v1 + v2 end)
   end
 
-  @doc "Enumerates choices with repetition in the supplied mana type order."
+  @doc """
+  Enumerates all length-`k` combinations with repetition drawn from `items`,
+  preserving the order of `items`.
+  """
   @spec type_combinations([mana_type()], non_neg_integer()) :: [[mana_type()]]
   def type_combinations(_items, 0), do: [[]]
   def type_combinations([], _k), do: []

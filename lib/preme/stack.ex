@@ -1,9 +1,100 @@
 defmodule Preme.Stack do
   @moduledoc """
-  CR 601 Casting Spells (including CR 601.2b kicker and CR 601.2c targeting),
-  CR 602 Activated Abilities, CR 605 Activated Mana Abilities, CR 608 Resolution
-  (including CR 608.2b target revalidation and CR 608.3c Aura attachment), and
-  CR 734.1 Engine-Side Rollback.
+  Coordinator for the `:stack` zone lifecycle and non-stack mana abilities.
+
+  Implements spell casting (CR 601), non-mana activated abilities (CR 602),
+  activated mana abilities (CR 605), stack resolution (CR 608), engine-side
+  cancellation and rollback (CR 734.1), multiplayer departure recovery
+  (CR 800.4), and determinization prompt validation.
+
+  ## Spell casting (CR 601.2)
+
+  `cast_spell/4` and `cast_spell_during_resolution/5` validate split second
+  (CR 702.61a), face selection (`1`, `2`, or fused `:both`/`[1, 2]` from hand
+  for split cards with fuse per CR 702.102a; adventure and modal double-faced
+  cards per CR 712 and CR 716), face-down casting (`:morph`, `:megamorph`,
+  `:disguise` per CR 702.37 and CR 702.168), nonland and legendary instant or
+  sorcery restrictions (CR 205.4e), resolution-time filters, and available
+  cast plans via `Preme.Stack.CastPlans` (normal, alternative costs, bestow,
+  dash, flashback, retrace, jump-start, aftermath, foretell, plot, adventure
+  exile, madness, without-paying, and permission or conditional-flash sources).
+
+  Casting follows CR 601.2a–i in order:
+
+    1. Freeze top-of-library views (CR 401.5) and move the card to `:stack`
+       (CR 601.2a).
+    2. Announce modes (CR 700.2), cast plan (CR 118.9, claiming unclaimed
+       "next spell you cast" continuous effects and setting bestow, dash, or
+       leave-stack replacement metadata), additional-cost choices (including
+       conspire, casualty, squad per CR 702.157a, and offspring), kicker
+       (CR 702.33), buyback (CR 702.27), variable `X` (CR 107.3, forcing
+       `X = 0` when an alternative cost omits `{X}` per CR 107.3b), and
+       nonhybrid equivalent mana cost (CR 107.4e) (CR 601.2b).
+    3. Choose targets (CR 601.2c, omitting `{0, 0}` slots) and target
+       divisions (CR 601.2d), then snapshot become-targeted triggers
+       (CR 603.2c) for deferred enqueuing at commit.
+    4. Lock total cost via `Preme.Stack.CastCost.lock/3` (CR 601.2f).
+    5. Open the `:pay_mana` window with `allow_mana_abilities?: true`,
+       supporting convoke, improvise, and delve via `Preme.Stack.SpellPayment`
+       and auto-pay via `Preme.PaymentPlanner` (CR 601.2g).
+    6. Collect remaining non-mana costs (life, object taps, sacrifices,
+       discards, random discards, returns, exiles, hand reveals, and counter
+       additions or removals) against live post-601.2g board state (CR 601.2h).
+    7. Commit mana, non-mana costs, and `%Preme.Events.CastSpell{}` through
+       `Preme.EventPipeline` (rolling back if a filtered discard is replaced
+       into a hidden zone without reveal per CR 701.9c and CR 734.1), unfreeze
+       library tops, enqueue deferred target triggers, register suspend-granted
+       haste when applicable (CR 702.62a), and either run `on_complete`
+       (CR 608.2g) or check SBAs and retain priority (CR 601.2i).
+
+  ## Activated abilities and mana abilities (CR 602 & CR 605)
+
+  `activate_ability/4` routes mana abilities (CR 605.1a) to
+  `activate_mana_ability/4` and places non-mana abilities on `:stack`
+  (CR 602.2a), revealing hidden-zone sources (CR 701.20a) and checking split
+  second, naming restrictions, cycling and ninjutsu rules, timing (CR 602.5,
+  CR 606.3), activation conditions, loyalty limits, per-turn and per-object
+  caps (CR 602.5b), and summoning sickness. Non-mana abilities walk modes,
+  `X`, hybrid cost, targets, divisions, cycling or ninjutsu reductions,
+  `:pay_mana`, and interactive object costs (`Preme.Stack.ObjectCostPrompt`),
+  paying tap costs before zone-leaving costs so departure last-known
+  information records the tapped state (CR 601.2h).
+
+  Mana abilities bypass `:stack` (CR 605.3). With priority they check SBAs and
+  retain priority on completion; during a prompt with
+  `allow_mana_abilities?: true` they skip SBAs, lock `{object_id, ability_id}`
+  until resolved (CR 605.3c), record CR 734.1 reversal metadata via
+  `Preme.Stack.ManaRollback`, and resume the enclosing prompt via
+  `Preme.Prompt.PaymentResume`.
+
+  ## Resolution (CR 608)
+
+  `resolve_top/2` resolves the top `:stack` object (or grants active-player
+  priority when `:stack` is empty):
+
+    * **Abilities:** recheck intervening-if conditions (CR 603.4), revalidate
+      targets (CR 608.2b), execute instructions via `Preme.Effects.VM`, cease to
+      exist (CR 608.2n), and emit `%Preme.Events.ResolveAbility{}`. Targetless
+      triggered abilities also run mandatory loop detection after SBAs
+      (CR 104.4b, CR 733.4–733.5).
+    * **Spells:** revalidate targets (CR 608.2b; bestowed spells whose target
+      became illegal lose bestow and enter as creatures per CR 702.103e and
+      CR 608.3b; other fizzled spells move to their owner's graveyard).
+      Permanent spells enter `:battlefield` (CR 608.3, attaching Aura spells
+      or moving unattachable Auras to their owner's graveyard per
+      CR 303.4d/g/i, and creating delayed triggers for dash and
+      self-flash-sacrifice); instant and sorcery spells execute through
+      `Preme.Effects.VM` and then move from `:stack` to their owner's
+      graveyard (CR 608.2m).
+
+  ## Rollback, departure recovery, and determinization
+
+  Answering `:cancel` at any announcement or payment prompt delegates to
+  `Preme.Stack.Cancellation` (CR 734.1 full rollback, or partial rollback when
+  an irreversible action such as a library reveal/move or random discard
+  occurred). `handle_player_departed/5`, `rebuild_announcement/4`,
+  `cancellable_continuation?/2`, and `determinize_prompt/3` integrate with
+  `Preme.Prompt`, `Preme.Prompt.Announcement`, and `Preme.Determinize`.
   """
 
   alias Preme.CardDefinition
@@ -57,6 +148,8 @@ defmodule Preme.Stack do
 
   @permanent_types [:artifact, :battle, :creature, :enchantment, :land, :planeswalker]
 
+  # `Preme.Prompt` departure hook (CR 800.4a): restores frozen library tops and
+  # delegates interrupted resolution casts or nested mana-ability outer prompts.
   @doc false
   def handle_player_departed(
         %GameState{} = state,
@@ -79,6 +172,8 @@ defmodule Preme.Stack do
     end
   end
 
+  # `Preme.Prompt.Announcement` callback (CR 800.4a): rebuilds a surviving cast
+  # or ability announcement prompt on the post-departure board.
   @doc false
   def rebuild_announcement(state, prompt, fun, %{pay_ctx: pay, remaining_costs: rest}) do
     pid = prompt.player_id
@@ -181,28 +276,48 @@ defmodule Preme.Stack do
     end
   end
 
+  # `Preme.Prompt` callback: delegates cancellation eligibility to `Preme.Prompt.StackContext`.
   @doc false
   defdelegate cancellable_continuation?(fun, ctx), to: StackContext, as: :cancellable?
 
-  # --- CR 601: Casting Spells ---
+  # --- CR 601: Casting spells ---
 
   @doc """
-  CR 601.2: Begins casting a spell from hand (or another castable zone such as
-  graveyard via Flashback, CR 702.34).
+  Begins casting the card identified by `object_id` for `player_id` (CR 601.2).
 
-  `opts` supports:
-    * `using: :normal | :retrace | :jump_start | :flashback | :without_paying | :alternative` — when set,
-      restricts casting to that exact cast plan.
+  Requires `player_id` to hold priority (otherwise returns
+  `{:error, :not_priority_player}`).
 
-  Follows CR 601.2a–i in exact order:
-    1. Move card from its origin zone to `:stack` (CR 601.2a).
-    2. Choose modes (`:choose_modes`), cast plan (`:choose_cast_plan`), mandatory
-       additional-cost choice (`:choose_additional_cost`), kicker (`:choose_kicker`),
-       and variable `X` (`:choose_x`) (CR 601.2b).
-    3. Choose targets (`:choose_targets`) and snapshot become-targeted triggers (CR 601.2c).
-    4. Lock total cost via `CostModifiers.compute_total_cost/4` (CR 601.2f).
-    5. Pay mana cost (`:pay_mana`, `allow_mana_abilities?: true`, CR 601.2g) and
-       non-mana costs (`:pay_cost_objects`, CR 601.2h), then commit (CR 601.2i).
+  ## Options
+
+    * `:face` — face to cast: `1` (default), `2` (adventure, modal double-faced,
+      or split card), or `:both` / `[1, 2]` (fused split card from hand,
+      CR 702.102a).
+    * `:using` — restricts available cast plans to a specific cast method atom
+      (such as `:normal`, `:alternative`, `:bestow`, `:dash`, `:flashback`,
+      `:retrace`, `:jump_start`, `:foretell`, `:plot`, `:madness`,
+      `:without_paying`, `:morph`, `:megamorph`, or `:disguise`).
+    * `:with` — public `object_id` of a play-permission or conditional-flash
+      source.
+    * `:as` — permanent card type atom selecting a slice of a per-type-per-turn
+      play permission.
+    * `:extra` — optional list of pre-selected extra costs (currently supports
+      `[:buyback]`).
+    * `:from_zone`, `:from_exile_free?`, `:from_exile_resolution?`,
+      `:madness_cost`, `:ignore_timing?`, `:max_spell_mv`, `:spell_filter`,
+      `:targets_provided?`, `:requested_helpers`, `:suspend_haste?` — internal
+      flags set by resolution-time permissions and legal-action probes.
+
+  Follows CR 601.2a–i in order: moves the card to `:stack`, prompts as needed
+  for modes, cast plan, additional/copy costs (including squad and offspring),
+  kicker, buyback, `X`, nonhybrid equivalent mana cost, targets, and divisions,
+  locks the total cost via `Preme.Stack.CastCost.lock/3`, opens `:pay_mana`
+  (with `allow_mana_abilities?: true` plus convoke, improvise, and delve
+  helpers), collects non-mana costs against live post-601.2g state, and commits
+  through `Preme.EventPipeline` before checking SBAs and retaining priority.
+
+  Returns `{:ok, state, events}`,
+  `{:awaiting_input, player_id, prompt, state, events}`, or `{:error, reason}`.
   """
   @spec cast_spell(GameState.t(), term(), GameObject.object_id(), map()) :: term()
   def cast_spell(state, player_id, object_id, opts \\ %{})
@@ -217,10 +332,16 @@ defmodule Preme.Stack do
   end
 
   @doc """
-  CR 608.2g: Casts a spell from a resolution-time permission (e.g., from exile
-  without paying its mana cost while an ability resolves). Does not require
-  priority or sorcery timing, and invokes `on_complete` instead of running SBAs
-  or granting priority when the spell finishes being cast.
+  Casts a spell during another spell or ability's resolution (CR 608.2g).
+
+  Merges defaults `ignore_timing?: true` and `from_exile_free?: true`, sets
+  `from_exile_resolution?: true`, and does not require priority. When casting
+  commits (CR 601.2i), invokes `on_complete` (`{module, function, ctx}`)
+  instead of running SBAs or granting priority, propagating non-reversibility
+  if nested inside a mana ability's resolution (CR 734.1).
+
+  Returns `{:ok, state, events}`,
+  `{:awaiting_input, player_id, prompt, state, events}`, or `{:error, reason}`.
   """
   @spec cast_spell_during_resolution(
           GameState.t(),
@@ -543,6 +664,8 @@ defmodule Preme.Stack do
     match?({:if_kicked, _, _}, count)
   end
 
+  # Internal helper: true when a target spec's filter or division depends on announced X
+  # and therefore cannot be checked before X is chosen (CR 601.2b–c).
   @doc false
   @spec x_dependent_target?(TargetSpec.t()) :: boolean()
   def x_dependent_target?(%TargetSpec{filter: filter, divide: divide}) do
@@ -558,7 +681,7 @@ defmodule Preme.Stack do
   defp filter_references_x?({:not, inner}), do: filter_references_x?(inner)
   defp filter_references_x?(_), do: false
 
-  # --- CR 601.2b / CR 700.2: Spell Mode Selection ---
+  # --- CR 601.2b / CR 700.2: Spell mode selection ---
 
   defp prompt_choose_modes(state, player_id, cast_ctx, legal_modes, min_m, max_m, events) do
     player = Map.fetch!(state.players, player_id)
@@ -595,9 +718,9 @@ defmodule Preme.Stack do
      %{state | priority_player_id: nil, pending_prompt: prompt}, events}
   end
 
-  @doc """
-  Continuation callback for spell `:choose_modes` prompts (CR 601.2b / CR 700.2 / CR 734.1).
-  """
+  # Prompt continuation for spell `:choose_modes` (CR 601.2b, CR 700.2).
+  # Compiles selected modes into target specs and effects, or rolls back on `:cancel` (CR 734.1).
+  @doc false
   @spec handle_cast_choose_modes(GameState.t(), Prompt.t(), term(), map()) :: term()
   def handle_cast_choose_modes(
         %GameState{} = state,
@@ -675,7 +798,7 @@ defmodule Preme.Stack do
     end
   end
 
-  # --- CR 601.2b / CR 118.9: Cast Plan (Normal / Alternative / Flashback / Without Paying) ---
+  # --- CR 601.2b / CR 118.9: Cast plan selection ---
 
   defp continue_after_modes(state, player_id, %{plans: [single_plan]} = cast_ctx, events) do
     apply_cast_plan(state, player_id, single_plan, cast_ctx, events)
@@ -722,11 +845,9 @@ defmodule Preme.Stack do
      %{state | priority_player_id: nil, pending_prompt: prompt}, events}
   end
 
-  @doc """
-  Continuation callback for `:choose_cast_plan` prompts (CR 601.2b / CR 118.9).
-
-  Accepts a 0-based plan index `idx`, `{using, idx}`, or an unambiguous `using` atom.
-  """
+  # Prompt continuation for `:choose_cast_plan` (CR 601.2b, CR 118.9).
+  # Accepts a 0-based plan index, `{using, idx}`, an unambiguous `using` atom, or `:cancel`.
+  @doc false
   @spec handle_choose_cast_plan(GameState.t(), Prompt.t(), term(), map()) :: term()
   def handle_choose_cast_plan(
         %GameState{} = state,
@@ -992,6 +1113,8 @@ defmodule Preme.Stack do
     ManaCost.mana_value(cast.base_cost) + ManaCost.mana_value(CastCost.raw_additional_mana(cast))
   end
 
+  # Prompt continuation for `:choose_squad` (CR 702.157a).
+  # Accepts a non-negative integer count (0 declines) or `:cancel` (CR 734.1).
   @doc false
   def handle_choose_squad(state, %{player_id: pid}, :cancel, %{cast_ctx: cast}),
     do: Cancellation.cast(state, pid, cast)
@@ -1011,9 +1134,9 @@ defmodule Preme.Stack do
 
   def handle_choose_squad(_, _, _, _), do: {:error, :invalid_squad_count}
 
-  @doc """
-  Continuation callback for `:choose_additional_cost` prompts (CR 601.2b / CR 118.8).
-  """
+  # Prompt continuation for `:choose_additional_cost` (CR 601.2b, CR 118.8).
+  # Accepts a payable choice index or id, or rolls back on `:cancel` (CR 734.1).
+  @doc false
   @spec handle_choose_additional_cost(GameState.t(), Prompt.t(), term(), map()) :: term()
   def handle_choose_additional_cost(
         %GameState{} = state,
@@ -1075,7 +1198,7 @@ defmodule Preme.Stack do
 
   defp record_copy_payment(sd, _), do: sd
 
-  # --- CR 601.2b / CR 702.33: Kicker Choice ---
+  # --- CR 601.2b / CR 702.33: Kicker choice ---
 
   defp continue_cast_kicker(state, player_id, %{kicker_cost: nil} = cast_ctx, events) do
     resolved_specs = Enum.map(cast_ctx.target_specs, &TargetSpec.resolve_for_kicker(&1, false))
@@ -1105,11 +1228,9 @@ defmodule Preme.Stack do
      %{state | priority_player_id: nil, pending_prompt: prompt}, events}
   end
 
-  @doc """
-  Continuation callback for `:choose_kicker` prompts (CR 601.2b / CR 702.33).
-
-  Accepts `false | 0` (unkicked), `true | 1` (kicked once), or `:cancel` (CR 734.1 rollback).
-  """
+  # Prompt continuation for `:choose_kicker` (CR 601.2b, CR 702.33).
+  # Accepts `false | 0` (unkicked), `true | 1` (kicked), or `:cancel` (CR 734.1).
+  @doc false
   @spec handle_choose_kicker(GameState.t(), Prompt.t(), term(), map()) :: term()
   def handle_choose_kicker(
         %GameState{} = state,
@@ -1141,7 +1262,7 @@ defmodule Preme.Stack do
     {:error, :invalid_kicker_choice}
   end
 
-  # --- CR 601.2b / CR 702.27: Buyback Choice ---
+  # --- CR 601.2b / CR 702.27: Buyback choice ---
 
   defp continue_cast_buyback(state, player_id, %{buyback_cost: nil} = cast_ctx, events) do
     continue_cast_x(state, player_id, cast_ctx, events)
@@ -1175,9 +1296,9 @@ defmodule Preme.Stack do
      %{state | priority_player_id: nil, pending_prompt: prompt}, events}
   end
 
-  @doc """
-  Continuation callback for `:choose_buyback` prompts (CR 601.2b / CR 702.27a).
-  """
+  # Prompt continuation for `:choose_buyback` (CR 601.2b, CR 702.27a).
+  # Accepts `false | 0`, `true | 1`, or `:cancel` (CR 734.1).
+  @doc false
   @spec handle_choose_buyback(GameState.t(), Prompt.t(), term(), map()) :: term()
   def handle_choose_buyback(
         %GameState{} = state,
@@ -1228,7 +1349,7 @@ defmodule Preme.Stack do
     continue_cast_x(state, player_id, updated_ctx, events)
   end
 
-  # --- CR 601.2b / CR 107.3: Variable X Selection ---
+  # --- CR 601.2b / CR 107.3: Variable X selection ---
 
   defp continue_cast_x(state, player_id, cast_ctx, events) do
     raw_add_mana = raw_additional_mana(cast_ctx)
@@ -1275,9 +1396,9 @@ defmodule Preme.Stack do
      %{state | priority_player_id: nil, pending_prompt: prompt}, events}
   end
 
-  @doc """
-  Continuation callback for spell `:choose_x` prompts (CR 601.2b / CR 107.3).
-  """
+  # Prompt continuation for spell `:choose_x` (CR 601.2b, CR 107.3).
+  # Enforces `max: 0` when required by CR 107.3b, or rolls back on `:cancel` (CR 734.1).
+  @doc false
   @spec handle_cast_choose_x(GameState.t(), Prompt.t(), term(), map()) :: term()
   def handle_cast_choose_x(
         %GameState{} = state,
@@ -1320,7 +1441,7 @@ defmodule Preme.Stack do
     {:error, :invalid_x_value}
   end
 
-  # --- CR 601.2b / CR 107.4e: Nonhybrid Equivalent Cost Selection ---
+  # --- CR 601.2b / CR 107.4e: Nonhybrid equivalent cost selection ---
 
   defp continue_cast_hybrid(state, player_id, cast_ctx, events) do
     combined_pre_hybrid =
@@ -1360,9 +1481,9 @@ defmodule Preme.Stack do
     end
   end
 
-  @doc """
-  Continuation callback for spell `:choose_hybrid` prompts (CR 601.2b / CR 107.4e).
-  """
+  # Prompt continuation for spell `:choose_hybrid` (CR 601.2b, CR 107.4e).
+  # Validates a nonhybrid equivalent mana cost map or rolls back on `:cancel` (CR 734.1).
+  @doc false
   @spec handle_cast_choose_hybrid(GameState.t(), Prompt.t(), term(), map()) :: term()
   def handle_cast_choose_hybrid(
         %GameState{} = state,
@@ -1404,7 +1525,7 @@ defmodule Preme.Stack do
     {:error, :invalid_hybrid_choice}
   end
 
-  # --- CR 601.2c: Spell Target Selection ---
+  # --- CR 601.2c: Spell target selection ---
 
   defp start_cast_targets(state, player_id, cast_ctx, events) do
     target_ctx = TargetPlan.context(player_id, cast_ctx)
@@ -1463,8 +1584,8 @@ defmodule Preme.Stack do
     do: TargetAnnouncement.choose(state, pid, specs, action, __MODULE__, events)
 
   defp continue_cast_divisions(state, player_id, [], cast_ctx, events) do
-    # CR 601.2c / CR 603.2c (PIE finding #13): Snapshot become-targeted triggers now,
-    # before CR 601.2g–h payment, to be enqueued at CR 601.2i (or discarded on :cancel).
+    # CR 601.2c / CR 603.2c: Snapshot become-targeted triggers before CR 601.2g–h payment
+    # so they enqueue on commit (CR 601.2i) and discard cleanly on `:cancel`.
     distinct_refs = TargetPlan.recipients(cast_ctx)
 
     deferred_triggers =
@@ -1485,9 +1606,9 @@ defmodule Preme.Stack do
     end
   end
 
-  @doc """
-  Continuation callback for spell `:divide_among_targets` prompts (CR 601.2d / CR 734.1).
-  """
+  # Prompt continuation for spell `:divide_among_targets` (CR 601.2d).
+  # Validates and records per-target shares, or rolls back on `:cancel` (CR 734.1).
+  @doc false
   @spec handle_cast_divide_among_targets(GameState.t(), Prompt.t(), term(), map()) :: term()
   def handle_cast_divide_among_targets(
         %GameState{} = state,
@@ -1509,9 +1630,9 @@ defmodule Preme.Stack do
     end
   end
 
-  @doc """
-  Continuation callback for spell `:choose_targets` prompts (CR 601.2c / CR 734.1).
-  """
+  # Prompt continuation for spell `:choose_targets` (CR 601.2c).
+  # Validates and records selected targets for the current slot, or rolls back on `:cancel` (CR 734.1).
+  @doc false
   @spec handle_cast_choose_targets(GameState.t(), Prompt.t(), term(), map()) :: term()
   def handle_cast_choose_targets(
         %GameState{} = state,
@@ -1556,7 +1677,7 @@ defmodule Preme.Stack do
     )
   end
 
-  # --- CR 601.2f–h: Lock Total Cost & Pay Mana + Non-Mana Costs ---
+  # --- CR 601.2f–h: Lock total cost and pay mana + non-mana costs ---
 
   defp lock_and_pay_cast_costs(state, player_id, cast_ctx, events) do
     {updated_ctx, snapshot} = CastCost.lock(state, player_id, cast_ctx)
@@ -1613,11 +1734,11 @@ defmodule Preme.Stack do
     end
   end
 
-  @doc """
-  Continuation callback for spell `:pay_mana` (CR 601.2g–h / CR 734.1).
-
-  `:cancel` uniformly executes CR 734.1 rollback (D16).
-  """
+  # Prompt continuation for spell `:pay_mana` (CR 601.2g–h).
+  # Validates explicit payment (with optional convoke, improvise, and delve helpers),
+  # delegates auto-pay answers to `Preme.PaymentPlanner.auto_pay/3`, or executes
+  # CR 734.1 rollback on `:cancel`.
+  @doc false
   @spec handle_pay_mana(GameState.t(), Prompt.t(), term(), map()) :: term()
   def handle_pay_mana(
         %GameState{} = state,
@@ -1736,7 +1857,7 @@ defmodule Preme.Stack do
     end
   end
 
-  # --- CR 601.2h: Spell Non-Mana Costs (Sacrifice / Discard) ---
+  # --- CR 601.2h: Spell non-mana costs ---
 
   defp spell_prompt_kind(:return_to_hand), do: :return
   defp spell_prompt_kind(:tap_objects), do: :tap
@@ -1831,7 +1952,7 @@ defmodule Preme.Stack do
     if count == 0 do
       continue_cast_non_mana_costs(state, player_id, rest, cast_ctx, events)
     else
-      # CR 601.2h / PIE #12: Re-evaluate candidates against live post-601.2g state.
+      # CR 601.2h: Re-evaluate cost-object candidates against live post-601.2g state.
       prompt_cost_kind = spell_prompt_kind(cost_kind)
 
       candidates = CostCandidates.spell(state, player_id, prompt_cost_kind, pred, cast_ctx)
@@ -1978,12 +2099,10 @@ defmodule Preme.Stack do
     {:error, {:unsupported_cost_element, other}}
   end
 
-  @doc """
-  Continuation callback for `:remove_counters` prompts (CR 601.2h / CR 734.1).
-
-  Accepts `%{object_id => %{counter_kind => amount}}` (or `%{object_id => amount}`
-  when a specific counter kind is required or the object carries only one kind).
-  """
+  # Prompt continuation for spell `:remove_counters` (CR 601.2h).
+  # Accepts `%{object_id => %{counter_kind => amount}}` (or `%{object_id => amount}` when
+  # unambiguous), or rolls back on `:cancel` (CR 734.1).
+  @doc false
   @spec handle_pay_remove_counters(GameState.t(), Prompt.t(), term(), map()) :: term()
   def handle_pay_remove_counters(
         %GameState{} = state,
@@ -2044,9 +2163,9 @@ defmodule Preme.Stack do
     {:error, :invalid_counter_removal}
   end
 
-  @doc """
-  Continuation callback for `:pay_cost_objects` prompts (CR 601.2h / CR 118.10).
-  """
+  # Prompt continuation for spell `:pay_cost_objects` (CR 601.2h, CR 118.10).
+  # Validates distinct cost objects and remaining cost feasibility, or rolls back on `:cancel`.
+  @doc false
   @spec handle_pay_cost_objects(GameState.t(), Prompt.t(), term(), map()) :: term()
   def handle_pay_cost_objects(
         %GameState{} = state,
@@ -2116,7 +2235,7 @@ defmodule Preme.Stack do
 
   defp commit_cast_costs(state, player_id, cast_ctx, prior_events) do
     # CR 608.2h: Record sacrificed cost objects on stack_data (kept as LKI GC roots)
-    # so resolving spell effects can read pre-sacrifice last known information.
+    # so resolving spell effects can read pre-sacrifice last-known information.
     sac_cost_oids =
       for %Events.MoveZone{object_id: oid, reason: :sacrifice} <- cast_ctx.selected_cost_events,
           do: oid
@@ -2187,11 +2306,14 @@ defmodule Preme.Stack do
     )
   end
 
+  # `Preme.EventPipeline` rollback callback when a filtered discard cost is replaced into
+  # a hidden zone without reveal (CR 701.9c, CR 734.1).
   @doc false
   def rollback_illegal_cast_discard(state, %{player_id: player_id, cast_ctx: cast_ctx}) do
     Cancellation.cast(state, player_id, cast_ctx)
   end
 
+  # `Preme.EventPipeline` continuation after spell cast costs commit (CR 601.2i).
   @doc false
   def after_cast_costs(
         %GameState{} = state,
@@ -2236,6 +2358,7 @@ defmodule Preme.Stack do
 
   defp mark_on_complete_effect_non_reversible(other), do: other
 
+  # Delegates live spell mana-spending context construction to `Preme.PaymentConstraints`.
   @doc false
   @spec spell_spend_context(
           GameState.t(),
@@ -2247,6 +2370,7 @@ defmodule Preme.Stack do
   defdelegate spell_spend_context(state, player_id, spell_id, fallback \\ nil, snapshot \\ nil),
     to: PaymentConstraints
 
+  # Delegates unreduced additional mana summation for a cast context to `Preme.Stack.CastCost`.
   @doc false
   @spec raw_additional_mana(map()) :: ManaCost.normalized()
   defdelegate raw_additional_mana(cast_ctx), to: CastCost
@@ -2273,13 +2397,26 @@ defmodule Preme.Stack do
   defp cost_element_option_id({:mana, _}), do: :pay
   defp cost_element_option_id(_), do: nil
 
-  # --- CR 602 & CR 605: Activating Abilities ---
+  # --- CR 602 & CR 605: Activating abilities ---
 
   @doc """
-  Activates an ability on `object_id` identified by `ability_id`.
+  Activates the ability identified by `ability_id` on `object_id` for `player_id`.
 
-  Routes CR 605.1a mana abilities through the non-stack mana-ability path and
-  non-mana activated abilities (CR 602.2) onto `:stack`.
+  Routes CR 605.1a mana abilities through `activate_mana_ability/4` (bypassing
+  `:stack`) and non-mana activated abilities (CR 602.2) onto `:stack`.
+
+  For non-mana abilities, requires an in-progress game with no pending prompt,
+  priority for `player_id`, no split second spell on `:stack` (CR 702.61a),
+  valid source zone and controller, no naming block, payable cost, cycling and
+  ninjutsu legality, activation timing (CR 602.5, CR 606.3), activation
+  condition, loyalty/per-turn/per-object limits (CR 602.5b), and tap legality.
+  Reveals hidden-zone sources (CR 701.20a), places the ability on `:stack`,
+  prompts as needed for modes, `X`, hybrid cost, targets, divisions, mana, and
+  interactive object costs, then commits costs, checks SBAs, and retains
+  priority.
+
+  Returns `{:ok, state, events}`,
+  `{:awaiting_input, player_id, prompt, state, events}`, or `{:error, reason}`.
   """
   @spec activate_ability(GameState.t(), term(), GameObject.object_id(), term()) :: term()
   def activate_ability(%GameState{} = state, player_id, object_id, ability_id) do
@@ -2439,6 +2576,8 @@ defmodule Preme.Stack do
      %{state | priority_player_id: nil, pending_prompt: prompt}, events}
   end
 
+  # Prompt continuation for non-mana ability `:choose_modes` (CR 602.2b, CR 700.2)
+  # or `:cancel` rollback (CR 734.1).
   @doc false
   def handle_activate_choose_modes(
         %GameState{} = state,
@@ -2559,6 +2698,8 @@ defmodule Preme.Stack do
     )
   end
 
+  # Prompt continuation for non-mana ability `:choose_x` (CR 602.2b, CR 107.3)
+  # or `:cancel` rollback (CR 734.1).
   @doc false
   def handle_activate_choose_x(
         %GameState{} = state,
@@ -2610,6 +2751,8 @@ defmodule Preme.Stack do
     end
   end
 
+  # Prompt continuation for non-mana ability `:choose_hybrid` (CR 602.2b, CR 107.4e)
+  # or `:cancel` rollback (CR 734.1).
   @doc false
   def handle_activate_choose_hybrid(
         %GameState{} = state,
@@ -2693,7 +2836,8 @@ defmodule Preme.Stack do
     mana_cost =
       apply_cycling_cost_reductions_to_cost(state, player_id, act_ctx.ability, act_ctx.mana_cost)
 
-    # CR 601.2c / CR 602.2b (PIE finding #13): Snapshot become-targeted triggers now.
+    # CR 601.2c / CR 602.2b / CR 603.2c: Snapshot become-targeted triggers before
+    # payment so they enqueue on commit and discard cleanly on `:cancel`.
     distinct_refs = TargetPlan.recipients(act_ctx)
 
     deferred_triggers =
@@ -2720,6 +2864,8 @@ defmodule Preme.Stack do
     end
   end
 
+  # Prompt continuation for non-mana ability `:divide_among_targets` (CR 602.2b, CR 601.2d)
+  # or `:cancel` rollback (CR 734.1).
   @doc false
   def handle_activate_divide_among_targets(
         %GameState{} = state,
@@ -2741,6 +2887,8 @@ defmodule Preme.Stack do
     end
   end
 
+  # Prompt continuation for non-mana ability `:choose_targets` (CR 602.2b, CR 601.2c)
+  # or `:cancel` rollback (CR 734.1).
   @doc false
   def handle_activate_choose_targets(
         %GameState{} = state,
@@ -2762,6 +2910,8 @@ defmodule Preme.Stack do
     end
   end
 
+  # Prompt continuation for non-mana ability `:pay_mana` (CR 602.2b, CR 601.2g–h),
+  # auto-pay delegation, or `:cancel` rollback (CR 734.1).
   @doc false
   def handle_activate_pay_mana(
         %GameState{} = state,
@@ -2820,9 +2970,9 @@ defmodule Preme.Stack do
            stack_oid: stack_oid
          } = ctx
        ) do
-    # CR 601.2h / CR 601.6 / PIE finding #12: Re-validate non-mana costs against the
-    # post-601.2g board. Only require the source to remain live on battlefield/zone if
-    # the cost itself references `:self`; otherwise fall back to LKI (CR 601.6 / CR 113.7a).
+    # CR 601.2h / CR 601.6 / CR 113.7a: Re-validate non-mana costs against the live
+    # post-601.2g board. Only require the source to remain in its origin zone when the
+    # cost references `:self`; otherwise fall back to last-known information.
     with {:ok, obj, chars} <- ActivationCost.fetch_source(state, player_id, src_oid, ability),
          :ok <- check_loyalty_limit(state, obj, ability),
          :ok <- check_max_per_turn(state, obj, ability),
@@ -2884,6 +3034,8 @@ defmodule Preme.Stack do
     )
   end
 
+  # Prompt continuation for non-mana ability `:pay_cost_objects` (CR 602.2b, CR 601.2h)
+  # or `:cancel` rollback (CR 734.1).
   @doc false
   def handle_activate_pay_cost_objects(
         %GameState{} = state,
@@ -2991,7 +3143,7 @@ defmodule Preme.Stack do
 
     # CR 608.2h: Record sacrificed cost objects on stack_data (kept as LKI GC roots)
     # so resolving effects like "gain life equal to the sacrificed creature's toughness"
-    # can read pre-sacrifice last known information.
+    # can read pre-sacrifice last-known information.
     sac_cost_oids =
       for %Events.MoveZone{object_id: oid, reason: :sacrifice} <- selected_cost_events, do: oid
 
@@ -3057,6 +3209,8 @@ defmodule Preme.Stack do
     )
   end
 
+  # `Preme.EventPipeline` rollback callback when an activation's filtered discard cost
+  # is replaced into a hidden zone without reveal (CR 701.9c, CR 734.1).
   @doc false
   def rollback_illegal_activation_discard(state, %{player_id: player_id, pay_ctx: pay_ctx}) do
     Cancellation.activation(state, player_id, pay_ctx)
@@ -3093,6 +3247,7 @@ defmodule Preme.Stack do
 
   defp mana_spend_events(_player_id, nil, _spend_context), do: []
 
+  # `Preme.EventPipeline` continuation after non-mana ability costs commit (CR 602.2b, CR 117.3c).
   @doc false
   def after_activation_costs(
         state,
@@ -3121,12 +3276,26 @@ defmodule Preme.Stack do
     |> Enum.map(&elem(&1, 1))
   end
 
-  # --- CR 605: Activated Mana Abilities ---
+  # --- CR 605: Activated mana abilities ---
 
   @doc """
-  CR 605.3: Activates a mana ability without using the stack, either while
-  holding priority (CR 117.3c + SBAs) or during a prompt with
-  `allow_mana_abilities?: true` (CR 605.3a, no SBAs, recorded for CR 734.1).
+  Activates a mana ability on `object_id` without using `:stack` (CR 605.3).
+
+  Permitted in two windows:
+
+    * **Priority (`:priority`):** `player_id` holds priority with no pending
+      prompt; on completion runs SBAs and retains priority (CR 117.3c, CR 117.5).
+    * **Payment window (`{:prompt, outer}`):** `player_id` owns a pending prompt
+      with `allow_mana_abilities?: true` (CR 605.3a); skips SBAs, locks
+      `{object_id, ability_id}` until resolved (CR 605.3c), records reversal
+      metadata via `Preme.Stack.ManaRollback`, and restores the enclosing prompt
+      with refreshed pool options via `Preme.Prompt.PaymentResume`.
+
+  Supports optional `X`, nonhybrid mana cost, `:pay_mana`, and interactive
+  object-cost prompts before executing the effect through `Preme.Effects.VM`.
+
+  Returns `{:ok, state, events}`,
+  `{:awaiting_input, player_id, prompt, state, events}`, or `{:error, reason}`.
   """
   @spec activate_mana_ability(GameState.t(), term(), GameObject.object_id(), term()) :: term()
   def activate_mana_ability(%GameState{} = state, player_id, object_id, ability_id) do
@@ -3200,6 +3369,8 @@ defmodule Preme.Stack do
     )
   end
 
+  # Prompt continuation for mana ability `:choose_x` (CR 605.3, CR 107.3)
+  # or `:cancel` rollback (CR 734.1).
   @doc false
   def handle_mana_ability_choose_x(
         %GameState{} = state,
@@ -3242,6 +3413,8 @@ defmodule Preme.Stack do
     end
   end
 
+  # Prompt continuation for mana ability `:choose_hybrid` (CR 605.3, CR 107.4e)
+  # or `:cancel` rollback (CR 734.1).
   @doc false
   def handle_mana_ability_choose_hybrid(
         %GameState{} = state,
@@ -3379,6 +3552,8 @@ defmodule Preme.Stack do
     }
   end
 
+  # Prompt continuation for mana ability `:pay_mana` (CR 605.3), auto-pay delegation,
+  # or `:cancel` rollback (CR 734.1).
   @doc false
   def handle_mana_ability_pay_mana(
         %GameState{} = state,
@@ -3486,9 +3661,13 @@ defmodule Preme.Stack do
     )
   end
 
+  # Delegates cancellation of a resolution-time choice inside a mana ability to
+  # `Preme.Stack.Cancellation.cancel_mana_choice/3`.
   @doc false
   defdelegate cancel_mana_choice(player_id, meta, fin_ctx), to: Cancellation
 
+  # Prompt continuation for mana ability `:pay_cost_objects` (CR 605.3)
+  # or `:cancel` rollback (CR 734.1).
   @doc false
   def handle_mana_ability_pay_cost_objects(
         %GameState{} = state,
@@ -3594,11 +3773,15 @@ defmodule Preme.Stack do
     )
   end
 
+  # `Preme.EventPipeline` rollback callback when a mana ability's filtered discard cost
+  # is replaced into a hidden zone without reveal (CR 701.9c, CR 734.1).
   @doc false
   def rollback_illegal_mana_ability_discard(state, %{player_id: player_id, pay_ctx: pay_ctx}) do
     Cancellation.mana(state, player_id, pay_ctx)
   end
 
+  # `Preme.EventPipeline` continuation after mana ability costs commit; runs the
+  # ability effect through `Preme.Effects.VM` with CR 734.1 rollback tracking.
   @doc false
   def after_mana_ability_costs(after_costs, k, caller_events, batch_events) do
     # The taps and the cost are both in `caller_events`; a CR 404.3 pause takes the batch out of
@@ -3673,6 +3856,8 @@ defmodule Preme.Stack do
     )
   end
 
+  # `Preme.Effects.VM` continuation after a mana ability finishes resolving; grants
+  # priority with SBAs in `:priority` mode or resumes the enclosing prompt (CR 605.3a).
   @doc false
   def finish_mana_ability(
         %GameState{} = state,
@@ -3737,13 +3922,34 @@ defmodule Preme.Stack do
   # zone other than the stack, shuffle a library, or reveal cards from a library cannot be reversed.
   defp non_reversible_events?(events), do: Events.non_reversible?(events)
 
+  # Delegates CR 734.1 mana-ability rollback to `Preme.Stack.ManaRollback.reverse/3`.
   @doc false
   defdelegate reverse_mana_activations(state, pre_state, ctx), to: ManaRollback, as: :reverse
 
   # --- CR 608: Resolution ---
 
   @doc """
-  CR 608.2 / CR 608.3: Resolves the top object (spell or ability) on `:stack`.
+  Resolves the top object on `:stack` (CR 608.2, CR 608.3).
+
+  If `:stack` is empty, checks SBAs and grants priority to the active player.
+  Otherwise:
+
+    * **Abilities:** rechecks any intervening-if condition (CR 603.4),
+      revalidates targets (CR 608.2b), executes instructions through
+      `Preme.Effects.VM`, removes the ability from `:stack` (CR 608.2n), and
+      checks SBAs (with mandatory loop detection under CR 104.4b and
+      CR 733.4–733.5 for targetless triggered abilities).
+    * **Spells:** revalidates targets (CR 608.2b; bestowed spells with no legal
+      target lose bestow and enter as creatures per CR 702.103e and CR 608.3b;
+      other fizzled spells move to their owner's graveyard). Permanent spells
+      enter `:battlefield` (attaching Aura spells or sending unattachable Auras
+      to their owner's graveyard per CR 303.4d/g/i, and creating delayed
+      triggers for dash and self-flash-sacrifice); instant and sorcery spells
+      execute through `Preme.Effects.VM` and move to their owner's graveyard
+      (CR 608.2m).
+
+  Returns `{:ok, state, events}` or
+  `{:awaiting_input, player_id, prompt, state, events}`.
   """
   @spec resolve_top(GameState.t(), [Events.event()]) :: term()
   def resolve_top(%GameState{} = state, prior_events) do
@@ -3860,6 +4066,8 @@ defmodule Preme.Stack do
 
   defp maybe_record_ability_resolution(state, _sd), do: {state, []}
 
+  # `Preme.Effects.VM` / fizzle continuation after an ability finishes resolving:
+  # removes it from `:stack` (CR 608.2n), emits `ResolveAbility`, and runs SBAs.
   @doc false
   def finish_resolve_ability(%GameState{} = state, %{stack_oid: stack_oid} = ctx, events) do
     # CR 608.2n: An ability leaves the stack and ceases to exist once it finishes resolving.
@@ -3897,6 +4105,8 @@ defmodule Preme.Stack do
     end
   end
 
+  # `Preme.SBA` continuation after a targetless triggered ability resolves: checks
+  # for an unstoppable mandatory loop (CR 104.4b, CR 733.4–733.5) before granting priority.
   @doc false
   def after_mandatory_trigger_sba(%GameState{status: :finished} = state, _ctx, events, _any_sba?),
     do: {:ok, state, events}
@@ -4123,7 +4333,7 @@ defmodule Preme.Stack do
     case Targeting.revalidate_targets(state, obj) do
       :fizzled when obj.bestowed? ->
         # CR 702.103e / CR 608.3b: A bestowed spell whose target became illegal ceases to be
-        # bestowed and resolves onto `:battlefield` as an Enchantment Creature instead of fizzling.
+        # bestowed and resolves onto `:battlefield` as an enchantment creature instead of fizzling.
         updated_obj = %{obj | bestowed?: false, stack_data: Map.put(sd || %{}, :targets, %{})}
         updated_state = %{state | objects: Map.put(state.objects, top_oid, updated_obj)}
         recomputed_chars = Characteristics.get!(updated_state, top_oid)
@@ -4202,6 +4412,9 @@ defmodule Preme.Stack do
     end
   end
 
+  # `Preme.EventPipeline` continuation after a permanent spell attempts to enter
+  # `:battlefield` (CR 608.3): handles unattachable Aura fallback (CR 303.4g),
+  # dash / self-flash-sacrifice delayed triggers, `ResolveSpell`, and SBAs.
   @doc false
   def after_permanent_spell_enters(
         %GameState{} = state,
@@ -4318,6 +4531,8 @@ defmodule Preme.Stack do
     )
   end
 
+  # `Preme.Effects.VM` continuation after an instant or sorcery executes its
+  # instructions: moves the spell to its owner's graveyard if still on `:stack` (CR 608.2m).
   @doc false
   def finish_resolve_spell(
         %GameState{} = state,
@@ -4365,6 +4580,8 @@ defmodule Preme.Stack do
     end
   end
 
+  # `Preme.EventPipeline` continuation after a resolving or fizzled spell leaves
+  # `:stack`: emits `ResolveSpell` when resolved and grants active-player priority with SBAs.
   @doc false
   def after_spell_moved(%GameState{} = state, %{resolved: resolved}, events) do
     new_oid =
@@ -4748,6 +4965,8 @@ defmodule Preme.Stack do
 
   defp ensure_spell_filter(_obj, _chars, _player_id, _opts), do: :ok
 
+  # `Preme.LegalActions` helper: enumerates candidate `{:cast_spell, oid, opts}` actions
+  # across eligible faces, cast plans, and face-down morph/megamorph/disguise options.
   @doc false
   @spec candidate_cast_actions(
           GameState.t(),
@@ -4836,7 +5055,10 @@ defmodule Preme.Stack do
   defp put_flash_source_opt(opts, _), do: opts
 
   @doc """
-  CR 702.61a: True iff any spell currently on the stack has split second.
+  Returns `true` if any spell currently on `:stack` has split second (CR 702.61a).
+
+  Only spells (`:card` or `:copy` objects on `:stack`) count; abilities do not.
+  Reuses `chars_map` when provided to avoid recomputing layers.
   """
   @spec split_second_on_stack?(GameState.t(), map() | nil) :: boolean()
   def split_second_on_stack?(%GameState{} = state, chars_map \\ nil) do
@@ -4857,7 +5079,10 @@ defmodule Preme.Stack do
   end
 
   @doc """
-  CR 702.61a: Returns `{:error, :split_second}` when a spell with split second is on the stack.
+  Returns `:ok` if no spell on `:stack` has split second, or `{:error, :split_second}`
+  otherwise (CR 702.61a).
+
+  Reuses `chars_map` when provided.
   """
   @spec ensure_no_split_second(GameState.t(), map() | nil) :: :ok | {:error, :split_second}
   def ensure_no_split_second(%GameState{} = state, chars_map \\ nil) do
@@ -4874,6 +5099,8 @@ defmodule Preme.Stack do
     end
   end
 
+  # `Preme.LegalActions` fast pre-filter for non-mana activated abilities; leaves
+  # mana-cost resolution and cycling restrictions to full activation execution.
   @doc false
   @spec quick_non_mana_ability_eligible?(
           GameState.t(),
@@ -4894,6 +5121,7 @@ defmodule Preme.Stack do
     end
   end
 
+  # `Preme.LegalActions` and `Preme.PaymentPlanner` fast pre-filter for activated mana abilities.
   @doc false
   @spec quick_mana_ability_eligible?(
           GameState.t(),
@@ -5030,6 +5258,8 @@ defmodule Preme.Stack do
     end
   end
 
+  # Resolves the first mana cost element in an ability cost, expanding `:card_mana_cost`
+  # from `chars.mana_cost` (or returning `{:error, :unpayable_cost}` when absent).
   @doc false
   def resolve_ability_mana_cost(cost, chars) when is_list(cost) do
     case CastCost.first_mana(cost) do
@@ -5111,14 +5341,15 @@ defmodule Preme.Stack do
   end
 
   @doc """
-  CR 602.5 / CR 605.3a / CR 606.3: Returns the effective activation timing of an
-  activated ability:
+  Returns the effective activation timing of an activated `ability`
+  (CR 602.5, CR 605.3a, CR 606.3).
+
     * `:sorcery` — loyalty abilities (even when `:timing` is omitted) and
-      abilities with `timing: :sorcery` (requires priority and sorcery timing);
+      abilities with `timing: :sorcery` (requires priority and sorcery timing).
     * `:instant` — untimed non-mana activated abilities and mana abilities with
-      explicit `timing: :instant` (requires priority);
-    * `:mana_window` — untimed mana abilities (playable with priority or during
-      cost-payment windows).
+      explicit `timing: :instant` (requires priority).
+    * `:mana_window` — untimed mana abilities (activatable with priority or
+      during prompts with `allow_mana_abilities?: true`).
   """
   @spec effective_activation_timing(map()) :: :sorcery | :instant | :mana_window
   def effective_activation_timing(ability) when is_map(ability) do
@@ -5132,8 +5363,8 @@ defmodule Preme.Stack do
   end
 
   @doc """
-  CR 606.3: Returns `:once_per_turn_per_permanent` for loyalty abilities (shared
-  across all loyalty abilities of the same permanent) or `nil` otherwise.
+  Returns `:once_per_turn_per_permanent` for loyalty abilities (shared across
+  all loyalty abilities of the same permanent) or `nil` otherwise (CR 606.3).
   """
   @spec loyalty_ability_limit(map()) :: :once_per_turn_per_permanent | nil
   def loyalty_ability_limit(ability) when is_map(ability) do
@@ -5225,6 +5456,8 @@ defmodule Preme.Stack do
     end
   end
 
+  # `Preme.Prompt.Announcement` helper: checks whether an activated ability's source
+  # object is still available (or LKI-sufficient) for its cost after a player departs.
   @doc false
   def payment_source_available?(state, pid, %{source_oid: id, ability: ability}) do
     match?({:ok, _, _}, ActivationCost.fetch_source(state, pid, id, ability))
@@ -5284,6 +5517,8 @@ defmodule Preme.Stack do
 
   defp record_mana_ability_limit(state, _ctx), do: {state, []}
 
+  # `Preme.PaymentPlanner` helper: verifies pre-mana battlefield cost feasibility
+  # via `Preme.Stack.CostFeasibility.before_mana/4`.
   @doc false
   @spec check_pre_mana_battlefield_costs(
           GameState.t(),
@@ -5294,6 +5529,8 @@ defmodule Preme.Stack do
   def check_pre_mana_battlefield_costs(state, player_id, prompt, snapshot \\ nil),
     do: CostFeasibility.before_mana(state, player_id, prompt, snapshot)
 
+  # `Preme.LegalActions` and `Preme.PaymentPlanner` helper: finds a valid selection
+  # for a pending cost prompt via `Preme.Stack.CostAssignment.solve/3`.
   @doc false
   @spec solve_pending_cost_prompt(GameState.t(), Prompt.t(), keyword()) :: {:ok, term()} | :error
   def solve_pending_cost_prompt(state, prompt, opts \\ []),
@@ -5435,8 +5672,6 @@ defmodule Preme.Stack do
 
   defp non_mana_cost_element_events({:mana, _}, _state, _player_id, _obj, _ability), do: []
 
-  # CR 702.49a / CR 702.49c / CR 509.1h: Unblocked attacking creatures controlled by player_id
-  # on the battlefield, using effective characteristics.
   # CR 401.5: Snapshot each player's top library object_id when an action begins; if the
   # top card changes before the action finishes, Projection hides the new top card.
   @doc false
@@ -5453,6 +5688,7 @@ defmodule Preme.Stack do
     %{state | frozen_library_tops: tops}
   end
 
+  # Delegates self-referencing activation cost constraints to `Preme.PaymentConstraints`.
   @doc false
   @spec ability_self_cost_constraints(
           GameObject.object_id() | nil,
@@ -5468,6 +5704,7 @@ defmodule Preme.Stack do
     to: PaymentConstraints,
     as: :source_constraints
 
+  # Delegates post-mana non-mana cost conflict discovery to `Preme.PaymentConstraints`.
   @doc false
   @spec non_mana_cost_conflict_oids(
           GameState.t(),
@@ -5627,7 +5864,7 @@ defmodule Preme.Stack do
     end
   end
 
-  # --- Multi-Face, Face-Down, Extra Cost & Suspend Haste Helpers ---
+  # --- Multi-face, face-down, extra cost, and suspend haste helpers ---
 
   # CR 702.102a: A split card with fuse may be cast fused only from its controller's hand.
   defp validate_cast_face(player_id, %GameObject{} = obj, chars, face)
@@ -5730,6 +5967,8 @@ defmodule Preme.Stack do
     Map.merge(chars, Preme.FaceDown.cast_characteristics(kind))
   end
 
+  # Computes stack-zone characteristics for a chosen face of a split, adventure,
+  # modal double-faced, or face-down exiled card, preserving granted abilities (CR 702.34a).
   @doc false
   def stack_face_characteristics(
         %GameObject{
@@ -5854,6 +6093,8 @@ defmodule Preme.Stack do
     :handle_pay_remove_counters
   ]
 
+  # `Preme.Determinize` callback: accepts the 24 known stack prompt handlers and
+  # fails closed on unknown continuations.
   @doc false
   @spec determinize_prompt(GameState.t(), Prompt.t(), map()) ::
           {:ok, Prompt.t()} | {:error, :incompatible_checkpoint}

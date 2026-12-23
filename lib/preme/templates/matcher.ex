@@ -2680,7 +2680,30 @@ defmodule Preme.Templates.Matcher do
     end
   end
 
-  defp op_subject_is_controller?(op), do: Preme.Templates.Loader.hardcoded_controller_ir?(op)
+  @doc false
+  def op_subject_is_controller?({:discard_cards_random, :controller, _}), do: true
+  def op_subject_is_controller?({:draw_cards, :controller, _}), do: true
+  def op_subject_is_controller?({:discard_cards, :controller, _}), do: true
+  def op_subject_is_controller?({:mill, :controller, _}), do: true
+  def op_subject_is_controller?({:surveil, :controller, _}), do: true
+  def op_subject_is_controller?({:scry, :controller, _}), do: true
+  def op_subject_is_controller?({:change_life, _, :controller, _}), do: true
+  def op_subject_is_controller?({:create_token, :controller, _, _}), do: true
+  def op_subject_is_controller?({:create_token, :controller, _, _, _}), do: true
+  def op_subject_is_controller?({:investigate, :controller, _}), do: true
+  def op_subject_is_controller?({:search_library, :controller, _, _}), do: true
+  def op_subject_is_controller?({:look_top_and_pick, :controller, _, _, _}), do: true
+  def op_subject_is_controller?({:shuffle_zone_into_library, :controller, _}), do: true
+  def op_subject_is_controller?({:choose_and_move, :controller, _, _, _, _}), do: true
+  def op_subject_is_controller?({:choose_and_untap, :controller, _, _}), do: true
+
+  def op_subject_is_controller?({:create_delayed_trigger, %{body: %{effect: effect}}}),
+    do: op_subject_is_controller?(effect)
+
+  def op_subject_is_controller?({:create_delayed_trigger, %{body: body}}),
+    do: op_subject_is_controller?(body)
+
+  def op_subject_is_controller?(_), do: false
 
   defp op_subject_is_self?({:deal_damage, _, _}), do: true
   defp op_subject_is_self?({:register_effect, :continuous, %{target: :self}}), do: true

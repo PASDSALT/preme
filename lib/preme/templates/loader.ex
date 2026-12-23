@@ -994,33 +994,8 @@ defmodule Preme.Templates.Loader do
   defp bare_verb_controller_clause?(_pat, _ir, :and_controller_only), do: true
 
   defp bare_verb_controller_clause?(pat, ir, _mode) do
-    Regex.match?(~r/\A[A-Za-z]/, pat) and hardcoded_controller_ir?(ir)
+    Regex.match?(~r/\A[A-Za-z]/, pat) and Preme.Templates.Matcher.op_subject_is_controller?(ir)
   end
-
-  @doc false
-  def hardcoded_controller_ir?({:discard_cards_random, :controller, _}), do: true
-  def hardcoded_controller_ir?({:draw_cards, :controller, _}), do: true
-  def hardcoded_controller_ir?({:discard_cards, :controller, _}), do: true
-  def hardcoded_controller_ir?({:mill, :controller, _}), do: true
-  def hardcoded_controller_ir?({:surveil, :controller, _}), do: true
-  def hardcoded_controller_ir?({:scry, :controller, _}), do: true
-  def hardcoded_controller_ir?({:change_life, _, :controller, _}), do: true
-  def hardcoded_controller_ir?({:create_token, :controller, _, _}), do: true
-  def hardcoded_controller_ir?({:create_token, :controller, _, _, _}), do: true
-  def hardcoded_controller_ir?({:investigate, :controller, _}), do: true
-  def hardcoded_controller_ir?({:search_library, :controller, _, _}), do: true
-  def hardcoded_controller_ir?({:look_top_and_pick, :controller, _, _, _}), do: true
-  def hardcoded_controller_ir?({:shuffle_zone_into_library, :controller, _}), do: true
-  def hardcoded_controller_ir?({:choose_and_move, :controller, _, _, _, _}), do: true
-  def hardcoded_controller_ir?({:choose_and_untap, :controller, _, _}), do: true
-
-  def hardcoded_controller_ir?({:create_delayed_trigger, %{body: %{effect: effect}}}),
-    do: hardcoded_controller_ir?(effect)
-
-  def hardcoded_controller_ir?({:create_delayed_trigger, %{body: body}}),
-    do: hardcoded_controller_ir?(body)
-
-  def hardcoded_controller_ir?(_), do: false
 
   defp decode_subject_entry(
          %{"id" => id, "domain" => dom_str, "pattern" => pat, "ir" => raw_ir} = entry,

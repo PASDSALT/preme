@@ -216,7 +216,7 @@ defmodule Preme.Templates.ConditionGrammar do
         control_permanent_subtype: %{
           templates: ["static_singular_pt_as_long_as_control_basic_land_type"],
           reason:
-            "Protects Sedge Sliver and basic-land-type static templates; static_condition restricts subtype checks to CreatureTypes."
+            "Protects basic-land-type static templates; static_condition restricts subtype checks to CreatureTypes."
         },
         control_singular_type: %{
           templates: ["static_as_long_as_control_artifact_pt_keywords"],

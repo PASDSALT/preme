@@ -58,7 +58,7 @@ defmodule Preme.Effects.EachPlayer.RevealHand do
         _state,
         %Prompt{kind: :choose_objects, options: %{candidates: candidates}},
         answer,
-        _victim_pid,
+        victim_pid,
         _params,
         _run_ctx
       ) do
@@ -70,7 +70,7 @@ defmodule Preme.Effects.EachPlayer.RevealHand do
       end
 
     if chosen != nil and chosen in candidates do
-      {:ok, chosen}
+      {:ok, %{victim_id: victim_pid, object_id: chosen}}
     else
       {:error, :invalid_choose_objects}
     end
@@ -80,10 +80,10 @@ defmodule Preme.Effects.EachPlayer.RevealHand do
   def finish(state, answers, %{hand_action: action}, %{ctx: ctx}) do
     choice_events =
       answers
-      |> Enum.filter(fn %{subject: v_pid, value: oid} ->
+      |> Enum.filter(fn %{value: %{victim_id: v_pid, object_id: oid}} ->
         Player.live?(state.players, v_pid) and Map.has_key?(state.objects, oid)
       end)
-      |> Enum.map(fn %{subject: v_pid, value: oid} ->
+      |> Enum.map(fn %{value: %{victim_id: v_pid, object_id: oid}} ->
         if action == :reveal_hand_and_choose_exile do
           %Events.MoveZone{object_id: oid, to: :exile, reason: :effect, position: :bottom}
         else

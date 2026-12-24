@@ -355,7 +355,7 @@ defmodule Preme.EngineApiTest do
     end
   end
 
-  test "sampling rejects unfinished multi-player reflexive payments and permanent choices" do
+  test "sampling rejects unfinished multi-player reflexive payments and hidden choices, allows public choices" do
     state = game()
     [source | _] = state.zones.battlefield
     ctx = %{controller_id: :alice, source_object_id: source}
@@ -365,16 +365,34 @@ defmodule Preme.EngineApiTest do
           {VM, :handle_may_pay_cost,
            {:may_pay_cost, :each_player, [{:mana, %{X: 1}}, {:pay_life, 2}],
             {:reflexive_trigger, body}}},
-          {Preme.Effects.EachPlayer, :handle_answer,
-           {:choose_keep_per_type_and_sacrifice, :each_player}}
+          {Preme.Effects.EachPlayer, :handle_answer, {:discard_cards, :each_player, 1}}
         ] do
       assert {:awaiting_input, :alice, prompt, next, _} = VM.run(state, op, ctx)
       assert {^expected_mod, ^expected_fun, _} = prompt.continuation
       assert {:error, :batched_private_choices} = Determinize.sample(next, :alice, 41)
     end
+
+    # Public multi-player permanent choices (CR 101.4b) allow simulation before and after
+    # an earlier player's public answer.
+    assert {:awaiting_input, :alice, p_keep, keep_first, _} =
+             VM.run(state, {:choose_keep_per_type_and_sacrifice, :each_player}, ctx)
+
+    assert {:ok, _sampled_before} = Determinize.sample(keep_first, :alice, 41)
+    answer = Map.new(p_keep.options.candidates_by_type, fn {type, [oid | _]} -> {type, oid} end)
+
+    {:awaiting_input, :bob, p_bob, keep_last, _} =
+      Engine.handle_action(keep_first, :alice, {:respond, answer})
+
+    assert p_bob.options.earlier_choices == [%{player_id: :alice, choice: answer}]
+    assert {:ok, sampled_after} = Determinize.sample(keep_last, :bob, 41)
+
+    bob_answer =
+      Map.new(p_bob.options.candidates_by_type, fn {type, [oid | _]} -> {type, oid} end)
+
+    assert {:ok, _, _} = Engine.handle_action(sampled_after, :bob, {:respond, bob_answer})
   end
 
-  test "the last seat cannot sample earlier reflexive payments or sacrifices" do
+  test "the last seat cannot sample earlier reflexive payments or hidden discards, but can sample public sacrifices" do
     state = game([], 2)
     [source | _] = state.zones.battlefield
     ctx = %{controller_id: :alice, source_object_id: source}
@@ -392,17 +410,40 @@ defmodule Preme.EngineApiTest do
     assert {VM, :handle_may_pay_cost, %{more_pids: [], paid_entries: [_]}} = p.continuation
     assert {:error, :batched_private_choices} = Determinize.sample(last, :bob, 41)
 
-    {:awaiting_input, :alice, p, first, _} =
-      VM.run(state, {:choose_keep_per_type_and_sacrifice, :each_player}, ctx)
+    # Hidden discard choice: neither the card nor its ID appears in Bob's view, Bob's
+    # entire view is independent of Alice's choice, and simulating after it is refused.
+    {:awaiting_input, :alice, pd, disc_first, _} =
+      VM.run(state, {:discard_cards, :each_player, 1}, ctx)
 
-    answer = Map.new(p.options.candidates_by_type, fn {type, [oid | _]} -> {type, oid} end)
-    {:awaiting_input, :bob, p, last, _} = Engine.handle_action(first, :alice, {:respond, answer})
+    [alice_card | _] = pd.options.hand
 
-    assert {Preme.Effects.EachPlayer, :handle_answer,
-            %{question: Preme.Effects.EachPlayer.KeepPerType, waiting: [], answers: [_]}} =
-             p.continuation
+    {:awaiting_input, :bob, pd_bob, disc_last, _} =
+      Engine.handle_action(disc_first, :alice, {:respond, [alice_card]})
 
-    assert {:error, :batched_private_choices} = Determinize.sample(last, :bob, 41)
+    bob_view = Projection.for_player(disc_last, :bob)
+    assert bob_view.pending_prompt.options.earlier_choices == []
+    refute alice_card in collect_object_ids(bob_view)
+    refute inspect(bob_view) =~ state.objects[alice_card].base.name
+    assert pd_bob.options.earlier_choices == []
+    assert {:error, :batched_private_choices} = Determinize.sample(disc_last, :bob, 41)
+
+    # Public sacrifice choice (Innocent Blood style): Bob sees Alice's chosen permanent in
+    # `earlier_choices`, and simulating after Alice's public answer succeeds.
+    {:awaiting_input, :alice, ps, sac_first, _} =
+      VM.run(state, {:choose_and_sacrifice, :each_player, {:type, :creature}, 1}, ctx)
+
+    [alice_creature | _] = ps.options.candidates
+
+    {:awaiting_input, :bob, ps_bob, sac_last, _} =
+      Engine.handle_action(sac_first, :alice, {:respond, [alice_creature]})
+
+    assert Projection.for_player(sac_last, :bob).pending_prompt.options.earlier_choices == [
+             %{player_id: :alice, choice: [alice_creature]}
+           ]
+
+    assert {:ok, sampled_sac} = Determinize.sample(sac_last, :bob, 41)
+    [bob_creature | _] = ps_bob.options.candidates
+    assert {:ok, _, _} = Engine.handle_action(sampled_sac, :bob, {:respond, [bob_creature]})
   end
 
   test "attempt failures stay linked without consuming steps" do
@@ -789,18 +830,20 @@ defmodule Preme.EngineApiTest do
 
     assert {:error, :batched_private_choices} = Determinize.sample(b_bob, :bob, 1)
 
-    # Multi-seat :handle_confirm_may with earlier player already in `consenting` rejects on last seat
+    # Multi-seat public :may exposes Alice's answer in earlier_choices and allows simulation
     may_op = {:may, :each_player, {:draw_cards, :controller, 1}}
 
     {:awaiting_input, :alice, mp1, m_start, _} =
       VM.run(s, may_op, %{controller_id: :alice, source_object_id: nil})
 
-    assert {:error, :batched_private_choices} = Determinize.sample(m_start, :alice, 1)
+    assert {:ok, _} = Determinize.sample(m_start, :alice, 1)
 
-    {:awaiting_input, :bob, _, m_bob, _} =
+    {:awaiting_input, :bob, mp2, m_bob, _} =
       Engine.handle_action(m_start, :alice, {:respond, mp1.id, true})
 
-    assert {:error, :batched_private_choices} = Determinize.sample(m_bob, :bob, 1)
+    assert mp2.options.earlier_choices == [%{player_id: :alice, choice: true}]
+    assert {:ok, sampled_may} = Determinize.sample(m_bob, :bob, 1)
+    assert {:ok, _, _} = Engine.handle_action(sampled_may, :bob, {:respond, mp2.id, false})
 
     # 3. Nested Stack mana ability prompt opened on top of a batched VM prompt rejects
     mana_rig = %CardDefinition{
@@ -1124,4 +1167,30 @@ defmodule Preme.EngineApiTest do
     refute c2 in Map.values(cas_meta)
     refute c3 in Map.values(cas_meta)
   end
+
+  defp collect_object_ids(map) when is_map(map) do
+    Enum.flat_map(map, fn
+      {:object_id, id} when is_integer(id) -> [id]
+      {:earlier_choices, v} -> collect_all_ints(v)
+      {_k, v} -> collect_object_ids(v)
+    end)
+  end
+
+  defp collect_object_ids(list) when is_list(list), do: Enum.flat_map(list, &collect_object_ids/1)
+
+  defp collect_object_ids(tuple) when is_tuple(tuple),
+    do: tuple |> Tuple.to_list() |> Enum.flat_map(&collect_object_ids/1)
+
+  defp collect_object_ids(_), do: []
+
+  defp collect_all_ints(n) when is_integer(n), do: [n]
+  defp collect_all_ints(list) when is_list(list), do: Enum.flat_map(list, &collect_all_ints/1)
+
+  defp collect_all_ints(map) when is_map(map),
+    do: Enum.flat_map(map, fn {k, v} -> collect_all_ints(k) ++ collect_all_ints(v) end)
+
+  defp collect_all_ints(tuple) when is_tuple(tuple),
+    do: tuple |> Tuple.to_list() |> Enum.flat_map(&collect_all_ints/1)
+
+  defp collect_all_ints(_), do: []
 end

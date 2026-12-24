@@ -35,9 +35,9 @@ defmodule Preme.Effects.EachPlayer.LibraryPosition do
   end
 
   @impl true
-  def accept(_state, %Prompt{kind: :choose_option}, choice, _oid, _params, _run_ctx)
+  def accept(_state, %Prompt{kind: :choose_option}, choice, oid, _params, _run_ctx)
       when choice in [:top, :bottom],
-      do: {:ok, choice}
+      do: {:ok, %{object_id: oid, position: choice}}
 
   def accept(_state, _prompt, _answer, _oid, _params, _run_ctx),
     do: {:error, :invalid_option_choice}
@@ -45,7 +45,7 @@ defmodule Preme.Effects.EachPlayer.LibraryPosition do
   @impl true
   def finish(state, answers, _params, _run_ctx) do
     chosen =
-      for %{player_id: owner_id, subject: oid, value: choice} <- answers do
+      for %{player_id: owner_id, value: %{object_id: oid, position: choice}} <- answers do
         {owner_id, oid, choice}
       end
 

@@ -71,7 +71,9 @@ defmodule Preme.TVChoicesTest do
     assert {:error, _} = checked_action(a, :a, {:respond, %{keep | artifact: cub}})
     {b, _} = advance(a, {:respond, keep})
     assert b.zones.battlefield == state.zones.battlefield
-    assert Projection.for_player(b, :b).pending_prompt.options.previous_choices == %{a: keep}
+    b_opts = Projection.for_player(b, :b).pending_prompt.options
+    assert b_opts.earlier_choices == [%{player_id: :a, choice: keep}]
+    refute Map.has_key?(b_opts, :previous_choices)
     assert %{player_id: :b, options: %{types: [:land]}} = b.pending_prompt
     assert {:error, _} = checked_action(b, :b, {:respond, %{land: island, planeswalker: walker}})
     {done, events} = advance(b, {:respond, %{land: island}})

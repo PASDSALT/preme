@@ -18,7 +18,7 @@ defmodule Preme.Effects.EachPlayer.KeepPerType do
   alias Preme.Prompt
 
   @impl true
-  def ask(state, pid, _subject, %{allowed_types: allowed_types}, %{ctx: ctx, answers: answers}) do
+  def ask(state, pid, _subject, %{allowed_types: allowed_types}, %{ctx: ctx}) do
     controlled = ObjectChoices.controlled_permanents_with_chars(state, pid)
     all = Enum.map(controlled, &elem(&1, 0))
     by_type = candidates_by_permanent_type(controlled, allowed_types)
@@ -35,9 +35,6 @@ defmodule Preme.Effects.EachPlayer.KeepPerType do
         player = Map.fetch!(state.players, pid)
         src_oid = Map.get(ctx, :source_object_id)
 
-        previous_choices =
-          for %{player_id: p, value: keep, auto?: false} <- answers, into: %{}, do: {p, keep}
-
         {:ask,
          %{
            kind: :choose_keep_per_type,
@@ -46,8 +43,6 @@ defmodule Preme.Effects.EachPlayer.KeepPerType do
              types: types,
              candidates_by_type: by_type,
              all_controlled: all,
-             # CR 101.4b: later players know the earlier public choices.
-             previous_choices: previous_choices,
              source_object_id: src_oid,
              source_entity_id: ExecutionContext.resolve_source_entity_id(state, src_oid, ctx)
            }

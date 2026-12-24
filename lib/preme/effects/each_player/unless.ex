@@ -101,7 +101,7 @@ defmodule Preme.Effects.EachPlayer.Unless do
         {:error, :invalid_option_choice}
 
       choice == default_action.option ->
-        {:ok, :default}
+        {:ok, %{option: default_action.option}}
 
       true ->
         alt = Enum.find(alternatives, &(&1.option == choice))
@@ -116,12 +116,12 @@ defmodule Preme.Effects.EachPlayer.Unless do
         _state,
         %Prompt{kind: :sacrifice_objects, options: %{candidates: candidates, count: count}},
         chosen_ids,
-        {:objects, %{kind: :sacrifice}},
+        {:objects, %{kind: :sacrifice, option: opt}},
         _params,
         _run_ctx
       ) do
     if is_list(chosen_ids) and Prompt.valid_selection?(chosen_ids, candidates, count, count),
-      do: {:ok, {:sacrifice, chosen_ids}},
+      do: {:ok, %{option: opt, objects: chosen_ids}},
       else: {:error, :invalid_sacrifice_choice}
   end
 
@@ -170,7 +170,7 @@ defmodule Preme.Effects.EachPlayer.Unless do
     end)
   end
 
-  defp decision_events(state, chars_map, _default_action, pid, {:sacrifice, oids}, _ctx, _env) do
+  defp decision_events(state, chars_map, _default_action, pid, %{objects: oids}, _ctx, _env) do
     Enum.flat_map(oids, &sacrifice_event(state, chars_map, pid, &1))
   end
 
@@ -179,7 +179,7 @@ defmodule Preme.Effects.EachPlayer.Unless do
     Enum.flat_map(oids, &discard_event(state, pid, &1, cause_ctrl))
   end
 
-  defp decision_events(state, _chars_map, default_action, pid, :default, ctx, env) do
+  defp decision_events(state, _chars_map, default_action, pid, %{option: _}, ctx, env) do
     with {:ok, amt} when amt > 0 <- Eval.eval_int_checked(state, default_action.amount, ctx, env),
          %Player{life: life} <- Map.get(state.players, pid) do
       [

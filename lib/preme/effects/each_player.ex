@@ -42,9 +42,13 @@ defmodule Preme.Effects.EachPlayer do
       `finish/4` runs.
     * **Events:** prior events and automatic skip events (such as
       `%Preme.Events.OptionalActionDeclined{}`) are kept once, in order.
-    * **Determinization:** fails closed on unknown shapes, hidden answers, and
-      unresampled waiting hidden choices; swaps saved hidden IDs through
-      `map_hidden_ids/4`.
+    * **Earlier public choices (CR 101.4b):** every prompt carries
+      `options.earlier_choices`, a list of `%{player_id: pid, choice: value}`
+      entries for live earlier players whose recorded answers satisfy
+      `public?(value, params) == true`. Hidden choices (CR 101.4a) are omitted.
+    * **Determinization:** allows simulation across public choices and remapped
+      hidden slots (`map_hidden_ids/4`), while failing closed on unknown shapes,
+      hidden answers, and unresampled waiting hidden choices.
   """
 
   alias Preme.Effects.VM
@@ -394,6 +398,9 @@ defmodule Preme.Effects.EachPlayer do
           {id, state} =
             if reuse_id, do: {reuse_id, state}, else: GameState.allocate_prompt_id(state)
 
+          earlier = earlier_public_choices(state, question, answers, params)
+          prompt_options = Map.put(options, :earlier_choices, earlier)
+
           meta = %{
             question: question,
             current: {pid, subject},
@@ -411,7 +418,7 @@ defmodule Preme.Effects.EachPlayer do
             player_id: pid,
             kind: kind,
             message: message,
-            options: options,
+            options: prompt_options,
             allow_mana_abilities?: false,
             continuation: {__MODULE__, :handle_answer, meta}
           }
@@ -471,17 +478,24 @@ defmodule Preme.Effects.EachPlayer do
 
   defp valid_answer_entry?(_), do: false
 
+  defp earlier_public_choices(state, question, answers, params) do
+    for %{player_id: pid, value: value, auto?: false} <- answers,
+        Player.live?(state.players, pid),
+        question.public?(value, params) do
+      %{player_id: pid, choice: value}
+    end
+  end
+
   defp do_determinize(state, prompt, meta, current, waiting, answers, question, params, moves) do
     each = %{current: current, waiting: waiting, answers: answers, params: params}
     swap_id = fn oid -> Map.get(moves, oid, oid) end
 
-    real_blocking_answer? =
+    hidden_answer? =
       Enum.any?(answers, fn entry ->
-        not entry.auto? and
-          (not question.public?(entry.value, params) or entry.player_id != prompt.player_id)
+        not entry.auto? and not question.public?(entry.value, params)
       end)
 
-    if real_blocking_answer? do
+    if hidden_answer? do
       {:error, :batched_private_choices}
     else
       case question.map_hidden_ids(state, prompt, each, swap_id) do
@@ -500,13 +514,14 @@ defmodule Preme.Effects.EachPlayer do
 
   defp check_unremapped_simulation(prompt, waiting, answers, question, params) do
     other_waiting? = Enum.any?(waiting, fn {p, _} -> p != prompt.player_id end)
+    hidden_waiting? = other_waiting? and not question.public?(:pending, params)
 
     auto_hidden_answer? =
       Enum.any?(answers, fn entry ->
         entry.auto? and not question.public?(entry.value, params)
       end)
 
-    if other_waiting? or auto_hidden_answer? do
+    if hidden_waiting? or auto_hidden_answer? do
       {:error, :batched_private_choices}
     else
       {:ok, prompt}

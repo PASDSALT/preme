@@ -41,7 +41,7 @@ defmodule Preme.LibraryChoiceTest do
 
       assert paused.pending_prompt == prompt
       assert prompt.kind == kind
-      assert prompt.options == %{cards: [7], count: 1}
+      assert prompt.options == %{cards: [7], count: 1, earlier_choices: []}
       assert {EachPlayer, :handle_answer, data} = prompt.continuation
 
       auto_val = %{destination => [], top: [], looked_count: 0}

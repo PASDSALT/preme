@@ -19,6 +19,7 @@
   turn_face_up_cost
   replacements/prevention_split
   ir/effect_scope
+  ir/effect_shape
   target_spec
   mode_spec
   cost_solver/matching

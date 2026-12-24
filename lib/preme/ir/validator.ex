@@ -1949,9 +1949,11 @@ defmodule Preme.IR.Validator do
   end
 
   defp validate_scoped_effect(effect, slots, vars) do
-    case Preme.IR.EffectScope.classify(effect) do
+    with scope when scope != :unknown <- Preme.IR.EffectScope.classify(effect),
+         {:ok, _shape} <- Preme.IR.EffectShape.describe(effect) do
+      do_validate_effect(effect, slots, vars)
+    else
       :unknown -> {:error, {:unsupported_effect, effect}}
-      _ -> do_validate_effect(effect, slots, vars)
     end
   end
 

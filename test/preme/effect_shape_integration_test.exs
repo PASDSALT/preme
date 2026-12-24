@@ -1,0 +1,345 @@
+defmodule Preme.EffectShapeIntegrationTest do
+  use ExUnit.Case, async: true
+
+  alias Preme.IR.{EffectScope, EffectShape, Validator}
+
+  # Keyword-synthesized effects validated and executed without YAML decoder clauses.
+  @synthesized_only_shapes MapSet.new([
+                             {:backup_resolve, 3},
+                             {:become_renowned, 2},
+                             {:mobilize, 2},
+                             {:move_counter, 4},
+                             {:myriad, 1}
+                           ])
+
+  # YAML shorthand clauses in Decoder that delegate to the canonical arity.
+  @decoder_shorthand_inputs MapSet.new([
+                              {:manifest, 3},
+                              {:manifest_dread, 2}
+                            ])
+
+  test "EffectShape, Validator, EffectScope, Decoder, and VM agree by tag and arity" do
+    validator_shapes = discover_clause_shapes("ir/validator", :do_validate_effect, 0)
+    scope_shapes = discover_clause_shapes("ir/effect_scope", :classify, 0)
+    vm_shapes = discover_vm_step_shapes("effects/vm")
+    decoder_input_shapes = discover_decoder_input_shapes("templates/decoder/instructions")
+
+    effect_shape_validated =
+      EffectShape.all_shapes()
+      |> Enum.filter(&(&1.origin == :validated))
+      |> MapSet.new(& &1.key)
+
+    assert MapSet.size(validator_shapes) > 95
+
+    # Exact 1:1 agreement between Validator and EffectShape by {tag, arity}.
+    assert MapSet.difference(validator_shapes, effect_shape_validated) == MapSet.new(),
+           "Validator shapes missing from EffectShape: #{inspect(MapSet.difference(validator_shapes, effect_shape_validated))}"
+
+    assert MapSet.difference(effect_shape_validated, validator_shapes) == MapSet.new(),
+           "Stale validated shapes in EffectShape: #{inspect(MapSet.difference(effect_shape_validated, validator_shapes))}"
+
+    # Every Validator {tag, arity} is classified by EffectScope and executed by VM.
+    assert MapSet.difference(validator_shapes, scope_shapes) == MapSet.new()
+    assert MapSet.difference(validator_shapes, vm_shapes) == MapSet.new()
+
+    # Independent Decoder vs Validator agreement by {tag, arity}.
+    non_shorthand_decoder = MapSet.difference(decoder_input_shapes, @decoder_shorthand_inputs)
+
+    assert MapSet.difference(non_shorthand_decoder, validator_shapes) == MapSet.new(),
+           "Decoder accepts shapes rejected by Validator: #{inspect(MapSet.difference(non_shorthand_decoder, validator_shapes))}"
+
+    assert MapSet.difference(validator_shapes, non_shorthand_decoder) == @synthesized_only_shapes,
+           "Unexpected difference between Validator and Decoder shapes"
+  end
+
+  test "Validator rejects any unclassified shape even when do_validate_effect would accept it" do
+    source = File.read!("lib/preme/ir/validator.ex")
+
+    rejection =
+      "defp do_validate_effect(other, _slots, _vars), do: {:error, {:unsupported_effect, other}}"
+
+    assert source =~ rejection
+
+    scope_line =
+      "with scope when scope != :unknown <- Preme.IR.EffectScope.classify(effect),"
+
+    assert source =~ scope_line
+    module = Module.concat(__MODULE__, "ShapeGateValidator")
+
+    # Bypass EffectScope and do_validate_effect fallback so only EffectShape gates it.
+    source
+    |> String.replace("defmodule Preme.IR.Validator do", "defmodule #{inspect(module)} do")
+    |> String.replace(scope_line, "with _scope <- :transparent,")
+    |> String.replace(rejection, "defp do_validate_effect(_, _, _), do: :ok")
+    |> Code.compile_string()
+
+    assert :unknown = EffectShape.describe({:unclassified_future_op, :controller})
+
+    assert {:error, {:unsupported_effect, {:unclassified_future_op, :controller}}} =
+             module.validate_effect({:seq, [{:unclassified_future_op, :controller}]})
+  end
+
+  test "every effect in every supported card definition is classified by EffectShape and EffectScope" do
+    store = Preme.TestCardStore.default!()
+
+    unclassified =
+      store.by_name
+      |> Map.values()
+      |> Enum.uniq_by(& &1.oracle_id)
+      |> Enum.filter(& &1.supported?)
+      |> Enum.flat_map(fn card ->
+        for ab <- card.abilities,
+            eff <- ability_effects(ab),
+            bad <- find_unclassified(eff) do
+          {card.name, bad}
+        end
+      end)
+
+    assert unclassified == []
+  end
+
+  test "all 101 validated shapes pass Validator or have valid shape descriptors" do
+    # Independent check: every validated shape key resolves via describe/1 on a concrete sample.
+    store = Preme.TestCardStore.default!()
+
+    samples =
+      store.by_name
+      |> Enum.sort_by(&elem(&1, 0))
+      |> Enum.reduce(%{}, fn {_, card}, acc ->
+        if card.supported?, do: collect_shapes(card.abilities, acc), else: acc
+      end)
+      |> Map.merge(%{
+        {:backup_resolve, 3} => {:backup_resolve, 1, :self},
+        {:become_renowned, 2} => {:become_renowned, :self},
+        {:cascade, 2} => {:cascade, :self},
+        {:end_turn, :atom} => :end_turn,
+        {:mobilize, 2} => {:mobilize, 1},
+        {:move_counter, 4} => {:move_counter, :self, {:slot, :t1}, "+1/+1"},
+        {:myriad, 1} => {:myriad},
+        {:sacrifice_by, 3} => {:sacrifice_by, :controller, :self},
+        {:sacrifice_by_controller, 2} => {:sacrifice_by_controller, :self}
+      })
+
+    for key <- discover_clause_shapes("ir/validator", :do_validate_effect, 0) do
+      op = Map.fetch!(samples, key)
+      assert {:ok, %{key: ^key}} = EffectShape.describe(op), "mismatch for #{inspect(key)}"
+      refute EffectScope.classify(op) == :unknown
+    end
+
+    # Concrete Validator acceptance check for both keep-per-type arities and multi-arity tags.
+    assert :ok == Validator.validate_effect({:choose_keep_per_type_and_sacrifice, :each_player})
+
+    assert :ok ==
+             Validator.validate_effect(
+               {:choose_keep_per_type_and_sacrifice, :each_player, [:creature, :land]}
+             )
+
+    assert :ok == Validator.validate_effect({:destroy, :self})
+    assert :ok == Validator.validate_effect({:destroy, :self, %{cant_be_regenerated?: true}})
+    assert :ok == Validator.validate_effect({:add_mana, :G, 1})
+    assert :ok == Validator.validate_effect({:add_mana, :G, 1, %{persist_until_eot?: true}})
+  end
+
+  defp ability_effects(%{modes: modes}) when is_list(modes) do
+    Enum.flat_map(modes, fn
+      %{effect: eff} when not is_nil(eff) -> [eff]
+      _ -> []
+    end)
+  end
+
+  defp ability_effects(%{effect: eff}) when not is_nil(eff), do: [eff]
+  defp ability_effects(_), do: []
+
+  defp find_unclassified(nil), do: []
+
+  defp find_unclassified(op) do
+    case {EffectShape.describe(op), EffectScope.classify(op)} do
+      {{:ok, _}, scope} when scope != :unknown ->
+        immediate =
+          op |> EffectShape.immediate_children() |> Enum.flat_map(&find_unclassified/1)
+
+        separate =
+          op
+          |> EffectShape.separate_abilities()
+          |> Enum.flat_map(fn
+            {k, eff} when k in [:delayed_trigger, :reflexive_trigger, :tracked_mana_trigger] ->
+              find_unclassified(eff)
+
+            {_k, ab} ->
+              ab |> ability_effects() |> Enum.flat_map(&find_unclassified/1)
+          end)
+
+        immediate ++ separate
+
+      _ ->
+        [op]
+    end
+  end
+
+  defp collect_shapes(:end_turn, acc), do: Map.put_new(acc, {:end_turn, :atom}, :end_turn)
+
+  defp collect_shapes(tuple, acc) when is_tuple(tuple) do
+    acc =
+      if tuple_size(tuple) >= 1 and is_atom(elem(tuple, 0)),
+        do: Map.put_new(acc, {elem(tuple, 0), tuple_size(tuple)}, tuple),
+        else: acc
+
+    collect_shapes(Tuple.to_list(tuple), acc)
+  end
+
+  defp collect_shapes(map, acc) when is_map(map), do: collect_shapes(Map.values(map), acc)
+  defp collect_shapes(list, acc) when is_list(list), do: Enum.reduce(list, acc, &collect_shapes/2)
+  defp collect_shapes(_, acc), do: acc
+
+  defp parse(file), do: File.read!("lib/preme/#{file}.ex") |> Code.string_to_quoted!()
+
+  defp extract_attrs(ast) do
+    {_, attrs} =
+      Macro.prewalk(ast, %{}, fn
+        {:@, _, [{name, _, [values]}]} = node, acc when is_list(values) ->
+          {node, Map.put(acc, name, values)}
+
+        node, acc ->
+          {node, acc}
+      end)
+
+    attrs
+  end
+
+  defp discover_clause_shapes(file, function, index) do
+    ast = parse(file)
+    attrs = extract_attrs(ast)
+
+    {_, shapes} =
+      Macro.prewalk(ast, MapSet.new(), fn
+        {defn, _, [head, _]} = node, acc when defn in [:def, :defp] ->
+          {call, guard} = unwrap_guard(head)
+
+          case call do
+            {^function, _, args} ->
+              entries = extract_pat_shapes(Enum.at(args, index), guard, attrs)
+              {node, MapSet.union(acc, MapSet.new(entries))}
+
+            _ ->
+              {node, acc}
+          end
+
+        node, acc ->
+          {node, acc}
+      end)
+
+    shapes
+  end
+
+  defp discover_vm_step_shapes(file) do
+    ast = parse(file)
+    attrs = extract_attrs(ast)
+
+    {_, shapes} =
+      Macro.prewalk(ast, MapSet.new(), fn
+        {:defp, _, [head, _]} = node, acc ->
+          {call, guard} = unwrap_guard(head)
+
+          case call do
+            {:step, _, [_, [{:|, _, [first, _]}], _, _, _, _]} ->
+              entries = extract_pat_shapes(first, guard, attrs)
+              {node, MapSet.union(acc, MapSet.new(entries))}
+
+            _ ->
+              {node, acc}
+          end
+
+        node, acc ->
+          {node, acc}
+      end)
+
+    shapes
+  end
+
+  defp discover_decoder_input_shapes(file) do
+    ast = parse(file)
+
+    {_, shapes} =
+      Macro.prewalk(ast, MapSet.new(), fn
+        {:def, _, [head, _]} = node, acc ->
+          {call, guard} = unwrap_guard(head)
+
+          case call do
+            {:decode_op_ir, _, [arg]} ->
+              entries = extract_decoder_shapes(arg, guard)
+              {node, MapSet.union(acc, MapSet.new(entries))}
+
+            _ ->
+              {node, acc}
+          end
+
+        node, acc ->
+          {node, acc}
+      end)
+
+    shapes
+  end
+
+  defp extract_decoder_shapes(str, _guard) when is_binary(str),
+    do: [{String.to_atom(str), :atom}]
+
+  defp extract_decoder_shapes([first | _] = list, _guard) when is_binary(first),
+    do: [{String.to_atom(first), length(list)}]
+
+  defp extract_decoder_shapes([{var, _, nil} | rest], guard) do
+    arity = 1 + length(rest)
+
+    {_, names} =
+      Macro.prewalk(guard, [], fn
+        {:in, _, [{^var, _, _}, vals]} = n, acc when is_list(vals) -> {n, vals ++ acc}
+        {:==, _, [{^var, _, _}, v]} = n, acc when is_binary(v) -> {n, [v | acc]}
+        n, acc -> {n, acc}
+      end)
+
+    Enum.map(names, &{String.to_atom(&1), arity})
+  end
+
+  defp extract_decoder_shapes(_, _), do: []
+
+  defp unwrap_guard({:when, _, [call, guard]}), do: {call, guard}
+  defp unwrap_guard(call), do: {call, nil}
+
+  defp extract_pat_shapes({:=, _, [a, _]}, guard, attrs),
+    do: extract_pat_shapes(a, guard, attrs)
+
+  defp extract_pat_shapes(atom, _guard, _attrs) when is_atom(atom), do: [{atom, :atom}]
+
+  defp extract_pat_shapes({:{}, _, [tag | rest]}, guard, attrs) do
+    arity = 1 + length(rest)
+    Enum.map(extract_tag_atoms(tag, guard, attrs), &{&1, arity})
+  end
+
+  defp extract_pat_shapes({tag, _}, guard, attrs) do
+    Enum.map(extract_tag_atoms(tag, guard, attrs), &{&1, 2})
+  end
+
+  defp extract_pat_shapes(_, _, _), do: []
+
+  defp extract_tag_atoms(tag, _guard, _attrs) when is_atom(tag), do: [tag]
+
+  defp extract_tag_atoms({var, _, nil}, guard, attrs) do
+    {_, tags} =
+      Macro.prewalk(guard, [], fn
+        {:==, _, [{^var, _, _}, val]} = n, acc when is_atom(val) ->
+          {n, [val | acc]}
+
+        {:in, _, [{^var, _, _}, vals]} = n, acc when is_list(vals) ->
+          {n, vals ++ acc}
+
+        {:in, _, [{^var, _, _}, {:@, _, [{name, _, _}]}]} = n, acc ->
+          {n, Map.fetch!(attrs, name) ++ acc}
+
+        n, acc ->
+          {n, acc}
+      end)
+
+    tags
+  end
+
+  defp extract_tag_atoms(_, _, _), do: []
+end

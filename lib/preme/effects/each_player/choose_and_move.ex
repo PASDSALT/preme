@@ -126,6 +126,9 @@ defmodule Preme.Effects.EachPlayer.ChooseAndMove do
   def public?(_answer_or_pending, %{from_zone: from_zone}), do: from_zone != :your_hand
 
   @impl true
+  def pinned_hidden_ids(_state, _each), do: []
+
+  @impl true
   def map_hidden_ids(_state, _prompt, _each, _swap_id), do: :none
 
   # CR 603.5 / CR 608.2d / CR 708.2: Keep the object ID in prompt options and refer

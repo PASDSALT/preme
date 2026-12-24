@@ -13,6 +13,7 @@ defmodule Preme.Effects.EachPlayer.LookTopAndPick do
   @behaviour Preme.Effects.EachPlayer
 
   alias Preme.Effects.LibraryActions
+  alias Preme.GameObject
   alias Preme.Player
   alias Preme.Projection.Descriptions
   alias Preme.Prompt
@@ -94,8 +95,55 @@ defmodule Preme.Effects.EachPlayer.LookTopAndPick do
   end
 
   @impl true
-  def public?(_answer_or_pending, %{opts: opts}) do
+  def public?(_answer_or_pending, %{opts: opts}) when is_map(opts) do
     LibraryActions.effective_look_top_and_pick_opts(:any, opts).reveal_all?
+  end
+
+  def public?(_answer_or_pending, _params), do: false
+
+  @impl true
+  def pinned_hidden_ids(state, %{
+        current: {cur_pid, cur_plan},
+        waiting: waiting,
+        answers: answers,
+        params: params
+      }) do
+    if public?(:pending, params) do
+      plan_pairs =
+        for {pid, plan} <-
+              [{cur_pid, cur_plan} | waiting] ++
+                Enum.map(answers, &{&1.player_id, &1.subject}),
+            is_map(plan),
+            looked when is_list(looked) <- [Map.get(plan, :looked)],
+            not List.improper?(looked) do
+          {Map.get(plan, :library_owner_id, pid), looked}
+        end
+
+      param_pairs =
+        case Map.get(params, :revealed_by_owner) do
+          list when is_list(list) -> if List.improper?(list), do: [], else: list
+          _ -> []
+        end
+
+      (plan_pairs ++ param_pairs)
+      |> Enum.flat_map(fn
+        {lib_owner, looked} when is_list(looked) ->
+          if not List.improper?(looked) and Player.live?(state.players, lib_owner) do
+            Enum.filter(
+              looked,
+              &match?(%GameObject{zone: {:library, ^lib_owner}}, Map.get(state.objects, &1))
+            )
+          else
+            []
+          end
+
+        _ ->
+          []
+      end)
+      |> Enum.uniq()
+    else
+      []
+    end
   end
 
   @impl true

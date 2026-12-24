@@ -826,11 +826,20 @@ defmodule Preme.Effects.LibraryActions do
       {after_shown, emitted_shown} = EventPipeline.apply_all(state, shown_events)
       items = Enum.map(plans, &{&1.player_id, &1})
 
+      revealed_by_owner =
+        if eff.reveal_all? do
+          for %{library_owner_id: lib_owner, looked: [_ | _] = looked} <- plans do
+            {lib_owner, looked}
+          end
+        else
+          []
+        end
+
       EachPlayer.start_items(
         after_shown,
         EachPlayer.LookTopAndPick,
         items,
-        %{opts: opts},
+        %{opts: opts, revealed_by_owner: revealed_by_owner},
         events ++ emitted_shown,
         cont,
         order: :given
@@ -1387,7 +1396,7 @@ defmodule Preme.Effects.LibraryActions do
           after_shown,
           EachPlayer.RevealHand,
           items,
-          %{pred: pred, hand_action: action},
+          %{pred: pred, hand_action: action, victims: victims},
           events ++ shown_emitted,
           loop_cont,
           order: :given

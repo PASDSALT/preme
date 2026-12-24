@@ -103,6 +103,29 @@ defmodule Preme.Effects.EachPlayer.RevealHand do
   def public?(_answer_or_pending, _params), do: true
 
   @impl true
+  def pinned_hidden_ids(state, %{
+        current: {_pid, cur_victim},
+        waiting: waiting,
+        answers: answers,
+        params: params
+      }) do
+    param_victims =
+      case Map.get(params, :victims) do
+        list when is_list(list) -> if List.improper?(list), do: [], else: list
+        _ -> []
+      end
+
+    victims =
+      ([cur_victim | param_victims] ++
+         Enum.map(waiting, &elem(&1, 1)) ++
+         Enum.map(answers, & &1.subject))
+      |> Enum.uniq()
+      |> Enum.filter(&Player.live?(state.players, &1))
+
+    Enum.flat_map(victims, &Zones.ids(state, {:hand, &1}))
+  end
+
+  @impl true
   def map_hidden_ids(_state, _prompt, _each, _swap_id), do: :none
 
   defp reveal_candidates(state, hand_oids, chooser_pid, pred, ctx) do

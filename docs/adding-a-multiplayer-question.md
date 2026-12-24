@@ -11,7 +11,7 @@ cases (CR 800.4a/f), prior and skip event ordering, `options.earlier_choices`
 (CR 101.4b), and fail-closed determinization.
 
 1. Create a question module under `effects/each_player/<name>.ex` with
-   `@behaviour Preme.Effects.EachPlayer`. Implement all five required callbacks
+   `@behaviour Preme.Effects.EachPlayer`. Implement all six required callbacks
    (there are no optional callbacks and no silent defaults; missing any callback
    fails compilation with `--warnings-as-errors`):
    - `ask/5` (`state, pid, subject, params, run_ctx`) — compute legal options
@@ -31,6 +31,12 @@ cases (CR 800.4a/f), prior and skip event ordering, `options.earlier_choices`
      chooses a card in a hidden zone or makes a secret choice under CR 101.4a.
      Hidden answers are omitted from `earlier_choices` and refuse
      `Preme.Determinize.sample/4` after being recorded.
+   - `pinned_hidden_ids/2` (`state, each`) — return hidden-zone card IDs that
+     were publicly revealed across earlier, waiting, or skipped seats before the
+     loop started so `Preme.Determinize.sample/4` keeps them intact and in
+     position before assigning exchangeable hidden slots. Return `[]` when no
+     extra public reveals need pinning (do not pin private looks for other
+     seats, such as scry or surveil).
    - `map_hidden_ids/4` (`state, prompt, each, swap_id`) — return `:none` when no
      hidden card IDs are stored in `each` or `prompt.options`. If you snapshot
      unobserved hidden IDs in `waiting`, validate them against `state` and remap

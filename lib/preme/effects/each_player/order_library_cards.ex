@@ -86,6 +86,9 @@ defmodule Preme.Effects.EachPlayer.OrderLibraryCards do
   def public?(_answer_or_pending, _params), do: false
 
   @impl true
+  def pinned_hidden_ids(_state, _each), do: []
+
+  @impl true
   def map_hidden_ids(_state, _prompt, _each, _swap_id), do: :none
 
   defp build_ordered_library_events(lib_owner, ordered_ids, :top_any_order) do

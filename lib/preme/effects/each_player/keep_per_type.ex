@@ -104,6 +104,9 @@ defmodule Preme.Effects.EachPlayer.KeepPerType do
   def public?(_answer_or_pending, _params), do: true
 
   @impl true
+  def pinned_hidden_ids(_state, _each), do: []
+
+  @impl true
   def map_hidden_ids(_state, _prompt, _each, _swap_id), do: :none
 
   defp candidates_by_permanent_type(controlled, allowed_types) do

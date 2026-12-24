@@ -12,9 +12,11 @@ defmodule Preme.Determinize do
 
     * **Exchangeable slots:** Independently per player, only face-up `:card` objects in
       `{:hand, pid}` or `{:library, pid}` that are unobserved by `viewer` (not visible
-      under CR 400.2 / CR 401.5 and not revealed by the pending prompt, except during
-      `:search_library`) may exchange slots. Objects outside those zones, non-cards, and
-      face-down cards always retain their identity.
+      under CR 400.2 / CR 401.5, not revealed by the pending prompt except during
+      `:search_library`, and not pinned by a continuation owner's
+      `determinize_pinned_ids/2` callback for earlier or waiting public reveals) may
+      exchange slots. Objects outside those zones, non-cards, and face-down cards always
+      retain their identity.
     * **Observational invariance:** Each player's free card IDs are sorted before
       shuffling with a SHA-256-derived seed and mapped onto the free slot positions, so
       two underlying worlds indistinguishable to `viewer` map to the exact same sampled
@@ -89,7 +91,8 @@ defmodule Preme.Determinize do
     snapshot = Characteristics.snapshot(state)
     before = Projection.for_player_with_snapshot(state, snapshot, viewer)
     revealed = get_in(before, [:pending_prompt, :revealed_cards]) || []
-    pinned = MapSet.new(revealed, & &1.object_id)
+    prompt_revealed = MapSet.new(revealed, & &1.object_id)
+    owner_pinned = prompt_pinned_ids(state, state.pending_prompt)
 
     moves =
       for pid <- state.turn_order, reduce: %{} do
@@ -103,7 +106,8 @@ defmodule Preme.Determinize do
               obj = state.objects[id]
 
               obj.kind != :card or obj.face_down? or
-                (id in pinned and not search?(state.pending_prompt)) or
+                MapSet.member?(owner_pinned, id) or
+                (MapSet.member?(prompt_revealed, id) and not search?(state.pending_prompt)) or
                 viewer in View.visible_to_with_rules(state, id, snapshot.rules)
             end)
 
@@ -141,6 +145,72 @@ defmodule Preme.Determinize do
   defp check_prompt_viewer(%Prompt{player_id: viewer}, viewer), do: :ok
   defp check_prompt_viewer(_, _), do: throw({:unsupported, :other_player_choice})
 
+  @nested_context_keys [:cast_ctx, :act_ctx, :mana_ctx, :pay_ctx, :action_ctx]
+  @nested_callback_keys [:on_complete, :k, :on_illegal_filtered_discard]
+
+  # Collect hidden-zone object IDs pinned by the active prompt's continuation owner
+  # (and any enclosing prompt reachable through `mode: {:prompt, outer}`, nested
+  # callbacks, or nested action contexts), such as hands or top library cards
+  # publicly revealed across earlier, waiting, or skipped seats before the loop
+  # started. Runs before exchangeable slots are computed.
+  defp prompt_pinned_ids(_state, nil), do: MapSet.new()
+
+  defp prompt_pinned_ids(state, %Prompt{} = prompt) do
+    prompt_pinned_ids_tree(state, prompt, MapSet.new())
+  end
+
+  defp prompt_pinned_ids_tree(state, %Prompt{continuation: {mod, _fun, ctx}} = prompt, acc)
+       when is_atom(mod) do
+    acc =
+      if Code.ensure_loaded?(mod) and function_exported?(mod, :determinize_pinned_ids, 2) do
+        Enum.reduce(mod.determinize_pinned_ids(state, prompt), acc, &MapSet.put(&2, &1))
+      else
+        acc
+      end
+
+    if is_map(ctx) and not is_struct(ctx) do
+      prompt_pinned_ids_in_map(state, ctx, acc)
+    else
+      acc
+    end
+  end
+
+  defp prompt_pinned_ids_tree(_state, _prompt, acc), do: acc
+
+  defp prompt_pinned_ids_in_map(state, map, acc) when is_map(map) and not is_struct(map) do
+    acc =
+      case Map.get(map, :mode) do
+        {:prompt, %Prompt{} = outer} ->
+          prompt_pinned_ids_tree(state, outer, acc)
+
+        _ ->
+          acc
+      end
+
+    acc =
+      Enum.reduce(@nested_callback_keys, acc, fn key, inner_acc ->
+        case Map.get(map, key) do
+          {_cb_mod, _cb_fun, cb_arg} when is_map(cb_arg) and not is_struct(cb_arg) ->
+            prompt_pinned_ids_in_map(state, cb_arg, inner_acc)
+
+          _ ->
+            inner_acc
+        end
+      end)
+
+    Enum.reduce(@nested_context_keys, acc, fn key, inner_acc ->
+      case Map.get(map, key) do
+        sub when is_map(sub) and not is_struct(sub) ->
+          prompt_pinned_ids_in_map(state, sub, inner_acc)
+
+        _ ->
+          inner_acc
+      end
+    end)
+  end
+
+  defp prompt_pinned_ids_in_map(_state, _other, acc), do: acc
+
   # Ask the prompt's continuation owner (and any live enclosing prompt reached
   # through `mode: {:prompt, outer}`, nested callbacks, or nested action contexts)
   # to reject batched/unsupported private state and remap owner-private hidden
@@ -174,9 +244,6 @@ defmodule Preme.Determinize do
   end
 
   defp prepare_nested_prompt(_state, prompt, _moves), do: prompt
-
-  @nested_context_keys [:cast_ctx, :act_ctx, :mana_ctx, :pay_ctx, :action_ctx]
-  @nested_callback_keys [:on_complete, :k, :on_illegal_filtered_discard]
 
   defp prepare_nested_in_map(state, map, moves) when is_map(map) and not is_struct(map) do
     map =

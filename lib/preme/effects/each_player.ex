@@ -6,7 +6,7 @@ defmodule Preme.Effects.EachPlayer do
   ## Question contract
 
   Each question module implements `@behaviour Preme.Effects.EachPlayer` and
-  defines all five required callbacks (there are no optional callbacks and no
+  defines all six required callbacks (there are no optional callbacks and no
   silent defaults):
 
     * `ask/5` — given the live state, answering `player_id`, per-item `subject`,
@@ -23,6 +23,12 @@ defmodule Preme.Effects.EachPlayer do
     * `public?/2` — reports whether a recorded answer value (or `:pending` for
       waiting choices) is public under CR 101.4b (`true`) or hidden under
       CR 101.4a (`false`).
+    * `pinned_hidden_ids/2` — returns hidden-zone card IDs publicly revealed by
+      the effect across current, waiting, answered, or skipped seats so
+      `Preme.Determinize.sample/4` keeps them intact and in position before
+      assigning exchangeable hidden slots. Return `[]` when no extra public
+      reveals need pinning (never pin private per-seat looks such as scry or
+      surveil for other seats).
     * `map_hidden_ids/4` — validates and transforms any saved hidden card IDs
       when `Preme.Determinize.sample/4` permutes hidden zones, returning
       `:none`, `{:ok, updated_prompt, updated_each}`, or
@@ -102,7 +108,7 @@ defmodule Preme.Effects.EachPlayer do
           | {:effect, term()}
           | {:pipeline, [Events.event()], [Events.event()], {module(), atom(), map()}}
 
-  @typedoc "In-flight loop fields exposed to `map_hidden_ids/4`."
+  @typedoc "In-flight loop fields exposed to `pinned_hidden_ids/2` and `map_hidden_ids/4`."
   @type each_state :: %{
           current: {Player.id(), term()},
           waiting: [{Player.id(), term()}],
@@ -127,6 +133,8 @@ defmodule Preme.Effects.EachPlayer do
 
   @callback public?(answer_or_pending :: :pending | term(), params :: map()) :: boolean()
 
+  @callback pinned_hidden_ids(GameState.t(), each_state()) :: [GameObject.object_id()]
+
   @callback map_hidden_ids(
               GameState.t(),
               Prompt.t(),
@@ -142,6 +150,7 @@ defmodule Preme.Effects.EachPlayer do
     {:accept, 6},
     {:finish, 4},
     {:public?, 2},
+    {:pinned_hidden_ids, 2},
     {:map_hidden_ids, 4}
   ]
 
@@ -294,6 +303,43 @@ defmodule Preme.Effects.EachPlayer do
       prompt_id
     )
   end
+
+  # `Preme.Determinize` pre-sampling hook returning hidden-zone card IDs that were
+  # publicly revealed across earlier, waiting, or skipped seats and must remain
+  # fixed before hidden slots are assigned. Malformed checkpoints return `[]` here
+  # and fail closed in `determinize_prompt/3`.
+  @doc false
+  @spec determinize_pinned_ids(GameState.t(), Prompt.t()) :: [GameObject.object_id()]
+  def determinize_pinned_ids(
+        %GameState{} = state,
+        %Prompt{
+          player_id: pid,
+          continuation:
+            {__MODULE__, :handle_answer,
+             %{
+               question: question,
+               current: {pid, _subject} = current,
+               waiting: waiting,
+               answers: answers,
+               params: params,
+               frames: _,
+               ctx: _,
+               env: _,
+               on_complete: _
+             } = meta}
+        }
+      )
+      when map_size(meta) == 9 and is_atom(question) and is_list(waiting) and is_list(answers) and
+             is_map(params) do
+    if valid_continuation_shape?(question, waiting, answers) do
+      each = %{current: current, waiting: waiting, answers: answers, params: params}
+      question.pinned_hidden_ids(state, each)
+    else
+      []
+    end
+  end
+
+  def determinize_pinned_ids(_state, _prompt), do: []
 
   # `Preme.Determinize` hook shared by every `EachPlayer` question.
   @doc false
@@ -489,26 +535,32 @@ defmodule Preme.Effects.EachPlayer do
   defp do_determinize(state, prompt, meta, current, waiting, answers, question, params, moves) do
     each = %{current: current, waiting: waiting, answers: answers, params: params}
     swap_id = fn oid -> Map.get(moves, oid, oid) end
+    pinned_ids = question.pinned_hidden_ids(state, each)
 
     hidden_answer? =
       Enum.any?(answers, fn entry ->
         not entry.auto? and not question.public?(entry.value, params)
       end)
 
-    if hidden_answer? do
-      {:error, :batched_private_choices}
-    else
-      case question.map_hidden_ids(state, prompt, each, swap_id) do
-        {:error, :incompatible_checkpoint} ->
-          {:error, :incompatible_checkpoint}
+    cond do
+      hidden_answer? ->
+        {:error, :batched_private_choices}
 
-        {:ok, %Prompt{} = updated_prompt, %{current: c, waiting: w, answers: a, params: p}} ->
-          updated_meta = %{meta | current: c, waiting: w, answers: a, params: p}
-          {:ok, %{updated_prompt | continuation: {__MODULE__, :handle_answer, updated_meta}}}
+      Enum.any?(pinned_ids, &Map.has_key?(moves, &1)) ->
+        {:error, :incompatible_checkpoint}
 
-        :none ->
-          check_unremapped_simulation(prompt, waiting, answers, question, params)
-      end
+      true ->
+        case question.map_hidden_ids(state, prompt, each, swap_id) do
+          {:error, :incompatible_checkpoint} ->
+            {:error, :incompatible_checkpoint}
+
+          {:ok, %Prompt{} = updated_prompt, %{current: c, waiting: w, answers: a, params: p}} ->
+            updated_meta = %{meta | current: c, waiting: w, answers: a, params: p}
+            {:ok, %{updated_prompt | continuation: {__MODULE__, :handle_answer, updated_meta}}}
+
+          :none ->
+            check_unremapped_simulation(prompt, waiting, answers, question, params)
+        end
     end
   end
 

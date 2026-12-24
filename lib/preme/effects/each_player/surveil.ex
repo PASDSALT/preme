@@ -71,6 +71,9 @@ defmodule Preme.Effects.EachPlayer.Surveil do
   def public?(_answer_or_pending, _params), do: false
 
   @impl true
+  def pinned_hidden_ids(_state, _each), do: []
+
+  @impl true
   def map_hidden_ids(state, prompt, each, swap_id) do
     LibraryChoice.map_hidden_ids(state, prompt, each, swap_id, :surveil, @empty_value)
   end

@@ -56,5 +56,8 @@ defmodule Preme.Effects.EachPlayer.LibraryPosition do
   def public?(_answer_or_pending, _params), do: true
 
   @impl true
+  def pinned_hidden_ids(_state, _each), do: []
+
+  @impl true
   def map_hidden_ids(_state, _prompt, _each, _swap_id), do: :none
 end

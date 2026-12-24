@@ -96,8 +96,6 @@ defmodule Preme.IRDispatchTest do
   @walkers [
     {"effects/optional_action", :leading, 0},
     {"effects/optional_action", :guard_legal?, 1},
-    {"characteristics", :walk_hand_effect, 0},
-    {"characteristics", :walk_gy_effect, 0},
     {"templates/runtime_semantics", :walk_effect_ops, 0},
     {"templates/matcher", :introduces_object_op?, 0}
   ]
@@ -150,14 +148,6 @@ defmodule Preme.IRDispatchTest do
       discard_cards_random double_counters double_power exile_and_suspend exile_until
       explore mill modify_counters move_counter move_zone regenerate register_effect
       sacrifice sacrifice_by skip_next_untap tap untap
-    )a,
-    walk_hand_effect: ~w(
-      create_delayed_trigger if let let_int let_objects may may_pay_cost move_zone
-      remove_counter_if_you_do seq
-    )a,
-    walk_gy_effect: ~w(
-      create_delayed_trigger if let let_int let_objects may may_pay_cost move_zone
-      remove_counter_if_you_do seq
     )a,
     walk_effect_ops: ~w(
       add_mana_tracked create_delayed_trigger create_emblem create_token if let let_int

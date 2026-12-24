@@ -191,6 +191,75 @@ defmodule Preme.EffectShapeIntegrationTest do
     end
   end
 
+  test "Characteristics hand and graveyard zone walks honor CR 113.6m across child flows and trigger boundaries" do
+    for zone <- [:hand, :graveyard] do
+      move_out = {:move_zone, :self, :battlefield, %{from: zone}}
+      move_in = {:move_zone, :self, zone, %{}}
+      ab = fn eff -> %{kind: :activated, cost: [], effect: eff} end
+
+      # Sequential put-in before move-out suppresses zone inference
+      assert Preme.Characteristics.source_zones(ab.({:seq, [move_in, move_out]})) == [
+               :battlefield
+             ]
+
+      assert Preme.Characteristics.source_zones(ab.({:let, :x, move_in, move_out})) == [
+               :battlefield
+             ]
+
+      # Sibling branch putting :self into zone must NOT suppress move-out in the other branch
+      assert Preme.Characteristics.source_zones(ab.({:if, true, move_in, move_out})) == [zone]
+      assert Preme.Characteristics.source_zones(ab.({:if, true, move_out, move_in})) == [zone]
+      assert Preme.Characteristics.source_zones(ab.({:if, true, move_out, nil})) == [zone]
+
+      # Optional :may_pay_cost branches including absent optional keys
+      assert Preme.Characteristics.source_zones(
+               ab.({:may_pay_cost, :controller, [], %{if_paid: move_out}})
+             ) == [zone]
+
+      assert Preme.Characteristics.source_zones(
+               ab.({:may_pay_cost, :controller, [], %{if_not_paid: move_out}})
+             ) == [zone]
+
+      assert Preme.Characteristics.source_zones(
+               ab.({:may_pay_cost, :controller, [], %{if_paid: move_in, if_not_paid: move_out}})
+             ) == [zone]
+
+      # CR 113.6m: same-source delayed and reflexive triggers infer the source zone
+      assert Preme.Characteristics.source_zones(
+               ab.(
+                 {:create_delayed_trigger,
+                  %{event: {:step_begins, :end_step}, body: %{effect: move_out}}}
+               )
+             ) == [zone]
+
+      assert Preme.Characteristics.source_zones(
+               ab.({:may_pay_cost, :controller, [], {:reflexive_trigger, %{effect: move_out}}})
+             ) == [zone]
+
+      assert Preme.Characteristics.source_zones(
+               ab.({:queue_reflexive_trigger, %{effect: move_out}})
+             ) == [zone]
+
+      # Separate abilities belonging to other objects (tokens, emblems, granted abilities) do NOT infer source zone
+      for other_obj_boundary <- [
+            {:create_emblem, :controller, %{id: {:line, 1}, kind: :triggered, effect: move_out}},
+            {:create_token, :controller,
+             {:custom, %{abilities: [%{kind: :activated, cost: [], effect: move_out}]}, []}, 1},
+            {:register_effect, :continuous,
+             %{
+               duration: :until_end_of_turn,
+               target: :self,
+               modifications: [
+                 {:layer6, {:grant_ability, %{kind: :activated, cost: [], effect: move_out}}}
+               ]
+             }}
+          ] do
+        assert Preme.Characteristics.source_zones(ab.(other_obj_boundary)) == [:battlefield],
+               inspect({zone, other_obj_boundary})
+      end
+    end
+  end
+
   defp ability_effects(%{modes: modes}) when is_list(modes) do
     Enum.flat_map(modes, fn
       %{effect: eff} when not is_nil(eff) -> [eff]

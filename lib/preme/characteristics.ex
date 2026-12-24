@@ -34,6 +34,7 @@ defmodule Preme.Characteristics do
   alias Preme.CardDefinition
   alias Preme.GameObject
   alias Preme.GameState
+  alias Preme.IR.EffectShape
   alias Preme.IR.Eval
   alias Preme.IR.Op
   alias Preme.Layers
@@ -625,221 +626,134 @@ defmodule Preme.Characteristics do
   defp ability_effect_moves_self_from_hand?(%{modes: modes})
        when is_list(modes) and modes != [] do
     Enum.any?(modes, fn
-      %{effect: eff} -> walk_hand_effect(eff, false) == :from_hand
+      %{effect: eff} -> effect_moves_self_from_zone?(eff, :hand)
       _ -> false
     end)
   end
 
   defp ability_effect_moves_self_from_hand?(ab) do
-    walk_hand_effect(Map.get(ab, :effect), false) == :from_hand
+    effect_moves_self_from_zone?(Map.get(ab, :effect), :hand)
   end
-
-  # CR 113.6m: Walk the effect AST tracking whether an earlier op already moved
-  # :self into :hand; sibling branches do not leak `put_in_hand?` across branches.
-  defp walk_hand_effect(nil, put_in_hand?), do: {:ok, put_in_hand?}
-
-  defp walk_hand_effect({:seq, ops}, put_in_hand?) when is_list(ops) do
-    Enum.reduce_while(ops, {:ok, put_in_hand?}, fn op, {:ok, cur?} ->
-      case walk_hand_effect(op, cur?) do
-        :from_hand -> {:halt, :from_hand}
-        {:ok, next?} -> {:cont, {:ok, next?}}
-      end
-    end)
-  end
-
-  defp walk_hand_effect({:let, _var, producer, body}, put_in_hand?) do
-    case walk_hand_effect(producer, put_in_hand?) do
-      :from_hand -> :from_hand
-      {:ok, after_prod?} -> walk_hand_effect(body, after_prod?)
-    end
-  end
-
-  defp walk_hand_effect({:let_objects, _var, _subj, body}, put_in_hand?),
-    do: walk_hand_effect(body, put_in_hand?)
-
-  defp walk_hand_effect({:let_int, _var, _expr, body}, put_in_hand?),
-    do: walk_hand_effect(body, put_in_hand?)
-
-  defp walk_hand_effect({:may, _subj, inner}, put_in_hand?) do
-    case walk_hand_effect(inner, put_in_hand?) do
-      :from_hand -> :from_hand
-      {:ok, _} -> {:ok, put_in_hand?}
-    end
-  end
-
-  defp walk_hand_effect({:if, _cond, then_op, else_op}, put_in_hand?) do
-    with {:ok, then?} <- walk_hand_effect(then_op, put_in_hand?),
-         {:ok, else?} <- walk_hand_effect(else_op, put_in_hand?) do
-      {:ok, then? and else?}
-    end
-  end
-
-  defp walk_hand_effect(
-         {:may_pay_cost, _payer, costs, {:reflexive_trigger, %{effect: refl_eff}}},
-         put_in_hand?
-       ) do
-    after_cost? = put_in_hand? or cost_hand_disposition(costs) == :puts_self_in_hand
-
-    case walk_hand_effect(refl_eff, after_cost?) do
-      :from_hand -> :from_hand
-      {:ok, _} -> {:ok, put_in_hand?}
-    end
-  end
-
-  defp walk_hand_effect({:may_pay_cost, _payer, costs, outcomes}, put_in_hand?)
-       when is_map(outcomes) do
-    after_cost? = put_in_hand? or cost_hand_disposition(costs) == :puts_self_in_hand
-
-    with {:ok, paid?} <- walk_hand_effect(Map.get(outcomes, :if_paid), after_cost?),
-         {:ok, not_paid?} <- walk_hand_effect(Map.get(outcomes, :if_not_paid), put_in_hand?) do
-      {:ok, paid? and not_paid?}
-    end
-  end
-
-  defp walk_hand_effect({:remove_counter_if_you_do, _subj, _kind, _n, body}, put_in_hand?) do
-    case walk_hand_effect(body, put_in_hand?) do
-      :from_hand -> :from_hand
-      {:ok, _} -> {:ok, put_in_hand?}
-    end
-  end
-
-  defp walk_hand_effect({:create_delayed_trigger, %{body: %{effect: delayed_eff}}}, put_in_hand?) do
-    case walk_hand_effect(delayed_eff, put_in_hand?) do
-      :from_hand -> :from_hand
-      {:ok, _} -> {:ok, put_in_hand?}
-    end
-  end
-
-  defp walk_hand_effect({:move_zone, :self, _dest, %{from: :hand}}, false), do: :from_hand
-  defp walk_hand_effect({:move_zone, :self, _dest, %{from: :hand}}, true), do: {:ok, true}
-  defp walk_hand_effect({:move_zone, :self, :hand, _}, _put_in_hand?), do: {:ok, true}
-  defp walk_hand_effect(_op, put_in_hand?), do: {:ok, put_in_hand?}
 
   defp ability_effect_moves_self_from_graveyard?(%{modes: modes})
        when is_list(modes) and modes != [] do
     Enum.any?(modes, fn
-      %{effect: eff} -> effect_moves_self_from_graveyard?(eff)
+      %{effect: eff} -> effect_moves_self_from_zone?(eff, :graveyard)
       _ -> false
     end)
   end
 
   defp ability_effect_moves_self_from_graveyard?(ab) do
-    effect_moves_self_from_graveyard?(Map.get(ab, :effect))
+    effect_moves_self_from_zone?(Map.get(ab, :effect), :graveyard)
   end
 
-  # CR 113.6m: Walk the effect AST directly so sequential ops (`:seq`, `:let`)
-  # propagate `put_in_gy?` forward while branching ops (`:if`, `:may_pay_cost`, `:may`)
-  # analyze sibling branches independently without leaking `put_in_gy?` across branches.
-  defp effect_moves_self_from_graveyard?(effect) do
-    walk_gy_effect(effect, false) == :from_graveyard
+  # CR 113.6m: Walk the effect AST using `EffectShape` so sequential ops
+  # propagate `put_in_zone?` forward while branching and optional ops analyze
+  # sibling branches independently without leaking `put_in_zone?` across branches.
+  defp effect_moves_self_from_zone?(effect, zone) do
+    walk_self_zone_effect(effect, zone, false) == {:from, zone}
   end
 
-  defp walk_gy_effect(nil, put_in_gy?), do: {:ok, put_in_gy?}
+  defp walk_self_zone_effect(nil, _zone, put?), do: {:ok, put?}
 
-  defp walk_gy_effect({:seq, ops}, put_in_gy?) when is_list(ops) do
-    Enum.reduce_while(ops, {:ok, put_in_gy?}, fn op, {:ok, cur_gy?} ->
-      case walk_gy_effect(op, cur_gy?) do
-        :from_graveyard -> {:halt, :from_graveyard}
-        {:ok, next_gy?} -> {:cont, {:ok, next_gy?}}
+  defp walk_self_zone_effect({:may_pay_cost, _payer, costs, _spec} = op, zone, put?) do
+    with {:ok, after_cost?} <- apply_cost_zone_disposition(costs, zone, put?) do
+      case {EffectShape.child_flow(op), EffectShape.separate_abilities(op)} do
+        {{:branch, [paid_op, not_paid_op]}, _} ->
+          with {:ok, paid?} <- walk_self_zone_effect(paid_op, zone, after_cost?),
+               {:ok, not_paid?} <- walk_self_zone_effect(not_paid_op, zone, put?) do
+            {:ok, paid? and not_paid?}
+          end
+
+        {:none, [{:reflexive_trigger, refl_eff}]} ->
+          walk_optional_zone_branch(refl_eff, zone, after_cost?, put?)
+
+        _ ->
+          {:ok, put?}
       end
-    end)
-  end
-
-  defp walk_gy_effect({:let, _var, producer, body}, put_in_gy?) do
-    case walk_gy_effect(producer, put_in_gy?) do
-      :from_graveyard -> :from_graveyard
-      {:ok, after_prod?} -> walk_gy_effect(body, after_prod?)
     end
   end
 
-  defp walk_gy_effect({:let_objects, _var, _subj, body}, put_in_gy?) do
-    walk_gy_effect(body, put_in_gy?)
-  end
+  defp walk_self_zone_effect(op, zone, put?) do
+    case EffectShape.child_flow(op) do
+      {:sequential, ops} ->
+        Enum.reduce_while(ops, {:ok, put?}, fn child, {:ok, cur?} ->
+          case walk_self_zone_effect(child, zone, cur?) do
+            {:from, ^zone} = found -> {:halt, found}
+            {:ok, next?} -> {:cont, {:ok, next?}}
+          end
+        end)
 
-  defp walk_gy_effect({:let_int, _var, _expr, body}, put_in_gy?) do
-    walk_gy_effect(body, put_in_gy?)
-  end
+      {:branch, [left, right]} ->
+        with {:ok, left?} <- walk_self_zone_effect(left, zone, put?),
+             {:ok, right?} <- walk_self_zone_effect(right, zone, put?) do
+          {:ok, left? and right?}
+        end
 
-  defp walk_gy_effect({:may, _subj, inner}, put_in_gy?) do
-    case walk_gy_effect(inner, put_in_gy?) do
-      :from_graveyard -> :from_graveyard
-      {:ok, _} -> {:ok, put_in_gy?}
+      {:optional, child} ->
+        walk_optional_zone_branch(child, zone, put?, put?)
+
+      :none ->
+        walk_self_zone_leaf_or_trigger(op, zone, put?)
     end
   end
 
-  defp walk_gy_effect({:if, _cond, then_op, else_op}, put_in_gy?) do
-    with {:ok, then_gy?} <- walk_gy_effect(then_op, put_in_gy?),
-         {:ok, else_gy?} <- walk_gy_effect(else_op, put_in_gy?) do
-      {:ok, then_gy? and else_gy?}
+  defp walk_self_zone_leaf_or_trigger(op, zone, put?) do
+    case same_source_trigger_effects(op) do
+      [_ | _] = trigger_effs ->
+        Enum.reduce_while(trigger_effs, {:ok, put?}, fn eff, {:ok, _} ->
+          case walk_optional_zone_branch(eff, zone, put?, put?) do
+            {:from, ^zone} = found -> {:halt, found}
+            {:ok, _} -> {:cont, {:ok, put?}}
+          end
+        end)
+
+      [] ->
+        walk_self_zone_leaf(op, zone, put?)
     end
   end
 
-  defp walk_gy_effect(
-         {:may_pay_cost, _payer, costs, {:reflexive_trigger, %{effect: refl_eff}}},
-         put_in_gy?
-       ) do
-    case apply_cost_gy_disposition(costs, put_in_gy?) do
-      :from_graveyard ->
-        :from_graveyard
-
-      {:ok, after_cost_gy?} ->
-        walk_optional_gy_branch(refl_eff, after_cost_gy?, put_in_gy?)
-    end
+  defp same_source_trigger_effects(op) do
+    for {kind, eff} <- EffectShape.separate_abilities(op),
+        kind in [:delayed_trigger, :reflexive_trigger],
+        do: eff
   end
 
-  defp walk_gy_effect({:may_pay_cost, _payer, costs, outcomes}, put_in_gy?)
-       when is_map(outcomes) do
-    paid_op = Map.get(outcomes, :if_paid)
-    not_paid_op = Map.get(outcomes, :if_not_paid)
+  defp walk_self_zone_leaf({:move_zone, :self, _dest, %{from: zone}}, zone, false),
+    do: {:from, zone}
 
-    with {:ok, after_cost_gy?} <- apply_cost_gy_disposition(costs, put_in_gy?),
-         {:ok, paid_gy?} <- walk_gy_effect(paid_op, after_cost_gy?),
-         {:ok, not_paid_gy?} <- walk_gy_effect(not_paid_op, put_in_gy?) do
-      {:ok, paid_gy? and not_paid_gy?}
-    end
+  defp walk_self_zone_leaf({:move_zone, :self, _dest, %{from: zone}}, zone, true),
+    do: {:ok, true}
+
+  defp walk_self_zone_leaf(op, zone, put?) do
+    if op_puts_self_in_zone?(op, zone), do: {:ok, true}, else: {:ok, put?}
   end
 
-  defp walk_gy_effect({:remove_counter_if_you_do, _subj, _kind, _n, body}, put_in_gy?) do
-    case walk_gy_effect(body, put_in_gy?) do
-      :from_graveyard -> :from_graveyard
-      {:ok, _} -> {:ok, put_in_gy?}
-    end
+  defp apply_cost_zone_disposition(costs, :hand, put?) do
+    {:ok, put? or cost_hand_disposition(costs) == :puts_self_in_hand}
   end
 
-  defp walk_gy_effect({:create_delayed_trigger, %{body: %{effect: delayed_eff}}}, put_in_gy?) do
-    case walk_gy_effect(delayed_eff, put_in_gy?) do
-      :from_graveyard -> :from_graveyard
-      {:ok, _} -> {:ok, put_in_gy?}
-    end
-  end
-
-  defp walk_gy_effect({:move_zone, :self, _dest, %{from: :graveyard}}, false), do: :from_graveyard
-  defp walk_gy_effect({:move_zone, :self, _dest, %{from: :graveyard}}, true), do: {:ok, true}
-
-  defp walk_gy_effect(op, put_in_gy?) do
-    if op_puts_self_in_graveyard?(op), do: {:ok, true}, else: {:ok, put_in_gy?}
-  end
-
-  defp apply_cost_gy_disposition(costs, put_in_gy?) do
+  defp apply_cost_zone_disposition(costs, :graveyard, put?) do
     case cost_graveyard_disposition(costs) do
-      :moves_self_out_of_graveyard when not put_in_gy? -> :from_graveyard
+      :moves_self_out_of_graveyard when not put? -> {:from, :graveyard}
       :moves_self_out_of_graveyard -> {:ok, true}
       :puts_self_in_graveyard -> {:ok, true}
-      :none -> {:ok, put_in_gy?}
+      :none -> {:ok, put?}
     end
   end
 
-  defp walk_optional_gy_branch(eff, branch_gy?, fallback_gy?) do
-    case walk_gy_effect(eff, branch_gy?) do
-      :from_graveyard -> :from_graveyard
-      {:ok, _} -> {:ok, fallback_gy?}
+  defp walk_optional_zone_branch(eff, zone, branch_put?, fallback_put?) do
+    case walk_self_zone_effect(eff, zone, branch_put?) do
+      {:from, ^zone} = found -> found
+      {:ok, _} -> {:ok, fallback_put?}
     end
   end
 
-  defp op_puts_self_in_graveyard?({:sacrifice, :self}), do: true
-  defp op_puts_self_in_graveyard?({:destroy, :self}), do: true
-  defp op_puts_self_in_graveyard?({:move_zone, :self, :graveyard, _}), do: true
-  defp op_puts_self_in_graveyard?(_), do: false
+  defp op_puts_self_in_zone?({:move_zone, :self, :hand, _}, :hand), do: true
+  defp op_puts_self_in_zone?({:sacrifice, :self}, :graveyard), do: true
+  defp op_puts_self_in_zone?({:destroy, :self}, :graveyard), do: true
+  defp op_puts_self_in_zone?({:move_zone, :self, :graveyard, _}, :graveyard), do: true
+  defp op_puts_self_in_zone?(_op, _zone), do: false
 
   # CR 113.6m: Only a trigger condition that specifies :self is put into the graveyard
   # (or, if the object is an Aura, that the enchanted permanent leaves the battlefield)

@@ -523,6 +523,86 @@ defmodule Preme.EffectShapeIntegrationTest do
     end
   end
 
+  test "validated payment wrappers and cost-bearing shapes agree on Validator acceptance, child rewriting, and payment_costs/1" do
+    paid = {:draw_cards, :controller, 1}
+    unpaid = {:mill, :controller, 2}
+    refl = {:scry, :controller, 3}
+    mark = fn {tag, p, n} -> {tag, p, n + 10} end
+
+    # All Validator-accepted :may_pay_cost map forms and the reflexive trigger form
+    both_branches =
+      {:may_pay_cost, :controller, [{:pay_life, 2}],
+       %{if_paid: paid, if_not_paid: unpaid, bind_players?: false}}
+
+    paid_with_nil_unpaid =
+      {:may_pay_cost, :controller, [{:mana, %{R: 1}}], %{if_paid: paid, if_not_paid: nil}}
+
+    bind_x_paid =
+      {:may_pay_cost, :controller, [{:mana, %{X: 1}}],
+       %{if_paid: paid, if_not_paid: nil, bind_x?: true}}
+
+    unpaid_with_nil_paid =
+      {:may_pay_cost, :each_opponent, [{:pay_life, 3}],
+       %{if_paid: nil, if_not_paid: unpaid, bind_players?: true}}
+
+    reflexive =
+      {:may_pay_cost, :controller, [{:mana, %{B: 1}}], {:reflexive_trigger, %{effect: refl}}}
+
+    for op <- [both_branches, paid_with_nil_unpaid, bind_x_paid, unpaid_with_nil_paid, reflexive] do
+      assert :ok == Validator.validate_effect(op), inspect(op)
+    end
+
+    # Validator acceptance is unchanged: partial maps missing :if_paid or :if_not_paid stay rejected.
+    assert {:error, _} =
+             Validator.validate_effect(
+               {:may_pay_cost, :controller, [{:pay_life, 2}], %{if_paid: paid}}
+             )
+
+    assert {:error, _} =
+             Validator.validate_effect(
+               {:may_pay_cost, :controller, [{:pay_life, 2}], %{if_not_paid: unpaid}}
+             )
+
+    # Rewriting rebuilds both branches and preserves explicit nil & extra flags
+    assert EffectShape.map_immediate_children(both_branches, mark) ==
+             {:may_pay_cost, :controller, [{:pay_life, 2}],
+              %{if_paid: mark.(paid), if_not_paid: mark.(unpaid), bind_players?: false}}
+
+    assert EffectShape.map_immediate_children(paid_with_nil_unpaid, mark) ==
+             {:may_pay_cost, :controller, [{:mana, %{R: 1}}],
+              %{if_paid: mark.(paid), if_not_paid: nil}}
+
+    assert EffectShape.map_immediate_children(bind_x_paid, mark) ==
+             {:may_pay_cost, :controller, [{:mana, %{X: 1}}],
+              %{if_paid: mark.(paid), if_not_paid: nil, bind_x?: true}}
+
+    assert EffectShape.map_immediate_children(unpaid_with_nil_paid, mark) ==
+             {:may_pay_cost, :each_opponent, [{:pay_life, 3}],
+              %{if_paid: nil, if_not_paid: mark.(unpaid), bind_players?: true}}
+
+    assert EffectShape.map_immediate_children(reflexive, mark) == reflexive
+    assert EffectShape.separate_abilities(reflexive) == [{:reflexive_trigger, refl}]
+
+    # Payment cost extraction on validated payment shapes + exclusion of :unless_player_acts
+    counter_op = {:counter_unless_pays, :each_opponent, [{:mana, %{generic: 2}}], {:slot, :t1}}
+    assert :ok == Validator.validate_effect(counter_op, MapSet.new([:t1]))
+    assert EffectShape.payment_costs(counter_op) == [{:mana, %{generic: 2}}]
+
+    upkeep_op = {:cumulative_upkeep, :self, [{:pay_life, 1}]}
+    assert :ok == Validator.validate_effect(upkeep_op)
+    assert EffectShape.payment_costs(upkeep_op) == [{:pay_life, 1}]
+
+    assert EffectShape.payment_costs(both_branches) == [{:pay_life, 2}]
+    assert EffectShape.payment_costs(reflexive) == [{:mana, %{B: 1}}]
+
+    unless_op =
+      {:unless_player_acts, :each_opponent, %{option: :lose_life, kind: :lose_life, amount: 3},
+       [%{option: :discard, kind: :discard, filter: :card, count: 1}]}
+
+    assert :ok == Validator.validate_effect(unless_op)
+    assert EffectShape.payment_costs(unless_op) == []
+  end
+
   test "Matcher anaphora rejects trailing 'Exile it.' after object-introducing ops and allows it after non-introducing ops" do
     lib = Preme.Templates.load!()
 
@@ -554,6 +634,51 @@ defmodule Preme.EffectShapeIntegrationTest do
 
     assert {:ok, %{effect: {:seq, _}}, _} =
              Preme.Templates.Matcher.match(lib, norm_ok, spell_card?: true)
+
+    # Payment cost introducing a discarded object blocks trailing 'Exile it.' via payment_costs/1,
+    # whereas the same clause without trailing 'Exile it.' matches (and without discard cost allows 'it').
+    plain_life = "Tap target creature. Target player loses 2 life. Exile it."
+
+    discard_cost_only =
+      "Tap target creature. Target player loses 2 life unless they discard a card."
+
+    discard_cost_anaphora = "#{discard_cost_only} Exile it."
+
+    assert {:ok, %{effect: {:seq, _}}, _} =
+             Preme.Templates.Matcher.match(
+               lib,
+               %Preme.Templates.Normalizer.NormalizedAbility{
+                 line: 1,
+                 raw: plain_life,
+                 text: plain_life,
+                 bullets: nil
+               },
+               spell_card?: true
+             )
+
+    assert {:ok, %{effect: {:seq, [{:tap, _}, {:may_pay_cost, _, [{:discard, _, 1}], _}]}}, _} =
+             Preme.Templates.Matcher.match(
+               lib,
+               %Preme.Templates.Normalizer.NormalizedAbility{
+                 line: 1,
+                 raw: discard_cost_only,
+                 text: discard_cost_only,
+                 bullets: nil
+               },
+               spell_card?: true
+             )
+
+    assert :nomatch ==
+             Preme.Templates.Matcher.match(
+               lib,
+               %Preme.Templates.Normalizer.NormalizedAbility{
+                 line: 1,
+                 raw: discard_cost_anaphora,
+                 text: discard_cost_anaphora,
+                 bullets: nil
+               },
+               spell_card?: true
+             )
   end
 
   defp ability_effects(%{modes: modes}) when is_list(modes) do

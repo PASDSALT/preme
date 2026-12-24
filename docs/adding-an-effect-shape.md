@@ -27,22 +27,30 @@ Add one entry in `Preme.IR.EffectShape`:
     `:always_possible`, `{:slot_object, idx}` (requires target slot `idx` to
     resolve), or `:custom` (handled by a specialized `guard_legal?/4` clause in
     `Preme.Effects.OptionalAction`). Never rely on a silent default.
-  - `opts`: set `costs_arg` / `non_effect_data` when the op carries payment costs,
-    payment alternatives (such as `unless_player_acts`), or non-effect option
-    maps (such as `move_zone` entry modifications or `add_mana` spend options).
+  - `opts`: set `costs_arg` (the tuple index of the cost list, authoritative for
+    `payment_costs/1` and `Matcher.introduces_object_op?/1`) and
+    `non_effect_data` when the op carries payment costs, payment alternatives
+    (such as `unless_player_acts`, which leaves `costs_arg` unset so
+    `payment_costs/1` returns `[]`), or non-effect option maps (such as
+    `move_zone` entry modifications or `add_mana` spend options).
 - **Combinators, action wrappers, and separate-ability boundaries** add their key
-  to `@structured_shape_keys` and declare clauses in `describe/1` plus the
-  relevant structural accessors:
-  - `child_flow/1` and `map_immediate_children/2` for immediate child effects
-    within the enclosing ability (`:sequential`, `:branch`, or `:optional`).
-    Preserve branch order and `nil` branches in `child_flow/1`, and preserve
-    absent optional map keys on rewrite.
-  - `leading_child/1` only for sequential pure combinators whose first child runs
-    immediately (`:seq`, `:let`, `:let_objects`, `:let_int`).
-  - `separate_abilities/1` where the current ability ends (`:delayed_trigger`,
-    `:reflexive_trigger`, `:tracked_mana_trigger`, `:emblem_ability`,
-    `:granted_ability`, `:token_ability`). Do not put separate abilities in
-    `child_flow/1`.
+  to `@structured_shape_keys` and declare one `shape_spec/1` clause returning
+  `%{descriptor: ..., children: ..., players: ..., costs_arg: ...}`:
+  - `children` gives the single ordered child-location and flow spec for
+    immediate child effects within the enclosing ability (`:none`,
+    `{:sequential_list, idx}`, `{:sequential, [idx, ...]}`,
+    `{:branch, [idx, ...]}`, `{:branch_map, idx, [key, ...]}`, or
+    `{:optional, idx}`). `child_flow/1`, `immediate_children/1`,
+    `map_immediate_children/2`, and `leading_child/1` (for `:combinator` shapes
+    with sequential children) all derive from this one declaration, preserving
+    branch order, absent map keys, explicit `nil`, and unrelated map fields.
+  - `players` and `costs_arg` likewise drive `players/1`, `map_players/2`, and
+    `payment_costs/1` directly.
+  - `separate_abilities/1` is the only additional clause needed when a shape
+    introduces a separate ability where the current ability ends
+    (`:delayed_trigger`, `:reflexive_trigger`, `:tracked_mana_trigger`,
+    `:emblem_ability`, `:granted_ability`, `:token_ability`). Keep
+    `children: :none` for those boundaries.
   - `counts_as_action?`: `false` for pure combinators (`:seq`, `:if`, `:may`,
     `:let*`), `true` for wrappers that perform an action themselves
     (`:may_pay_cost`, `:remove_counter_if_you_do`) and for all leaves and
@@ -104,6 +112,7 @@ Run:
 scripts/architecture/check.sh
 mix test test/preme/effects/effect_shape_test.exs \
   test/preme/effect_shape_integration_test.exs \
+  test/preme/effect_scope_integration_test.exs \
   test/preme/ir_dispatch_test.exs \
   test/preme/player_binding_shapes_test.exs \
   test/preme/random_discard_binding_test.exs

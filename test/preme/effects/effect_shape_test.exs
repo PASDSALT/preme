@@ -24,65 +24,189 @@ defmodule Preme.Effects.EffectShapeTest do
     end
   end
 
-  test "immediate children preserve order, handle absent optional keys, and rewrite without losing data" do
-    a = {:draw_cards, :controller, 1}
-    b = {:mill, :each_opponent, 2}
+  test "every wrapper derives child traversal and exact rebuilt rewrite from one child-location spec" do
+    m1 = {:draw_cards, :controller, 1}
+    m2 = {:mill, :each_opponent, 2}
+    m3 = {:scry, :controller, 3}
 
-    # Sequential combinators
-    assert {:sequential, [^a, ^b]} = EffectShape.child_flow({:seq, [a, b]})
-    assert EffectShape.immediate_children({:seq, [a, b]}) == [a, b]
-    assert {:sequential, [^a, ^b]} = EffectShape.child_flow({:let, :ev, a, b})
-    assert {:sequential, [^b]} = EffectShape.child_flow({:let_objects, :objs, :self, b})
-    assert {:sequential, [^b]} = EffectShape.child_flow({:let_int, :n, 3, b})
+    # Strict marker rewrite: changes every child distinctly and crashes if called on nil or non-child.
+    mark = fn {tag, p, n} when is_integer(n) -> {tag, p, n + 100} end
+    r1 = mark.(m1)
+    r2 = mark.(m2)
+    r3 = mark.(m3)
 
-    # Branching combinators preserve nil branches in child_flow and order in immediate_children
-    assert {:branch, [^a, ^b]} = EffectShape.child_flow({:if, :was_cast, a, b})
-    assert EffectShape.immediate_children({:if, :was_cast, a, b}) == [a, b]
-    assert {:branch, [^a, nil]} = EffectShape.child_flow({:if, :was_cast, a, nil})
-    assert EffectShape.immediate_children({:if, :was_cast, a, nil}) == [a]
+    cases = [
+      # Sequential combinators
+      {{:seq, [m1, m2, m3]}, {:sequential, [m1, m2, m3]}, [m1, m2, m3], {:seq, [r1, r2, r3]}},
+      {{:seq, []}, {:sequential, []}, [], {:seq, []}},
+      {{:let, :ev, m1, m2}, {:sequential, [m1, m2]}, [m1, m2], {:let, :ev, r1, r2}},
+      {{:let_objects, :objs, :self, m1}, {:sequential, [m1]}, [m1],
+       {:let_objects, :objs, :self, r1}},
+      {{:let_int, :n, 4, m2}, {:sequential, [m2]}, [m2], {:let_int, :n, 4, r2}},
 
-    # Absent optional branch keys on :may_pay_cost preserve map keys on rewrite
-    paid_only =
-      {:may_pay_cost, :controller, [{:mana, %{R: 1}}], %{if_paid: a, bind_players?: true}}
+      # Branching combinators: both branches and explicit nil in either slot
+      {{:if, :was_cast, m1, m2}, {:branch, [m1, m2]}, [m1, m2], {:if, :was_cast, r1, r2}},
+      {{:if, :was_cast, m1, nil}, {:branch, [m1, nil]}, [m1], {:if, :was_cast, r1, nil}},
+      {{:if, :was_cast, nil, m2}, {:branch, [nil, m2]}, [m2], {:if, :was_cast, nil, r2}},
 
-    assert {:branch, [^a, nil]} = EffectShape.child_flow(paid_only)
-    assert EffectShape.immediate_children(paid_only) == [a]
+      # Optional wrappers
+      {{:may, :controller, m1}, {:optional, m1}, [m1], {:may, :controller, r1}},
+      {{:remove_counter_if_you_do, :self, "+1/+1", 1, m2}, {:optional, m2}, [m2],
+       {:remove_counter_if_you_do, :self, "+1/+1", 1, r2}},
 
-    rewritten_paid_only =
-      EffectShape.map_immediate_children(paid_only, fn {:draw_cards, p, n} ->
-        {:draw_cards, p, n + 1}
-      end)
+      # :may_pay_cost with both branches and unrelated field
+      {{:may_pay_cost, :each_opponent, [{:mana, %{U: 1}}],
+        %{if_paid: m1, if_not_paid: m2, bind_players?: false}}, {:branch, [m1, m2]}, [m1, m2],
+       {:may_pay_cost, :each_opponent, [{:mana, %{U: 1}}],
+        %{if_paid: r1, if_not_paid: r2, bind_players?: false}}},
 
-    assert rewritten_paid_only ==
-             {:may_pay_cost, :controller, [{:mana, %{R: 1}}],
-              %{if_paid: {:draw_cards, :controller, 2}, bind_players?: true}}
+      # :may_pay_cost with :if_paid alone (absent :if_not_paid) and unrelated field
+      {{:may_pay_cost, :controller, [{:mana, %{R: 1}}], %{if_paid: m1, bind_players?: true}},
+       {:branch, [m1, nil]}, [m1],
+       {:may_pay_cost, :controller, [{:mana, %{R: 1}}], %{if_paid: r1, bind_players?: true}}},
 
-    not_paid_only = {:may_pay_cost, :controller, [{:pay_life, 2}], %{if_not_paid: b}}
-    assert {:branch, [nil, ^b]} = EffectShape.child_flow(not_paid_only)
-    assert EffectShape.immediate_children(not_paid_only) == [b]
+      # :may_pay_cost with :if_not_paid alone (absent :if_paid) and unrelated field
+      {{:may_pay_cost, :controller, [{:pay_life, 2}], %{if_not_paid: m2, extra_opt: :keep}},
+       {:branch, [nil, m2]}, [m2],
+       {:may_pay_cost, :controller, [{:pay_life, 2}], %{if_not_paid: r2, extra_opt: :keep}}},
 
-    both_branches =
-      {:may_pay_cost, :each_opponent, [{:mana, %{U: 1}}], %{if_paid: a, if_not_paid: b}}
+      # :may_pay_cost with explicit nil in :if_not_paid + :bind_x?
+      {{:may_pay_cost, :controller, [{:mana, %{X: 1}}],
+        %{if_paid: m1, if_not_paid: nil, bind_x?: true}}, {:branch, [m1, nil]}, [m1],
+       {:may_pay_cost, :controller, [{:mana, %{X: 1}}],
+        %{if_paid: r1, if_not_paid: nil, bind_x?: true}}},
 
-    assert {:branch, [^a, ^b]} = EffectShape.child_flow(both_branches)
-    assert EffectShape.immediate_children(both_branches) == [a, b]
+      # :may_pay_cost with explicit nil in :if_paid + :bind_players?
+      {{:may_pay_cost, :each_opponent, [{:pay_life, 3}],
+        %{if_paid: nil, if_not_paid: m2, bind_players?: true}}, {:branch, [nil, m2]}, [m2],
+       {:may_pay_cost, :each_opponent, [{:pay_life, 3}],
+        %{if_paid: nil, if_not_paid: r2, bind_players?: true}}},
+
+      # :may_pay_cost with separate reflexive trigger (ability boundary, never rewritten as immediate child)
+      {{:may_pay_cost, :controller, [{:mana, %{B: 1}}],
+        {:reflexive_trigger, %{effect: m3, targets: []}}}, :none, [],
+       {:may_pay_cost, :controller, [{:mana, %{B: 1}}],
+        {:reflexive_trigger, %{effect: m3, targets: []}}}}
+    ]
+
+    for {op, expected_flow, expected_children, expected_rebuilt} <- cases do
+      assert EffectShape.child_flow(op) == expected_flow, inspect(op)
+      assert EffectShape.immediate_children(op) == expected_children, inspect(op)
+
+      rebuilt = EffectShape.map_immediate_children(op, mark)
+      assert rebuilt == expected_rebuilt, inspect(op)
+
+      assert EffectShape.immediate_children(rebuilt) ==
+               Enum.map(EffectShape.immediate_children(op), mark),
+             inspect(op)
+    end
+
+    # Explicitly check absent keys vs explicit nil preservation on :may_pay_cost branch maps.
+    {:may_pay_cost, _, _, paid_only_map} =
+      EffectShape.map_immediate_children(
+        {:may_pay_cost, :controller, [{:mana, %{R: 1}}], %{if_paid: m1, bind_players?: true}},
+        mark
+      )
+
+    refute Map.has_key?(paid_only_map, :if_not_paid)
+    assert paid_only_map.bind_players? == true
+
+    {:may_pay_cost, _, _, not_paid_only_map} =
+      EffectShape.map_immediate_children(
+        {:may_pay_cost, :controller, [{:pay_life, 2}], %{if_not_paid: m2, extra_opt: :keep}},
+        mark
+      )
+
+    refute Map.has_key?(not_paid_only_map, :if_paid)
+    assert not_paid_only_map.extra_opt == :keep
+
+    {:may_pay_cost, _, _, explicit_nil_not_paid_map} =
+      EffectShape.map_immediate_children(
+        {:may_pay_cost, :controller, [{:mana, %{X: 1}}],
+         %{if_paid: m1, if_not_paid: nil, bind_x?: true}},
+        mark
+      )
+
+    assert Map.fetch(explicit_nil_not_paid_map, :if_not_paid) == {:ok, nil}
+    assert explicit_nil_not_paid_map.bind_x? == true
+
+    {:may_pay_cost, _, _, explicit_nil_paid_map} =
+      EffectShape.map_immediate_children(
+        {:may_pay_cost, :each_opponent, [{:pay_life, 3}],
+         %{if_paid: nil, if_not_paid: m2, bind_players?: true}},
+        mark
+      )
+
+    assert Map.fetch(explicit_nil_paid_map, :if_paid) == {:ok, nil}
+    assert explicit_nil_paid_map.bind_players? == true
 
     # Action wrappers count as actions themselves; pure combinators do not
     assert {:ok, %{kind: :action_wrapper, counts_as_action?: true}} =
-             EffectShape.describe(both_branches)
+             EffectShape.describe(
+               {:may_pay_cost, :each_opponent, [{:mana, %{U: 1}}],
+                %{if_paid: m1, if_not_paid: m2}}
+             )
+
+    assert {:ok, %{kind: :ability_boundary, counts_as_action?: true}} =
+             EffectShape.describe(
+               {:may_pay_cost, :controller, [{:mana, %{B: 1}}],
+                {:reflexive_trigger, %{effect: m3}}}
+             )
 
     assert {:ok, %{kind: :action_wrapper, counts_as_action?: true}} =
-             EffectShape.describe({:remove_counter_if_you_do, :self, "+1/+1", 1, a})
+             EffectShape.describe({:remove_counter_if_you_do, :self, "+1/+1", 1, m1})
 
     for pure <- [
-          {:seq, [a]},
-          {:if, true, a, b},
-          {:may, :controller, a},
-          {:let, :x, a, b},
-          {:let_objects, :o, :self, a},
-          {:let_int, :n, 1, a}
+          {:seq, [m1]},
+          {:if, true, m1, m2},
+          {:may, :controller, m1},
+          {:let, :x, m1, m2},
+          {:let_objects, :o, :self, m1},
+          {:let_int, :n, 1, m1}
         ] do
       assert {:ok, %{kind: :combinator, counts_as_action?: false}} = EffectShape.describe(pure)
+    end
+  end
+
+  test "payment_costs/1 extracts declared cost lists authoritatively and excludes unless_player_acts alternatives" do
+    m1 = {:draw_cards, :controller, 1}
+    m2 = {:mill, :controller, 2}
+
+    counter_costs = [{:mana, %{generic: 2}}]
+    upkeep_costs = [{:pay_life, 1}, {:mana, %{U: 1}}]
+    branch_costs = [{:mana, %{R: 1}}, {:pay_life, 2}]
+    reflexive_costs = [{:discard, :card, 1}]
+
+    assert EffectShape.payment_costs(
+             {:counter_unless_pays, :each_opponent, counter_costs, {:slot, :t1}}
+           ) == counter_costs
+
+    assert EffectShape.payment_costs({:cumulative_upkeep, :self, upkeep_costs}) == upkeep_costs
+
+    assert EffectShape.payment_costs(
+             {:may_pay_cost, :controller, branch_costs, %{if_paid: m1, if_not_paid: m2}}
+           ) == branch_costs
+
+    assert EffectShape.payment_costs(
+             {:may_pay_cost, :controller, reflexive_costs, {:reflexive_trigger, %{effect: m1}}}
+           ) == reflexive_costs
+
+    # Alternatives in :unless_player_acts are structured payment choices, never a cost list
+    unless_op =
+      {:unless_player_acts, :each_opponent, %{option: :lose_life, kind: :lose_life, amount: 3},
+       [%{option: :sac, kind: :sacrifice, filter: :creature, count: 1}]}
+
+    assert EffectShape.payment_costs(unless_op) == []
+
+    # Ordinary leaves, combinators, and unknown terms return []
+    for no_costs <- [
+          m1,
+          {:destroy, :self},
+          :end_turn,
+          {:seq, [m1, m2]},
+          {:unknown_op, :controller, [{:pay_life, 1}]}
+        ] do
+      assert EffectShape.payment_costs(no_costs) == [], inspect(no_costs)
     end
   end
 
@@ -106,6 +230,7 @@ defmodule Preme.Effects.EffectShapeTest do
           {:if, true, a, b},
           {:may, :controller, a},
           {:may_pay_cost, :controller, [], %{if_paid: a}},
+          {:may_pay_cost, :controller, [{:mana, %{B: 1}}], {:reflexive_trigger, %{effect: a}}},
           {:remove_counter_if_you_do, :self, "+1/+1", 1, a},
           a,
           :end_turn

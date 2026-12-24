@@ -5,29 +5,32 @@ defmodule Preme.IR.EffectShape do
   `Preme.IR.Op`).
 
   Every accepted effect shape is declared once by tag, arity, and structural
-  variant so effect walkers do not maintain separate copies of tuple layouts:
+  variant so effect walkers do not maintain separate copies of tuple layouts.
+  Reading, traversal, rewriting, leading-child replacement, player mapping, and
+  cost extraction all derive from the same per-shape specification:
 
+    * **Shape descriptor (`describe/1`, `describe!/1`, `classified?/1`,
+      `all_shapes/0`)** — returns a descriptor map carrying `:key`, `:kind`,
+      `:counts_as_action?`, `:player_policy`, `:propagates_player_binding?`,
+      `:introduces_object?`, `:optional_legality`, `:origin`, and
+      `:non_effect_data`.
     * **Immediate children (`child_flow/1`, `immediate_children/1`,
       `map_immediate_children/2`, `leading_child/1`)** — nested effects that
-      execute as part of the enclosing ability, preserving branch order and
-      distinguishing sequential, branching, and optional execution.
+      execute as part of the enclosing ability, derived from a single ordered
+      child-location spec per wrapper (preserving branch order, absent keys,
+      explicit `nil`, and unrelated option-map fields).
     * **Separate abilities (`separate_abilities/1`)** — delayed triggers,
       reflexive triggers, tracked-mana triggers, granted abilities, token
       abilities, and emblem abilities where the current ability ends.
-    * **Non-effect data (`payment_costs/1`, `non_effect_data/1`)** — cost lists,
-      `unless_player_acts` payment alternatives, continuous entry/on-spend
-      modifications, and replacement specifications.
-    * **Player arguments (`players/1`, `map_players/2`, `player_policy/1`,
-      `propagates_player_binding?/1`)** — which arguments bind a player, which
-      two-player ops disallow implicit `:controller` rebinding, and where player
-      binding recurses.
-    * **Object introduction (`introduces_object?/1`)** — whether the action
-      introduces a new object reference that blocks anaphoric resolution in
-      `Preme.Templates.Matcher`.
-    * **Optional-action legality category (`optional_legality/1`)** — whether
-      `Preme.Effects.OptionalAction` uses a specialized legality rule, checks a
-      target-slot object subject, unwraps a leading combinator, or treats the
-      action as explicitly always possible.
+    * **Payment costs & non-effect data (`payment_costs/1`,
+      `describe/1`'s `:non_effect_data` field)** — cost lists extracted from
+      each shape's declared `costs_arg` slot, `unless_player_acts` payment
+      alternatives (not a cost list and not child effects), continuous
+      entry/on-spend modifications, and replacement specifications.
+    * **Player arguments (`players/1`, `map_players/2`, and `describe/1`'s
+      `:player_policy` / `:propagates_player_binding?` fields)** — which
+      arguments bind a player, which two-player ops disallow implicit
+      `:controller` rebinding, and where player binding recurses.
 
   Leaves are explicit: any unclassified term returns `:unknown` from
   `describe/1` (and raises in `describe!/1`). Specialized execution and legality
@@ -227,7 +230,8 @@ defmodule Preme.IR.EffectShape do
   @leaf_map Map.new(@leaf_specs, fn {key, players_spec, policy, intro?, opt_legality, opts} ->
               {key,
                %{
-                 players_spec: players_spec,
+                 children: :none,
+                 players: players_spec,
                  costs_arg: Keyword.get(opts, :costs_arg),
                  descriptor: %{
                    key: key,
@@ -255,247 +259,11 @@ defmodule Preme.IR.EffectShape do
   `:unknown` for unclassified terms.
   """
   @spec describe(term()) :: {:ok, descriptor()} | :unknown
-  def describe({:seq, ops}) when is_list(ops) do
-    {:ok,
-     %{
-       key: {:seq, 2},
-       kind: :combinator,
-       counts_as_action?: false,
-       player_policy: :none,
-       propagates_player_binding?: true,
-       introduces_object?: false,
-       optional_legality: :unwrapped,
-       origin: :validated,
-       non_effect_data: nil
-     }}
-  end
-
-  def describe({:let, _var, _prod, _body}) do
-    {:ok,
-     %{
-       key: {:let, 4},
-       kind: :combinator,
-       counts_as_action?: false,
-       player_policy: :none,
-       propagates_player_binding?: true,
-       introduces_object?: false,
-       optional_legality: :unwrapped,
-       origin: :validated,
-       non_effect_data: nil
-     }}
-  end
-
-  def describe({tag, _var, _arg, _body}) when tag in [:let_objects, :let_int] do
-    {:ok,
-     %{
-       key: {tag, 4},
-       kind: :combinator,
-       counts_as_action?: false,
-       player_policy: :none,
-       propagates_player_binding?: true,
-       introduces_object?: false,
-       optional_legality: :unwrapped,
-       origin: :validated,
-       non_effect_data: nil
-     }}
-  end
-
-  def describe({:if, _cond, _then_op, _else_op}) do
-    {:ok,
-     %{
-       key: {:if, 4},
-       kind: :combinator,
-       counts_as_action?: false,
-       player_policy: :none,
-       propagates_player_binding?: true,
-       introduces_object?: false,
-       optional_legality: :always_possible,
-       origin: :validated,
-       non_effect_data: nil
-     }}
-  end
-
-  def describe({:may, _subj, _inner}) do
-    {:ok,
-     %{
-       key: {:may, 3},
-       kind: :combinator,
-       counts_as_action?: false,
-       player_policy: :standard,
-       propagates_player_binding?: false,
-       introduces_object?: false,
-       optional_legality: :always_possible,
-       origin: :validated,
-       non_effect_data: nil
-     }}
-  end
-
-  def describe({:may_pay_cost, _payer, _costs, branch}) when is_map(branch) do
-    {:ok,
-     %{
-       key: {:may_pay_cost, 4},
-       kind: :action_wrapper,
-       counts_as_action?: true,
-       player_policy: :standard,
-       propagates_player_binding?: false,
-       introduces_object?: false,
-       optional_legality: :always_possible,
-       origin: :validated,
-       non_effect_data: :payment_costs
-     }}
-  end
-
-  def describe({:may_pay_cost, _payer, _costs, {:reflexive_trigger, body}}) when is_map(body) do
-    {:ok,
-     %{
-       key: {:may_pay_cost, 4},
-       kind: :ability_boundary,
-       counts_as_action?: true,
-       player_policy: :standard,
-       propagates_player_binding?: false,
-       introduces_object?: false,
-       optional_legality: :always_possible,
-       origin: :validated,
-       non_effect_data: :payment_costs
-     }}
-  end
-
-  def describe({:remove_counter_if_you_do, _subj, _kind, _n, _body}) do
-    {:ok,
-     %{
-       key: {:remove_counter_if_you_do, 5},
-       kind: :action_wrapper,
-       counts_as_action?: true,
-       player_policy: :none,
-       propagates_player_binding?: true,
-       introduces_object?: false,
-       optional_legality: :always_possible,
-       origin: :validated,
-       non_effect_data: nil
-     }}
-  end
-
-  def describe({:create_delayed_trigger, spec}) when is_map(spec) do
-    {:ok,
-     %{
-       key: {:create_delayed_trigger, 2},
-       kind: :ability_boundary,
-       counts_as_action?: true,
-       player_policy: :none,
-       propagates_player_binding?: false,
-       introduces_object?: false,
-       optional_legality: :always_possible,
-       origin: :validated,
-       non_effect_data: nil
-     }}
-  end
-
-  def describe({:queue_reflexive_trigger, body}) when is_map(body) do
-    {:ok,
-     %{
-       key: {:queue_reflexive_trigger, 2},
-       kind: :ability_boundary,
-       counts_as_action?: true,
-       player_policy: :none,
-       propagates_player_binding?: false,
-       introduces_object?: false,
-       optional_legality: :always_possible,
-       origin: :validated,
-       non_effect_data: nil
-     }}
-  end
-
-  def describe({:add_mana_tracked, _mana, _mult, spec}) when is_map(spec) do
-    {:ok,
-     %{
-       key: {:add_mana_tracked, 4},
-       kind: :ability_boundary,
-       counts_as_action?: true,
-       player_policy: :none,
-       propagates_player_binding?: false,
-       introduces_object?: false,
-       optional_legality: :always_possible,
-       origin: :validated,
-       non_effect_data: nil
-     }}
-  end
-
-  def describe({:create_emblem, _subj, inner}) when is_map(inner) do
-    {:ok,
-     %{
-       key: {:create_emblem, 3},
-       kind: :ability_boundary,
-       counts_as_action?: true,
-       player_policy: :standard,
-       propagates_player_binding?: false,
-       introduces_object?: true,
-       optional_legality: :always_possible,
-       origin: :validated,
-       non_effect_data: nil
-     }}
-  end
-
-  def describe({:register_effect, :continuous, spec}) when is_map(spec) do
-    {:ok,
-     %{
-       key: {:register_effect, 3},
-       kind: :ability_boundary,
-       counts_as_action?: true,
-       player_policy: :none,
-       propagates_player_binding?: false,
-       introduces_object?: false,
-       optional_legality: :custom,
-       origin: :validated,
-       non_effect_data: :continuous_spec
-     }}
-  end
-
-  def describe({:register_effect, kind, spec})
-      when kind in [:replacement, :prevention] and is_map(spec) do
-    {:ok,
-     %{
-       key: {:register_effect, 3},
-       kind: :leaf,
-       counts_as_action?: true,
-       player_policy: :none,
-       propagates_player_binding?: false,
-       introduces_object?: false,
-       optional_legality: :always_possible,
-       origin: :validated,
-       non_effect_data: if(kind == :replacement, do: :replacement_spec, else: :prevention_spec)
-     }}
-  end
-
-  def describe({:create_token, _subj, spec, _amt}) do
-    describe_create_token({:create_token, 4}, spec)
-  end
-
-  def describe({:create_token, _subj, spec, _amt, opts}) when is_map(opts) do
-    describe_create_token({:create_token, 5}, spec)
-  end
-
   def describe(op) do
-    case leaf_spec(op) do
+    case shape_spec(op) do
       {:ok, %{descriptor: desc}} -> {:ok, desc}
       :unknown -> :unknown
     end
-  end
-
-  defp describe_create_token(key, spec) do
-    has_abs? = token_spec_abilities(spec) != []
-
-    {:ok,
-     %{
-       key: key,
-       kind: if(has_abs?, do: :ability_boundary, else: :leaf),
-       counts_as_action?: true,
-       player_policy: :standard,
-       propagates_player_binding?: false,
-       introduces_object?: true,
-       optional_legality: :always_possible,
-       origin: :validated,
-       non_effect_data: nil
-     }}
   end
 
   @doc """
@@ -526,23 +294,35 @@ defmodule Preme.IR.EffectShape do
     * `{:optional, child}` — single conditionally-executed child (`:may`,
       `:remove_counter_if_you_do`).
     * `:none` — leaf or separate-ability boundary.
+
+  Derived directly from each shape's single child-location specification.
   """
   @spec child_flow(term()) :: child_flow()
-  def child_flow({:seq, ops}) when is_list(ops), do: {:sequential, ops}
-  def child_flow({:let, _var, prod, body}), do: {:sequential, [prod, body]}
+  def child_flow(op) do
+    case shape_spec(op) do
+      {:ok, %{children: :none}} ->
+        :none
 
-  def child_flow({tag, _var, _arg, body}) when tag in [:let_objects, :let_int],
-    do: {:sequential, [body]}
+      {:ok, %{children: {:sequential_list, idx}}} ->
+        {:sequential, elem(op, idx)}
 
-  def child_flow({:if, _cond, then_op, else_op}), do: {:branch, [then_op, else_op]}
+      {:ok, %{children: {:sequential, indices}}} ->
+        {:sequential, Enum.map(indices, &elem(op, &1))}
 
-  def child_flow({:may_pay_cost, _payer, _costs, branch}) when is_map(branch) do
-    {:branch, [Map.get(branch, :if_paid), Map.get(branch, :if_not_paid)]}
+      {:ok, %{children: {:branch, indices}}} ->
+        {:branch, Enum.map(indices, &elem(op, &1))}
+
+      {:ok, %{children: {:branch_map, idx, keys}}} ->
+        branch = elem(op, idx)
+        {:branch, Enum.map(keys, &Map.get(branch, &1))}
+
+      {:ok, %{children: {:optional, idx}}} ->
+        {:optional, elem(op, idx)}
+
+      :unknown ->
+        :none
+    end
   end
-
-  def child_flow({:may, _subj, inner}), do: {:optional, inner}
-  def child_flow({:remove_counter_if_you_do, _subj, _kind, _n, body}), do: {:optional, body}
-  def child_flow(_op), do: :none
 
   @doc """
   Returns the ordered list of non-`nil` immediate child effects of `op` within
@@ -561,38 +341,35 @@ defmodule Preme.IR.EffectShape do
 
   @doc """
   Applies `fun` to every immediate child effect of `op`, preserving all other
-  arguments, option map keys, and `nil`/absent branches.
+  arguments, option map keys, explicit `nil` branches, and absent keys.
+
+  Derived directly from each shape's single child-location specification.
   """
   @spec map_immediate_children(term(), (term() -> term())) :: term()
-  def map_immediate_children({:seq, ops}, fun) when is_list(ops),
-    do: {:seq, Enum.map(ops, fun)}
+  def map_immediate_children(op, fun) do
+    case shape_spec(op) do
+      {:ok, %{children: :none}} ->
+        op
 
-  def map_immediate_children({:let, var, prod, body}, fun),
-    do: {:let, var, fun.(prod), fun.(body)}
+      {:ok, %{children: {:sequential_list, idx}}} ->
+        put_elem(op, idx, Enum.map(elem(op, idx), &maybe_map_child(&1, fun)))
 
-  def map_immediate_children({tag, var, arg, body}, fun) when tag in [:let_objects, :let_int],
-    do: {tag, var, arg, fun.(body)}
+      {:ok, %{children: {flow, indices}}} when flow in [:sequential, :branch] ->
+        Enum.reduce(indices, op, fn idx, acc ->
+          put_elem(acc, idx, maybe_map_child(elem(acc, idx), fun))
+        end)
 
-  def map_immediate_children({:if, cond_expr, then_op, else_op}, fun) do
-    {:if, cond_expr, maybe_map_child(then_op, fun), maybe_map_child(else_op, fun)}
+      {:ok, %{children: {:branch_map, idx, keys}}} ->
+        updated = Enum.reduce(keys, elem(op, idx), &maybe_map_branch_key(&2, &1, fun))
+        put_elem(op, idx, updated)
+
+      {:ok, %{children: {:optional, idx}}} ->
+        put_elem(op, idx, maybe_map_child(elem(op, idx), fun))
+
+      :unknown ->
+        op
+    end
   end
-
-  def map_immediate_children({:may, subj, inner}, fun),
-    do: {:may, subj, maybe_map_child(inner, fun)}
-
-  def map_immediate_children({:remove_counter_if_you_do, subj, kind, n, body}, fun),
-    do: {:remove_counter_if_you_do, subj, kind, n, maybe_map_child(body, fun)}
-
-  def map_immediate_children({:may_pay_cost, payer, costs, branch}, fun) when is_map(branch) do
-    updated =
-      branch
-      |> maybe_map_branch_key(:if_paid, fun)
-      |> maybe_map_branch_key(:if_not_paid, fun)
-
-    {:may_pay_cost, payer, costs, updated}
-  end
-
-  def map_immediate_children(op, _fun), do: op
 
   defp maybe_map_child(nil, _fun), do: nil
   defp maybe_map_child(child, fun), do: fun.(child)
@@ -611,19 +388,25 @@ defmodule Preme.IR.EffectShape do
   `:let`, `:let_objects`, `:let_int`), or `:none` otherwise.
 
   Calling `replacer.(new_child)` rebuilds `op` with only that leading child
-  replaced, preserving all remaining arguments and trailing operations.
+  replaced, preserving all remaining arguments and trailing operations. Derived
+  directly from each combinator's child-location specification.
   """
   @spec leading_child(term()) :: {:ok, term(), (term() -> term())} | :none
-  def leading_child({:seq, [first | rest]}),
-    do: {:ok, first, fn child -> {:seq, [child | rest]} end}
+  def leading_child(op) do
+    case shape_spec(op) do
+      {:ok, %{descriptor: %{kind: :combinator}, children: {:sequential_list, idx}}} ->
+        case elem(op, idx) do
+          [first | rest] -> {:ok, first, fn child -> put_elem(op, idx, [child | rest]) end}
+          [] -> :none
+        end
 
-  def leading_child({:let, var, prod, body}),
-    do: {:ok, prod, fn child -> {:let, var, child, body} end}
+      {:ok, %{descriptor: %{kind: :combinator}, children: {:sequential, [first_idx | _]}}} ->
+        {:ok, elem(op, first_idx), fn child -> put_elem(op, first_idx, child) end}
 
-  def leading_child({tag, var, arg, body}) when tag in [:let_objects, :let_int],
-    do: {:ok, body, fn child -> {tag, var, arg, child} end}
-
-  def leading_child(_op), do: :none
+      _ ->
+        :none
+    end
+  end
 
   @doc """
   Returns the separate abilities embedded inside `op` (where the enclosing
@@ -688,45 +471,47 @@ defmodule Preme.IR.EffectShape do
 
   @doc """
   Returns the non-effect payment cost list attached to `op` (`:may_pay_cost`,
-  `:counter_unless_pays`, `:cumulative_upkeep`), or `[]` when `op` has none.
+  `:counter_unless_pays`, `:cumulative_upkeep`), extracted from the shape's
+  declared `costs_arg` position, or `[]` when `op` has none.
 
   Note that `:unless_player_acts` alternatives are structured payment-choice
-  maps (not a cost list) and are explicitly treated as non-effect data rather
-  than child effects.
+  maps (not a cost list) and return `[]`.
   """
   @spec payment_costs(term()) :: [term()]
-  def payment_costs({:may_pay_cost, _payer, costs, _spec}) when is_list(costs), do: costs
-  def payment_costs({:counter_unless_pays, _payer, costs, _stack}) when is_list(costs), do: costs
-  def payment_costs({:cumulative_upkeep, :self, costs}) when is_list(costs), do: costs
-  def payment_costs(_op), do: []
+  def payment_costs(op) do
+    case shape_spec(op) do
+      {:ok, %{costs_arg: nil}} ->
+        []
+
+      {:ok, %{costs_arg: idx}} when is_integer(idx) ->
+        case elem(op, idx) do
+          costs when is_list(costs) -> costs
+          _ -> []
+        end
+
+      :unknown ->
+        []
+    end
+  end
 
   @doc """
   Returns the ordered list of bindable player-subject arguments on `op` itself
-  (not recursing into child effects).
+  (not recursing into child effects), derived from the shape's declared
+  `players` specification.
   """
   @spec players(term()) :: [term()]
-  def players({:may, subj, _inner}), do: [subj]
-  def players({:may_pay_cost, payer, _costs, spec}) when is_map(spec), do: [payer]
-
-  def players({:may_pay_cost, payer, _costs, {:reflexive_trigger, body}}) when is_map(body),
-    do: [payer]
-
-  def players({:create_emblem, subj, inner}) when is_map(inner), do: [subj]
-  def players({:create_token, subj, _spec, _amt}), do: [subj]
-  def players({:create_token, subj, _spec, _amt, opts}) when is_map(opts), do: [subj]
-
   def players(op) do
-    case leaf_spec(op) do
-      {:ok, %{players_spec: :none}} ->
+    case shape_spec(op) do
+      {:ok, %{players: :none}} ->
         []
 
-      {:ok, %{players_spec: {:arg, idx}}} ->
+      {:ok, %{players: {:arg, idx}}} ->
         [elem(op, idx)]
 
-      {:ok, %{players_spec: {:args, indices}}} ->
+      {:ok, %{players: {:args, indices}}} ->
         Enum.map(indices, &elem(op, &1))
 
-      {:ok, %{players_spec: :damage_batch_pairs}} ->
+      {:ok, %{players: :damage_batch_pairs}} ->
         case elem(op, 1) do
           pairs when is_list(pairs) ->
             Enum.flat_map(pairs, fn
@@ -738,7 +523,7 @@ defmodule Preme.IR.EffectShape do
             []
         end
 
-      {:ok, %{players_spec: :skip_untap_mass_player}} ->
+      {:ok, %{players: :skip_untap_mass_player}} ->
         case elem(op, 1) do
           {_pred, p} -> [p]
           _ -> []
@@ -751,42 +536,24 @@ defmodule Preme.IR.EffectShape do
 
   @doc """
   Rewrites every bindable player-subject argument on `op` itself using `fun`,
-  preserving all other arguments and option maps. Does not recurse into child
-  effects.
+  preserving all other arguments and option maps, derived from the shape's
+  declared `players` specification. Does not recurse into child effects.
   """
   @spec map_players(term(), (term() -> term())) :: term()
-  def map_players({:may, subj, inner}, fun), do: {:may, fun.(subj), inner}
-
-  def map_players({:may_pay_cost, payer, costs, spec}, fun) when is_map(spec),
-    do: {:may_pay_cost, fun.(payer), costs, spec}
-
-  def map_players({:may_pay_cost, payer, costs, {:reflexive_trigger, body}}, fun)
-      when is_map(body),
-      do: {:may_pay_cost, fun.(payer), costs, {:reflexive_trigger, body}}
-
-  def map_players({:create_emblem, subj, inner}, fun) when is_map(inner),
-    do: {:create_emblem, fun.(subj), inner}
-
-  def map_players({:create_token, subj, spec, amt}, fun),
-    do: {:create_token, fun.(subj), spec, amt}
-
-  def map_players({:create_token, subj, spec, amt, opts}, fun) when is_map(opts),
-    do: {:create_token, fun.(subj), spec, amt, opts}
-
   def map_players(op, fun) do
-    case leaf_spec(op) do
-      {:ok, %{players_spec: :none}} ->
+    case shape_spec(op) do
+      {:ok, %{players: :none}} ->
         op
 
-      {:ok, %{players_spec: {:arg, idx}}} ->
+      {:ok, %{players: {:arg, idx}}} ->
         put_elem(op, idx, fun.(elem(op, idx)))
 
-      {:ok, %{players_spec: {:args, indices}}} ->
+      {:ok, %{players: {:args, indices}}} ->
         Enum.reduce(indices, op, fn idx, acc ->
           put_elem(acc, idx, fun.(elem(acc, idx)))
         end)
 
-      {:ok, %{players_spec: :damage_batch_pairs}} ->
+      {:ok, %{players: :damage_batch_pairs}} ->
         case elem(op, 1) do
           pairs when is_list(pairs) ->
             rebound =
@@ -801,7 +568,7 @@ defmodule Preme.IR.EffectShape do
             op
         end
 
-      {:ok, %{players_spec: :skip_untap_mass_player}} ->
+      {:ok, %{players: :skip_untap_mass_player}} ->
         case elem(op, 1) do
           {pred, p} -> put_elem(op, 1, {pred, fun.(p)})
           _ -> op
@@ -810,6 +577,236 @@ defmodule Preme.IR.EffectShape do
       :unknown ->
         op
     end
+  end
+
+  # --- Single authoritative per-shape specification ---
+
+  defp shape_spec({:seq, ops}) when is_list(ops) do
+    {:ok,
+     %{
+       descriptor:
+         build_descriptor({:seq, 2}, :combinator,
+           counts_as_action?: false,
+           propagates_player_binding?: true,
+           optional_legality: :unwrapped
+         ),
+       children: {:sequential_list, 1},
+       players: :none,
+       costs_arg: nil
+     }}
+  end
+
+  defp shape_spec({:let, _var, _prod, _body}) do
+    {:ok,
+     %{
+       descriptor:
+         build_descriptor({:let, 4}, :combinator,
+           counts_as_action?: false,
+           propagates_player_binding?: true,
+           optional_legality: :unwrapped
+         ),
+       children: {:sequential, [2, 3]},
+       players: :none,
+       costs_arg: nil
+     }}
+  end
+
+  defp shape_spec({tag, _var, _arg, _body}) when tag in [:let_objects, :let_int] do
+    {:ok,
+     %{
+       descriptor:
+         build_descriptor({tag, 4}, :combinator,
+           counts_as_action?: false,
+           propagates_player_binding?: true,
+           optional_legality: :unwrapped
+         ),
+       children: {:sequential, [3]},
+       players: :none,
+       costs_arg: nil
+     }}
+  end
+
+  defp shape_spec({:if, _cond, _then_op, _else_op}) do
+    {:ok,
+     %{
+       descriptor:
+         build_descriptor({:if, 4}, :combinator,
+           counts_as_action?: false,
+           propagates_player_binding?: true
+         ),
+       children: {:branch, [2, 3]},
+       players: :none,
+       costs_arg: nil
+     }}
+  end
+
+  defp shape_spec({:may, _subj, _inner}) do
+    {:ok,
+     %{
+       descriptor:
+         build_descriptor({:may, 3}, :combinator,
+           counts_as_action?: false,
+           player_policy: :standard
+         ),
+       children: {:optional, 2},
+       players: {:arg, 1},
+       costs_arg: nil
+     }}
+  end
+
+  defp shape_spec({:may_pay_cost, _payer, _costs, branch}) when is_map(branch) do
+    {:ok,
+     %{
+       descriptor:
+         build_descriptor({:may_pay_cost, 4}, :action_wrapper,
+           player_policy: :standard,
+           non_effect_data: :payment_costs
+         ),
+       children: {:branch_map, 3, [:if_paid, :if_not_paid]},
+       players: {:arg, 1},
+       costs_arg: 2
+     }}
+  end
+
+  defp shape_spec({:may_pay_cost, _payer, _costs, {:reflexive_trigger, body}})
+       when is_map(body) do
+    {:ok,
+     %{
+       descriptor:
+         build_descriptor({:may_pay_cost, 4}, :ability_boundary,
+           player_policy: :standard,
+           non_effect_data: :payment_costs
+         ),
+       children: :none,
+       players: {:arg, 1},
+       costs_arg: 2
+     }}
+  end
+
+  defp shape_spec({:remove_counter_if_you_do, _subj, _kind, _n, _body}) do
+    {:ok,
+     %{
+       descriptor:
+         build_descriptor({:remove_counter_if_you_do, 5}, :action_wrapper,
+           propagates_player_binding?: true
+         ),
+       children: {:optional, 4},
+       players: :none,
+       costs_arg: nil
+     }}
+  end
+
+  defp shape_spec({:create_delayed_trigger, spec}) when is_map(spec) do
+    {:ok,
+     %{
+       descriptor: build_descriptor({:create_delayed_trigger, 2}, :ability_boundary),
+       children: :none,
+       players: :none,
+       costs_arg: nil
+     }}
+  end
+
+  defp shape_spec({:queue_reflexive_trigger, body}) when is_map(body) do
+    {:ok,
+     %{
+       descriptor: build_descriptor({:queue_reflexive_trigger, 2}, :ability_boundary),
+       children: :none,
+       players: :none,
+       costs_arg: nil
+     }}
+  end
+
+  defp shape_spec({:add_mana_tracked, _mana, _mult, spec}) when is_map(spec) do
+    {:ok,
+     %{
+       descriptor: build_descriptor({:add_mana_tracked, 4}, :ability_boundary),
+       children: :none,
+       players: :none,
+       costs_arg: nil
+     }}
+  end
+
+  defp shape_spec({:create_emblem, _subj, inner}) when is_map(inner) do
+    {:ok,
+     %{
+       descriptor:
+         build_descriptor({:create_emblem, 3}, :ability_boundary,
+           player_policy: :standard,
+           introduces_object?: true
+         ),
+       children: :none,
+       players: {:arg, 1},
+       costs_arg: nil
+     }}
+  end
+
+  defp shape_spec({:register_effect, :continuous, spec}) when is_map(spec) do
+    {:ok,
+     %{
+       descriptor:
+         build_descriptor({:register_effect, 3}, :ability_boundary,
+           optional_legality: :custom,
+           non_effect_data: :continuous_spec
+         ),
+       children: :none,
+       players: :none,
+       costs_arg: nil
+     }}
+  end
+
+  defp shape_spec({:register_effect, kind, spec})
+       when kind in [:replacement, :prevention] and is_map(spec) do
+    {:ok,
+     %{
+       descriptor:
+         build_descriptor({:register_effect, 3}, :leaf,
+           non_effect_data:
+             if(kind == :replacement, do: :replacement_spec, else: :prevention_spec)
+         ),
+       children: :none,
+       players: :none,
+       costs_arg: nil
+     }}
+  end
+
+  defp shape_spec({:create_token, _subj, spec, _amt}) do
+    create_token_spec({:create_token, 4}, spec)
+  end
+
+  defp shape_spec({:create_token, _subj, spec, _amt, opts}) when is_map(opts) do
+    create_token_spec({:create_token, 5}, spec)
+  end
+
+  defp shape_spec(op), do: leaf_spec(op)
+
+  defp create_token_spec(key, spec) do
+    kind = if token_spec_abilities(spec) != [], do: :ability_boundary, else: :leaf
+
+    {:ok,
+     %{
+       descriptor:
+         build_descriptor(key, kind,
+           player_policy: :standard,
+           introduces_object?: true
+         ),
+       children: :none,
+       players: {:arg, 1},
+       costs_arg: nil
+     }}
+  end
+
+  defp build_descriptor(key, kind, opts \\ []) do
+    %{
+      key: key,
+      kind: kind,
+      counts_as_action?: Keyword.get(opts, :counts_as_action?, true),
+      player_policy: Keyword.get(opts, :player_policy, :none),
+      propagates_player_binding?: Keyword.get(opts, :propagates_player_binding?, false),
+      introduces_object?: Keyword.get(opts, :introduces_object?, false),
+      optional_legality: Keyword.get(opts, :optional_legality, :always_possible),
+      origin: Keyword.get(opts, :origin, :validated),
+      non_effect_data: Keyword.get(opts, :non_effect_data)
+    }
   end
 
   defp leaf_spec(op) when is_tuple(op) and tuple_size(op) >= 1 and is_atom(elem(op, 0)) do

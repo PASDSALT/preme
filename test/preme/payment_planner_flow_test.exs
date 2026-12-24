@@ -3515,7 +3515,12 @@ defmodule Preme.PaymentPlannerFlowTest do
             source_zones: [:battlefield],
             cost: [:tap],
             targets: [],
-            effect: {:seq, [{:may, :controller, {:gain_life, :you, 1}}, {:add_mana, %{G: 1}, 1}]}
+            effect:
+              {:seq,
+               [
+                 {:may, :controller, {:change_life, :gain, :controller, 1}},
+                 {:add_mana, %{G: 1}, 1}
+               ]}
           }
         ]
       }

@@ -93,43 +93,143 @@ defmodule Preme.IRDispatchTest do
     end
   end
 
-  @walkers [
-    {"effects/optional_action", :leading, 0},
-    {"effects/optional_action", :guard_legal?, 1}
-  ]
+  test "every validated action shape has an explicit OptionalAction legality decision" do
+    store = Preme.TestCardStore.default!()
 
-  defp walker_tags(ast, :guard_legal?, i),
-    do: MapSet.union(tags(ast, :guard_legal?, i), tags(ast, :empty_slot_object_subject, 0))
+    examples =
+      store.by_name
+      |> Enum.sort_by(&elem(&1, 0))
+      |> Enum.reduce(%{}, fn {_, card}, acc ->
+        if card.supported?, do: collect_shapes(card.abilities, acc), else: acc
+      end)
+      |> Map.merge(%{
+        {:backup_resolve, 3} => {:backup_resolve, 1, :self},
+        {:become_renowned, 2} => {:become_renowned, :self},
+        {:cascade, 2} => {:cascade, :self},
+        {:end_turn, :atom} => :end_turn,
+        {:mobilize, 2} => {:mobilize, 1},
+        {:move_counter, 4} => {:move_counter, :self, {:slot, :t1}, "+1/+1"},
+        {:myriad, 1} => {:myriad},
+        {:sacrifice_by, 3} => {:sacrifice_by, :controller, :self},
+        {:sacrifice_by_controller, 2} => {:sacrifice_by_controller, :self}
+      })
 
-  defp walker_tags(ast, f, i), do: tags(ast, f, i)
+    body = %{card_def: Map.fetch!(store.by_name, "Bear Cub")}
+    board = %{battlefield: [body], hand: [body], library: [body, body, body], graveyard: [body]}
 
-  # These clauses need a special case. The remaining reviewed actions are
-  # leaves for reachable_ops / walk_effect_ops, do not change the inferred
-  # source zone, use the default argument position or need no leading guard.
-  # Delayed and reflexive triggers run separately from their creating effect.
-  # unless_player_acts contains choices, not an executable child effect.
-  @specific %{
-    leading: ~w(
-      let let_int let_objects seq
-    )a,
-    guard_legal?: ~w(
-      attach attach_self choose_and_move choose_and_sacrifice counter_and_suspend
-      counter_stack_object deal_damage deal_damage_from destroy discard_cards
-      discard_cards_random double_counters double_power exile_and_suspend exile_until
-      explore mill modify_counters move_counter move_zone regenerate register_effect
-      sacrifice sacrifice_by skip_next_untap tap untap
-    )a
-  }
+    {:ok, s, _} =
+      Preme.Engine.from_setup(%{
+        turn_order: [:alice, :bob],
+        active_player_id: :alice,
+        step: :precombat_main,
+        seed: 9,
+        players: %{alice: board, bob: board}
+      })
 
-  test "each effect has a reviewed default or a specific walker clause" do
-    actions = tags(parse("ir/validator"), :do_validate_effect, 0)
+    [id, other] = s.zones.battlefield
 
-    for {path, fun, index} <- @walkers do
-      handled = MapSet.intersection(actions, walker_tags(parse(path), fun, index))
-      changes = MapSet.symmetric_difference(handled, MapSet.new(Map.fetch!(@specific, fun)))
-      assert MapSet.size(changes) == 0, "review #{inspect(changes)} in #{path}.ex #{fun}"
+    ctx = %{
+      controller_id: :alice,
+      source_object_id: id,
+      source_entity_id: s.objects[id].entity_id,
+      targets: %{t1: [{:object, other}]},
+      x_value: 1,
+      choices: %{}
+    }
+
+    for key <- shapes(parse("ir/validator"), :do_validate_effect, 0) do
+      op = Map.fetch!(examples, key)
+
+      result =
+        Preme.Effects.OptionalAction.may_option_legal?(
+          s,
+          :alice,
+          op,
+          {false, :controller},
+          ctx,
+          %{}
+        )
+
+      assert is_boolean(result),
+             "expected boolean legality for #{inspect(key)}: #{inspect(result)}"
+    end
+
+    # An unclassified shape must raise rather than silently returning true.
+    assert_raise ArgumentError, ~r/unclassified effect shape/, fn ->
+      Preme.Effects.OptionalAction.may_option_legal?(
+        s,
+        :alice,
+        {:future_unclassified_op, :controller},
+        {false, :controller},
+        ctx,
+        %{}
+      )
     end
   end
+
+  defp collect_shapes(:end_turn, acc), do: Map.put_new(acc, {:end_turn, :atom}, :end_turn)
+
+  defp collect_shapes(tuple, acc) when is_tuple(tuple) do
+    acc =
+      if tuple_size(tuple) >= 1 and is_atom(elem(tuple, 0)),
+        do: Map.put_new(acc, {elem(tuple, 0), tuple_size(tuple)}, tuple),
+        else: acc
+
+    collect_shapes(Tuple.to_list(tuple), acc)
+  end
+
+  defp collect_shapes(map, acc) when is_map(map), do: collect_shapes(Map.values(map), acc)
+  defp collect_shapes(list, acc) when is_list(list), do: Enum.reduce(list, acc, &collect_shapes/2)
+  defp collect_shapes(_, acc), do: acc
+
+  defp shapes(ast, function, index) do
+    {_, attrs} =
+      Macro.prewalk(ast, %{}, fn
+        {:@, _, [{name, _, [values]}]} = node, acc when is_list(values) ->
+          {node, Map.put(acc, name, values)}
+
+        node, acc ->
+          {node, acc}
+      end)
+
+    {_, found} =
+      Macro.prewalk(ast, MapSet.new(), fn
+        {defn, _, [head, _]} = node, acc when defn in [:def, :defp] ->
+          {call, guard} =
+            case head do
+              {:when, _, [call, guard]} -> {call, guard}
+              _ -> {head, nil}
+            end
+
+          case call do
+            {^function, _, args} ->
+              arg = Enum.at(args, index)
+              entries = extract_shapes(arg, guard, attrs)
+              {node, MapSet.union(acc, MapSet.new(entries))}
+
+            _ ->
+              {node, acc}
+          end
+
+        node, acc ->
+          {node, acc}
+      end)
+
+    found
+  end
+
+  defp extract_shapes({:=, _, [a, _]}, guard, attrs), do: extract_shapes(a, guard, attrs)
+  defp extract_shapes(atom, _, _) when is_atom(atom), do: [{atom, :atom}]
+
+  defp extract_shapes({:{}, _, [tag | rest]}, guard, attrs) do
+    arity = 1 + length(rest)
+    Enum.map(extract(tag, guard, attrs), &{&1, arity})
+  end
+
+  defp extract_shapes({tag, _}, guard, attrs),
+    do: Enum.map(extract(tag, guard, attrs), &{&1, 2})
+
+  defp extract_shapes(_, _, _), do: []
 
   defp parse(file), do: File.read!("lib/preme/#{file}.ex") |> Code.string_to_quoted!()
 

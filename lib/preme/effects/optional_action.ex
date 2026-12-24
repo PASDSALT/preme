@@ -16,23 +16,19 @@ defmodule Preme.Effects.OptionalAction do
   alias Preme.Effects.PlayerBinding
   alias Preme.EventPipeline
   alias Preme.GameObject
+  alias Preme.IR.EffectShape
   alias Preme.IR.Eval
   alias Preme.Predicate
   alias Preme.Zones
 
   # The offer, its visible tag and named move preparation must all
   # inspect the same operation. Keep its parents innermost first.
-  defp leading({:seq, [first | _]} = op, path), do: leading(first, [op | path])
-  defp leading({:let, _, producer, _} = op, path), do: leading(producer, [op | path])
-
-  defp leading({tag, _, _, body} = op, path) when tag in [:let_objects, :let_int],
-    do: leading(body, [op | path])
-
-  defp leading(op, path), do: {op, path}
-
-  defp replace_child({:seq, [_ | rest]}, child), do: {:seq, [child | rest]}
-  defp replace_child({:let, _, _, _} = op, child), do: put_elem(op, 2, child)
-  defp replace_child(op, child), do: put_elem(op, 3, child)
+  defp leading(op, path) do
+    case EffectShape.leading_child(op) do
+      {:ok, child, replacer} -> leading(child, [{op, replacer} | path])
+      :none -> {op, path}
+    end
+  end
 
   @doc """
   Raises `:min` to at least `1` on a leading named-object `:choose_and_move` inside `:may`
@@ -45,7 +41,7 @@ defmodule Preme.Effects.OptionalAction do
       {{:choose_and_move, _, _, _, _, opts} = move, path} when is_map(opts) ->
         rebind? = not PlayerBinding.explicit_payer?(inner_op, subj)
         updated = do_force_may_named_move_min(subj, move, rebind?)
-        Enum.reduce(path, updated, &replace_child/2)
+        Enum.reduce(path, updated, fn {_parent, replace}, child -> replace.(child) end)
 
       _ ->
         inner_op
@@ -113,13 +109,13 @@ defmodule Preme.Effects.OptionalAction do
 
   defp bind_path(path, state, ctx, env) do
     Enum.reduce_while(path, env, fn
-      {:let_int, var, expr, _}, vars ->
+      {{:let_int, var, expr, _}, _replace}, vars ->
         case Eval.eval_int_checked(state, expr, ctx, vars) do
           {:ok, n} -> {:cont, Bindings.bind(vars, var, n)}
           :no_information -> {:halt, :no_information}
         end
 
-      {:let_objects, var, subj, _}, vars ->
+      {{:let_objects, var, subj, _}, _replace}, vars ->
         {:cont, Bindings.bind_objects(state, ctx, vars, var, subj)}
 
       _, vars ->
@@ -338,30 +334,44 @@ defmodule Preme.Effects.OptionalAction do
     Eval.resolve_objects(state, subj, ctx, env) != []
   end
 
+  # Explicit fallbacks for custom-guarded ops when their guarded sub-pattern does not apply.
+  defp guard_legal?(_state, {:deal_damage, _subj, _amt}, _ctx, _env), do: true
+  defp guard_legal?(_state, {:deal_damage_from, _src, _subj, _amt}, _ctx, _env), do: true
+  defp guard_legal?(_state, {:modify_counters, _dir, _subj, _kind, _amt}, _ctx, _env), do: true
+  defp guard_legal?(_state, {:explore, _subj, _amt}, _ctx, _env), do: true
+  defp guard_legal?(_state, {:register_effect, :continuous, _spec}, _ctx, _env), do: true
+
   defp guard_legal?(state, op, ctx, env) do
-    case empty_slot_object_subject(op) do
-      {:ok, subj} -> Eval.resolve_objects(state, subj, ctx, env) != []
-      :none -> true
+    case EffectShape.describe!(op) do
+      %{optional_legality: {:slot_object, idx}} ->
+        case elem(op, idx) do
+          {:slot, _} = subj -> Eval.resolve_objects(state, subj, ctx, env) != []
+          _ -> true
+        end
+
+      %{optional_legality: :always_possible} ->
+        true
+
+      %{optional_legality: :custom} ->
+        raise ArgumentError, "missing custom optional-action legality guard for #{inspect(op)}"
+
+      %{optional_legality: :unwrapped} ->
+        raise ArgumentError, "unexpected unwrapped combinator in guard_legal?: #{inspect(op)}"
     end
   end
 
-  defp empty_slot_object_subject({tag, {:slot, _} = subj})
-       when tag in [:destroy, :tap, :untap, :regenerate, :counter_stack_object],
-       do: {:ok, subj}
+  defp empty_slot_object_subject(op) do
+    case EffectShape.describe(op) do
+      {:ok, %{optional_legality: {:slot_object, idx}}} ->
+        case elem(op, idx) do
+          {:slot, _} = subj -> {:ok, subj}
+          _ -> :none
+        end
 
-  defp empty_slot_object_subject({tag, {:slot, _} = subj, _arg})
-       when tag in [
-              :destroy,
-              :exile_until,
-              :double_counters,
-              :double_power,
-              :exile_and_suspend,
-              :counter_and_suspend,
-              :skip_next_untap
-            ],
-       do: {:ok, subj}
-
-  defp empty_slot_object_subject(_op), do: :none
+      _ ->
+        :none
+    end
+  end
 
   defp may_deal_damage_from_legal?(state, src, subj, amt, ctx, env) do
     src_ok? =
@@ -401,14 +411,15 @@ defmodule Preme.Effects.OptionalAction do
     end
   end
 
-  defp action_steps({:seq, ops}), do: Enum.flat_map(ops, &action_steps/1)
-  defp action_steps({:let, _, producer, body}), do: action_steps(producer) ++ action_steps(body)
-  defp action_steps({op, _, _, body}) when op in [:let_objects, :let_int], do: action_steps(body)
-
   defp action_steps({:move_zone, {:objects_in, from, pred}, to, _}),
     do: [{:move_all, from, pred, to}]
 
-  defp action_steps(op), do: [action_tag(op)]
+  defp action_steps(op) do
+    case EffectShape.child_flow(op) do
+      {:sequential, ops} -> Enum.flat_map(ops, &action_steps/1)
+      _ -> [action_tag(op)]
+    end
+  end
 
   # Extracts the leading action tag used in `:may` prompts and `OptionalActionDeclined` events.
   @doc false

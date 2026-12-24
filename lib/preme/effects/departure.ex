@@ -64,14 +64,6 @@ defmodule Preme.Effects.Departure do
   defp skip(_, :handle_scry, %{pending_players: pids, chosen_scries: choices}),
     do: {:scry, pids, choices}
 
-  defp skip(_, :handle_sacrifice_objects, %{
-         pending_players: pids,
-         pred: _,
-         count: _,
-         chosen_oids: _
-       }),
-       do: {:sacrifice, pids}
-
   # A chooser who left never explicitly declined a named move.
   defp skip(_, fun, %{remaining_pids: pids, from_zone: _, pred: _, dest: _, opts: _, acc_oids: _})
        when fun in [:handle_optional_named_move, :handle_choose_and_move], do: {:move, pids}
@@ -170,29 +162,6 @@ defmodule Preme.Effects.Departure do
       prompt = %{prompt | message: "#{player.name}: Choose #{count} card(s) you may play."}
 
       refresh(prompt, updated, %{
-        min: count,
-        max: count,
-        candidates: ids
-      })
-    end
-  end
-
-  @doc """
-  Refreshes a sacrifice-choice prompt against surviving candidate `ids` and `pids`, or skips
-  to `{:sacrifice, pids}` when no legal sacrifices remain.
-  """
-  def sacrifice(state, prompt, meta, pids, ids) do
-    count = min(meta.count, length(ids))
-
-    if count == 0 do
-      {:sacrifice, pids}
-    else
-      player = Map.fetch!(state.players, prompt.player_id)
-      prompt = %{prompt | message: "#{player.name}: Choose #{count} permanent(s) to sacrifice."}
-      updated = %{meta | pending_players: pids, required: count, candidates: ids}
-
-      refresh(prompt, updated, %{
-        count: count,
         min: count,
         max: count,
         candidates: ids

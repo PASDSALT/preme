@@ -98,6 +98,7 @@ defmodule Preme.Effects.VM do
   alias Preme.Effects.Counters
   alias Preme.Effects.CounterMove
   alias Preme.Effects.Departure
+  alias Preme.Effects.EachPlayer
   alias Preme.Effects.ExecutionContext
   alias Preme.Effects.FaceDown
   alias Preme.Effects.LibraryActions
@@ -537,35 +538,6 @@ defmodule Preme.Effects.VM do
   defp refresh_after_departure(
          state,
          prompt,
-         :handle_sacrifice_objects,
-         departed,
-         %{
-           pending_players: _,
-           pred: _,
-           count: _,
-           chosen_oids: _,
-           frames: _,
-           ctx: _,
-           env: _,
-           on_complete: _
-         } = meta
-       ) do
-    pids = Departure.remaining(state, meta.pending_players, departed)
-
-    ids =
-      ObjectChoices.controlled_battlefield_candidates(
-        state,
-        prompt.player_id,
-        meta.pred,
-        meta.ctx
-      )
-
-    Departure.sacrifice(state, prompt, meta, pids, ids)
-  end
-
-  defp refresh_after_departure(
-         state,
-         prompt,
          :handle_choose_keep_per_type,
          departed,
          %{remaining_players: _, sac_oids: _, frames: _, ctx: _, env: _, on_complete: _} = meta
@@ -883,18 +855,6 @@ defmodule Preme.Effects.VM do
       meta.env,
       events,
       meta.on_complete
-    )
-  end
-
-  defp resume_departure(state, meta, events, {:sacrifice, pids}) do
-    gather_sacrifice_choices(
-      state,
-      pids,
-      meta.pred,
-      meta.count,
-      meta.chosen_oids,
-      events,
-      departure_context(meta)
     )
   end
 
@@ -3548,7 +3508,7 @@ defmodule Preme.Effects.VM do
       {:ok, n} when n > 0 ->
         pids = Eval.resolve_live_players_apnap(state, player_subj, ctx, env)
         cont = %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
-        gather_sacrifice_choices(state, pids, pred, n, [], events, cont)
+        EachPlayer.start(state, EachPlayer.Sacrifice, pids, %{pred: pred, count: n}, events, cont)
 
       _ ->
         step(state, rest, ctx, env, events, on_complete)
@@ -5196,161 +5156,7 @@ defmodule Preme.Effects.VM do
     end
   end
 
-  # --- Sacrifice, plot, and cast-from-exile handlers ---
-
-  defp gather_sacrifice_choices(
-         state,
-         [],
-         _pred,
-         _count,
-         chosen_pairs,
-         events,
-         %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
-       ) do
-    chars_map = Characteristics.all(state)
-
-    sac_events =
-      chosen_pairs
-      |> Enum.flat_map(fn {pid, oid} ->
-        with true <- ExecutionContext.live_player?(state, pid),
-             %GameObject{zone: :battlefield, owner_id: owner_id} <- Map.get(state.objects, oid),
-             %Characteristics{controller_id: ^pid} <- Map.get(chars_map, oid) do
-          [
-            %Events.MoveZone{
-              object_id: oid,
-              to: {:graveyard, owner_id},
-              controller_id: owner_id,
-              reason: :sacrifice,
-              position: :top
-            }
-          ]
-        else
-          _ ->
-            []
-        end
-      end)
-      |> Enum.uniq_by(& &1.object_id)
-
-    apply_and_step(state, sac_events, rest, ctx, env, events, on_complete)
-  end
-
-  defp gather_sacrifice_choices(
-         state,
-         [pid | rest_pids],
-         pred,
-         count,
-         chosen_oids,
-         events,
-         %{frames: rest, ctx: ctx, env: env, on_complete: on_complete} = cont
-       ) do
-    if ExecutionContext.live_player?(state, pid) do
-      candidates = ObjectChoices.controlled_battlefield_candidates(state, pid, pred, ctx)
-      req = min(count, length(candidates))
-
-      cond do
-        req == 0 ->
-          gather_sacrifice_choices(state, rest_pids, pred, count, chosen_oids, events, cont)
-
-        # CR 603.5 / CR 608.2d: A single-object named sacrifice inside `:may` is already
-        # decided by `:confirm_may` (`prompt_next_may/7`), so skip a redundant pick prompt.
-        Predicate.names_single_object?(pred) and req == 1 and length(candidates) == 1 ->
-          gather_sacrifice_choices(
-            state,
-            rest_pids,
-            pred,
-            count,
-            chosen_oids ++ [{pid, hd(candidates)}],
-            events,
-            cont
-          )
-
-        true ->
-          player = Map.fetch!(state.players, pid)
-          {prompt_id, state} = GameState.allocate_prompt_id(state)
-
-          prompt = %Prompt{
-            id: prompt_id,
-            player_id: pid,
-            kind: :sacrifice_objects,
-            message: "#{player.name}: Choose #{req} permanent(s) to sacrifice.",
-            allow_mana_abilities?: false,
-            options: %{
-              count: req,
-              min: req,
-              max: req,
-              filter: pred,
-              candidates: candidates,
-              source_entity_id: Map.get(ctx, :source_entity_id)
-            },
-            continuation:
-              {__MODULE__, :handle_sacrifice_objects,
-               %{
-                 pending_players: rest_pids,
-                 pred: pred,
-                 count: count,
-                 required: req,
-                 candidates: candidates,
-                 chosen_oids: chosen_oids,
-                 frames: rest,
-                 ctx: ctx,
-                 env: env,
-                 on_complete: on_complete
-               }}
-          }
-
-          {:awaiting_input, pid, prompt,
-           %{state | priority_player_id: nil, pending_prompt: prompt}, events}
-      end
-    else
-      gather_sacrifice_choices(state, rest_pids, pred, count, chosen_oids, events, cont)
-    end
-  end
-
-  # Serialized `:sacrifice_objects` continuation for `{:choose_and_sacrifice, ...}`.
-  # Validates an exact-length distinct subset of candidates, appends `{pid, oid}`
-  # pairs, and advances APNAP choice gathering.
-  @doc false
-  def handle_sacrifice_objects(
-        %GameState{} = state,
-        %Prompt{player_id: pid},
-        oids,
-        %{
-          pending_players: rest_pids,
-          pred: pred,
-          count: count,
-          required: req,
-          candidates: candidates,
-          chosen_oids: chosen_pairs,
-          frames: rest,
-          ctx: ctx,
-          env: env,
-          on_complete: on_complete
-        }
-      )
-      when is_list(oids) do
-    cand_set = MapSet.new(candidates)
-
-    if not List.improper?(oids) and length(oids) == req and length(Enum.uniq(oids)) == req and
-         Enum.all?(oids, &MapSet.member?(cand_set, &1)) do
-      cleared = %{state | pending_prompt: nil}
-      cont = %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
-
-      gather_sacrifice_choices(
-        cleared,
-        rest_pids,
-        pred,
-        count,
-        chosen_pairs ++ Enum.map(oids, &{pid, &1}),
-        [],
-        cont
-      )
-    else
-      {:error, :invalid_sacrifice_choice}
-    end
-  end
-
-  def handle_sacrifice_objects(_state, _prompt, _answer, _meta),
-    do: {:error, :invalid_sacrifice_choice}
+  # --- Plot and cast-from-exile handlers ---
 
   # Serialized `:choose_objects` continuation for `{:choose_exile_from_hand_and_plot, ...}`
   # (CR 702.170a–d). Validates up to `max` distinct hand cards and exiles them face up
@@ -9926,23 +9732,6 @@ defmodule Preme.Effects.VM do
   def determinize_prompt(state, %Prompt{continuation: {__MODULE__, :handle_scry, _}} = p, m) do
     LibraryChoice.resample(state, p, m)
   end
-
-  def determinize_prompt(
-        _state,
-        %Prompt{
-          continuation:
-            {__MODULE__, :handle_sacrifice_objects, %{pending_players: [], chosen_oids: []}}
-        } = p,
-        _m
-      ),
-      do: {:ok, p}
-
-  def determinize_prompt(
-        _state,
-        %Prompt{continuation: {__MODULE__, :handle_sacrifice_objects, %{}}},
-        _m
-      ),
-      do: {:error, :batched_private_choices}
 
   def determinize_prompt(
         _state,

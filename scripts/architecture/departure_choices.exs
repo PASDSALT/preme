@@ -1,5 +1,5 @@
 alias Preme.{CardDefinition, CardStore, Prompt}
-alias Preme.Effects.VM
+alias Preme.Effects.{EachPlayer, VM}
 alias Preme.Oracle.Setup
 
 card = %CardDefinition{
@@ -25,52 +25,57 @@ rows =
     resume = %{frames: [], ctx: ctx, env: %{}, on_complete: nil}
 
     cases = [
-      handle_sacrifice_objects: %{
-        pending_players: [:bob],
-        pred: :any,
-        count: 2,
-        chosen_oids: [],
-        required: 2,
-        candidates: oids
-      },
-      handle_choose_and_untap: %{
-        rest_pids: [:bob],
-        pred: :any,
-        orig_max: 2,
-        chosen_pairs: [],
-        max: 2,
-        candidates: oids
-      },
-      handle_choose_keep_per_type: %{
-        remaining_players: [:bob],
-        sac_oids: [],
-        types: [],
-        candidates_by_type: %{},
-        all_controlled: oids
-      },
-      handle_choose_objects_to_play: %{
-        candidates: oids ++ [-1],
-        opts: %{choose: 2},
-        min: 1,
-        max: 2
-      },
-      handle_choose_attach_host: %{src_oids: Enum.take(oids, 1), candidates: Enum.drop(oids, 1)},
-      handle_choose_and_move: %{
-        remaining_pids: [:bob],
-        from_zone: :battlefield,
-        pred: :any,
-        dest: :hand,
-        opts: %{min: 1, max: 2},
-        acc_oids: [],
-        min: 1,
-        max: 2,
-        candidates: oids
-      },
-      handle_scry: %{pending_players: [], chosen_scries: []},
-      handle_choose_mana: %{}
+      {EachPlayer, :handle_answer,
+       %{
+         question: EachPlayer.Sacrifice,
+         current: {:alice, nil},
+         waiting: [{:bob, nil}],
+         answers: [],
+         params: %{pred: :any, count: 2}
+       }},
+      {VM, :handle_choose_and_untap,
+       %{
+         rest_pids: [:bob],
+         pred: :any,
+         orig_max: 2,
+         chosen_pairs: [],
+         max: 2,
+         candidates: oids
+       }},
+      {VM, :handle_choose_keep_per_type,
+       %{
+         remaining_players: [:bob],
+         sac_oids: [],
+         types: [],
+         candidates_by_type: %{},
+         all_controlled: oids
+       }},
+      {VM, :handle_choose_objects_to_play,
+       %{
+         candidates: oids ++ [-1],
+         opts: %{choose: 2},
+         min: 1,
+         max: 2
+       }},
+      {VM, :handle_choose_attach_host,
+       %{src_oids: Enum.take(oids, 1), candidates: Enum.drop(oids, 1)}},
+      {VM, :handle_choose_and_move,
+       %{
+         remaining_pids: [:bob],
+         from_zone: :battlefield,
+         pred: :any,
+         dest: :hand,
+         opts: %{min: 1, max: 2},
+         acc_oids: [],
+         min: 1,
+         max: 2,
+         candidates: oids
+       }},
+      {VM, :handle_scry, %{pending_players: [], chosen_scries: []}},
+      {VM, :handle_choose_mana, %{}}
     ]
 
-    for {fun, fields} <- cases, who <- [:self, :other] do
+    for {mod, fun, fields} <- cases, who <- [:self, :other] do
       meta = Map.merge(resume, fields)
 
       prompt = %Prompt{
@@ -79,16 +84,16 @@ rows =
         player_id: :alice,
         options: %{},
         message: "Choose",
-        continuation: {VM, fun, meta}
+        continuation: {mod, fun, meta}
       }
 
       response =
         case who do
           :self ->
-            VM.handle_player_departed(state, prompt, fun, meta, [])
+            mod.handle_player_departed(state, prompt, fun, meta, [])
 
           :other ->
-            VM.handle_other_player_departed(
+            mod.handle_other_player_departed(
               %{state | pending_prompt: prompt},
               prompt,
               fun,
@@ -97,7 +102,7 @@ rows =
             )
         end
 
-      {fun, who, response}
+      {mod, fun, who, response}
     end
   end
 

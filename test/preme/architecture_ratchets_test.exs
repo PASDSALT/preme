@@ -10,6 +10,7 @@ defmodule Preme.ArchitectureRatchetsTest do
 
   @prompt_owner_modules [
     Preme.Combat,
+    Preme.Effects.EachPlayer,
     Preme.Effects.LibraryActions,
     Preme.Effects.VM,
     Preme.Engine,
@@ -621,6 +622,20 @@ defmodule Preme.ArchitectureRatchetsTest do
 
           {probe_kind, probe_ctx} =
             case fun do
+              :handle_answer ->
+                {:sacrifice_objects,
+                 %{
+                   question: Preme.Effects.EachPlayer.Sacrifice,
+                   current: {:alice, nil},
+                   waiting: [],
+                   answers: [],
+                   params: %{pred: :any, count: 1},
+                   frames: [],
+                   ctx: %{},
+                   env: %{},
+                   on_complete: nil
+                 }}
+
               :handle_scry ->
                 {:scry,
                  %{

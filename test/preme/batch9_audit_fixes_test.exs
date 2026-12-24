@@ -1084,7 +1084,7 @@ defmodule Preme.Batch9AuditFixesTest do
           message: "Sacrifice a creature",
           allow_mana_abilities?: false,
           options: %{candidates: [cub1, cub2], count: 1, min: 1, max: 1},
-          continuation: {Preme.Effects.VM, :handle_sacrifice_objects, %{}}
+          continuation: {Preme.Effects.EachPlayer, :handle_answer, %{}}
         }
 
         waiting = %{state | priority_player_id: nil, pending_prompt: prompt}

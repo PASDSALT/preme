@@ -25,6 +25,7 @@ defmodule Preme.ConditionGrammarGridTest do
   alias Preme.IR.TriggerReferences
   alias Preme.IR.Validator
   alias Preme.Templates
+  alias Preme.Templates.ConditionGrammar
   alias Preme.Templates.Decoder.Expressions
   alias Preme.Templates.Matcher
   alias Preme.Templates.Normalizer
@@ -1473,6 +1474,11 @@ defmodule Preme.ConditionGrammarGridTest do
                inspect(MapSet.difference(template_cond_slots, covered))
 
       assert MapSet.new(Map.keys(position_specs())) == covered
+
+      assert MapSet.new(ConditionGrammar.positions()) == covered,
+             "ConditionGrammar.positions/0 drifted from grid coverage"
+
+      assert ConditionGrammar.positions() == @covered_positions
     end
   end
 
@@ -1647,7 +1653,9 @@ defmodule Preme.ConditionGrammarGridTest do
       assert [] ==
                Matcher.all_matches(
                  lib,
-                 norm_ability("If you control another artifact, draw a card."), spell_card?: true)
+                 norm_ability("If you control another artifact, draw a card."),
+                 spell_card?: true
+               )
 
       assert [] ==
                Matcher.all_matches(

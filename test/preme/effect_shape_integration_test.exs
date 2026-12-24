@@ -140,6 +140,57 @@ defmodule Preme.EffectShapeIntegrationTest do
     assert :ok == Validator.validate_effect({:add_mana, :G, 1, %{persist_until_eot?: true}})
   end
 
+  test "Op.reachable_ops preserves branch order, action wrappers, and separate-ability boundaries for mana classification" do
+    mana = {:add_mana, :G, 1}
+    other = {:change_life, :gain, :controller, 1}
+    ab = fn eff -> %{kind: :activated, cost: [:tap], targets: [], effect: eff} end
+
+    # Immediate children in branch order, including absent optional keys and action wrappers
+    assert Preme.IR.Op.reachable_ops({:if, true, mana, other}) == [mana, other]
+    assert Preme.IR.Op.reachable_ops({:if, true, other, mana}) == [other, mana]
+    assert Preme.IR.Op.reachable_ops({:if, true, mana, nil}) == [mana]
+    assert Preme.IR.Op.reachable_ops(:end_turn) == [:end_turn]
+
+    paid_only = {:may_pay_cost, :controller, [{:pay_life, 1}], %{if_paid: mana}}
+    assert Preme.IR.Op.reachable_ops(paid_only) == [paid_only, mana]
+    assert Preme.Characteristics.mana_ability?(ab.(paid_only))
+
+    not_paid_only = {:may_pay_cost, :controller, [{:pay_life, 1}], %{if_not_paid: mana}}
+    assert Preme.IR.Op.reachable_ops(not_paid_only) == [not_paid_only, mana]
+    assert Preme.Characteristics.mana_ability?(ab.(not_paid_only))
+
+    both_branches =
+      {:may_pay_cost, :controller, [{:pay_life, 1}], %{if_paid: other, if_not_paid: mana}}
+
+    assert Preme.IR.Op.reachable_ops(both_branches) == [both_branches, other, mana]
+    assert Preme.Characteristics.mana_ability?(ab.(both_branches))
+
+    rem_ctr = {:remove_counter_if_you_do, :self, "charge", 1, mana}
+    assert Preme.IR.Op.reachable_ops(rem_ctr) == [rem_ctr, mana]
+    assert Preme.Characteristics.mana_ability?(ab.(rem_ctr))
+
+    # Separate abilities must NOT leak mana into enclosing ability (CR 605.1a / 603.7 / 603.12 / 114)
+    for boundary <- [
+          {:create_delayed_trigger, %{event: {:step_begins, :end_step}, body: %{effect: mana}}},
+          {:may_pay_cost, :controller, [{:pay_life, 1}], {:reflexive_trigger, %{effect: mana}}},
+          {:queue_reflexive_trigger, %{effect: mana}},
+          {:create_emblem, :controller, %{id: {:line, 1}, kind: :triggered, effect: mana}},
+          {:create_token, :controller,
+           {:custom, %{abilities: [%{kind: :activated, cost: [:tap], effect: mana}]}, []}, 1},
+          {:register_effect, :continuous,
+           %{
+             duration: :until_end_of_turn,
+             target: :self,
+             modifications: [
+               {:layer6, {:grant_ability, %{kind: :activated, cost: [:tap], effect: mana}}}
+             ]
+           }}
+        ] do
+      assert Preme.IR.Op.reachable_ops(boundary) == [boundary], inspect(boundary)
+      refute Preme.Characteristics.mana_ability?(ab.(boundary)), inspect(boundary)
+    end
+  end
+
   defp ability_effects(%{modes: modes}) when is_list(modes) do
     Enum.flat_map(modes, fn
       %{effect: eff} when not is_nil(eff) -> [eff]

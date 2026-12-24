@@ -33,6 +33,7 @@ defmodule Preme.IR.Op do
   """
 
   alias Preme.CardDefinition
+  alias Preme.IR.EffectShape
   alias Preme.ManaCost
   alias Preme.ModeSpec
   alias Preme.Predicate
@@ -1019,32 +1020,20 @@ defmodule Preme.IR.Op do
   """
   @spec reachable_ops(t()) :: [atomic_op()]
   def reachable_ops(nil), do: []
-  def reachable_ops({:seq, ops}) when is_list(ops), do: Enum.flat_map(ops, &reachable_ops/1)
 
-  def reachable_ops({:if, _cond, then_op, else_op}),
-    do: reachable_ops(then_op) ++ reachable_ops(else_op)
+  def reachable_ops(op) do
+    case EffectShape.describe(op) do
+      {:ok, %{counts_as_action?: false}} ->
+        op |> EffectShape.immediate_children() |> Enum.flat_map(&reachable_ops/1)
 
-  def reachable_ops({:may, _subj, inner}), do: reachable_ops(inner)
+      {:ok, %{counts_as_action?: true}} ->
+        [op | op |> EffectShape.immediate_children() |> Enum.flat_map(&reachable_ops/1)]
 
-  def reachable_ops({:let, _var, producer, body}),
-    do: reachable_ops(producer) ++ reachable_ops(body)
+      :unknown when is_tuple(op) ->
+        [op]
 
-  def reachable_ops({:let_objects, _var, _subj, body}), do: reachable_ops(body)
-  def reachable_ops({:let_int, _var, _expr, body}), do: reachable_ops(body)
-
-  def reachable_ops({:may_pay_cost, _subj, _costs, %{if_paid: p, if_not_paid: np}} = op),
-    do: [op] ++ reachable_ops(p) ++ reachable_ops(np)
-
-  def reachable_ops({:may_pay_cost, _subj, _costs, %{if_paid: p}} = op),
-    do: [op] ++ reachable_ops(p)
-
-  def reachable_ops({:may_pay_cost, _subj, _costs, %{if_not_paid: np}} = op),
-    do: [op] ++ reachable_ops(np)
-
-  def reachable_ops({:remove_counter_if_you_do, _subj, _kind, _n, body} = op),
-    do: [op] ++ reachable_ops(body)
-
-  def reachable_ops(:end_turn), do: [:end_turn]
-  def reachable_ops(op) when is_tuple(op), do: [op]
-  def reachable_ops(_), do: []
+      :unknown ->
+        []
+    end
+  end
 end

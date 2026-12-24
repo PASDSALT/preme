@@ -94,7 +94,6 @@ defmodule Preme.IRDispatchTest do
   end
 
   @walkers [
-    {"ir/op", :reachable_ops, 0},
     {"effects/player_binding", :do_bind_may_players, 0},
     {"effects/player_binding", :explicit_payer?, 0},
     {"effects/optional_action", :leading, 0},
@@ -144,9 +143,6 @@ defmodule Preme.IRDispatchTest do
   # Delayed and reflexive triggers run separately from their creating effect.
   # unless_player_acts contains choices, not an executable child effect.
   @specific %{
-    reachable_ops: ~w(
-      end_turn if let let_int let_objects may may_pay_cost remove_counter_if_you_do seq
-    )a,
     do_bind_may_players: ~w(
       backup_resolve cast_from_objects change_life choose_and_move choose_and_sacrifice
       choose_and_untap choose_exile_from_hand_and_plot choose_keep_per_type_and_sacrifice

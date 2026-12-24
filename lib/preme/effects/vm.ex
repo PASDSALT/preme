@@ -346,53 +346,6 @@ defmodule Preme.Effects.VM do
     {:error, {:illegal_mana_choice, answer}}
   end
 
-  # Serialized `:scry` continuation (CR 701.22a–d). Expects
-  # `%{top: [oid], bottom: [oid]}` forming an exact partition/permutation of
-  # `prompt.options.cards` (top-to-bottom order), gathering all players' choices
-  # in APNAP order before applying `%Events.ScryCompleted{}` simultaneously.
-  @doc false
-  @spec handle_scry(GameState.t(), Prompt.t(), term(), map()) :: result()
-  def handle_scry(
-        %GameState{} = state,
-        %Prompt{player_id: pid, options: %{cards: expected_cards}},
-        %{top: top_ids, bottom: bottom_ids},
-        %{
-          pending_players: rest_players,
-          chosen_scries: chosen_scries,
-          frames: rest_frames,
-          ctx: ctx,
-          env: env,
-          on_complete: on_complete
-        }
-      )
-      when is_list(top_ids) and is_list(bottom_ids) do
-    if LibraryChoice.partition?(top_ids, bottom_ids, expected_cards) do
-      cleared = %{state | pending_prompt: nil}
-
-      entry = %{
-        player_id: pid,
-        top: top_ids,
-        bottom: bottom_ids,
-        looked_count: length(expected_cards)
-      }
-
-      gather_scry_choices(
-        cleared,
-        rest_players,
-        chosen_scries ++ [entry],
-        rest_frames,
-        ctx,
-        env,
-        [],
-        on_complete
-      )
-    else
-      {:error, :invalid_scry_choice}
-    end
-  end
-
-  def handle_scry(_state, _prompt, _answer, _meta), do: {:error, :invalid_scry_choice}
-
   # Multiplayer departure hook (CR 800.4) called when the prompted player leaves
   # the game. Mana-ability `:choose_mana` finishes via `Stack.finish_mana_ability/3`;
   # all other prompts delegate recovery planning to `Preme.Effects.Departure.owner/3`.
@@ -631,7 +584,7 @@ defmodule Preme.Effects.VM do
 
   # Fixed payments and choices belonging to the remaining player.
   defp refresh_after_departure(_, prompt, fun, _, _)
-       when fun in ~w(handle_pay_optional_cost handle_choose_exile_and_plot handle_choose_mana handle_explore_may_graveyard handle_may_pay_branch handle_may_pay_cost handle_scry)a,
+       when fun in ~w(handle_pay_optional_cost handle_choose_exile_and_plot handle_choose_mana handle_explore_may_graveyard handle_may_pay_branch handle_may_pay_cost)a,
        do: prompt
 
   defp refresh_after_departure(_, _, fun, _, _),
@@ -671,19 +624,6 @@ defmodule Preme.Effects.VM do
       branch.payment_events,
       events,
       departure_context(meta)
-    )
-  end
-
-  defp resume_departure(state, meta, events, {:scry, pids, chosen}) do
-    gather_scry_choices(
-      state,
-      pids,
-      chosen,
-      meta.frames,
-      meta.ctx,
-      meta.env,
-      events,
-      meta.on_complete
     )
   end
 
@@ -2194,16 +2134,15 @@ defmodule Preme.Effects.VM do
 
         {looked_by_player, shown_events} = LibraryChoice.look(state, :scry, pids, n)
         {after_shown, emitted_shown} = EventPipeline.apply_all(state, shown_events)
+        cont = %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
 
-        gather_scry_choices(
+        EachPlayer.start_items(
           after_shown,
+          EachPlayer.Scry,
           looked_by_player,
-          [],
-          rest,
-          ctx,
-          env,
+          %{},
           events ++ emitted_shown,
-          on_complete
+          cont
         )
 
       _ ->
@@ -6174,25 +6113,6 @@ defmodule Preme.Effects.VM do
     end
   end
 
-  # --- Scry choice gathering (CR 701.22c) ---
-
-  defp gather_scry_choices(state, pending, chosen, rest, ctx, env, events, on_complete) do
-    resume = %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
-
-    case LibraryChoice.collect(
-           state,
-           :scry,
-           pending,
-           chosen,
-           resume,
-           {__MODULE__, :handle_scry},
-           events
-         ) do
-      {:complete, batch} -> apply_and_step(state, batch, rest, ctx, env, events, on_complete)
-      {:awaiting_input, _, _, _, _} = paused -> paused
-    end
-  end
-
   # --- CR 707.10: spell copies and new targets ---
 
   defp create_spell_copies(
@@ -8289,10 +8209,6 @@ defmodule Preme.Effects.VM do
   @doc false
   @spec determinize_prompt(GameState.t(), Prompt.t(), map()) ::
           {:ok, Prompt.t()} | {:error, :batched_private_choices | :incompatible_checkpoint}
-  def determinize_prompt(state, %Prompt{continuation: {__MODULE__, :handle_scry, _}} = p, m) do
-    LibraryChoice.resample(state, p, m)
-  end
-
   def determinize_prompt(
         _state,
         %Prompt{continuation: {__MODULE__, :handle_may_pay_cost, ctx}} = p,

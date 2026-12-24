@@ -71,7 +71,14 @@ rows =
            opts: %{min: 1, max: 2}
          }
        }},
-      {VM, :handle_scry, %{pending_players: [], chosen_scries: []}},
+      {EachPlayer, :handle_answer,
+       %{
+         question: EachPlayer.Scry,
+         current: {:alice, []},
+         waiting: [],
+         answers: [],
+         params: %{}
+       }},
       {VM, :handle_choose_mana, %{}}
     ]
 

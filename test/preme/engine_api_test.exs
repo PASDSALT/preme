@@ -221,13 +221,13 @@ defmodule Preme.EngineApiTest do
         VM.run(game(), {kind, :each_player, 2}, %{controller_id: :alice, source_object_id: nil})
 
       {owner, fun, ctx} = prompt.continuation
-      renamed = ctx |> Map.put(:next_seats, ctx.pending_players) |> Map.delete(:pending_players)
+      renamed = ctx |> Map.put(:next_seats, ctx.waiting) |> Map.delete(:waiting)
 
       for continuation <- [
             {owner, fun, renamed},
-            {owner, fun, %{ctx | pending_players: [:bob]}},
-            {owner, fun, %{ctx | pending_players: [{:bob, :bad}]}},
-            {owner, fun, Map.put(ctx, :next_seats, ctx.pending_players)},
+            {owner, fun, %{ctx | waiting: [:bob]}},
+            {owner, fun, %{ctx | waiting: [{:bob, :bad}]}},
+            {owner, fun, Map.put(ctx, :next_seats, ctx.waiting)},
             {owner, :unknown, ctx},
             {__MODULE__, fun, ctx}
           ] do

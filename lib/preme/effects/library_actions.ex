@@ -106,32 +106,6 @@ defmodule Preme.Effects.LibraryActions do
   def handle_player_departed(
         %GameState{} = state,
         %Prompt{},
-        :handle_surveil,
-        %{
-          pending_players: rest_players,
-          chosen_surveils: chosen_surveils,
-          frames: rest_frames,
-          ctx: ctx,
-          env: env,
-          on_complete: on_complete
-        },
-        events
-      ) do
-    gather_surveil_choices(
-      state,
-      rest_players,
-      chosen_surveils,
-      rest_frames,
-      ctx,
-      env,
-      events,
-      on_complete
-    )
-  end
-
-  def handle_player_departed(
-        %GameState{} = state,
-        %Prompt{},
         :handle_search_library,
         %{
           pending_plans: rest_plans,
@@ -451,7 +425,7 @@ defmodule Preme.Effects.LibraryActions do
   end
 
   def handle_other_player_departed(state, %Prompt{} = prompt, fun, _info, events)
-      when fun in ~w(handle_search_library handle_separate_piles handle_surveil)a do
+      when fun in ~w(handle_search_library handle_separate_piles)a do
     {:awaiting_input, prompt.player_id, prompt,
      %{state | priority_player_id: nil, pending_prompt: prompt}, events}
   end
@@ -478,84 +452,20 @@ defmodule Preme.Effects.LibraryActions do
 
         {looked_by_player, shown_events} = LibraryChoice.look(state, :surveil, pids, n)
         {after_shown, emitted_shown} = EventPipeline.apply_all(state, shown_events)
+        cont = %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
 
-        gather_surveil_choices(
+        EachPlayer.start_items(
           after_shown,
+          EachPlayer.Surveil,
           looked_by_player,
-          [],
-          rest,
-          ctx,
-          env,
+          %{},
           events ++ emitted_shown,
-          on_complete
+          cont
         )
 
       _ ->
         # CR 701.25c / CR 608.2b: Surveil <= 0 or :no_information is a no-op.
         VM.resume(state, rest, ctx, env, events, on_complete)
-    end
-  end
-
-  # Serialized prompt continuation for `:surveil` (CR 701.25a). Expects
-  # `%{top: [oid], graveyard: [oid]}` forming an exact partition of
-  # `prompt.options.cards`; returns `{:error, :invalid_surveil_choice}` otherwise.
-  @doc false
-  @spec handle_surveil(GameState.t(), Prompt.t(), term(), map()) :: term()
-  def handle_surveil(
-        %GameState{} = state,
-        %Prompt{player_id: pid, options: %{cards: expected_cards}},
-        %{top: top_ids, graveyard: gy_ids},
-        %{
-          pending_players: rest_players,
-          chosen_surveils: chosen_surveils,
-          frames: rest_frames,
-          ctx: ctx,
-          env: env,
-          on_complete: on_complete
-        }
-      )
-      when is_list(top_ids) and is_list(gy_ids) do
-    if LibraryChoice.partition?(top_ids, gy_ids, expected_cards) do
-      cleared = %{state | pending_prompt: nil}
-
-      entry = %{
-        player_id: pid,
-        top: top_ids,
-        graveyard: gy_ids,
-        looked_count: length(expected_cards)
-      }
-
-      gather_surveil_choices(
-        cleared,
-        rest_players,
-        chosen_surveils ++ [entry],
-        rest_frames,
-        ctx,
-        env,
-        [],
-        on_complete
-      )
-    else
-      {:error, :invalid_surveil_choice}
-    end
-  end
-
-  def handle_surveil(_state, _prompt, _answer, _meta), do: {:error, :invalid_surveil_choice}
-
-  defp gather_surveil_choices(state, pending, chosen, rest, ctx, env, events, on_complete) do
-    resume = %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
-
-    case LibraryChoice.collect(
-           state,
-           :surveil,
-           pending,
-           chosen,
-           resume,
-           {__MODULE__, :handle_surveil},
-           events
-         ) do
-      {:complete, batch} -> VM.apply_and_resume(state, batch, rest, ctx, env, events, on_complete)
-      {:awaiting_input, _, _, _, _} = paused -> paused
     end
   end
 
@@ -2563,10 +2473,6 @@ defmodule Preme.Effects.LibraryActions do
   @doc false
   @spec determinize_prompt(GameState.t(), Prompt.t(), map()) ::
           {:ok, Prompt.t()} | {:error, :batched_private_choices | :incompatible_checkpoint}
-  def determinize_prompt(state, %Prompt{continuation: {__MODULE__, :handle_surveil, _}} = p, m) do
-    LibraryChoice.resample(state, p, m)
-  end
-
   def determinize_prompt(
         _state,
         %Prompt{

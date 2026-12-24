@@ -52,9 +52,6 @@ defmodule Preme.Effects.Departure do
   defp skip(_, :handle_pay_optional_cost, %{stack_oids: ids}),
     do: {:apply, Enum.map(ids, &%Events.CounterStackObject{object_id: &1})}
 
-  defp skip(_, :handle_scry, %{pending_players: pids, chosen_scries: choices}),
-    do: {:scry, pids, choices}
-
   defp skip(_, :handle_choose_manifest_or_cloak_from_hand, %{
          kind: kind,
          more_pids: pids,

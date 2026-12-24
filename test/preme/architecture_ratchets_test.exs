@@ -636,28 +636,6 @@ defmodule Preme.ArchitectureRatchetsTest do
                    on_complete: nil
                  }}
 
-              :handle_scry ->
-                {:scry,
-                 %{
-                   pending_players: [],
-                   chosen_scries: [],
-                   frames: [],
-                   ctx: %{},
-                   env: %{},
-                   on_complete: nil
-                 }}
-
-              :handle_surveil ->
-                {:surveil,
-                 %{
-                   pending_players: [],
-                   chosen_surveils: [],
-                   frames: [],
-                   ctx: %{},
-                   env: %{},
-                   on_complete: nil
-                 }}
-
               _ ->
                 {:choose_option, %{}}
             end

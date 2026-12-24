@@ -2,9 +2,10 @@ defmodule Preme.LibraryChoiceTest do
   use ExUnit.Case, async: true
 
   alias Preme.CardStore
-  alias Preme.Effects.LibraryActions
+  alias Preme.Effects.EachPlayer
+  alias Preme.Effects.EachPlayer.Scry
+  alias Preme.Effects.EachPlayer.Surveil
   alias Preme.Effects.LibraryChoice
-  alias Preme.Effects.VM
   alias Preme.Events
   alias Preme.Oracle.Setup
 
@@ -23,7 +24,7 @@ defmodule Preme.LibraryChoiceTest do
     refute LibraryChoice.partition?([1], [2 | :bad], [1, 2])
   end
 
-  test "an empty library records a choice before the next prompt and keeps the original callback" do
+  test "an empty library records an automatic choice before the next prompt and omits departed seats" do
     empty = %{"filler" => 0}
 
     {:ok, state, _} =
@@ -31,48 +32,41 @@ defmodule Preme.LibraryChoiceTest do
 
     resume = %{frames: [], ctx: %{controller_id: :alice}, env: %{}, on_complete: nil}
 
-    for {kind, owner, callback, key, destination, event} <- [
-          {:scry, VM, :handle_scry, :chosen_scries, :bottom, Events.ScryCompleted},
-          {:surveil, LibraryActions, :handle_surveil, :chosen_surveils, :graveyard,
-           Events.SurveilCompleted}
+    for {kind, question, destination, event} <- [
+          {:scry, Scry, :bottom, Events.ScryCompleted},
+          {:surveil, Surveil, :graveyard, Events.SurveilCompleted}
         ] do
       assert {:awaiting_input, :bob, prompt, paused, []} =
-               LibraryChoice.collect(
-                 state,
-                 kind,
-                 [alice: [], bob: [7]],
-                 [],
-                 resume,
-                 {owner, callback},
-                 []
-               )
+               EachPlayer.start_items(state, question, [alice: [], bob: [7]], %{}, [], resume)
 
       assert paused.pending_prompt == prompt
       assert prompt.kind == kind
       assert prompt.options == %{cards: [7], count: 1}
-      assert {^owner, ^callback, data} = prompt.continuation
-      choice = %{destination => [], player_id: :alice, top: [], looked_count: 0}
-      assert data == Map.merge(resume, %{key => [choice], pending_players: []})
+      assert {EachPlayer, :handle_answer, data} = prompt.continuation
 
-      assert {:complete, [completed]} =
-               LibraryChoice.collect(state, kind, [], [choice], resume, {owner, callback}, [])
+      auto_val = %{destination => [], top: [], looked_count: 0}
 
-      assert completed == struct!(event, choice)
+      assert data ==
+               Map.merge(resume, %{
+                 question: question,
+                 current: {:bob, [7]},
+                 waiting: [],
+                 answers: [%{player_id: :alice, subject: [], value: auto_val, auto?: true}],
+                 params: %{}
+               })
+
+      assert {:ok, _done, [completed]} =
+               EachPlayer.start_items(state, question, [alice: []], %{}, [], resume)
+
+      assert completed == struct!(event, Map.put(auto_val, :player_id, :alice))
+
       departed = put_in(state.players.alice.lost?, true)
 
-      assert {:complete, []} =
-               LibraryChoice.collect(departed, kind, [], [choice], resume, {owner, callback}, [])
+      assert {:ok, _done, []} =
+               EachPlayer.start_items(departed, question, [alice: []], %{}, [], resume)
 
-      assert {:complete, []} =
-               LibraryChoice.collect(
-                 departed,
-                 kind,
-                 [alice: [7]],
-                 [],
-                 resume,
-                 {owner, callback},
-                 []
-               )
+      assert {:ok, _done, []} =
+               EachPlayer.start_items(departed, question, [alice: [7]], %{}, [], resume)
     end
   end
 end

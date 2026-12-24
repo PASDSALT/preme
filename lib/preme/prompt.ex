@@ -157,10 +157,10 @@ defmodule Preme.Prompt do
       ~w(handle_order_triggers handle_trigger_choose_modes handle_trigger_choose_targets handle_trigger_divide_among_targets)a,
     Preme.Turn => ~w(handle_cleanup_discard handle_opening_hand)a,
     Preme.Effects.VM =>
-      ~w(handle_choose_attach_host handle_choose_cast_from_exile handle_choose_color_for_protection handle_choose_exile_and_plot handle_choose_mana handle_choose_manifest_dread handle_choose_manifest_or_cloak_from_hand handle_choose_objects_to_play handle_choose_opponent_for_control handle_explore_may_graveyard handle_may_pay_branch handle_may_pay_cost handle_myriad handle_new_targets handle_optional_discard_cost handle_optional_named_cost handle_optional_sacrifice_cost handle_pay_optional_cost handle_proliferate handle_retarget_stack_object handle_scry)a,
+      ~w(handle_choose_attach_host handle_choose_cast_from_exile handle_choose_color_for_protection handle_choose_exile_and_plot handle_choose_mana handle_choose_manifest_dread handle_choose_manifest_or_cloak_from_hand handle_choose_objects_to_play handle_choose_opponent_for_control handle_explore_may_graveyard handle_may_pay_branch handle_may_pay_cost handle_myriad handle_new_targets handle_optional_discard_cost handle_optional_named_cost handle_optional_sacrifice_cost handle_pay_optional_cost handle_proliferate handle_retarget_stack_object)a,
     Preme.Effects.EachPlayer => ~w(handle_answer)a,
     Preme.Effects.LibraryActions =>
-      ~w(handle_choose_objects handle_choose_pile handle_choose_pile_opponent handle_order_library_cards handle_search_library handle_separate_piles handle_surveil)a
+      ~w(handle_choose_objects handle_choose_pile handle_choose_pile_opponent handle_order_library_cards handle_search_library handle_separate_piles)a
   }
   @doc false
   def check_departure!(mod, fun) do

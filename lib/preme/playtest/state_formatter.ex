@@ -345,16 +345,29 @@ defmodule Preme.Playtest.StateFormatter do
   end
 
   @doc """
-  Converts a `Preme.Engine.legal_action()` term into a readable description
-  enriched with object names, mana costs, and ability text looked up in `proj`.
+  Converts a `Preme.Engine.legal_action()` term into a readable display
+  description enriched with object names, offered faces, casting/face-up
+  methods, mana costs, and ability text looked up strictly from `proj`.
+
+  Display-only: callers must retain the original `Preme.Engine.legal_action()`
+  term as action identity and submission payload. Private face-up identities
+  (such as `obj.face_up` on a controlled face-down permanent) are included only
+  when already present in `proj` and are never exposed to other viewers.
   """
   @spec describe_legal_action(term(), map()) :: String.t()
   def describe_legal_action(:pass_priority, _proj), do: "Pass priority"
   def describe_legal_action(:concede, _proj), do: "Concede the game"
 
   def describe_legal_action({:play_land, oid}, proj) do
+    describe_legal_action({:play_land, oid, %{}}, proj)
+  end
+
+  def describe_legal_action({:play_land, oid, opts}, proj) when is_map(opts) do
     obj = find_object(proj, oid)
-    "Play land: #{short_obj_label(obj, oid)}"
+    face_part = format_land_face(obj, Map.get(opts, :face))
+    with_part = format_with_source(proj, Map.get(opts, :with))
+    other_part = format_other_opts(opts, [:face, :with])
+    "Play land#{face_part}#{with_part}#{other_part}: #{short_obj_label(obj, oid)}"
   end
 
   def describe_legal_action({:play_land, oid, opts}, proj) do
@@ -362,22 +375,32 @@ defmodule Preme.Playtest.StateFormatter do
     "Play land: #{short_obj_label(obj, oid)} (#{inspect(opts)})"
   end
 
-  def describe_legal_action({:cast_spell, oid, opts}, proj) do
+  def describe_legal_action({:cast_spell, oid, opts}, proj) when is_map(opts) do
     obj = find_object(proj, oid)
     using = Map.get(opts, :using, :normal)
-    via = if using == :normal, do: "", else: " via #{using}"
+    face = Map.get(opts, :face)
+    via = format_cast_using(using)
+    face_part = format_cast_face(obj, face)
+    extra = format_cast_extra(Map.get(opts, :extra, []))
+    as_part = format_cast_as(Map.get(opts, :as))
+    with_part = format_with_source(proj, Map.get(opts, :with))
+    other_part = format_other_opts(opts, [:using, :face, :extra, :with, :as, :targets_provided?])
+    qualifiers = "#{via}#{face_part}#{extra}#{as_part}#{with_part}#{other_part}"
 
-    extra =
-      case Map.get(opts, :extra, []) do
-        [] -> ""
-        list -> " + #{Enum.join(list, ",")}"
-      end
+    case obj do
+      %{name: name} when is_binary(name) and name != "" ->
+        cost =
+          if show_printed_cast_cost?(obj, using, face),
+            do: format_cost(obj.mana_cost),
+            else: ""
 
-    if obj do
-      cost = format_cost(obj.mana_cost)
-      "Cast#{via}#{extra}: [##{oid}] #{obj.name}#{cost}"
-    else
-      "Cast#{via}#{extra} spell ##{oid}"
+        "Cast#{qualifiers}: [##{oid}] #{name}#{cost}"
+
+      %{} ->
+        "Cast#{qualifiers}: [##{oid}] Face-down"
+
+      nil ->
+        "Cast#{qualifiers} spell ##{oid}"
     end
   end
 
@@ -399,12 +422,138 @@ defmodule Preme.Playtest.StateFormatter do
     "Mana ability #{name} [##{oid}]: #{ab_text}"
   end
 
-  def describe_legal_action({:special_action, oid, kind, _opts}, proj) do
+  def describe_legal_action({:special_action, oid, kind}, proj) do
+    describe_legal_action({:special_action, oid, kind, %{}}, proj)
+  end
+
+  def describe_legal_action({:special_action, oid, :turn_face_up, opts}, proj)
+      when is_map(opts) do
     obj = find_object(proj, oid)
-    "Special action #{kind} on #{short_obj_label(obj, oid)}"
+    using = Map.get(opts, :using)
+    via = if using, do: " via #{using}", else: ""
+    x_part = format_opt_x(Map.get(opts, :x))
+    other_part = format_other_opts(opts, [:using, :x])
+    face_up_part = format_turn_face_up_identity(obj, using)
+
+    "Special action turn_face_up#{via}#{x_part}#{other_part} on #{short_obj_label(obj, oid)}#{face_up_part}"
+  end
+
+  def describe_legal_action({:special_action, oid, kind, opts}, proj) when is_map(opts) do
+    obj = find_object(proj, oid)
+    via = if Map.has_key?(opts, :using), do: " via #{opts.using}", else: ""
+    x_part = format_opt_x(Map.get(opts, :x))
+    other_part = format_other_opts(opts, [:using, :x])
+    "Special action #{kind}#{via}#{x_part}#{other_part} on #{short_obj_label(obj, oid)}"
+  end
+
+  def describe_legal_action({:special_action, oid, kind, opts}, proj) do
+    obj = find_object(proj, oid)
+    "Special action #{kind} on #{short_obj_label(obj, oid)} (#{inspect(opts)})"
   end
 
   def describe_legal_action(other, _proj), do: inspect(other)
+
+  defp split_object?(%{names: [_, _ | _]}), do: true
+  defp split_object?(_), do: false
+
+  defp face_name(%{names: names}, face) when is_list(names) and is_integer(face) and face >= 1 do
+    case Enum.at(names, face - 1) do
+      name when is_binary(name) and name != "" -> name
+      _ -> nil
+    end
+  end
+
+  defp face_name(_, _), do: nil
+
+  defp format_land_face(obj, face) when is_integer(face) and face > 1 do
+    case face_name(obj, face) do
+      nil -> " (face #{face})"
+      name -> " (face #{face}: #{name})"
+    end
+  end
+
+  defp format_land_face(_obj, _face), do: ""
+
+  defp format_cast_using(:normal), do: ""
+
+  defp format_cast_using(u) when u in [:morph, :megamorph, :disguise],
+    do: " via #{u} (face-down, {3})"
+
+  defp format_cast_using(u) when u in [:without_paying, :plot],
+    do: " via #{u} (without paying mana cost)"
+
+  defp format_cast_using(using), do: " via #{using}"
+
+  defp format_cast_face(_obj, faces) when is_list(faces) and length(faces) > 1, do: " (fused)"
+
+  defp format_cast_face(obj, face) when is_integer(face) and face > 1 do
+    case face_name(obj, face) do
+      nil -> " (face #{face})"
+      name -> " (face #{face}: #{name})"
+    end
+  end
+
+  defp format_cast_face(obj, face) when face in [nil, 1] do
+    if split_object?(obj) do
+      case face_name(obj, 1) do
+        nil -> " (face 1)"
+        name -> " (face 1: #{name})"
+      end
+    else
+      ""
+    end
+  end
+
+  defp format_cast_face(_obj, _face), do: ""
+
+  defp format_cast_extra(list) when is_list(list) and list != [],
+    do: " + #{Enum.join(list, ",")}"
+
+  defp format_cast_extra(_), do: ""
+
+  defp format_cast_as(nil), do: ""
+  defp format_cast_as(as_type), do: " as #{as_type}"
+
+  defp format_with_source(_proj, nil), do: ""
+
+  defp format_with_source(proj, with_oid) do
+    case find_object(proj, with_oid) do
+      %{name: name} when is_binary(name) and name != "" -> " with #{name} [##{with_oid}]"
+      _ -> " with ##{with_oid}"
+    end
+  end
+
+  defp format_opt_x(x) when is_integer(x), do: " (X=#{x})"
+  defp format_opt_x(_), do: ""
+
+  defp format_other_opts(opts, known_keys) do
+    case opts |> Map.drop(known_keys) |> Enum.sort() do
+      [] ->
+        ""
+
+      rest ->
+        rendered = Enum.map_join(rest, ", ", fn {k, v} -> "#{k}=#{inspect(v)}" end)
+        " (#{rendered})"
+    end
+  end
+
+  # Printed `obj.mana_cost` reflects the spell's cast cost only for normal/retrace/jump_start
+  # casts of single-face/front-face spells or fused split spells. Single halves of split cards
+  # carry the combined split cost, alternate faces carry face 1's cost, and alternate/face-down
+  # methods use their own cost rather than the printed mana cost.
+  defp show_printed_cast_cost?(obj, using, face) do
+    using in [:normal, :retrace, :jump_start] and
+      not (is_integer(face) and face > 1) and
+      not (split_object?(obj) and face in [nil, 1])
+  end
+
+  defp format_turn_face_up_identity(%{face_up: %{name: name} = fu}, using)
+       when is_binary(name) and name != "" do
+    cost = if using == :mana_cost, do: format_cost(Map.get(fu, :mana_cost)), else: ""
+    " -> #{name}#{cost}"
+  end
+
+  defp format_turn_face_up_identity(_obj, _using), do: ""
 
   @doc """
   Builds an `%{object_id => object_map}` index of every visible object in `proj`

@@ -409,29 +409,47 @@ defmodule Preme.PhaseBDepartureTest do
       assert done2.pending_prompt == nil
       assert done2.players.carol.lost?
 
-      # A later plan can belong to a live chooser but a departed library owner.
-      for prompt <- [p1, p2] do
-        {owner, handler, meta} = prompt.continuation
+      # A later plan can belong to a live chooser but a departed library owner; answering
+      # the current prompt skips the lost library owner's plan cleanly.
+      lost = put_in(s1.players.bob.lost?, true)
+      {owner, handler, meta1} = p1.continuation
+      bob_plan = %{(meta1.current |> elem(1)) | library_owner_id: :bob}
+      meta1_with_bob = %{meta1 | waiting: [{:alice, bob_plan}]}
+      p1_with_bob = %{p1 | continuation: {owner, handler, meta1_with_bob}}
 
-        later = [
-          %{player_id: :alice, library_owner_id: :bob},
-          %{player_id: :alice, library_owner_id: :carol}
-        ]
+      assert {:awaiting_input, :alice, fresh1, paused1, _} =
+               owner.handle_other_player_departed(
+                 lost,
+                 p1_with_bob,
+                 handler,
+                 {:bob, meta1_with_bob},
+                 []
+               )
 
-        lost = put_in(state.players.bob.lost?, true)
+      assert {:awaiting_input, :alice, %{kind: :order_library_cards} = ord_p, _, _} =
+               Engine.handle_action(paused1, :alice, {:respond, fresh1.id, [pick]})
 
-        assert {:awaiting_input, :alice, fresh, _, _} =
-                 owner.handle_other_player_departed(
-                   lost,
-                   prompt,
-                   handler,
-                   {:bob, %{meta | pending_plans: later}},
-                   []
-                 )
+      assert ord_p.options.library_owner_id == :carol
 
-        {_, _, updated} = fresh.continuation
-        assert updated.pending_plans == [List.last(later)]
-      end
+      lost2 = put_in(s2.players.bob.lost?, true)
+      {owner2, handler2, meta2} = p2.continuation
+      bob_ord = %{player_id: :alice, library_owner_id: :bob, cards: p2.options.cards}
+      meta2_with_bob = %{meta2 | waiting: [{:alice, bob_ord}]}
+      p2_with_bob = %{p2 | continuation: {owner2, handler2, meta2_with_bob}}
+
+      assert {:awaiting_input, :alice, fresh2, paused2, _} =
+               owner2.handle_other_player_departed(
+                 lost2,
+                 p2_with_bob,
+                 handler2,
+                 {:bob, meta2_with_bob},
+                 []
+               )
+
+      assert {:ok, done_ord, _} =
+               Engine.handle_action(paused2, :alice, {:respond, fresh2.id, fresh2.options.cards})
+
+      assert done_ord.pending_prompt == nil
     end
   end
 

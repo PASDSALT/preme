@@ -73,7 +73,6 @@ defmodule Preme.Effects.LibraryActions do
   alias Preme.IR.Eval
   alias Preme.Player
   alias Preme.Predicate
-  alias Preme.Projection.Descriptions
   alias Preme.Prompt
   alias Preme.Zones
 
@@ -81,9 +80,7 @@ defmodule Preme.Effects.LibraryActions do
     functions: [
       :run_look_top_and_pick,
       :build_look_pick_plan,
-      :gather_look_pick_choices,
       :run_search_library,
-      :gather_search_choices,
       :build_search_move_event,
       :run_reveal_until_and_move,
       :run_look_top_and_pile_split,
@@ -97,70 +94,12 @@ defmodule Preme.Effects.LibraryActions do
   # --- Multiplayer departure recovery (CR 800.4) ---
 
   # `Preme.Prompt` departure callback invoked when the currently prompted player
-  # leaves the game (CR 800.4a). Skips the departed seat in APNAP loops,
+  # leaves the game (CR 800.4a). Skips the departed seat in pile-split loops,
   # re-dispatches to another live opponent when the pile-choosing opponent leaves
-  # (CR 800.4g), or resumes remaining VM frames for unhandled continuations.
+  # (CR 800.4g), or raises on unhandled continuations.
   @doc false
   @spec handle_player_departed(GameState.t(), Prompt.t(), atom(), map(), [Events.event()]) ::
           term()
-  def handle_player_departed(
-        %GameState{} = state,
-        %Prompt{},
-        :handle_search_library,
-        %{
-          pending_plans: rest_plans,
-          chosen_searches: chosen_searches,
-          filter_pred: filter_pred,
-          opts: opts,
-          frames: rest_frames,
-          ctx: ctx,
-          env: env,
-          on_complete: on_complete
-        },
-        events
-      ) do
-    cont = %{frames: rest_frames, ctx: ctx, env: env, on_complete: on_complete}
-    gather_search_choices(state, rest_plans, chosen_searches, filter_pred, opts, events, cont)
-  end
-
-  def handle_player_departed(
-        %GameState{} = state,
-        %Prompt{},
-        :handle_choose_objects,
-        %{
-          pending_plans: rest_plans,
-          chosen_picks: chosen_picks,
-          opts: opts,
-          frames: rest_frames,
-          ctx: ctx,
-          env: env,
-          on_complete: on_complete
-        },
-        events
-      ) do
-    cont = %{frames: rest_frames, ctx: ctx, env: env, on_complete: on_complete}
-    gather_look_pick_choices(state, rest_plans, chosen_picks, opts, events, cont)
-  end
-
-  def handle_player_departed(
-        %GameState{} = state,
-        %Prompt{},
-        :handle_order_library_cards,
-        %{
-          pending_plans: rest_plans,
-          ordered_entries: ordered_entries,
-          rest_dest: rest_dest,
-          frames: rest_frames,
-          ctx: ctx,
-          env: env,
-          on_complete: on_complete
-        },
-        events
-      ) do
-    cont = %{frames: rest_frames, ctx: ctx, env: env, on_complete: on_complete}
-    gather_library_order_choices(state, rest_plans, ordered_entries, rest_dest, events, cont)
-  end
-
   def handle_player_departed(
         %GameState{} = state,
         %Prompt{},
@@ -338,94 +277,12 @@ defmodule Preme.Effects.LibraryActions do
   end
 
   def handle_other_player_departed(
-        %GameState{} = state,
+        state,
         %Prompt{} = prompt,
-        :handle_choose_objects,
-        {_departed_pid,
-         %{
-           plan: plan,
-           pending_plans: rest_plans,
-           chosen_picks: chosen_picks,
-           opts: opts,
-           frames: rest_frames,
-           ctx: ctx,
-           env: env,
-           on_complete: on_complete
-         } = meta},
+        :handle_separate_piles,
+        _info,
         events
       ) do
-    lib_owner = Map.get(plan, :library_owner_id, plan.player_id)
-
-    live_rest_plans =
-      Enum.filter(rest_plans, fn p ->
-        live_player?(state, p.player_id) and
-          live_player?(state, Map.get(p, :library_owner_id, p.player_id))
-      end)
-
-    if not live_player?(state, lib_owner) do
-      cont = %{frames: rest_frames, ctx: ctx, env: env, on_complete: on_complete}
-
-      gather_look_pick_choices(
-        %{state | pending_prompt: nil},
-        live_rest_plans,
-        chosen_picks,
-        opts,
-        events,
-        cont
-      )
-    else
-      updated_meta = %{meta | pending_plans: live_rest_plans}
-      updated = %{prompt | continuation: {__MODULE__, :handle_choose_objects, updated_meta}}
-
-      {:awaiting_input, prompt.player_id, updated,
-       %{state | priority_player_id: nil, pending_prompt: updated}, events}
-    end
-  end
-
-  def handle_other_player_departed(
-        %GameState{} = state,
-        %Prompt{} = prompt,
-        :handle_order_library_cards,
-        {_departed_pid,
-         %{
-           library_owner_id: lib_owner,
-           pending_plans: rest_plans,
-           ordered_entries: ordered_entries,
-           rest_dest: rest_dest,
-           frames: rest_frames,
-           ctx: ctx,
-           env: env,
-           on_complete: on_complete
-         } = meta},
-        events
-      ) do
-    live_rest_plans =
-      Enum.filter(rest_plans, fn p ->
-        live_player?(state, p.player_id) and live_player?(state, p.library_owner_id)
-      end)
-
-    if not live_player?(state, lib_owner) do
-      cont = %{frames: rest_frames, ctx: ctx, env: env, on_complete: on_complete}
-
-      gather_library_order_choices(
-        %{state | pending_prompt: nil},
-        live_rest_plans,
-        ordered_entries,
-        rest_dest,
-        events,
-        cont
-      )
-    else
-      updated_meta = %{meta | pending_plans: live_rest_plans}
-      updated = %{prompt | continuation: {__MODULE__, :handle_order_library_cards, updated_meta}}
-
-      {:awaiting_input, prompt.player_id, updated,
-       %{state | priority_player_id: nil, pending_prompt: updated}, events}
-    end
-  end
-
-  def handle_other_player_departed(state, %Prompt{} = prompt, fun, _info, events)
-      when fun in ~w(handle_search_library handle_separate_piles)a do
     {:awaiting_input, prompt.player_id, prompt,
      %{state | priority_player_id: nil, pending_prompt: prompt}, events}
   end
@@ -596,15 +453,16 @@ defmodule Preme.Effects.LibraryActions do
 
         shown_events = search_shown_events(state, search_plans)
         {after_shown, emitted_shown} = EventPipeline.apply_all(state, shown_events)
+        items = Enum.map(search_plans, &{&1.player_id, &1})
 
-        gather_search_choices(
+        EachPlayer.start_items(
           after_shown,
-          search_plans,
-          [],
-          filter_pred,
-          opts,
+          EachPlayer.SearchLibrary,
+          items,
+          %{filter_pred: filter_pred, opts: opts},
           events ++ emitted_shown,
-          cont
+          cont,
+          order: :given
         )
     end
   end
@@ -754,136 +612,54 @@ defmodule Preme.Effects.LibraryActions do
     end)
   end
 
-  # Serialized prompt continuation for `:search_library` (CR 701.23a–e).
-  # Validates distinct candidate IDs within `min..max`; returns
-  # `{:error, :invalid_search_choice}` otherwise.
   @doc false
-  @spec handle_search_library(GameState.t(), Prompt.t(), term(), map()) :: term()
-  def handle_search_library(
-        %GameState{} = state,
-        %Prompt{player_id: pid, options: %{candidates: candidates, min: min_n, max: max_n}},
-        chosen_ids,
-        %{
-          pending_plans: rest_plans,
-          chosen_searches: chosen_searches,
-          filter_pred: filter_pred,
-          opts: opts,
-          frames: rest_frames,
-          ctx: ctx,
-          env: env,
-          on_complete: on_complete
-        }
-      )
-      when is_list(chosen_ids) do
-    if Prompt.valid_selection?(chosen_ids, candidates, min_n, max_n) do
-      cleared = %{state | pending_prompt: nil}
-      cont = %{frames: rest_frames, ctx: ctx, env: env, on_complete: on_complete}
-
-      gather_search_choices(
-        cleared,
-        rest_plans,
-        chosen_searches ++ [{pid, chosen_ids}],
-        filter_pred,
-        opts,
-        [],
-        cont
-      )
-    else
-      {:error, :invalid_search_choice}
-    end
-  end
-
-  def handle_search_library(_state, _prompt, _answer, _meta),
-    do: {:error, :invalid_search_choice}
-
-  defp gather_search_choices(
-         state,
-         [],
-         chosen_searches,
-         filter_pred,
-         opts,
-         events,
-         %{frames: rest_frames, ctx: ctx, env: env, on_complete: on_complete}
-       ) do
-    live_searches = Enum.filter(chosen_searches, fn {pid, _} -> live_player?(state, pid) end)
+  def search_finish_result(state, live_searches, filter_pred, opts, ctx) do
     eff = effective_search_library_opts(filter_pred, opts)
 
     # CR 701.23e: Only reveal found cards if the effect explicitly instructs to reveal them.
     reveal_events =
       reveal_library_card_groups(state, Enum.map(live_searches, &elem(&1, 1)), eff.reveal?)
 
-    {s1, rev_emitted} = EventPipeline.apply_all(state, reveal_events)
-
     # Move all found cards simultaneously in one batch (CR 305.4: not a land play).
     dest = eff.destination
     shuffle_pids = if eff.shuffle?, do: Enum.map(live_searches, &elem(&1, 0)), else: []
-    cont = %{frames: rest_frames, ctx: ctx, env: env, on_complete: on_complete}
 
     if dest == :library_top do
-      finish_search_to_library_top(s1, live_searches, shuffle_pids, events ++ rev_emitted, cont)
+      # CR 701.24b: "reveal it, then shuffle and put that card on top."
+      shuffle_events = Enum.map(shuffle_pids, &%Events.ShuffleLibrary{player_id: &1})
+
+      {:pipeline, reveal_events, shuffle_events,
+       {__MODULE__, :after_search_shuffle_to_top, %{live_searches: live_searches}}}
     else
-      finish_search_to_zone(
-        s1,
-        live_searches,
-        shuffle_pids,
-        dest,
-        opts,
-        events ++ rev_emitted,
-        cont
-      )
+      move_events =
+        Enum.flat_map(live_searches, fn {pid, oids} ->
+          Enum.map(oids, &build_search_move_event(dest, pid, &1, opts, ctx))
+        end)
+
+      # CR 616.1 / CR 614.12a: a card put onto the battlefield may make an "as enters"
+      # choice or face a replacement choice, so the moves go through the pausable pipeline
+      # with isolated batch events for lexical `:let` and CR 400.7j tracking.
+      {:pipeline, reveal_events, move_events,
+       {__MODULE__, :after_search_moves, %{shuffle_pids: shuffle_pids}}}
     end
   end
 
-  defp gather_search_choices(
-         state,
-         [plan | rest_plans],
-         chosen_searches,
-         filter_pred,
-         opts,
-         events,
-         %{frames: rest_frames, ctx: ctx, env: env, on_complete: on_complete} = cont
-       ) do
-    pid = plan.player_id
+  @doc false
+  def after_search_shuffle_to_top(
+        state,
+        %{live_searches: live_searches} = k,
+        events,
+        shuf_emitted
+      ) do
+    {ctx, next_env} = ExecutionContext.after_batch(k.ctx, k.env, events, shuf_emitted)
 
-    if live_player?(state, pid) do
-      # Always prompt :search_library (even on empty libraries with min: 0, max: 0)
-      # so explicit `search: []` choices are consumed cleanly and illegal picks are validated.
-      player = Map.fetch!(state.players, pid)
-      {prompt_id, state} = GameState.allocate_prompt_id(state)
+    top_events =
+      Enum.flat_map(live_searches, fn
+        {_pid, []} -> []
+        {pid, oids} -> [%Events.LibraryTopPut{player_id: pid, object_ids: oids}]
+      end)
 
-      prompt = %Prompt{
-        id: prompt_id,
-        player_id: pid,
-        kind: :search_library,
-        message:
-          "#{player.name}: Search your library (choose #{Descriptions.format_card_range(plan.min, plan.max)}).",
-        options: %{
-          library: plan.library,
-          candidates: plan.candidates,
-          min: plan.min,
-          max: plan.max,
-          filter: filter_pred
-        },
-        continuation:
-          {__MODULE__, :handle_search_library,
-           %{
-             pending_plans: rest_plans,
-             chosen_searches: chosen_searches,
-             filter_pred: filter_pred,
-             opts: opts,
-             frames: rest_frames,
-             ctx: ctx,
-             env: env,
-             on_complete: on_complete
-           }},
-        allow_mana_abilities?: false
-      }
-
-      {:awaiting_input, pid, prompt, %{state | priority_player_id: nil, pending_prompt: prompt},
-       events}
-    else
-      gather_search_choices(state, rest_plans, chosen_searches, filter_pred, opts, events, cont)
-    end
+    VM.apply_and_resume(state, top_events, k.frames, ctx, next_env, events, k.on_complete)
   end
 
   defp reveal_library_card_groups(_state, _oid_groups, false), do: []
@@ -913,67 +689,6 @@ defmodule Preme.Effects.LibraryActions do
         }
       ]
     end
-  end
-
-  defp finish_search_to_library_top(
-         state,
-         live_searches,
-         shuffle_pids,
-         events,
-         %{frames: rest_frames, ctx: ctx, env: env, on_complete: on_complete}
-       ) do
-    # CR 701.24b: "reveal it, then shuffle and put that card on top."
-    shuffle_events = Enum.map(shuffle_pids, &%Events.ShuffleLibrary{player_id: &1})
-    {s2, shuf_emitted} = EventPipeline.apply_all(state, shuffle_events)
-    {ctx, next_env} = ExecutionContext.after_batch(ctx, env, events, shuf_emitted)
-
-    top_events =
-      Enum.flat_map(live_searches, fn
-        {_pid, []} -> []
-        {pid, oids} -> [%Events.LibraryTopPut{player_id: pid, object_ids: oids}]
-      end)
-
-    VM.apply_and_resume(
-      s2,
-      top_events,
-      rest_frames,
-      ctx,
-      next_env,
-      events ++ shuf_emitted,
-      on_complete
-    )
-  end
-
-  defp finish_search_to_zone(
-         state,
-         live_searches,
-         shuffle_pids,
-         dest,
-         opts,
-         events,
-         %{frames: rest_frames, ctx: ctx, env: env, on_complete: on_complete}
-       ) do
-    move_events =
-      Enum.flat_map(live_searches, fn {pid, oids} ->
-        Enum.map(oids, &build_search_move_event(dest, pid, &1, opts, ctx))
-      end)
-
-    # CR 616.1 / CR 614.12a: a card put onto the battlefield may make an "as enters"
-    # choice or face a replacement choice, so the moves go through the pausable pipeline
-    # with isolated batch events for lexical `:let` and CR 400.7j tracking.
-    EventPipeline.apply_all_with_batch_events(
-      state,
-      move_events,
-      {__MODULE__, :after_search_moves,
-       %{
-         shuffle_pids: shuffle_pids,
-         frames: rest_frames,
-         ctx: ctx,
-         env: env,
-         on_complete: on_complete
-       }},
-      events
-    )
   end
 
   defp build_search_move_event(:hand, pid, oid, _opts, _ctx) do
@@ -1109,7 +824,17 @@ defmodule Preme.Effects.LibraryActions do
       eff = effective_look_top_and_pick_opts(filter_pred, opts)
       shown_events = look_pick_shown_events(state, plans, eff.reveal_all?)
       {after_shown, emitted_shown} = EventPipeline.apply_all(state, shown_events)
-      gather_look_pick_choices(after_shown, plans, [], opts, events ++ emitted_shown, cont)
+      items = Enum.map(plans, &{&1.player_id, &1})
+
+      EachPlayer.start_items(
+        after_shown,
+        EachPlayer.LookTopAndPick,
+        items,
+        %{opts: opts},
+        events ++ emitted_shown,
+        cont,
+        order: :given
+      )
     else
       _ -> VM.resume(state, rest, ctx, env, events, on_complete)
     end
@@ -1213,62 +938,17 @@ defmodule Preme.Effects.LibraryActions do
     %Events.CardsShown{entity_ids: eids, viewers: [pid], reason: :look}
   end
 
-  # Serialized prompt continuation for `:choose_objects` raised by
-  # `run_look_top_and_pick/7`. Validates distinct candidate IDs within `min..max`
-  # and returns `{:error, :invalid_object_choice}` on mismatch.
   @doc false
-  @spec handle_choose_objects(GameState.t(), Prompt.t(), term(), map()) :: term()
-  def handle_choose_objects(
-        %GameState{} = state,
-        %Prompt{player_id: pid, options: %{candidates: candidates, min: min_n, max: max_n}},
-        chosen_ids,
-        %{
-          plan: plan,
-          pending_plans: rest_plans,
-          chosen_picks: chosen_picks,
-          opts: opts,
-          frames: rest_frames,
-          ctx: ctx,
-          env: env,
-          on_complete: on_complete
-        }
-      )
-      when is_list(chosen_ids) do
-    if Prompt.valid_selection?(chosen_ids, candidates, min_n, max_n) do
-      cleared = %{state | pending_prompt: nil}
+  def forced_all_revealed_look_pick?(plan, opts) do
+    eff = effective_look_top_and_pick_opts(:any, opts)
 
-      entry = %{
-        player_id: pid,
-        library_owner_id: Map.get(plan, :library_owner_id, pid),
-        looked: plan.looked,
-        chosen: chosen_ids,
-        rest: plan.looked -- chosen_ids
-      }
-
-      cont = %{frames: rest_frames, ctx: ctx, env: env, on_complete: on_complete}
-      gather_look_pick_choices(cleared, rest_plans, chosen_picks ++ [entry], opts, [], cont)
-    else
-      {:error, :invalid_object_choice}
-    end
+    eff.reveal_all? and not eff.up_to? and plan.min == plan.max and
+      plan.max == length(plan.candidates) and
+      (eff.destination != :library_top or length(plan.candidates) <= 1)
   end
 
-  def handle_choose_objects(_state, _prompt, _answer, _meta),
-    do: {:error, :invalid_object_choice}
-
-  defp gather_look_pick_choices(
-         state,
-         [],
-         chosen_picks,
-         opts,
-         events,
-         %{frames: rest_frames, ctx: ctx, env: env, on_complete: on_complete}
-       ) do
-    live_picks =
-      Enum.filter(chosen_picks, fn pick ->
-        live_player?(state, pick.player_id) and
-          live_player?(state, Map.get(pick, :library_owner_id, pick.player_id))
-      end)
-
+  @doc false
+  def look_pick_finish_result(state, live_picks, opts) do
     eff = effective_look_top_and_pick_opts(:any, opts)
     reveal? = eff.reveal?
     dest = eff.destination
@@ -1277,122 +957,14 @@ defmodule Preme.Effects.LibraryActions do
 
     # CR 701.20a: Reveal any chosen card(s) to all players unless all looked cards were already revealed.
     reveal_events = reveal_library_card_groups(state, Enum.map(live_picks, & &1.chosen), reveal?)
-    {s1, rev_emitted} = EventPipeline.apply_all(state, reveal_events)
-
     move_events = look_pick_chosen_move_events(live_picks, dest, tapped?)
 
     # CR 608.2c / CR 616.1 / CR 303.4f: Put chosen cards into their destination first
     # (pausable for ETB/Aura-attach/replacement choices), then move remaining looked cards
     # in a second batch ("Then put all cards revealed this way ... into your graveyard").
-    EventPipeline.apply_all_with_batch_events(
-      s1,
-      move_events,
-      {__MODULE__, :after_look_pick_chosen_moves,
-       %{
-         live_picks: live_picks,
-         dest: dest,
-         rest_dest: rest_dest,
-         frames: rest_frames,
-         ctx: ctx,
-         env: env,
-         on_complete: on_complete
-       }},
-      events ++ rev_emitted
-    )
-  end
-
-  defp gather_look_pick_choices(
-         state,
-         [plan | rest_plans],
-         chosen_picks,
-         opts,
-         events,
-         %{frames: rest_frames, ctx: ctx, env: env, on_complete: on_complete} = cont
-       ) do
-    pid = plan.player_id
-    lib_owner = Map.get(plan, :library_owner_id, pid)
-
-    cond do
-      not live_player?(state, pid) or not live_player?(state, lib_owner) or plan.looked == [] ->
-        gather_look_pick_choices(state, rest_plans, chosen_picks, opts, events, cont)
-
-      Map.get(plan, :pure_reorder?, false) ->
-        pick = %{
-          player_id: pid,
-          library_owner_id: Map.get(plan, :library_owner_id, pid),
-          looked: plan.looked,
-          chosen: [],
-          rest: plan.looked
-        }
-
-        gather_look_pick_choices(state, rest_plans, chosen_picks ++ [pick], opts, events, cont)
-
-      forced_all_revealed_look_pick?(plan, opts) ->
-        chosen = plan.candidates
-
-        pick = %{
-          player_id: pid,
-          library_owner_id: Map.get(plan, :library_owner_id, pid),
-          looked: plan.looked,
-          chosen: chosen,
-          rest: plan.looked -- chosen
-        }
-
-        gather_look_pick_choices(state, rest_plans, chosen_picks ++ [pick], opts, events, cont)
-
-      true ->
-        player = Map.fetch!(state.players, pid)
-        {prompt_id, state} = GameState.allocate_prompt_id(state)
-
-        eff = effective_look_top_and_pick_opts(:any, opts)
-
-        dest_label =
-          look_pick_destination(eff.destination, Map.get(plan, :library_owner_id, pid), pid)
-
-        prompt = %Prompt{
-          id: prompt_id,
-          player_id: pid,
-          kind: :choose_objects,
-          message:
-            "#{player.name}: Choose #{Descriptions.format_card_range(plan.min, plan.max)} to put #{dest_label}.",
-          options: %{
-            cards: plan.looked,
-            candidates: plan.candidates,
-            min: plan.min,
-            max: plan.max,
-            reason: :look_top_and_pick
-          },
-          continuation:
-            {__MODULE__, :handle_choose_objects,
-             %{
-               plan: plan,
-               pending_plans: rest_plans,
-               chosen_picks: chosen_picks,
-               opts: opts,
-               frames: rest_frames,
-               ctx: ctx,
-               env: env,
-               on_complete: on_complete
-             }},
-          allow_mana_abilities?: false
-        }
-
-        {:awaiting_input, pid, prompt, %{state | priority_player_id: nil, pending_prompt: prompt},
-         events}
-    end
-  end
-
-  defp look_pick_destination(:battlefield, _, _), do: "onto the battlefield"
-  defp look_pick_destination(:library_top, pid, pid), do: "back on top of your library"
-  defp look_pick_destination(:library_top, _, _), do: "back on top of that player's library"
-  defp look_pick_destination(:hand, _, _), do: "into your hand"
-
-  defp forced_all_revealed_look_pick?(plan, opts) do
-    eff = effective_look_top_and_pick_opts(:any, opts)
-
-    eff.reveal_all? and not eff.up_to? and plan.min == plan.max and
-      plan.max == length(plan.candidates) and
-      (eff.destination != :library_top or length(plan.candidates) <= 1)
+    {:pipeline, reveal_events, move_events,
+     {__MODULE__, :after_look_pick_chosen_moves,
+      %{live_picks: live_picks, dest: dest, rest_dest: rest_dest}}}
   end
 
   defp look_pick_chosen_move_events(_live_picks, :library_top, _tapped?), do: []
@@ -1472,14 +1044,16 @@ defmodule Preme.Effects.LibraryActions do
         end)
 
       {s1, top_emitted} = EventPipeline.apply_all(state, top_events)
+      items = Enum.map(order_plans, &{&1.player_id, &1})
 
-      gather_library_order_choices(
+      EachPlayer.start_items(
         s1,
-        order_plans,
-        [],
-        rest_dest,
+        EachPlayer.OrderLibraryCards,
+        items,
+        %{rest_dest: rest_dest},
         events ++ top_emitted,
-        %{frames: rest_frames, ctx: ctx, env: next_env, on_complete: on_complete}
+        %{frames: rest_frames, ctx: ctx, env: next_env, on_complete: on_complete},
+        order: :given
       )
     else
       rest_events =
@@ -1507,145 +1081,6 @@ defmodule Preme.Effects.LibraryActions do
       not MapSet.member?(chosen_set, oid) and
         match?(%GameObject{zone: {:library, ^lib_owner}}, Map.get(state.objects, oid))
     end)
-  end
-
-  defp gather_library_order_choices(
-         state,
-         [],
-         ordered_entries,
-         rest_dest,
-         events,
-         %{frames: rest_frames, ctx: ctx, env: env, on_complete: on_complete}
-       ) do
-    rest_events =
-      Enum.flat_map(ordered_entries, fn %{library_owner_id: lib_owner, ordered: oids} ->
-        if live_player?(state, lib_owner) and oids != [] do
-          build_ordered_library_events(lib_owner, oids, rest_dest)
-        else
-          []
-        end
-      end)
-
-    VM.apply_and_resume(state, rest_events, rest_frames, ctx, env, events, on_complete)
-  end
-
-  defp gather_library_order_choices(
-         state,
-         [%{player_id: pid, library_owner_id: lib_owner, cards: cards} | rest_plans],
-         ordered_entries,
-         rest_dest,
-         events,
-         cont
-       ) do
-    cond do
-      not live_player?(state, pid) or not live_player?(state, lib_owner) or cards == [] ->
-        gather_library_order_choices(state, rest_plans, ordered_entries, rest_dest, events, cont)
-
-      length(cards) == 1 ->
-        entry = %{player_id: pid, library_owner_id: lib_owner, ordered: cards}
-
-        gather_library_order_choices(
-          state,
-          rest_plans,
-          ordered_entries ++ [entry],
-          rest_dest,
-          events,
-          cont
-        )
-
-      true ->
-        player = Map.fetch!(state.players, pid)
-        {prompt_id, state} = GameState.allocate_prompt_id(state)
-
-        where =
-          if rest_dest == :top_any_order,
-            do: "on top of library",
-            else: "on the bottom of library"
-
-        prompt = %Prompt{
-          id: prompt_id,
-          player_id: pid,
-          kind: :order_library_cards,
-          message: "#{player.name}: Order #{length(cards)} cards to put #{where}.",
-          options: %{
-            cards: cards,
-            destination: rest_dest,
-            library_owner_id: lib_owner
-          },
-          continuation:
-            {__MODULE__, :handle_order_library_cards,
-             %{
-               library_owner_id: lib_owner,
-               pending_plans: rest_plans,
-               ordered_entries: ordered_entries,
-               rest_dest: rest_dest,
-               frames: cont.frames,
-               ctx: cont.ctx,
-               env: cont.env,
-               on_complete: cont.on_complete
-             }},
-          allow_mana_abilities?: false
-        }
-
-        {:awaiting_input, pid, prompt, %{state | priority_player_id: nil, pending_prompt: prompt},
-         events}
-    end
-  end
-
-  # Serialized prompt continuation for `:order_library_cards` (CR 401.2,
-  # CR 401.4). Expects an exact permutation of `prompt.options.cards` in
-  # top-to-bottom order; returns `{:error, :invalid_library_order}` otherwise.
-  @doc false
-  @spec handle_order_library_cards(GameState.t(), Prompt.t(), term(), map()) :: term()
-  def handle_order_library_cards(
-        %GameState{} = state,
-        %Prompt{player_id: pid, options: %{cards: expected_cards}},
-        ordered_ids,
-        %{
-          library_owner_id: lib_owner,
-          pending_plans: rest_plans,
-          ordered_entries: ordered_entries,
-          rest_dest: rest_dest,
-          frames: rest_frames,
-          ctx: ctx,
-          env: env,
-          on_complete: on_complete
-        }
-      )
-      when is_list(ordered_ids) do
-    valid? =
-      not List.improper?(ordered_ids) and
-        length(ordered_ids) == length(expected_cards) and
-        length(Enum.uniq(ordered_ids)) == length(expected_cards) and
-        MapSet.new(ordered_ids) == MapSet.new(expected_cards)
-
-    if valid? do
-      cleared = %{state | pending_prompt: nil}
-      entry = %{player_id: pid, library_owner_id: lib_owner, ordered: ordered_ids}
-      cont = %{frames: rest_frames, ctx: ctx, env: env, on_complete: on_complete}
-
-      gather_library_order_choices(
-        cleared,
-        rest_plans,
-        ordered_entries ++ [entry],
-        rest_dest,
-        [],
-        cont
-      )
-    else
-      {:error, :invalid_library_order}
-    end
-  end
-
-  def handle_order_library_cards(_state, _prompt, _answer, _meta),
-    do: {:error, :invalid_library_order}
-
-  defp build_ordered_library_events(lib_owner, ordered_ids, :top_any_order) do
-    [%Events.LibraryTopPut{player_id: lib_owner, object_ids: ordered_ids}]
-  end
-
-  defp build_ordered_library_events(lib_owner, ordered_ids, :bottom_any_order) do
-    [%Events.LibraryBottomPut{player_id: lib_owner, object_ids: ordered_ids, random?: false}]
   end
 
   defp look_pick_top_events(:library_top, live_picks) do
@@ -2473,59 +1908,6 @@ defmodule Preme.Effects.LibraryActions do
   @doc false
   @spec determinize_prompt(GameState.t(), Prompt.t(), map()) ::
           {:ok, Prompt.t()} | {:error, :batched_private_choices | :incompatible_checkpoint}
-  def determinize_prompt(
-        _state,
-        %Prompt{
-          options: %{library: lib, candidates: cands} = opts,
-          continuation:
-            {__MODULE__, :handle_search_library, %{pending_plans: [], chosen_searches: []}}
-        } = p,
-        _m
-      ) do
-    {:ok, %{p | options: %{opts | library: Enum.sort(lib), candidates: Enum.sort(cands)}}}
-  end
-
-  def determinize_prompt(
-        _state,
-        %Prompt{continuation: {__MODULE__, :handle_search_library, %{}}},
-        _m
-      ),
-      do: {:error, :batched_private_choices}
-
-  def determinize_prompt(
-        _state,
-        %Prompt{
-          continuation:
-            {__MODULE__, :handle_choose_objects, %{pending_plans: [], chosen_picks: []}}
-        } = p,
-        _m
-      ),
-      do: {:ok, p}
-
-  def determinize_prompt(
-        _state,
-        %Prompt{continuation: {__MODULE__, :handle_choose_objects, %{}}},
-        _m
-      ),
-      do: {:error, :batched_private_choices}
-
-  def determinize_prompt(
-        _state,
-        %Prompt{
-          continuation:
-            {__MODULE__, :handle_order_library_cards, %{pending_plans: [], ordered_entries: []}}
-        } = p,
-        _m
-      ),
-      do: {:ok, p}
-
-  def determinize_prompt(
-        _state,
-        %Prompt{continuation: {__MODULE__, :handle_order_library_cards, %{}}},
-        _m
-      ),
-      do: {:error, :batched_private_choices}
-
   def determinize_prompt(
         _state,
         %Prompt{

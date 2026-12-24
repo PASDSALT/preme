@@ -1474,14 +1474,12 @@ defmodule Preme.Templates.ManifestGaps do
        collect_fun_opt_reads(la, [
          "run_look_top_and_pick/7",
          "build_look_pick_plan/8",
-         "gather_look_pick_choices/6",
          "effective_look_top_and_pick_opts/2"
        ]), extract_validator_opt_keys(vc, "validate_look_top_and_pick_opts/4"),
        extract_loader_opt_keys(lc, "decode_look_pick_opts/1", nil)},
       {"search_library", "Preme.Effects.LibraryActions",
        collect_fun_opt_reads(la, [
          "run_search_library/6",
-         "gather_search_choices/7",
          "build_search_move_event/5",
          "effective_search_library_opts/2"
        ]), extract_validator_opt_keys(vc, "validate_search_library_opts/4"),

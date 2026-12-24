@@ -132,7 +132,6 @@ defmodule Preme.Effects.VM do
       :eval_copy_spell_count,
       :dispatch_play_permission,
       :prompt_cast_from_exile,
-      :gather_choose_and_move_choices,
       :move_objects_to_battlefield,
       :register_granted_play_permission,
       :effective_create_token_opts,
@@ -143,7 +142,6 @@ defmodule Preme.Effects.VM do
       :effective_add_mana_opts
     ]
 
-  alias Preme.Projection.Descriptions
   alias Preme.Prompt
   alias Preme.Prompt.PaymentResume
   alias Preme.ReplacementEffect
@@ -535,43 +533,6 @@ defmodule Preme.Effects.VM do
     Departure.play(state, prompt, meta)
   end
 
-  defp refresh_after_departure(
-         state,
-         prompt,
-         :handle_choose_and_move,
-         departed,
-         %{
-           remaining_pids: _,
-           from_zone: _,
-           pred: _,
-           dest: _,
-           opts: _,
-           acc_oids: _,
-           frames: _,
-           ctx: _,
-           env: _,
-           on_complete: _
-         } = meta
-       ) do
-    pids = Departure.remaining(state, meta.remaining_pids, departed)
-
-    ids =
-      Movement.choose_and_move_candidates(
-        state,
-        prompt.player_id,
-        meta.from_zone,
-        meta.pred,
-        meta.opts,
-        meta.ctx,
-        meta.env
-      )
-
-    eff = effective_choose_and_move_opts(meta.opts)
-    maximum = Movement.resolve_choose_max(eff.max, length(ids))
-    suffix = if ids != [] and maximum != 0, do: move_reason_suffix(eff.prompt_reason, meta.dest)
-    Departure.move(state, prompt, meta, pids, ids, {min(eff.min, maximum), maximum, suffix})
-  end
-
   defp refresh_after_departure(state, prompt, fun, departed, %{branch_acc: _} = meta)
        when fun in [:handle_optional_sacrifice_cost, :handle_optional_discard_cost] do
     Departure.optional_objects(state, prompt, meta, departed)
@@ -606,40 +567,6 @@ defmodule Preme.Effects.VM do
       )
 
     Departure.named_cost(prompt, meta, branch, legal)
-  end
-
-  defp refresh_after_departure(
-         state,
-         prompt,
-         :handle_optional_named_move,
-         departed,
-         %{
-           object_id: _,
-           from_zone: _,
-           pred: _,
-           dest: _,
-           opts: _,
-           remaining_pids: _,
-           acc_oids: _,
-           frames: _,
-           ctx: _,
-           env: _,
-           on_complete: _
-         } = meta
-       ) do
-    pids = Departure.remaining(state, meta.remaining_pids, departed)
-
-    legal =
-      named_move_still_legal?(
-        state,
-        prompt.player_id,
-        meta.object_id,
-        {meta.from_zone, meta.pred, meta.dest, meta.opts},
-        meta.ctx,
-        meta.env
-      )
-
-    Departure.named_move(prompt, meta, pids, legal)
   end
 
   defp refresh_after_departure(state, prompt, fun, departed, %{alternatives: alternatives} = meta)
@@ -793,17 +720,6 @@ defmodule Preme.Effects.VM do
       branch.paid_pids,
       [pid | branch.unpaid_pids],
       branch.payment_events,
-      events,
-      departure_context(meta)
-    )
-  end
-
-  defp resume_departure(state, meta, events, {:move, pids}) do
-    gather_choose_and_move_choices(
-      state,
-      pids,
-      {meta.from_zone, meta.pred, meta.dest, meta.opts},
-      meta.acc_oids,
       events,
       departure_context(meta)
     )
@@ -3901,11 +3817,11 @@ defmodule Preme.Effects.VM do
     pids = Eval.resolve_live_players_apnap(state, player_subj, ctx, env)
     cont = %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
 
-    gather_choose_and_move_choices(
+    EachPlayer.start(
       state,
+      EachPlayer.ChooseAndMove,
       pids,
-      {from_zone, pred, dest, opts},
-      [],
+      %{from_zone: from_zone, pred: pred, dest: dest, opts: opts},
       events,
       cont
     )
@@ -6156,380 +6072,6 @@ defmodule Preme.Effects.VM do
     step(state, [next_frame | rest], ctx, env, events, on_complete)
   end
 
-  defp gather_choose_and_move_choices(
-         state,
-         [],
-         {_from_zone, _pred, :battlefield, opts},
-         acc_oids,
-         events,
-         %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
-       ) do
-    move_objects_to_battlefield(state, acc_oids, opts, rest, ctx, env, events, on_complete)
-  end
-
-  defp gather_choose_and_move_choices(
-         state,
-         [],
-         {_from_zone, _pred, dest, opts},
-         acc_oids,
-         events,
-         %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
-       ) do
-    # A top-first answer is applied from the bottom up, since each move prepends.
-    ordered = if dest == :library, do: Enum.reverse(acc_oids), else: acc_oids
-    move_events = ZoneMove.chosen(state, ordered, dest, opts)
-    apply_and_step(state, move_events, rest, ctx, env, events, on_complete)
-  end
-
-  defp gather_choose_and_move_choices(
-         state,
-         [pid | more_pids],
-         {from_zone, pred, dest, opts} = spec,
-         acc_oids,
-         events,
-         %{ctx: ctx, env: env} = cont
-       ) do
-    if ExecutionContext.live_player?(state, pid) do
-      candidates =
-        Movement.choose_and_move_candidates(state, pid, from_zone, pred, opts, ctx, env)
-
-      eff = effective_choose_and_move_opts(opts)
-      declared_min = eff.min
-      declared_max = eff.max
-      eff_max = Movement.resolve_choose_max(declared_max, length(candidates))
-      min_n = min(declared_min, eff_max)
-      reason = eff.prompt_reason
-      named? = Predicate.names_single_object?(pred)
-
-      plan = %{
-        spec: spec,
-        from_zone: from_zone,
-        pred: pred,
-        dest: dest,
-        opts: opts,
-        reason: reason,
-        more_pids: more_pids,
-        acc_oids: acc_oids,
-        events: events,
-        cont: cont
-      }
-
-      cond do
-        candidates == [] or eff_max == 0 ->
-          # CR 608.2d: a named-object optional move whose object is absent or unmovable
-          # offers only "no" — record the auto-decline so `may: false` can settle against it.
-          settle_unavailable_move(state, pid, named?, declared_min, plan)
-
-        named? ->
-          route_named_move(state, pid, candidates, declared_min, min_n, eff_max, plan)
-
-        true ->
-          prompt_choose_and_move(state, pid, min_n, eff_max, candidates, plan)
-      end
-    else
-      gather_choose_and_move_choices(state, more_pids, spec, acc_oids, events, cont)
-    end
-  end
-
-  # CR 603.5 / CR 608.2d: A predicate naming a single object routes to `:confirm_may`
-  # when optional (`declared_min == 0`) or skips prompting when mandatory (`1..1`);
-  # any other shape keeps the ordinary `:choose_objects` pick prompt.
-  defp route_named_move(state, pid, candidates, declared_min, min_n, eff_max, plan) do
-    cond do
-      declared_min == 0 ->
-        # "you may move this" names the object, so the player answers `may` (a yes/no
-        # question), not a redundant one-object pick.
-        prompt_optional_named_move(state, pid, hd(candidates), plan)
-
-      min_n == 1 and eff_max == 1 ->
-        # A named-object move with a mandatory single object needs no pick prompt.
-        %{spec: spec, more_pids: more_pids, acc_oids: acc_oids, events: events, cont: cont} = plan
-
-        gather_choose_and_move_choices(
-          state,
-          more_pids,
-          spec,
-          [{pid, hd(candidates)} | acc_oids],
-          events,
-          cont
-        )
-
-      true ->
-        prompt_choose_and_move(state, pid, min_n, eff_max, candidates, plan)
-    end
-  end
-
-  # CR 608.2d: the only legal answer to an optional move of an absent or unmovable named
-  # object is "no" — record the auto-decline; a filter-picking move simply skips the player.
-  defp settle_unavailable_move(state, pid, true, 0, plan) do
-    %{spec: spec, more_pids: more_pids, acc_oids: acc_oids, events: events, cont: cont} = plan
-    declined_ev = %Events.OptionalActionDeclined{player_id: pid, action: :move_zone}
-
-    gather_choose_and_move_choices(
-      state,
-      more_pids,
-      spec,
-      acc_oids,
-      events ++ [declined_ev],
-      cont
-    )
-  end
-
-  defp settle_unavailable_move(state, _pid, _named?, _min, plan) do
-    %{spec: spec, more_pids: more_pids, acc_oids: acc_oids, events: events, cont: cont} = plan
-    gather_choose_and_move_choices(state, more_pids, spec, acc_oids, events, cont)
-  end
-
-  defp prompt_choose_and_move(state, pid, min_n, eff_max, candidates, plan) do
-    %{
-      from_zone: from_zone,
-      pred: pred,
-      dest: dest,
-      opts: opts,
-      reason: reason,
-      more_pids: more_pids,
-      acc_oids: acc_oids,
-      cont: %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
-    } = plan
-
-    player = Map.fetch!(state.players, pid)
-    {prompt_id, state} = GameState.allocate_prompt_id(state)
-
-    suffix = move_reason_suffix(reason, dest)
-
-    prompt = %Prompt{
-      id: prompt_id,
-      player_id: pid,
-      kind: :choose_objects,
-      message:
-        "#{player.name}: Choose #{Descriptions.format_card_range(min_n, eff_max)}#{suffix}.",
-      allow_mana_abilities?: false,
-      options: %{
-        reason: reason,
-        min: min_n,
-        max: eff_max,
-        candidates: candidates,
-        destination: dest,
-        source_entity_id: Map.get(ctx, :source_entity_id)
-      },
-      continuation:
-        {__MODULE__, :handle_choose_and_move,
-         %{
-           candidates: candidates,
-           min: min_n,
-           max: eff_max,
-           remaining_pids: more_pids,
-           from_zone: from_zone,
-           pred: pred,
-           dest: dest,
-           opts: opts,
-           acc_oids: acc_oids,
-           frames: rest,
-           ctx: ctx,
-           env: env,
-           on_complete: on_complete
-         }}
-    }
-
-    {:awaiting_input, pid, prompt, %{state | priority_player_id: nil, pending_prompt: prompt},
-     plan[:events]}
-  end
-
-  # CR 603.5 / CR 608.2d / CR 708.2: Prompt `:confirm_may` for an optional move of a
-  # single named object; keep the object ID in the continuation and refer only to "it"
-  # in the prompt message so face-down card identities are never leaked.
-  defp prompt_optional_named_move(state, pid, only_oid, plan) do
-    %{
-      from_zone: from_zone,
-      pred: pred,
-      dest: dest,
-      opts: opts,
-      reason: reason,
-      more_pids: more_pids,
-      acc_oids: acc_oids,
-      events: events,
-      cont: %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
-    } = plan
-
-    if OptionalAction.may_move_object_legal?(state, only_oid, dest, opts, ctx) do
-      player = Map.fetch!(state.players, pid)
-      {prompt_id, state} = GameState.allocate_prompt_id(state)
-
-      prompt = %Prompt{
-        id: prompt_id,
-        player_id: pid,
-        kind: :confirm_may,
-        message: "#{player.name}: Choose whether to #{named_move_verb(reason)} it.",
-        allow_mana_abilities?: false,
-        options: %{
-          action: :move_zone,
-          object_id: only_oid,
-          source_entity_id: Map.get(ctx, :source_entity_id)
-        },
-        continuation:
-          {__MODULE__, :handle_optional_named_move,
-           %{
-             object_id: only_oid,
-             from_zone: from_zone,
-             pred: pred,
-             dest: dest,
-             opts: opts,
-             remaining_pids: more_pids,
-             acc_oids: acc_oids,
-             frames: rest,
-             ctx: ctx,
-             env: env,
-             on_complete: on_complete
-           }}
-      }
-
-      {:awaiting_input, pid, prompt, %{state | priority_player_id: nil, pending_prompt: prompt},
-       events}
-    else
-      declined_ev = %Events.OptionalActionDeclined{player_id: pid, action: :move_zone}
-
-      gather_choose_and_move_choices(
-        state,
-        more_pids,
-        {from_zone, pred, dest, opts},
-        acc_oids,
-        events ++ [declined_ev],
-        plan[:cont]
-      )
-    end
-  end
-
-  defp named_move_verb(:return), do: "return"
-  defp named_move_verb(_reason), do: "move"
-
-  # CR 608.2d: re-verify at answer time that the named object is still a legal candidate of
-  # the move — still in the source zone, still matching the text's predicate, still controlled
-  # by the answering player (CR 701.21a / CR 800.4a can end control or attachments) — and
-  # still movable to the destination. `OptionalAction.may_move_object_legal?/5` alone checks neither the
-  # predicate nor controller (the Validator forbids `:from` in `:choose_and_move` opts).
-  defp named_move_still_legal?(state, pid, oid, {from_zone, pred, dest, opts}, ctx, env) do
-    oid in Movement.choose_and_move_candidates(state, pid, from_zone, pred, opts, ctx, env) and
-      OptionalAction.may_move_object_legal?(state, oid, dest, opts, ctx)
-  end
-
-  # Serialized `:confirm_may` continuation for an optional move of a single named
-  # object (CR 603.5 / CR 608.2c–d). Accepts only `true` / `false`; re-verifies
-  # legality on `true` and appends to the APNAP move batch before continuing.
-  @doc false
-  @spec handle_optional_named_move(GameState.t(), Prompt.t(), term(), map()) :: result()
-  def handle_optional_named_move(
-        %GameState{} = state,
-        %Prompt{player_id: pid},
-        true,
-        %{
-          object_id: oid,
-          from_zone: from_zone,
-          pred: pred,
-          dest: dest,
-          opts: opts,
-          remaining_pids: more_pids,
-          acc_oids: acc_oids,
-          frames: rest,
-          ctx: ctx,
-          env: env,
-          on_complete: on_complete
-        }
-      ) do
-    if named_move_still_legal?(state, pid, oid, {from_zone, pred, dest, opts}, ctx, env) do
-      cleared = %{state | pending_prompt: nil}
-
-      gather_choose_and_move_choices(
-        cleared,
-        more_pids,
-        {from_zone, pred, dest, opts},
-        [{pid, oid} | acc_oids],
-        [],
-        %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
-      )
-    else
-      {:error, :illegal_may_choice}
-    end
-  end
-
-  def handle_optional_named_move(
-        %GameState{} = state,
-        %Prompt{player_id: _pid},
-        false,
-        %{
-          from_zone: from_zone,
-          pred: pred,
-          dest: dest,
-          opts: opts,
-          remaining_pids: more_pids,
-          acc_oids: acc_oids,
-          frames: rest,
-          ctx: ctx,
-          env: env,
-          on_complete: on_complete
-        }
-      ) do
-    gather_choose_and_move_choices(
-      %{state | pending_prompt: nil},
-      more_pids,
-      {from_zone, pred, dest, opts},
-      acc_oids,
-      [],
-      %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
-    )
-  end
-
-  def handle_optional_named_move(_state, _prompt, _answer, _meta),
-    do: {:error, :invalid_may_choice}
-
-  defp move_reason_suffix(_, :library), do: " to put on top of your library, top card first"
-  defp move_reason_suffix(:return, _), do: " to return"
-  defp move_reason_suffix(:choose, _), do: ""
-
-  # Serialized `:choose_objects` continuation for `{:choose_and_move, ...}`
-  # (CR 608.2d / CR 101.4). Validates selection bounds and advances APNAP gathering.
-  @doc false
-  def handle_choose_and_move(
-        %GameState{} = state,
-        %Prompt{player_id: chooser_pid},
-        chosen_ids,
-        %{
-          candidates: candidates,
-          min: min_n,
-          max: max_n,
-          remaining_pids: more_pids,
-          from_zone: from_zone,
-          pred: pred,
-          dest: dest,
-          opts: opts,
-          acc_oids: acc_oids,
-          frames: rest,
-          ctx: ctx,
-          env: env,
-          on_complete: on_complete
-        }
-      )
-      when is_list(chosen_ids) do
-    if Prompt.valid_selection?(chosen_ids, candidates, min_n, max_n) do
-      cleared = %{state | pending_prompt: nil}
-      chosen_entries = Enum.map(chosen_ids, &{chooser_pid, &1})
-      cont = %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
-
-      gather_choose_and_move_choices(
-        cleared,
-        more_pids,
-        {from_zone, pred, dest, opts},
-        acc_oids ++ chosen_entries,
-        [],
-        cont
-      )
-    else
-      {:error, :invalid_object_choice}
-    end
-  end
-
-  def handle_choose_and_move(_state, _prompt, _answer, _meta),
-    do: {:error, :invalid_object_choice}
-
   defp validate_optional_x_mana_payment(pool, resolved_mana, allocation) do
     cond do
       ManaCost.zero?(resolved_mana) and allocation == %{} ->
@@ -8135,7 +7677,8 @@ defmodule Preme.Effects.VM do
 
   # Shared CR 110.2a / CR 303.4f–g battlefield entry helper for `:move_zone` and
   # `:choose_and_move` when moving cards onto `:battlefield` without casting.
-  defp move_objects_to_battlefield(state, oids, opts, rest, ctx, env, events, on_complete) do
+  @doc false
+  def battlefield_move_events(state, oids, opts, ctx, env) do
     eff = effective_move_zone_opts(:battlefield, opts)
 
     entry_spec = %{
@@ -8147,7 +7690,11 @@ defmodule Preme.Effects.VM do
       entering_effects: build_entering_effects(state, eff.effects, ctx, env)
     }
 
-    moves = ZoneMove.battlefield(state, oids, entry_spec)
+    ZoneMove.battlefield(state, oids, entry_spec)
+  end
+
+  defp move_objects_to_battlefield(state, oids, opts, rest, ctx, env, events, on_complete) do
+    moves = battlefield_move_events(state, oids, opts, ctx, env)
 
     # CR 303.4f–g / CR 614.12 / CR 616.1: Stage 1 Replacements handles Aura attachment
     # and all entering replacement effects uniformly (including `entering_effects`).
@@ -9403,24 +8950,6 @@ defmodule Preme.Effects.VM do
   def determinize_prompt(state, %Prompt{continuation: {__MODULE__, :handle_scry, _}} = p, m) do
     LibraryChoice.resample(state, p, m)
   end
-
-  def determinize_prompt(
-        _state,
-        %Prompt{
-          continuation: {__MODULE__, fun, %{remaining_pids: [], acc_oids: []}}
-        } = p,
-        _m
-      )
-      when fun in [:handle_choose_and_move, :handle_optional_named_move],
-      do: {:ok, p}
-
-  def determinize_prompt(
-        _state,
-        %Prompt{continuation: {__MODULE__, fun, %{}}},
-        _m
-      )
-      when fun in [:handle_choose_and_move, :handle_optional_named_move],
-      do: {:error, :batched_private_choices}
 
   def determinize_prompt(
         _state,

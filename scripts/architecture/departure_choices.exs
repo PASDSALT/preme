@@ -58,17 +58,18 @@ rows =
        }},
       {VM, :handle_choose_attach_host,
        %{src_oids: Enum.take(oids, 1), candidates: Enum.drop(oids, 1)}},
-      {VM, :handle_choose_and_move,
+      {EachPlayer, :handle_answer,
        %{
-         remaining_pids: [:bob],
-         from_zone: :battlefield,
-         pred: :any,
-         dest: :hand,
-         opts: %{min: 1, max: 2},
-         acc_oids: [],
-         min: 1,
-         max: 2,
-         candidates: oids
+         question: EachPlayer.ChooseAndMove,
+         current: {:alice, nil},
+         waiting: [{:bob, nil}],
+         answers: [],
+         params: %{
+           from_zone: :battlefield,
+           pred: :any,
+           dest: :hand,
+           opts: %{min: 1, max: 2}
+         }
        }},
       {VM, :handle_scry, %{pending_players: [], chosen_scries: []}},
       {VM, :handle_choose_mana, %{}}

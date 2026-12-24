@@ -20,7 +20,6 @@ defmodule Preme.Effects.Departure do
   alias Preme.Events
   alias Preme.GameObject
   alias Preme.Player
-  alias Preme.Projection.Descriptions
 
   @doc """
   Decides how `Preme.Effects.VM` should advance when `pid` (the owner of the pending prompt)
@@ -63,10 +62,6 @@ defmodule Preme.Effects.Departure do
 
   defp skip(_, :handle_scry, %{pending_players: pids, chosen_scries: choices}),
     do: {:scry, pids, choices}
-
-  # A chooser who left never explicitly declined a named move.
-  defp skip(_, fun, %{remaining_pids: pids, from_zone: _, pred: _, dest: _, opts: _, acc_oids: _})
-       when fun in [:handle_optional_named_move, :handle_choose_and_move], do: {:move, pids}
 
   defp skip(_, :handle_owner_library_position, %{remaining_items: items, chosen: chosen}),
     do: {:position, items, chosen}
@@ -164,32 +159,6 @@ defmodule Preme.Effects.Departure do
   end
 
   @doc """
-  Refreshes a choose-and-move prompt with surviving `ids` and recalculated
-  `{minimum, maximum, suffix}`, or skips to `{:move, pids}` when nothing can be moved.
-  """
-  def move(state, prompt, meta, pids, ids, {minimum, maximum, suffix}) do
-    if ids == [] or maximum == 0 do
-      {:move, pids}
-    else
-      player = Map.fetch!(state.players, prompt.player_id)
-
-      prompt = %{
-        prompt
-        | message:
-            "#{player.name}: Choose #{Descriptions.format_card_range(minimum, maximum)}#{suffix}."
-      }
-
-      updated = %{meta | candidates: ids, min: minimum, max: maximum, remaining_pids: pids}
-
-      refresh(prompt, updated, %{
-        min: minimum,
-        max: maximum,
-        candidates: ids
-      })
-    end
-  end
-
-  @doc """
   Removes `departed` and any non-live players from `branch.more_pids` and appends them to
   `branch.unpaid_pids` so branch settlement treats them as unpaid (CR 800.4f).
   """
@@ -255,15 +224,6 @@ defmodule Preme.Effects.Departure do
 
   def named_cost(prompt, meta, branch, false),
     do: {:declined, meta.kind, {:unpaid, prompt.player_id, branch}}
-
-  @doc """
-  Refreshes an optional named-move prompt when still legal (`true`), or returns
-  `{:declined, :move_zone, {:move, pids}}` when no longer possible (`false`).
-  """
-  def named_move(prompt, meta, pids, true),
-    do: {:refresh, prompt, %{meta | remaining_pids: pids}}
-
-  def named_move(_prompt, _meta, pids, false), do: {:declined, :move_zone, {:move, pids}}
 
   defp candidate_field(%{kind: :discard}), do: :hand
   defp candidate_field(_), do: :candidates

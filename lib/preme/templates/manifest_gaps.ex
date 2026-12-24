@@ -1547,7 +1547,6 @@ defmodule Preme.Templates.ManifestGaps do
        extract_loader_opt_keys(lc, "decode_op_ir/1", "\"cast_from_objects\"")},
       {"choose_and_move", "Preme.Effects.VM",
        collect_fun_opt_reads(vm, [
-         "gather_choose_and_move_choices/6",
          "excluded_entities_from_opts/3",
          "effective_choose_and_move_opts/1"
        ]), extract_validator_opt_keys(vc, "validate_choose_and_move_opts/4"),

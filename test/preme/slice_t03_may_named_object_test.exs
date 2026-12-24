@@ -14,6 +14,7 @@ defmodule Preme.SliceT03MayNamedObjectTest do
   use ExUnit.Case, async: true
 
   alias Preme.CardStore
+  alias Preme.Effects.EachPlayer
   alias Preme.Effects.VM
   alias Preme.Engine
   alias Preme.Events
@@ -540,18 +541,18 @@ defmodule Preme.SliceT03MayNamedObjectTest do
       assert pr.options.object_id == cub_oid
       assert pr.message =~ "return it"
 
-      {VM, :handle_optional_named_move, meta} = pr.continuation
+      {EachPlayer, :handle_answer, meta} = pr.continuation
 
-      assert {:ok, state_true, _events} = VM.handle_optional_named_move(state1, pr, true, meta)
+      assert {:ok, state_true, _events} = EachPlayer.handle_answer(state1, pr, true, meta)
       assert zone_of_entity(state_true, labels["cub"]) == {:hand, :alice}
 
       assert {:awaiting_input, :alice, %Prompt{kind: :confirm_may} = pr2, state2, []} =
                VM.run(state, effect, ctx)
 
-      {VM, :handle_optional_named_move, meta2} = pr2.continuation
+      {EachPlayer, :handle_answer, meta2} = pr2.continuation
 
       assert {:ok, state_false, events_false} =
-               VM.handle_optional_named_move(state2, pr2, false, meta2)
+               EachPlayer.handle_answer(state2, pr2, false, meta2)
 
       assert zone_of(state_false, cub_oid) == :battlefield
       assert events_false == []
@@ -564,7 +565,7 @@ defmodule Preme.SliceT03MayNamedObjectTest do
                VM.run(state, effect, absent)
 
       # A non-boolean answer is refused.
-      assert {:error, :invalid_may_choice} = VM.handle_optional_named_move(state, pr, [], meta)
+      assert {:error, :invalid_may_choice} = EachPlayer.handle_answer(state, pr, [], meta)
     end
   end
 
@@ -721,13 +722,13 @@ defmodule Preme.SliceT03MayNamedObjectTest do
       assert {:awaiting_input, :alice, %Prompt{kind: :confirm_may} = pr, _state1, []} =
                VM.run(state, effect, ctx_for(cub_oid))
 
-      {VM, :handle_optional_named_move, meta} = pr.continuation
+      {EachPlayer, :handle_answer, meta} = pr.continuation
 
       # Control changed between the prompt and the answer (CR 701.21a / CR 800.4a): the
       # object is no longer a candidate of Alice's move, so "yes" is illegal (CR 608.2d).
       stolen = put_in(state.objects[cub_oid].controller_id, :bob)
 
-      assert {:error, :illegal_may_choice} = VM.handle_optional_named_move(stolen, pr, true, meta)
+      assert {:error, :illegal_may_choice} = EachPlayer.handle_answer(stolen, pr, true, meta)
     end
 
     test "a queued payer who concedes is unpaid; a non-payer-bound if_not_paid still runs", %{
@@ -826,27 +827,27 @@ defmodule Preme.SliceT03MayNamedObjectTest do
       assert {:awaiting_input, :alice, %Prompt{kind: :confirm_may}, paused, []} =
                VM.run(state, effect, ctx_for(cub_oid))
 
-      {VM, :handle_optional_named_move, meta} = paused.pending_prompt.continuation
-      meta_with_queued = %{meta | remaining_pids: [:carol]}
+      {EachPlayer, :handle_answer, meta} = paused.pending_prompt.continuation
+      meta_with_queued = %{meta | waiting: [{:carol, nil}]}
 
       prompt = %{
         paused.pending_prompt
-        | continuation: {VM, :handle_optional_named_move, meta_with_queued}
+        | continuation: {EachPlayer, :handle_answer, meta_with_queued}
       }
 
       carol_lost = put_in(paused.players[:carol].lost?, true)
 
       assert {:awaiting_input, :alice, updated, _state, []} =
-               VM.handle_other_player_departed(
+               EachPlayer.handle_other_player_departed(
                  carol_lost,
                  prompt,
-                 :handle_optional_named_move,
+                 :handle_answer,
                  {:carol, meta_with_queued},
                  []
                )
 
-      {VM, :handle_optional_named_move, meta2} = updated.continuation
-      assert meta2.remaining_pids == []
+      {EachPlayer, :handle_answer, meta2} = updated.continuation
+      assert meta2.waiting == []
     end
 
     test "another player conceding auto-declines a :may option whose named object leaves the game",
@@ -1052,10 +1053,10 @@ defmodule Preme.SliceT03MayNamedObjectTest do
                VM.handle_confirm_may(state1, pr1, true, meta1)
 
       assert state2.players[:alice].life == 21
-      assert {VM, :handle_optional_named_move, meta2} = pr2.continuation
+      assert {EachPlayer, :handle_answer, meta2} = pr2.continuation
 
       assert {:ok, state_declined, _events2} =
-               VM.handle_optional_named_move(state2, pr2, false, meta2)
+               EachPlayer.handle_answer(state2, pr2, false, meta2)
 
       assert state_declined.pending_prompt == nil
       assert zone_of_entity(state_declined, labels["cub"]) == :battlefield
@@ -1276,7 +1277,7 @@ defmodule Preme.SliceT03MayNamedObjectTest do
       assert %Prompt{
                kind: :confirm_may,
                player_id: :alice,
-               continuation: {VM, :handle_optional_named_move, _meta}
+               continuation: {EachPlayer, :handle_answer, %{question: EachPlayer.ChooseAndMove}}
              } = restored.pending_prompt
 
       assert {:ok, resumed, _events} =

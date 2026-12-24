@@ -659,7 +659,7 @@ defmodule Preme.Batch9Test do
         player_id: :alice,
         kind: :choose_objects,
         message: "Choose",
-        continuation: {Preme.Effects.VM, :handle_choose_and_move, %{}},
+        continuation: {Preme.Effects.EachPlayer, :handle_answer, %{}},
         options: %{candidates: [cub_oid], min: 0, max: 1, reason: :return, source_entity_id: 77}
       }
 

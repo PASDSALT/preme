@@ -2,7 +2,11 @@ defmodule Preme.DepartureTest do
   use ExUnit.Case, async: true
   alias Preme.CardStore
   alias Preme.Effects.Departure
+  alias Preme.Effects.EachPlayer
+  alias Preme.Effects.EachPlayer.ChooseAndMove
+  alias Preme.Events
   alias Preme.Oracle.Setup
+  alias Preme.Prompt
 
   test "departed and already lost queued payers are appended in original order" do
     empty = %{"filler" => 0}
@@ -18,6 +22,11 @@ defmodule Preme.DepartureTest do
   end
 
   test "an interrupted payer is unpaid while a departed optional mover produces no decline event" do
+    empty = %{"filler" => 0}
+
+    {:ok, state, _} =
+      Setup.build(%{"setup" => %{"alice" => empty, "bob" => empty}}, CardStore.new([]))
+
     meta = %{frames: [], ctx: %{}, env: %{}, on_complete: nil}
     branch = %{paid_pids: [], unpaid_pids: [], payment_events: []}
 
@@ -28,21 +37,29 @@ defmodule Preme.DepartureTest do
                Map.put(meta, :branch_acc, branch)
              )
 
-    move =
+    move_meta =
       Map.merge(meta, %{
-        remaining_pids: [:bob],
-        from_zone: :battlefield,
-        pred: :any,
-        dest: :hand,
-        opts: %{},
-        acc_oids: []
+        question: ChooseAndMove,
+        current: {:alice, nil},
+        waiting: [],
+        answers: [],
+        params: %{from_zone: :battlefield, pred: :self, dest: :hand, opts: %{min: 0, max: 1}}
       })
 
-    assert {:move, [:bob]} = Departure.owner(:alice, :handle_optional_named_move, move)
+    prompt = %Prompt{
+      id: 1,
+      player_id: :alice,
+      kind: :confirm_may,
+      message: "Choose",
+      options: %{action: :move_zone, object_id: 1},
+      continuation: {EachPlayer, :handle_answer, move_meta}
+    }
 
-    assert {:declined, :move_zone, {:move, [:bob]}} =
-             Departure.named_move(nil, move, [:bob], false)
+    alice_lost = put_in(state.players.alice.lost?, true)
 
-    assert :fallback = Departure.owner(:alice, :handle_optional_named_move, %{})
+    assert {:ok, _final, events} =
+             EachPlayer.handle_player_departed(alice_lost, prompt, :handle_answer, move_meta, [])
+
+    refute Enum.any?(events, &match?(%Events.OptionalActionDeclined{}, &1))
   end
 end

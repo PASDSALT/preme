@@ -1145,7 +1145,7 @@ defmodule Preme.GameStartTest do
 
       assert st_keep_done.pending_prompt == nil
 
-      # 3d: :handle_choose_and_move prunes departed player from remaining_pids and refreshes candidates
+      # 3d: ChooseAndMove prunes departed player from waiting and refreshes candidates
       assert {:awaiting_input, :alice, %Prompt{kind: :choose_objects} = p_move, st_move, _} =
                VM.run(
                  state,
@@ -1159,8 +1159,8 @@ defmodule Preme.GameStartTest do
               st_move_after, _} =
                Engine.handle_action(st_move, :bob, :concede)
 
-      {VM, :handle_choose_and_move, move_meta} = p_move_refreshed.continuation
-      refute :bob in move_meta.remaining_pids
+      {Preme.Effects.EachPlayer, :handle_answer, move_meta} = p_move_refreshed.continuation
+      refute Enum.any?(move_meta.waiting, fn {pid, _} -> pid == :bob end)
       assert p_move_refreshed.options.candidates == p_move.options.candidates
 
       assert {:ok, st_move_done, _} =

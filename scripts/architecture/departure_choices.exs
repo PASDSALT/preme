@@ -41,13 +41,13 @@ rows =
          answers: [],
          params: %{pred: :any, max: 2}
        }},
-      {VM, :handle_choose_keep_per_type,
+      {EachPlayer, :handle_answer,
        %{
-         remaining_players: [:bob],
-         sac_oids: [],
-         types: [],
-         candidates_by_type: %{},
-         all_controlled: oids
+         question: EachPlayer.KeepPerType,
+         current: {:alice, nil},
+         waiting: [{:bob, nil}],
+         answers: [],
+         params: %{allowed_types: [:artifact, :creature, :enchantment, :land, :planeswalker]}
        }},
       {VM, :handle_choose_objects_to_play,
        %{

@@ -2,8 +2,7 @@ defmodule Preme.TVChoicesTest do
   use ExUnit.Case, async: true
 
   import Preme.Test.Vintage, only: [checked_action: 3, entry: 1, single_event!: 2]
-  alias Preme.{Characteristics, Engine, Events, GameState, ManaPool, PaymentPlanner, Projection}
-  alias Preme.Effects.VM
+  alias Preme.{Characteristics, Engine, Events, ManaPool, PaymentPlanner, Projection}
   alias Preme.Playtest.Policy.Heuristic
 
   @jace "Jace, the Mind Sculptor"
@@ -52,31 +51,6 @@ defmodule Preme.TVChoicesTest do
       {out, _} = advance(state, {:respond, answer})
       assert MapSet.new(out.zones.battlefield) == MapSet.new(Map.values(answer))
     end
-  end
-
-  test "a legacy keep prompt retains the all-types rule for the following player" do
-    state = setup_game(%{battlefield: ["Plains"]}, %{battlefield: [walker(3)]})
-    [land, planeswalker] = state.zones.battlefield
-
-    assert {:awaiting_input, :a, prompt, pending, _} =
-             VM.run(
-               state,
-               {:choose_keep_per_type_and_sacrifice, :each_player},
-               %{controller_id: :a},
-               {Preme.Turn, :grant_priority_with_sba, :a}
-             )
-
-    {m, f, meta} = prompt.continuation
-
-    legacy =
-      put_in(
-        pending.pending_prompt.continuation,
-        {m, f, Map.drop(meta, [:allowed_types, :previous_choices])}
-      )
-
-    {:ok, restored} = GameState.from_binary(GameState.to_binary(legacy))
-    {:awaiting_input, :b, second, _, _} = checked_action(restored, :a, {:respond, %{land: land}})
-    assert second.options.candidates_by_type == %{planeswalker: [planeswalker]}
   end
 
   test "Cataclysm gathers both decisions before sacrificing, and excludes planeswalkers" do

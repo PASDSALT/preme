@@ -361,14 +361,15 @@ defmodule Preme.EngineApiTest do
     ctx = %{controller_id: :alice, source_object_id: source}
     body = %{targets: [], effect: {:change_life, :gain, :controller, 1}}
 
-    for {handler, op} <- [
-          {:handle_may_pay_cost,
+    for {expected_mod, expected_fun, op} <- [
+          {VM, :handle_may_pay_cost,
            {:may_pay_cost, :each_player, [{:mana, %{X: 1}}, {:pay_life, 2}],
             {:reflexive_trigger, body}}},
-          {:handle_choose_keep_per_type, {:choose_keep_per_type_and_sacrifice, :each_player}}
+          {Preme.Effects.EachPlayer, :handle_answer,
+           {:choose_keep_per_type_and_sacrifice, :each_player}}
         ] do
       assert {:awaiting_input, :alice, prompt, next, _} = VM.run(state, op, ctx)
-      assert {VM, ^handler, _} = prompt.continuation
+      assert {^expected_mod, ^expected_fun, _} = prompt.continuation
       assert {:error, :batched_private_choices} = Determinize.sample(next, :alice, 41)
     end
   end
@@ -397,7 +398,8 @@ defmodule Preme.EngineApiTest do
     answer = Map.new(p.options.candidates_by_type, fn {type, [oid | _]} -> {type, oid} end)
     {:awaiting_input, :bob, p, last, _} = Engine.handle_action(first, :alice, {:respond, answer})
 
-    assert {VM, :handle_choose_keep_per_type, %{remaining_players: [], sac_oids: [_]}} =
+    assert {Preme.Effects.EachPlayer, :handle_answer,
+            %{question: Preme.Effects.EachPlayer.KeepPerType, waiting: [], answers: [_]}} =
              p.continuation
 
     assert {:error, :batched_private_choices} = Determinize.sample(last, :bob, 41)

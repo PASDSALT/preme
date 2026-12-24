@@ -71,9 +71,6 @@ defmodule Preme.Effects.Departure do
   defp skip(_, :handle_owner_library_position, %{remaining_items: items, chosen: chosen}),
     do: {:position, items, chosen}
 
-  defp skip(_, :handle_choose_keep_per_type, %{remaining_players: pids, sac_oids: pairs}),
-    do: {:keep_types, pids, pairs}
-
   defp skip(_, fun, %{pending_players: pids, default_action: _, alternatives: _, decisions: _})
        when fun in [:handle_unless_option, :handle_unless_objects], do: {:unless, pids}
 
@@ -163,39 +160,6 @@ defmodule Preme.Effects.Departure do
         max: count,
         candidates: ids
       })
-    end
-  end
-
-  @doc """
-  Refreshes a keep-one-per-type sacrifice prompt from `{controlled, by_type, types}`.
-
-  Skips directly to `{:keep_types, pids, sac_oids}` when the player controls no permanents or
-  when no types can be kept (adding all controlled permanents to `sac_oids`).
-  """
-  def keep_types(prompt, meta, pids, {controlled, by_type, types}) do
-    all = Enum.map(controlled, &elem(&1, 0))
-
-    cond do
-      controlled == [] ->
-        {:keep_types, pids, meta.sac_oids}
-
-      types == [] ->
-        {:keep_types, pids, meta.sac_oids ++ Enum.map(all, &{prompt.player_id, &1})}
-
-      true ->
-        updated = %{
-          meta
-          | types: types,
-            candidates_by_type: by_type,
-            all_controlled: all,
-            remaining_players: pids
-        }
-
-        refresh(prompt, updated, %{
-          types: types,
-          candidates_by_type: by_type,
-          all_controlled: all
-        })
     end
   end
 

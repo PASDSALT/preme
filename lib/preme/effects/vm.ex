@@ -538,21 +538,6 @@ defmodule Preme.Effects.VM do
   defp refresh_after_departure(
          state,
          prompt,
-         :handle_choose_keep_per_type,
-         departed,
-         %{remaining_players: _, sac_oids: _, frames: _, ctx: _, env: _, on_complete: _} = meta
-       ) do
-    meta = keep_defaults(meta)
-    pids = Departure.remaining(state, meta.remaining_players, departed)
-    controlled = ObjectChoices.controlled_permanents_with_chars(state, prompt.player_id)
-    by_type = candidates_by_permanent_type(controlled, meta.allowed_types)
-    types = Enum.filter(meta.allowed_types, &Map.has_key?(by_type, &1))
-    Departure.keep_types(prompt, meta, pids, {controlled, by_type, types})
-  end
-
-  defp refresh_after_departure(
-         state,
-         prompt,
          :handle_choose_and_move,
          departed,
          %{
@@ -848,10 +833,6 @@ defmodule Preme.Effects.VM do
       events,
       meta.on_complete
     )
-  end
-
-  defp resume_departure(state, meta, events, {:keep_types, pids, pairs}) do
-    gather_keep_per_type_choices(state, pids, pairs, events, keep_defaults(meta))
   end
 
   defp resume_departure(state, meta, events, {:unless, pids}) do
@@ -4198,17 +4179,16 @@ defmodule Preme.Effects.VM do
          on_complete
        ) do
     pids = Eval.resolve_live_players_apnap(state, player_subj, ctx, env)
+    cont = %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
 
-    cont = %{
-      frames: rest,
-      ctx: ctx,
-      env: env,
-      on_complete: on_complete,
-      allowed_types: allowed_types,
-      previous_choices: %{}
-    }
-
-    gather_keep_per_type_choices(state, pids, [], events, cont)
+    EachPlayer.start(
+      state,
+      EachPlayer.KeepPerType,
+      pids,
+      %{allowed_types: allowed_types},
+      events,
+      cont
+    )
   end
 
   # CR 702.35a: Madness trigger resolution — always offer :choose_cast_from_exile while
@@ -8350,157 +8330,6 @@ defmodule Preme.Effects.VM do
     )
   end
 
-  # Old saves used all permanent types and did not display prior choices.
-  defp keep_defaults(meta) do
-    meta
-    |> Map.put_new(:allowed_types, @keep_permanent_types)
-    |> Map.put_new(:previous_choices, %{})
-  end
-
-  defp gather_keep_per_type_choices(state, [], sac_pairs, events, cont) do
-    %{frames: rest, ctx: ctx, env: env, on_complete: on_complete} = cont
-    chars_map = Characteristics.all(state)
-
-    sac_events =
-      sac_pairs
-      |> Enum.flat_map(fn {pid, oid} ->
-        with true <- ExecutionContext.live_player?(state, pid),
-             %GameObject{zone: :battlefield, owner_id: owner_id} <- Map.get(state.objects, oid),
-             %Characteristics{controller_id: ^pid} <- Map.get(chars_map, oid) do
-          [
-            %Events.MoveZone{
-              object_id: oid,
-              to: {:graveyard, owner_id},
-              controller_id: owner_id,
-              reason: :sacrifice,
-              position: :top
-            }
-          ]
-        else
-          _ ->
-            []
-        end
-      end)
-      |> Enum.uniq_by(& &1.object_id)
-
-    apply_and_step(state, sac_events, rest, ctx, env, events, on_complete)
-  end
-
-  defp gather_keep_per_type_choices(state, [pid | more], sac_pairs, events, cont) do
-    controlled =
-      if ExecutionContext.live_player?(state, pid),
-        do: ObjectChoices.controlled_permanents_with_chars(state, pid),
-        else: []
-
-    all = Enum.map(controlled, &elem(&1, 0))
-    by_type = candidates_by_permanent_type(controlled, cont.allowed_types)
-    types = Enum.filter(cont.allowed_types, &Map.has_key?(by_type, &1))
-
-    if types == [] do
-      next_sacs = sac_pairs ++ Enum.map(all, &{pid, &1})
-      gather_keep_per_type_choices(state, more, next_sacs, events, cont)
-    else
-      prompt_keep_per_type(state, pid, {types, by_type, all}, more, sac_pairs, events, cont)
-    end
-  end
-
-  defp candidates_by_permanent_type(controlled, allowed_types) do
-    Enum.reduce(allowed_types, %{}, fn ptype, acc ->
-      matching = for {oid, %Characteristics{types: types}} <- controlled, ptype in types, do: oid
-      if matching == [], do: acc, else: Map.put(acc, ptype, matching)
-    end)
-  end
-
-  defp prompt_keep_per_type(
-         state,
-         pid,
-         {types, candidates_by_type, all_controlled},
-         more_pids,
-         sac_oids,
-         events,
-         %{ctx: ctx} = cont
-       ) do
-    player = Map.fetch!(state.players, pid)
-    {prompt_id, state} = GameState.allocate_prompt_id(state)
-    src_oid = Map.get(ctx, :source_object_id)
-
-    prompt = %Prompt{
-      id: prompt_id,
-      player_id: pid,
-      kind: :choose_keep_per_type,
-      message: "#{player.name}: Choose a permanent you control of each listed type to keep.",
-      allow_mana_abilities?: false,
-      options: %{
-        types: types,
-        candidates_by_type: candidates_by_type,
-        all_controlled: all_controlled,
-        # CR 101.4b: later players know the earlier public choices.
-        previous_choices: cont.previous_choices,
-        source_object_id: src_oid,
-        source_entity_id: ExecutionContext.resolve_source_entity_id(state, src_oid, ctx)
-      },
-      continuation:
-        {__MODULE__, :handle_choose_keep_per_type,
-         Map.merge(cont, %{
-           types: types,
-           candidates_by_type: candidates_by_type,
-           all_controlled: all_controlled,
-           remaining_players: more_pids,
-           sac_oids: sac_oids
-         })}
-    }
-
-    {:awaiting_input, pid, prompt, %{state | priority_player_id: nil, pending_prompt: prompt},
-     events}
-  end
-
-  # Serialized `:choose_keep_per_type` continuation (CR 101.4 / CR 101.4b).
-  # Validates one candidate per listed permanent type, records unchosen permanents
-  # for simultaneous sacrifice, and exposes prior choices to subsequent players.
-  @doc false
-  def handle_choose_keep_per_type(
-        %GameState{} = state,
-        %Prompt{player_id: pid},
-        answer,
-        %{
-          types: types,
-          candidates_by_type: candidates_by_type,
-          all_controlled: all_controlled,
-          remaining_players: more_pids,
-          sac_oids: sac_pairs
-        } = meta
-      )
-      when is_map(answer) and not is_struct(answer) do
-    meta = keep_defaults(meta)
-    expected_keys = MapSet.new(types)
-    actual_keys = MapSet.new(Map.keys(answer))
-
-    valid? =
-      expected_keys == actual_keys and
-        Enum.all?(types, fn ptype ->
-          oid = Map.get(answer, ptype)
-          is_integer(oid) and oid in Map.fetch!(candidates_by_type, ptype)
-        end)
-
-    if valid? do
-      kept = MapSet.new(Map.values(answer))
-      to_sac = Enum.reject(all_controlled, &MapSet.member?(kept, &1))
-
-      gather_keep_per_type_choices(
-        %{state | pending_prompt: nil},
-        more_pids,
-        sac_pairs ++ Enum.map(to_sac, &{pid, &1}),
-        [],
-        %{meta | previous_choices: Map.put(meta.previous_choices, pid, answer)}
-      )
-    else
-      {:error, :invalid_keep_per_type_choice}
-    end
-  end
-
-  def handle_choose_keep_per_type(_state, _prompt, _answer, _meta),
-    do: {:error, :invalid_keep_per_type_choice}
-
   defp non_reversible_vm_events?(events), do: Events.non_reversible?(events)
 
   @doc """
@@ -9668,23 +9497,6 @@ defmodule Preme.Effects.VM do
   def determinize_prompt(
         _state,
         %Prompt{continuation: {__MODULE__, :handle_owner_library_position, %{}}},
-        _m
-      ),
-      do: {:error, :batched_private_choices}
-
-  def determinize_prompt(
-        _state,
-        %Prompt{
-          continuation:
-            {__MODULE__, :handle_choose_keep_per_type, %{remaining_players: [], sac_oids: []}}
-        } = p,
-        _m
-      ),
-      do: {:ok, p}
-
-  def determinize_prompt(
-        _state,
-        %Prompt{continuation: {__MODULE__, :handle_choose_keep_per_type, %{}}},
         _m
       ),
       do: {:error, :batched_private_choices}

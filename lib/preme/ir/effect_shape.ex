@@ -367,7 +367,7 @@ defmodule Preme.IR.EffectShape do
        kind: :action_wrapper,
        counts_as_action?: true,
        player_policy: :none,
-       propagates_player_binding?: false,
+       propagates_player_binding?: true,
        introduces_object?: false,
        optional_legality: :always_possible,
        origin: :validated,

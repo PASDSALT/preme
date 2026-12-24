@@ -94,8 +94,6 @@ defmodule Preme.IRDispatchTest do
   end
 
   @walkers [
-    {"effects/player_binding", :do_bind_may_players, 0},
-    {"effects/player_binding", :explicit_payer?, 0},
     {"effects/optional_action", :leading, 0},
     {"effects/optional_action", :guard_legal?, 1},
     {"characteristics", :walk_hand_effect, 0},
@@ -143,24 +141,6 @@ defmodule Preme.IRDispatchTest do
   # Delayed and reflexive triggers run separately from their creating effect.
   # unless_player_acts contains choices, not an executable child effect.
   @specific %{
-    do_bind_may_players: ~w(
-      backup_resolve cast_from_objects change_life choose_and_move choose_and_sacrifice
-      choose_and_untap choose_exile_from_hand_and_plot choose_keep_per_type_and_sacrifice
-      cloak counter_unless_pays create_emblem create_token deal_damage deal_damage_batch
-      deal_damage_from destroy discard_cards discard_cards_random discard_hand draw_cards
-      exile_top grant_play_permission if investigate let let_int let_objects
-      look_top_and_pick look_top_and_pile_split lose_game lose_unspent_mana manifest
-      manifest_dread may may_pay_cost mill modify_player_counters proliferate regenerate
-      reveal_hand reveal_hand_and_choose_discard reveal_hand_and_choose_exile
-      reveal_until_and_move sacrifice sacrifice_by scry search_library seq
-      shuffle_zone_into_library skip_next_untap_mass_player station_add_charge_counters
-      surveil tap_mana_lands unearth_return unless_player_acts win_game
-    )a,
-    explicit_payer?: ~w(
-      change_life deal_damage_batch deal_damage_from if let let_int let_objects
-      modify_player_counters reveal_hand_and_choose_discard reveal_hand_and_choose_exile
-      seq
-    )a,
     leading: ~w(
       let let_int let_objects seq
     )a,

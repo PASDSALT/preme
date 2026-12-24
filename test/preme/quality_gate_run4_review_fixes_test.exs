@@ -309,10 +309,10 @@ defmodule Preme.QualityGateRun4ReviewFixesTest do
 
       ctx = %{controller_id: "alice", source_object_id: 1}
 
-      {:awaiting_input, "alice", %Prompt{continuation: {VM, fun, cont}} = prompt, state, []} =
+      {:awaiting_input, "alice", %Prompt{continuation: {mod, fun, cont}} = prompt, state, []} =
         VM.run(state, op, ctx)
 
-      assert {:ok, state2, events} = apply(VM, fun, [state, prompt, [bear_oid], cont])
+      assert {:ok, state2, events} = apply(mod, fun, [state, prompt, [bear_oid], cont])
       assert Enum.any?(events, &match?(%Events.MoveZone{to: :battlefield}, &1))
       assert length(state2.zones.battlefield) == 1
     end

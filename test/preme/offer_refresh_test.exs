@@ -33,11 +33,11 @@ defmodule Preme.OfferRefreshTest do
         assert {:awaiting_input, :a, prompt, pending, []} =
                  VM.run(state, op, %{controller_id: :a})
 
-        {VM, fun, meta} = prompt.continuation
+        {mod, fun, meta} = prompt.continuation
         departed = put_in(pending.players.c.lost?, true)
 
         assert {:awaiting_input, :a, ^prompt, %{pending_prompt: ^prompt}, []} =
-                 VM.handle_other_player_departed(departed, prompt, fun, {:c, meta}, [])
+                 mod.handle_other_player_departed(departed, prompt, fun, {:c, meta}, [])
       end
     end
   end

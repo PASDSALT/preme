@@ -535,4 +535,121 @@ defmodule Preme.OracleAdapterTest do
                store
              )
   end
+
+  test "lacks_ability checks own, granted, intrinsic, crew, and copy-added activated abilities",
+       %{
+         store: store
+       } do
+    pass_scen = %{
+      "id" => "lacks-ability-pass",
+      "setup" => %{
+        "alice" => %{
+          "battlefield" => [
+            %{"aspirant" => "Blood Aspirant"},
+            %{"surgeons" => "Wire Surgeons"},
+            %{"sink" => "Snowfield Sinkhole"}
+          ],
+          "graveyard" => [%{"cub" => "Bear Cub"}]
+        }
+      },
+      "steps" => [
+        %{
+          "expect" => %{
+            "aspirant" => %{"lacks_ability" => [%{"line" => 1}]},
+            "cub" => %{"lacks_ability" => [%{"line" => 2, "from" => "surgeons"}]},
+            "sink" => %{"lacks_ability" => [%{"line" => 1, "ability" => 3}]}
+          }
+        }
+      ]
+    }
+
+    assert %{status: :pass} = Runner.run_scenario(pass_scen, "test.yaml", store)
+
+    for {label, setup_entry, entry} <- [
+          {"aspirant", %{"aspirant" => "Blood Aspirant"}, %{"line" => 2}},
+          {"caravan", %{"caravan" => "Cultivator's Caravan"}, %{"line" => 2}},
+          {"plains", %{"plains" => "Plains"}, %{"line" => 1}},
+          {"sink", %{"sink" => "Snowfield Sinkhole"}, %{"line" => 1, "ability" => 2}}
+        ] do
+      fail_scen = %{
+        "id" => "lacks-ability-present-#{label}",
+        "setup" => %{"alice" => %{"battlefield" => [setup_entry]}},
+        "steps" => [%{"expect" => %{label => %{"lacks_ability" => [entry]}}}]
+      }
+
+      assert %{status: :fail, reason: reason} = Runner.run_scenario(fail_scen, "test.yaml", store)
+      assert reason =~ "unexpectedly has activated ability"
+    end
+
+    active_grant_fail = %{
+      "id" => "lacks-ability-active-grant",
+      "setup" => %{
+        "alice" => %{
+          "battlefield" => [%{"surgeons" => "Wire Surgeons"}],
+          "graveyard" => [%{"mascot" => "Three Tree Mascot"}]
+        }
+      },
+      "steps" => [
+        %{
+          "expect" => %{
+            "mascot" => %{"lacks_ability" => [%{"line" => 2, "from" => "surgeons"}]}
+          }
+        }
+      ]
+    }
+
+    assert %{status: :fail, reason: grant_reason} =
+             Runner.run_scenario(active_grant_fail, "test.yaml", store)
+
+    assert grant_reason =~ "unexpectedly has activated ability"
+
+    copy_added_fail = %{
+      "id" => "lacks-ability-copy-added",
+      "setup" => %{
+        "alice" => %{
+          "battlefield" => [%{"elves" => "Llanowar Elves"}, %{"card" => "Island", "count" => 4}],
+          "hand" => [%{"effigy" => "Machine God's Effigy"}]
+        }
+      },
+      "steps" => [
+        %{"cast" => %{"card" => "effigy"}},
+        %{"pass_until" => "stack_empty", "choices" => %{"alice" => %{"choose" => ["elves"]}}},
+        %{"expect" => %{"effigy" => %{"lacks_ability" => [%{"line" => 2}]}}}
+      ]
+    }
+
+    assert %{status: :fail, reason: copy_reason} =
+             Runner.run_scenario(copy_added_fail, "test.yaml", store)
+
+    assert copy_reason =~ "unexpectedly has activated ability"
+
+    for bad_val <- [
+          [],
+          [%{"line" => 0}],
+          [%{"line" => 1, "ability" => 0}],
+          [%{"line" => 1, "from" => "alice"}],
+          [%{"line" => 1, "extra" => true}]
+        ] do
+      blocked_scen = %{
+        "id" => "lacks-ability-blocked",
+        "setup" => %{"alice" => %{"battlefield" => [%{"c" => "Bear Cub"}]}},
+        "steps" => [%{"expect" => %{"c" => %{"lacks_ability" => bad_val}}}]
+      }
+
+      assert %{status: :blocked} = Runner.run_scenario(blocked_scen, "test.yaml", store)
+    end
+
+    unknown_from = %{
+      "id" => "lacks-ability-unknown-from",
+      "setup" => %{"alice" => %{"battlefield" => [%{"c" => "Bear Cub"}]}},
+      "steps" => [
+        %{"expect" => %{"c" => %{"lacks_ability" => [%{"line" => 1, "from" => "ghost"}]}}}
+      ]
+    }
+
+    assert %{status: :fail, reason: unk_reason} =
+             Runner.run_scenario(unknown_from, "test.yaml", store)
+
+    assert unk_reason =~ "unknown from label"
+  end
 end

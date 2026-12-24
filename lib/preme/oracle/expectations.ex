@@ -639,6 +639,27 @@ defmodule Preme.Oracle.Expectations do
     end
   end
 
+  defp check_object_key(
+         _state,
+         _view,
+         label,
+         obj,
+         "lacks_ability",
+         [_ | _] = specs,
+         labels,
+         _shown_to
+       ) do
+    Enum.reduce_while(specs, :ok, fn spec, :ok ->
+      case check_lacks_ability_entry(label, obj, spec, labels) do
+        :ok -> {:cont, :ok}
+        {:fail, _} = f -> {:halt, f}
+      end
+    end)
+  end
+
+  defp check_object_key(_state, _view, label, _obj, "lacks_ability", other, _labels, _shown_to),
+    do: {:fail, "#{label}.lacks_ability: expected a non-empty list, got #{inspect(other)}"}
+
   defp check_object_key(_state, _view, label, obj, "attached_to", nil, _labels, _shown_to) do
     if is_nil(obj.attached_to), do: :ok, else: {:fail, "#{label}.attached_to: expected nil"}
   end
@@ -819,6 +840,74 @@ defmodule Preme.Oracle.Expectations do
       nil -> revealed_by_stack_ability_in_projection?(view, proj, obj)
       projected -> projected_object_face_visible?(obj, projected, proj.viewer_id)
     end
+  end
+
+  defp check_lacks_ability_entry(label, obj, %{"line" => line} = spec, labels)
+       when is_integer(line) and line >= 1 do
+    ability_idx = Map.get(spec, "ability", 1)
+
+    with {:ok, from_eid} <- fetch_lacks_ability_from(label, spec["from"], labels) do
+      matching =
+        Enum.filter(
+          scenario_abilities(obj.abilities, from_eid),
+          &(&1.kind == :activated and ability_matches_line?(&1, line, from_eid))
+        )
+
+      case Enum.at(matching, ability_idx - 1) do
+        nil ->
+          :ok
+
+        %{id: ab_id} ->
+          {:fail,
+           "#{label}.lacks_ability: unexpectedly has activated ability #{inspect(ab_id)} matching #{inspect(spec)}"}
+      end
+    end
+  end
+
+  defp check_lacks_ability_entry(label, _obj, spec, _labels),
+    do: {:fail, "#{label}.lacks_ability: invalid entry #{inspect(spec)}"}
+
+  defp fetch_lacks_ability_from(_label, nil, _labels), do: {:ok, nil}
+
+  defp fetch_lacks_ability_from(label, from_lbl, labels) when is_binary(from_lbl) do
+    case Map.fetch(labels, from_lbl) do
+      {:ok, eid} -> {:ok, eid}
+      :error -> {:fail, "#{label}.lacks_ability: unknown from label #{inspect(from_lbl)}"}
+    end
+  end
+
+  defp fetch_lacks_ability_from(label, other, _labels),
+    do: {:fail, "#{label}.lacks_ability: invalid from label #{inspect(other)}"}
+
+  # Same line numbering as StepExecutor.find_object_ability_id/4, including CR 707.9a
+  # copy-added abilities and CR 305.6 intrinsic land mana abilities.
+  defp scenario_abilities(abilities, eid) when not is_nil(eid), do: abilities
+
+  defp scenario_abilities(abilities, nil) do
+    {numbered, _} =
+      Enum.map_reduce(abilities, 0, fn ab, last ->
+        cond do
+          Map.get(ab, :copy_added?, false) ->
+            {ab |> Map.delete(:from_entity_id) |> Map.put(:line, last + 1), last + 1}
+
+          is_nil(Map.get(ab, :from_entity_id)) ->
+            {ab, max(last, Map.get(ab, :line) || 0)}
+
+          true ->
+            {ab, last}
+        end
+      end)
+
+    numbered
+  end
+
+  defp ability_matches_line?(ab, line, nil) do
+    is_nil(Map.get(ab, :from_entity_id)) and Map.get(ab, :line) == line
+  end
+
+  defp ability_matches_line?(ab, line, from_eid) do
+    Map.get(ab, :from_entity_id) == from_eid and
+      Map.get(ab, :from_line, Map.get(ab, :line)) == line
   end
 
   defp all_projected_objects(proj) do

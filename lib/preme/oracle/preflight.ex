@@ -39,8 +39,9 @@ defmodule Preme.Oracle.Preflight do
   @supported_player_expect_keys ~w(life counters mana_pool hand library graveyard exile battlefield emblems)
   @supported_zone_expect_keys ~w(count includes excludes top bottom tokens)
   @supported_object_expect_keys ~w(zone owner controller tapped counters power toughness damage
-                                   has lacks attached_to types supertypes subtypes colors token
+                                   has lacks lacks_ability attached_to types supertypes subtypes colors token
                                    name mana_value visible_to shown_to face_down phased_out)
+  @supported_lacks_ability_keys ~w(line from ability)
 
   @doc """
   Validates a parsed `scenario` map against `store` and optional `token_index`.
@@ -1413,13 +1414,52 @@ defmodule Preme.Oracle.Preflight do
       not valid_optional_name_expect?(ospec) ->
         {:blocked, "unsupported name expect value: #{inspect(ospec["name"])}"}
 
-      is_map(ospec["subtypes"]) ->
-        check_subtypes_expect_map(ospec["subtypes"])
-
       true ->
-        :ok
+        with :ok <- check_optional_subtypes_expect(ospec),
+             :ok <- check_optional_lacks_ability_expect(ospec) do
+          :ok
+        end
     end
   end
+
+  defp check_optional_subtypes_expect(%{"subtypes" => sub}) when is_map(sub),
+    do: check_subtypes_expect_map(sub)
+
+  defp check_optional_subtypes_expect(_), do: :ok
+
+  defp check_optional_lacks_ability_expect(%{"lacks_ability" => [_ | _] = entries}) do
+    Enum.reduce_while(entries, :ok, fn entry, :ok ->
+      case check_lacks_ability_entry(entry) do
+        :ok -> {:cont, :ok}
+        {:blocked, _} = b -> {:halt, b}
+      end
+    end)
+  end
+
+  defp check_optional_lacks_ability_expect(%{"lacks_ability" => other}),
+    do: {:blocked, "unsupported lacks_ability expect value: #{inspect(other)}"}
+
+  defp check_optional_lacks_ability_expect(_), do: :ok
+
+  defp check_lacks_ability_entry(entry) when is_map(entry) do
+    with :ok <- check_known_keys(entry, @supported_lacks_ability_keys, "lacks_ability"),
+         :ok <- check_positive_int(entry["line"], "lacks_ability.line"),
+         :ok <- check_optional_positive_int(entry, "ability", "lacks_ability.ability") do
+      check_optional_lacks_ability_from(entry)
+    end
+  end
+
+  defp check_lacks_ability_entry(other),
+    do: {:blocked, "unsupported lacks_ability entry: #{inspect(other)}"}
+
+  defp check_optional_lacks_ability_from(%{"from" => from})
+       when is_binary(from) and from != "" and from not in @players,
+       do: :ok
+
+  defp check_optional_lacks_ability_from(%{"from" => other}),
+    do: {:blocked, "unsupported lacks_ability.from value: #{inspect(other)}"}
+
+  defp check_optional_lacks_ability_from(_), do: :ok
 
   defp valid_optional_boolean?(map, key) do
     case Map.fetch(map, key) do

@@ -565,8 +565,7 @@ defmodule Preme.Effects.EachPlayer do
   end
 
   defp check_unremapped_simulation(prompt, waiting, answers, question, params) do
-    other_waiting? = Enum.any?(waiting, fn {p, _} -> p != prompt.player_id end)
-    hidden_waiting? = other_waiting? and not question.public?(:pending, params)
+    hidden_waiting? = waiting != [] and not question.public?(:pending, params)
 
     auto_hidden_answer? =
       Enum.any?(answers, fn entry ->

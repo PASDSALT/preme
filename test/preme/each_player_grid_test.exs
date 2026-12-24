@@ -1598,5 +1598,213 @@ defmodule Preme.EachPlayerGridTest do
                  bob_hand_card => bob_top_card
                })
     end
+
+    test "one chooser privately picking across two opponent libraries refuses simulation at both stages" do
+      s0 = three_player_state(:alice)
+
+      op =
+        {:look_top_and_pick, :controller, 2, {:type, :creature},
+         %{
+           library_owner: :each_opponent,
+           max: 1,
+           up_to?: true,
+           reveal_all?: false,
+           destination: :hand,
+           rest_destination: :graveyard
+         }}
+
+      {:awaiting_input, :alice, p1, s1, _} = start_op(s0, op)
+
+      assert {EachPlayer, :handle_answer, %{question: EachPlayer.LookTopAndPick}} =
+               p1.continuation
+
+      # Stage 0: Alice holds Bob's prompt while Carol's private top cards wait for Alice.
+      for seed <- 1..25 do
+        assert {:error, :batched_private_choices} = Determinize.sample(s1, :alice, seed)
+      end
+
+      # Stage 1: After Alice answers Bob, Alice holds Carol's prompt with a private answer recorded.
+      {:awaiting_input, :alice, _p2, s2, _} =
+        Engine.handle_action(s1, :alice, {:respond, p1.id, [hd(p1.options.candidates)]})
+
+      for seed <- 1..10 do
+        assert {:error, :batched_private_choices} = Determinize.sample(s2, :alice, seed)
+      end
+    end
+
+    test "one chooser privately ordering across two opponent libraries refuses simulation at both stages" do
+      s0 = three_player_state(:alice)
+
+      op =
+        {:look_top_and_pick, :controller, 2, {:type, :creature},
+         %{
+           library_owner: :each_opponent,
+           max: 0,
+           up_to?: true,
+           reveal_all?: false,
+           destination: :hand,
+           rest_destination: :bottom_any_order
+         }}
+
+      {:awaiting_input, :alice, p1, s1, _} = start_op(s0, op)
+      assert p1.kind == :order_library_cards
+
+      assert {EachPlayer, :handle_answer, %{question: EachPlayer.OrderLibraryCards}} =
+               p1.continuation
+
+      # Stage 0: Alice holds Bob's ordering prompt while Carol's private order plan waits for Alice.
+      for seed <- 1..25 do
+        assert {:error, :batched_private_choices} = Determinize.sample(s1, :alice, seed)
+      end
+
+      # Stage 1: After Alice orders Bob's cards, Alice holds Carol's ordering prompt.
+      {:awaiting_input, :alice, _p2, s2, _} =
+        Engine.handle_action(s1, :alice, {:respond, p1.id, Enum.reverse(p1.options.cards)})
+
+      for seed <- 1..10 do
+        assert {:error, :batched_private_choices} = Determinize.sample(s2, :alice, seed)
+      end
+    end
+
+    test "one chooser publicly picking across two opponent libraries and single-library private controls still simulate cleanly" do
+      s0 = four_card_library_state()
+
+      public_op =
+        {:look_top_and_pick, :controller, 2, {:type, :creature},
+         %{
+           library_owner: :each_opponent,
+           max: 1,
+           up_to?: true,
+           reveal_all?: true,
+           destination: :hand,
+           rest_destination: :graveyard
+         }}
+
+      {:awaiting_input, :alice, p1, s1, _} = start_op(s0, public_op)
+      bob_top = Enum.take(Zones.ids(s1, {:library, :bob}), 2)
+      carol_top = Enum.take(Zones.ids(s1, {:library, :carol}), 2)
+      [b_pick, b_rest] = bob_top
+      [c_pick, c_rest] = carol_top
+      b_pick_entity = s1.objects[b_pick].entity_id
+      b_rest_entity = s1.objects[b_rest].entity_id
+      c_pick_entity = s1.objects[c_pick].entity_id
+      c_rest_entity = s1.objects[c_rest].entity_id
+
+      {:awaiting_input, :alice, _p2, s2, _} =
+        Engine.handle_action(s1, :alice, {:respond, p1.id, [b_pick]})
+
+      # Stage 0 (public pick control): both opponent libraries keep top 2 intact; unrelated hidden slots remain exchangeable.
+      stage0_hidden =
+        for seed <- 1..25 do
+          {:ok, sampled} = Determinize.sample(s1, :alice, seed)
+          assert Enum.take(Zones.ids(sampled, {:library, :bob}), 2) == bob_top
+          assert Enum.take(Zones.ids(sampled, {:library, :carol}), 2) == carol_top
+          assert sampled.pending_prompt.options.cards == bob_top
+
+          {:awaiting_input, :alice, next_p, next_s, _} =
+            Engine.handle_action(sampled, :alice, {:respond, sampled.pending_prompt.id, [b_pick]})
+
+          assert next_p.options.cards == carol_top
+          assert next_p.options.candidates == carol_top
+          refute Enum.any?(next_p.options.cards, &(&1 in Zones.ids(sampled, {:hand, :carol})))
+          assert next_p.options.earlier_choices == [%{player_id: :alice, choice: [b_pick]}]
+
+          assert {:ok, done, _} =
+                   Engine.handle_action(next_s, :alice, {:respond, next_p.id, [c_pick]})
+
+          assert done.pending_prompt == nil
+          # CR 400.3: A card moving to hand goes to its owner's hand.
+          assert b_pick_entity in zone_entities(done, {:hand, :bob})
+          assert c_pick_entity in zone_entities(done, {:hand, :carol})
+          assert b_rest_entity in zone_entities(done, {:graveyard, :bob})
+          assert c_rest_entity in zone_entities(done, {:graveyard, :carol})
+          assert length(Zones.ids(done, {:hand, :alice})) == 2
+          assert length(Zones.ids(done, {:hand, :bob})) == 3
+          assert length(Zones.ids(done, {:hand, :carol})) == 3
+          assert length(Zones.ids(done, {:library, :bob})) == 2
+          assert length(Zones.ids(done, {:library, :carol})) == 2
+
+          %{
+            alice_lib: Zones.ids(sampled, {:library, :alice}),
+            bob_hidden:
+              Zones.ids(sampled, {:hand, :bob}) ++
+                Enum.drop(Zones.ids(sampled, {:library, :bob}), 2),
+            carol_hidden:
+              Zones.ids(sampled, {:hand, :carol}) ++
+                Enum.drop(Zones.ids(sampled, {:library, :carol}), 2)
+          }
+        end
+
+      for key <- [:alice_lib, :bob_hidden, :carol_hidden] do
+        assert length(stage0_hidden |> Enum.map(& &1[key]) |> Enum.uniq()) > 1
+      end
+
+      # Stage 1 (public pick control after Bob pick): Bob's chosen/unpicked top cards stay in Bob's library.
+      for seed <- 1..25 do
+        {:ok, sampled} = Determinize.sample(s2, :alice, seed)
+        assert Enum.take(Zones.ids(sampled, {:library, :bob}), 2) == bob_top
+        assert Enum.take(Zones.ids(sampled, {:library, :carol}), 2) == carol_top
+        assert sampled.objects[b_pick].zone == {:library, :bob}
+        assert sampled.pending_prompt.options.cards == carol_top
+
+        assert {:ok, done, _} =
+                 Engine.handle_action(
+                   sampled,
+                   :alice,
+                   {:respond, sampled.pending_prompt.id, [c_pick]}
+                 )
+
+        assert done.pending_prompt == nil
+        assert b_pick_entity in zone_entities(done, {:hand, :bob})
+        assert c_pick_entity in zone_entities(done, {:hand, :carol})
+        assert b_rest_entity in zone_entities(done, {:graveyard, :bob})
+        assert c_rest_entity in zone_entities(done, {:graveyard, :carol})
+        assert length(Zones.ids(done, {:hand, :bob})) == 3
+        assert length(Zones.ids(done, {:hand, :carol})) == 3
+      end
+
+      # Single-item private controls (waiting == []) must continue to simulate cleanly.
+      single_pick_op =
+        {:look_top_and_pick, :controller, 2, {:type, :creature},
+         %{
+           max: 1,
+           up_to?: true,
+           reveal_all?: false,
+           destination: :hand,
+           rest_destination: :graveyard
+         }}
+
+      {:awaiting_input, :alice, sp, ss, _} = start_op(s0, single_pick_op)
+      [sa0, sa1] = Enum.take(Zones.ids(ss, {:library, :alice}), 2)
+      {:ok, sampled_sp} = Determinize.sample(ss, :alice, 1)
+      assert Enum.take(Zones.ids(sampled_sp, {:library, :alice}), 2) == [sa0, sa1]
+
+      assert {:ok, done_sp, _} =
+               Engine.handle_action(sampled_sp, :alice, {:respond, sp.id, [sa0]})
+
+      assert ss.objects[sa0].entity_id in zone_entities(done_sp, {:hand, :alice})
+      assert ss.objects[sa1].entity_id in zone_entities(done_sp, {:graveyard, :alice})
+
+      single_order_op =
+        {:look_top_and_pick, :controller, 2, {:type, :creature},
+         %{
+           max: 0,
+           up_to?: true,
+           reveal_all?: false,
+           destination: :hand,
+           rest_destination: :bottom_any_order
+         }}
+
+      {:awaiting_input, :alice, so, sos, _} = start_op(s0, single_order_op)
+      assert so.kind == :order_library_cards
+      {:ok, sampled_so} = Determinize.sample(sos, :alice, 1)
+      [oa0, oa1, oa2, oa3] = Zones.ids(sampled_so, {:library, :alice})
+      assert [oa0, oa1] == Enum.take(Zones.ids(sos, {:library, :alice}), 2)
+
+      assert {:ok, done_so, _} =
+               Engine.handle_action(sampled_so, :alice, {:respond, so.id, [oa1, oa0]})
+
+      assert Zones.ids(done_so, {:library, :alice}) == [oa2, oa3, oa1, oa0]
+    end
   end
 end

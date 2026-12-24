@@ -3120,7 +3120,27 @@ defmodule Preme.Oracle.Checks do
   end
 
   # Internal plumbing events (produce no filtered event)
-  defp build_spec_for_event(_internal, _st), do: nil
+  defp build_spec_for_event(%mod{}, _)
+       when mod in [
+              Events.BecomesTargeted,
+              Events.CeaseToExist,
+              Events.ClearDamage,
+              Events.CreateDelayedTrigger,
+              Events.ExpireContinuousEffects,
+              Events.MoveCounter,
+              Events.OptionalActionDeclined,
+              Events.PutAbilityOnStack,
+              Events.RecordAbilityResolution,
+              Events.RegisterContinuousEffect,
+              Events.RegisterReplacementEffect,
+              Events.ReplacementsOrdered,
+              Events.ScheduleExtraPhase,
+              Events.UpdatePreventionShield
+            ],
+       do: nil
+
+  defp build_spec_for_event(event, _),
+    do: raise(ArgumentError, "unhandled oracle/checks event #{inspect(event)}")
 
   defp expected_move_prev_oid(oid, prev_allowed_oids) when is_integer(oid) do
     if MapSet.member?(prev_allowed_oids, oid), do: oid, else: nil

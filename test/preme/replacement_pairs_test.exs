@@ -105,9 +105,25 @@ defmodule Preme.ReplacementPairsTest do
 
     event = event(tag, oid)
 
+    if elem(pattern, 1) == :you do
+      opponent = put_in(doubled.objects[source_id].controller_id, :bob)
+      assert {:done, [^event]} = Preme.Replacements.plan_batch(opponent, [event])
+    end
+
     case Preme.Replacements.plan_batch(doubled, [event]) do
       {:choose, :alice, :choose_replacement, options, _} ->
-        assert length(options.candidates) == 2
+        prompt = %Preme.Prompt{
+          id: 1,
+          kind: :choose_replacement,
+          player_id: :alice,
+          options: options,
+          message: "Choose a replacement",
+          continuation: {EventPipeline, :handle_replacement_choice, %{}}
+        }
+
+        view = Preme.Projection.for_player(%{doubled | pending_prompt: prompt}, :alice)
+        assert length(view.pending_prompt.options.candidates) == 2
+        assert view.pending_prompt.options.event.kind == options.event.kind
 
         assert options.event.kind ==
                  Map.fetch!(

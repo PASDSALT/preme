@@ -80,8 +80,8 @@ defmodule Preme.Predicate.Match do
   `pred` under `ctx` (with observer/source controller in `ctx.controller_id`).
 
   Reads candidate controller strictly from `chars.controller_id` (Layer 2
-  effective control) and returns `false` for unrecognized predicate shapes or
-  missing required context fields.
+  effective control). Unknown predicates raise `ArgumentError`. Required context
+  facts are fetched strictly.
   """
   @spec matches_object?(map(), term(), Preme.Predicate.context()) :: boolean()
   def matches_object?(_chars, :any, _ctx), do: true
@@ -553,7 +553,8 @@ defmodule Preme.Predicate.Match do
     not matches_object?(chars, inner, ctx)
   end
 
-  def matches_object?(_chars, _unknown, _ctx), do: false
+  def matches_object?(_chars, unknown, _ctx),
+    do: raise(ArgumentError, "unknown object predicate #{inspect(unknown)}")
 
   defp object_names(%{names: names}) when is_list(names) do
     Enum.filter(names, &(is_binary(&1) and &1 != ""))
@@ -568,7 +569,7 @@ defmodule Preme.Predicate.Match do
   Supports `:any`, `:player`, `:opponent`, `:controller`, `:any_target`,
   `{:not_in_slot, slot_id}` (checked against `ctx[:chosen_targets]`),
   `{:or, preds}`, and non-empty `{:and, preds}`. Returns `false` for object-only
-  or unrecognized predicates.
+  predicates. Unknown predicates raise.
   """
   @spec matches_player?(Player.id(), term(), Preme.Predicate.context()) :: boolean()
   def matches_player?(_pid, :any, _ctx), do: true
@@ -599,7 +600,33 @@ defmodule Preme.Predicate.Match do
     Enum.all?(preds, &matches_player?(pid, &1, ctx))
   end
 
-  def matches_player?(_pid, _other, _ctx), do: false
+  def matches_player?(_pid, pred, _ctx)
+      when pred in ~w(
+        self other attached permanent permanent_card nonland_permanent
+        suspended_card spell activated_ability triggered_ability cast_spell
+        cast_from_own_hand creature_spell noncreature_spell stack_object tapped
+        token nontoken card attacking_or_blocking attacking face_down
+        has_adventure single_target
+        controller_dealt_combat_damage_by_self_this_turn
+        dealt_damage_by_self_this_turn was_dealt_damage
+        put_in_graveyard_this_turn artifact creature enchantment instant land
+        planeswalker sorcery
+      )a,
+      do: false
+
+  def matches_player?(_pid, {tag, _}, _ctx)
+      when tag in ~w(
+        type subtype supertype color keyword controller controlled_by owner name
+        attached_to_slot in_zone targets_object same_object same_name_as
+        has_counter mana_value_eq first_spell_cast_this_turn source_matches not
+      )a,
+      do: false
+
+  def matches_player?(_pid, {:stat_cmp, _, _, _}, _ctx), do: false
+  def matches_player?(_pid, {:mana_value_cmp, _, _}, _ctx), do: false
+
+  def matches_player?(_pid, unknown, _ctx),
+    do: raise(ArgumentError, "unknown player predicate #{inspect(unknown)}")
 
   @doc """
   Returns `true` if `pred` (after normalization) can match an object on `:stack`.

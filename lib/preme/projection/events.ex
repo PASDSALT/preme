@@ -1583,7 +1583,27 @@ defmodule Preme.Projection.Events do
   end
 
   # Internal engine bookkeeping events omitted from player-facing logs.
-  defp filter_one(_internal_event, _ctx), do: []
+  defp filter_one(%mod{}, _)
+       when mod in [
+              Events.BecomesTargeted,
+              Events.CeaseToExist,
+              Events.ClearDamage,
+              Events.CreateDelayedTrigger,
+              Events.ExpireContinuousEffects,
+              Events.MoveCounter,
+              Events.OptionalActionDeclined,
+              Events.PutAbilityOnStack,
+              Events.RecordAbilityResolution,
+              Events.RegisterContinuousEffect,
+              Events.RegisterReplacementEffect,
+              Events.ReplacementsOrdered,
+              Events.ScheduleExtraPhase,
+              Events.UpdatePreventionShield
+            ],
+       do: []
+
+  defp filter_one(event, _),
+    do: raise(ArgumentError, "unhandled projection/events event #{inspect(event)}")
 
   # --- Zone-move, discard, and ability source redaction ---
 

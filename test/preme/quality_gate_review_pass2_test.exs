@@ -494,7 +494,7 @@ defmodule Preme.QualityGateReviewPass2Test do
             line: 1,
             kind: :activated,
             cost: [:tap],
-            effect: {:add_mana, :G, 1, %{only_for: :sorcery_spell}}
+            effect: {:add_mana, :G, 1, %{only_for: {:type, :sorcery}}}
           }
         ],
         supported?: true

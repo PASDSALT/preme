@@ -2,6 +2,99 @@ defmodule Preme.ContextualFilterTest do
   use ExUnit.Case, async: true
   alias Preme.{CombatState, GameState, Predicate}
 
+  # Instantiate each accepted head, including predicates restricted to particular modes.
+  defp predicates do
+    ast = File.read!("lib/preme/ir/validator.ex") |> Code.string_to_quoted!()
+
+    {_, heads} =
+      Macro.prewalk(ast, [], fn
+        {:defp, _, [head, _]} = node, acc ->
+          head =
+            case head do
+              {:when, _, [h, _]} -> h
+              h -> h
+            end
+
+          case head do
+            {:do_validate_predicate, _, [p, _, _]} -> {node, [p | acc]}
+            _ -> {node, acc}
+          end
+
+        node, acc ->
+          {node, acc}
+      end)
+
+    atoms = Preme.IR.Validator.manifest_tables().predicate_atoms
+    Enum.uniq(atoms ++ Enum.flat_map(heads, &examples/1))
+  end
+
+  defp examples({var, _, nil}) when var in [:atom, :other], do: []
+  defp examples({{:comb, _, nil}, _}), do: [{:and, [:token, :tapped]}, {:or, [:token, :tapped]}]
+  defp examples(head), do: [sample(head)]
+
+  defp sample({:{}, _, items}), do: List.to_tuple(Enum.map(items, &sample/1))
+  defp sample({a, b}), do: {sample(a), sample(b)}
+
+  defp sample({var, _, nil}) do
+    Map.fetch!(
+      %{
+        t: :artifact,
+        s: "Elf",
+        st: :legendary,
+        c: :red,
+        kw: :flying,
+        rel: :you,
+        id: :t1,
+        name: "Body",
+        z: :battlefield,
+        oid: 7,
+        stat: :power,
+        op: :lte,
+        n: 3,
+        kind: "charge",
+        zone_req: :any,
+        inner: :tapped
+      },
+      var
+    )
+  end
+
+  defp sample(atom) when is_atom(atom), do: atom
+
+  test "every predicate has target and cost wording, alone and as a qualifier" do
+    for pred <- predicates(),
+        filter <- [pred, {:not, pred}],
+        plural <- [true, false],
+        phrase <- [filter, {:and, [{:type, :creature}, filter]}] do
+      assert {:ok, text} = Preme.RulesText.format_predicate(phrase, %{}, plural?: plural)
+      assert text != ""
+      n = if plural, do: 2, else: 1
+      spec = %Preme.TargetSpec{id: :t1, filter: phrase}
+      assert {:ok, _} = Preme.RulesText.format_target_spec(spec, {n, n})
+      assert {:ok, _} = Preme.RulesText.format_cost_element({:sacrifice, phrase, n})
+    end
+  end
+
+  test "damage and suspension qualify the creature" do
+    assert "creature that wasn't dealt damage this turn" ==
+             Preme.RulesText.describe_predicate(
+               {:and, [{:type, :creature}, {:not, :was_dealt_damage}]}
+             )
+
+    assert "creature that is a suspended card" ==
+             Preme.RulesText.describe_predicate({:and, [{:type, :creature}, :suspended_card]})
+  end
+
+  test "unknown filters name the missing rule" do
+    assert_raise ArgumentError, ~r/missing_rule/, fn ->
+      Predicate.matches_object?(%{}, :missing_rule, %{})
+    end
+
+    assert_raise ArgumentError, ~r/missing_rule/, fn ->
+      Predicate.matches_player?(:alice, :missing_rule, %{})
+    end
+  end
+
   test "contextual predicates select the same objects for payments, effects and counts" do
     alias Preme.Stack.{CostCandidates, CounterRemoval}
     alias Preme.IR.Eval
@@ -42,28 +135,44 @@ defmodule Preme.ContextualFilterTest do
 
     chars = Preme.Characteristics.all(s)
 
-    for pred <- [
-          :attacking,
-          :attacking_or_blocking,
-          :tapped,
-          :was_dealt_damage,
-          :dealt_damage_by_self_this_turn,
-          :other,
-          :self,
-          :nontoken,
-          :token,
-          {:has_counter, "charge"}
-        ],
+    for pred <- predicates(),
+        # Keep the existing history probes even outside their validator modes.
+        pred in [:was_dealt_damage, :dealt_damage_by_self_this_turn] or
+          Preme.IR.Validator.validate_cost_element({:sacrifice, pred, 1}) == :ok,
         filter <- [pred, {:not, pred}] do
       expected =
         Enum.filter([src, oid], fn id ->
           positive =
             case pred do
-              :self -> id == src
-              :token -> false
-              :nontoken -> true
-              {:has_counter, _} -> true
-              _ -> id == oid
+              :self ->
+                id == src
+
+              :token ->
+                false
+
+              :nontoken ->
+                true
+
+              {:has_counter, _} ->
+                true
+
+              p
+              when p in [
+                     :attacking,
+                     :attacking_or_blocking,
+                     :tapped,
+                     :was_dealt_damage,
+                     :dealt_damage_by_self_this_turn,
+                     :other
+                   ] ->
+                id == oid
+
+              _ ->
+                Predicate.matches_object?(
+                  chars[id],
+                  pred,
+                  Predicate.context_for_object(s, s.objects[id], ctx)
+                )
             end
 
           positive == (filter == pred)
@@ -147,11 +256,30 @@ defmodule Preme.ContextualFilterTest do
       chosen_targets: %{t1: []}
     }
 
-    chars = %{controller_id: :bob, mana_value: 3, colors: [:red], subtypes: ["Elf"]}
+    chars = %{
+      types: [:creature],
+      supertypes: [],
+      keywords: [],
+      power: 2,
+      name: "Body",
+      controller_id: :bob,
+      mana_value: 3,
+      colors: [:red],
+      subtypes: ["Elf"]
+    }
+
     gone = struct(Preme.LKI, Map.put(obj, :attacking?, true))
 
     for {s, o} <- [{state, obj}, {%{state | combat: nil}, gone}] do
       ctx = Predicate.context_for_object(s, o, caller)
+
+      for pred <- predicates() do
+        positive = Predicate.matches_object?(chars, pred, ctx)
+        assert is_boolean(positive)
+        assert Predicate.matches_object?(chars, {:not, pred}, ctx) == not positive
+        assert is_boolean(Predicate.matches_player?(:bob, pred, ctx))
+        assert is_boolean(Predicate.matches_player?(:bob, {:not, pred}, ctx))
+      end
 
       for pred <- [
             :attached,

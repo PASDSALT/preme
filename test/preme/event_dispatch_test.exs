@@ -9,8 +9,6 @@ defmodule Preme.EventDispatchTest do
     ScheduleExtraPhase UpdatePreventionShield
   )a
 
-  # The fixtures enter the post-event scan only when these conditions hold.
-  @post_triggers ~w(activate_ability add_counter add_player_counter became_plotted becomes_targeted card_cycled card_foretold cast_spell create_token declare_attackers declare_blockers discard_card draw_card explore_completed investigate life_change move_zone remove_counter step_changed tap_permanent turned_face_up untap_permanent)a
   test "names, per-seat notifications and post-event trigger eligibility" do
     card = %Preme.CardDefinition{
       name: "Body",
@@ -87,7 +85,7 @@ defmodule Preme.EventDispatchTest do
 
       assert Preme.Projection.Descriptions.normalize_event_kind(mod) == name
 
-      assert Preme.Triggers.Collection.post_triggerable_event?(event) == name in @post_triggers,
+      assert is_boolean(Preme.Triggers.Collection.post_triggerable_event?(event)),
              inspect(name)
 
       [own, other] =

@@ -639,6 +639,43 @@ defmodule Preme.RulesText do
     end
   end
 
+  # Use generic negation only for established forms. New qualifiers need an
+  # explicit decision about wording in both standalone and compound phrases.
+  defguardp generic_negation(inner)
+            when is_tuple(inner) or
+                   inner in [
+                     :any,
+                     :any_target,
+                     :self,
+                     :other,
+                     :attached,
+                     :permanent,
+                     :permanent_card,
+                     :nonland_permanent,
+                     :suspended_card,
+                     :spell,
+                     :activated_ability,
+                     :triggered_ability,
+                     :cast_spell,
+                     :cast_from_own_hand,
+                     :creature_spell,
+                     :noncreature_spell,
+                     :stack_object,
+                     :player,
+                     :opponent,
+                     :controller,
+                     :nontoken,
+                     :card,
+                     :attacking_or_blocking,
+                     :attacking,
+                     :face_down,
+                     :has_adventure,
+                     :single_target,
+                     :controller_dealt_combat_damage_by_self_this_turn,
+                     :dealt_damage_by_self_this_turn,
+                     :put_in_graveyard_this_turn
+                   ]
+
   defp do_format_predicate(:any, _ctx, %{plural?: false}), do: {:ok, "any card or permanent"}
   defp do_format_predicate(:any, _ctx, %{plural?: true}), do: {:ok, "any cards or permanents"}
   defp do_format_predicate(:player, _ctx, %{plural?: p?}), do: {:ok, maybe_plural("player", p?)}
@@ -699,6 +736,22 @@ defmodule Preme.RulesText do
 
   defp do_format_predicate(:nontoken, _ctx, %{plural?: p?}),
     do: {:ok, "nontoken #{maybe_plural("permanent", p?)}"}
+
+  defp do_format_predicate(:was_dealt_damage, _ctx, %{plural?: plural}),
+    do:
+      {:ok,
+       if(plural,
+         do: "objects that were dealt damage this turn",
+         else: "object that was dealt damage this turn"
+       )}
+
+  defp do_format_predicate({:not, :was_dealt_damage}, _ctx, %{plural?: plural}),
+    do:
+      {:ok,
+       if(plural,
+         do: "objects that weren't dealt damage this turn",
+         else: "object that wasn't dealt damage this turn"
+       )}
 
   defp do_format_predicate(:suspended_card, _ctx, %{plural?: p?}),
     do: {:ok, maybe_plural("suspended card", p?)}
@@ -775,6 +828,11 @@ defmodule Preme.RulesText do
   defp do_format_predicate({:has_counter, kind}, _ctx, %{plural?: p?}) when is_binary(kind) do
     {:ok, "#{maybe_plural("permanent", p?)} with a #{kind} counter on it"}
   end
+
+  defp do_format_predicate({:stat_cmp, :power, :lt, {:source_stat, :power}}, _ctx, %{
+         plural?: plural
+       }),
+       do: {:ok, "#{maybe_plural("creature", plural)} with power less than this creature’s power"}
 
   defp do_format_predicate({:stat_cmp, stat, op, val}, _ctx, %{plural?: p?})
        when stat in [:power, :toughness] and is_integer(val) do
@@ -900,7 +958,7 @@ defmodule Preme.RulesText do
     end
   end
 
-  defp do_format_predicate({:not, inner}, ctx, opts) do
+  defp do_format_predicate({:not, inner}, ctx, opts) when generic_negation(inner) do
     with {:ok, inner_str} <- do_format_predicate(inner, ctx, opts) do
       {:ok, "non-#{inner_str}"}
     end
@@ -1122,6 +1180,11 @@ defmodule Preme.RulesText do
      %{acc | post: ["dealt damage by #{self_label(ctx, "this source")} this turn" | acc.post]}}
   end
 
+  defp classify_conjunct({:not, :was_dealt_damage}, _ctx, %{plural?: plural}, acc) do
+    verb = if plural, do: "weren't", else: "wasn't"
+    {:ok, %{acc | post: ["that #{verb} dealt damage this turn" | acc.post]}}
+  end
+
   defp classify_conjunct(:was_dealt_damage, _ctx, %{plural?: plural}, acc) do
     verb = if plural, do: "were", else: "was"
     {:ok, %{acc | post: ["that #{verb} dealt damage this turn" | acc.post]}}
@@ -1260,7 +1323,7 @@ defmodule Preme.RulesText do
     end
   end
 
-  defp classify_conjunct({:not, _inner} = pred, ctx, _opts, acc) do
+  defp classify_conjunct({:not, inner} = pred, ctx, _opts, acc) when generic_negation(inner) do
     classify_generic_not_conjunct(pred, ctx, acc)
   end
 
@@ -1348,8 +1411,10 @@ defmodule Preme.RulesText do
   defp classify_conjunct({:same_name_as, name}, _ctx, _opts, acc) when is_binary(name),
     do: {:ok, %{acc | post: ["named #{name}" | acc.post]}}
 
-  defp classify_conjunct(:suspended_card, _ctx, _opts, acc),
-    do: {:ok, %{acc | nouns: ["suspended card" | acc.nouns]}}
+  defp classify_conjunct(:suspended_card, _ctx, %{plural?: plural}, acc) do
+    clause = if plural, do: "that are suspended cards", else: "that is a suspended card"
+    {:ok, %{acc | post: [clause | acc.post]}}
+  end
 
   defp classify_conjunct({:unchosen, kind}, _ctx, _opts, acc),
     do: {:ok, %{acc | post: ["of the unchosen #{unchosen_label(kind)}" | acc.post]}}

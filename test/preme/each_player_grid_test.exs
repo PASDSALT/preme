@@ -540,11 +540,90 @@ defmodule Preme.EachPlayerGridTest do
     end
   end
 
-  defp determinize_tag(state, pid) do
-    case Determinize.sample(state, pid, 7) do
+  defp determinize_tag(state, pid, seed) do
+    case Determinize.sample(state, pid, seed) do
       {:ok, sampled} -> {:ok, sampled}
       {:error, reason} -> {:error, reason}
     end
+  end
+
+  defp assert_sampled_grid_board(spec, sampled, done_det) do
+    assert done_det.pending_prompt == nil
+
+    case spec.id do
+      :scry ->
+        for pid <- [:alice, :bob, :carol] do
+          [s0_id, s1_id, s2_id] = Zones.ids(sampled, {:library, pid})
+          assert Zones.ids(done_det, {:library, pid}) == [s1_id, s2_id, s0_id]
+        end
+
+      :surveil ->
+        for pid <- [:alice, :bob, :carol] do
+          [s0_id, s1_id, s2_id] = Zones.ids(sampled, {:library, pid})
+          s0_entity = sampled.objects[s0_id].entity_id
+          assert Zones.ids(done_det, {:library, pid}) == [s1_id, s2_id]
+          assert s0_entity in zone_entities(done_det, {:graveyard, pid})
+        end
+
+      _ ->
+        spec.check_board.(done_det, [:alice, :bob, :carol])
+    end
+  end
+
+  defp zone_entities(state, zone) do
+    Enum.map(Zones.ids(state, zone), &state.objects[&1].entity_id)
+  end
+
+  defp zone_identities(state, zone) do
+    Enum.map(Zones.ids(state, zone), fn oid ->
+      obj = state.objects[oid]
+      {oid, obj.entity_id, obj.base.name, obj.zone}
+    end)
+  end
+
+  defp four_card_library_state do
+    c1 = card("BearA", [:creature])
+    c2 = card("BearB", [:creature])
+    art = card("Relic", [:artifact])
+    deep = card("DeepRelic", [:artifact])
+    land = card("Plains", [:land], subtypes: ["Plains"])
+
+    player_spec = fn tag ->
+      %{
+        battlefield: [
+          %{card_def: card("#{tag}BearA", [:creature]), tapped?: true},
+          %{card_def: card("#{tag}BearB", [:creature]), tapped?: true},
+          %{card_def: art, tapped?: false},
+          %{card_def: land, tapped?: false}
+        ],
+        hand: [
+          %{card_def: card("#{tag}SecretHandA", [:creature])},
+          %{card_def: card("#{tag}SecretHandB", [:creature])}
+        ],
+        graveyard: [%{card_def: c1}, %{card_def: c2}],
+        library: [
+          %{card_def: card("#{tag}SecretLibA", [:creature])},
+          %{card_def: card("#{tag}SecretLibB", [:creature])},
+          %{card_def: art},
+          %{card_def: deep}
+        ]
+      }
+    end
+
+    {:ok, state, _} =
+      Engine.from_setup(%{
+        turn_order: [:alice, :bob, :carol],
+        active_player_id: :alice,
+        step: :precombat_main,
+        seed: 42,
+        players: %{
+          alice: player_spec.("Alice"),
+          bob: player_spec.("Bob"),
+          carol: player_spec.("Carol")
+        }
+      })
+
+    state
   end
 
   defp collect_object_ids(map) when is_map(map) do
@@ -633,20 +712,22 @@ defmodule Preme.EachPlayerGridTest do
           spec.check_board.(done_waiting, [:alice, :bob, :carol] -- [waiting_pid])
 
           # 5. Determinize before first answer
-          case {spec.det_before, determinize_tag(s1, p1_pid)} do
-            {:ok, {:ok, sampled_before}} ->
-              {done_det, _} =
-                finish_all(
-                  {:awaiting_input, p1_pid, sampled_before.pending_prompt, sampled_before, []},
-                  spec.mode,
-                  []
-                )
+          for seed <- [1, 2, 7] do
+            case {spec.det_before, determinize_tag(s1, p1_pid, seed)} do
+              {:ok, {:ok, sampled_before}} ->
+                {done_det, _} =
+                  finish_all(
+                    {:awaiting_input, p1_pid, sampled_before.pending_prompt, sampled_before, []},
+                    spec.mode,
+                    []
+                  )
 
-              assert done_det.pending_prompt == nil
+                assert_sampled_grid_board(spec, sampled_before, done_det)
 
-            {expected_err, actual} ->
-              assert actual == expected_err,
-                     "#{spec.id} det_before expected #{inspect(expected_err)}, got #{inspect(actual)}"
+              {expected_err, actual} ->
+                assert actual == expected_err,
+                       "#{spec.id} det_before expected #{inspect(expected_err)}, got #{inspect(actual)}"
+            end
           end
 
           # 6. Advance past first answer -> binary save/load, earlier_choices, det_after, earlier player leaves
@@ -686,20 +767,23 @@ defmodule Preme.EachPlayerGridTest do
               end
 
               # Determinize after first answer
-              case {spec.det_after, determinize_tag(s2, p2_pid)} do
-                {:ok, {:ok, sampled_after}} ->
-                  {done_det2, _} =
-                    finish_all(
-                      {:awaiting_input, p2_pid, sampled_after.pending_prompt, sampled_after, []},
-                      spec.mode,
-                      []
-                    )
+              for seed <- [1, 2, 7] do
+                case {spec.det_after, determinize_tag(s2, p2_pid, seed)} do
+                  {:ok, {:ok, sampled_after}} ->
+                    {done_det2, _} =
+                      finish_all(
+                        {:awaiting_input, p2_pid, sampled_after.pending_prompt, sampled_after,
+                         []},
+                        spec.mode,
+                        []
+                      )
 
-                  assert done_det2.pending_prompt == nil
+                    assert_sampled_grid_board(spec, sampled_after, done_det2)
 
-                {expected_err, actual} ->
-                  assert actual == expected_err,
-                         "#{spec.id} det_after expected #{inspect(expected_err)}, got #{inspect(actual)}"
+                  {expected_err, actual} ->
+                    assert actual == expected_err,
+                           "#{spec.id} det_after expected #{inspect(expected_err)}, got #{inspect(actual)}"
+                end
               end
 
               # Earlier player leaves while later player holds the prompt
@@ -865,6 +949,654 @@ defmodule Preme.EachPlayerGridTest do
         assert p_bob.options.cards == expected_bob_top
         refute p_bob.options.cards == bob_orig_top
       end
+    end
+  end
+
+  describe "public-reveal and private-remapping determinization" do
+    test "RevealHand discard preserves full revealed hands, offers, entities, and board at both stages while keeping libraries exchangeable" do
+      s0 = three_player_state(:alice)
+      op = {:reveal_hand_and_choose_discard, :controller, :each_opponent, {:type, :creature}}
+      {:awaiting_input, :alice, p1, s1, _} = start_op(s0, op)
+
+      bob_hand = Zones.ids(s1, {:hand, :bob})
+      carol_hand = Zones.ids(s1, {:hand, :carol})
+      bob_identities = zone_identities(s1, {:hand, :bob})
+      carol_identities = zone_identities(s1, {:hand, :carol})
+      bob_cands = p1.options.candidates
+      [bob_pick, bob_keep] = bob_hand
+      bob_pick_entity = s1.objects[bob_pick].entity_id
+      bob_keep_entity = s1.objects[bob_keep].entity_id
+
+      {:awaiting_input, :alice, p2, s2, _} =
+        Engine.handle_action(s1, :alice, {:respond, p1.id, [bob_pick]})
+
+      carol_cands = p2.options.candidates
+      [carol_pick, carol_keep] = carol_hand
+      carol_pick_entity = s2.objects[carol_pick].entity_id
+      carol_keep_entity = s2.objects[carol_keep].entity_id
+
+      # Stage 0 (before first answer): Bob current, Carol waiting.
+      stage0_libs =
+        for seed <- 1..25 do
+          {:ok, sampled} = Determinize.sample(s1, :alice, seed)
+
+          assert zone_identities(sampled, {:hand, :bob}) == bob_identities
+          assert zone_identities(sampled, {:hand, :carol}) == carol_identities
+          assert sampled.pending_prompt.options.revealed_hand == bob_hand
+          assert sampled.pending_prompt.options.candidates == bob_cands
+
+          {:awaiting_input, :alice, next_p2, next_s2, _} =
+            Engine.handle_action(
+              sampled,
+              :alice,
+              {:respond, sampled.pending_prompt.id, [bob_pick]}
+            )
+
+          assert next_p2.options.revealed_hand == carol_hand
+          assert next_p2.options.candidates == carol_cands
+
+          assert next_p2.options.earlier_choices == [
+                   %{player_id: :alice, choice: %{victim_id: :bob, object_id: bob_pick}}
+                 ]
+
+          assert {:ok, done, _} =
+                   Engine.handle_action(next_s2, :alice, {:respond, next_p2.id, [carol_pick]})
+
+          assert done.pending_prompt == nil
+          assert bob_pick_entity in zone_entities(done, {:graveyard, :bob})
+          assert carol_pick_entity in zone_entities(done, {:graveyard, :carol})
+          assert zone_entities(done, {:hand, :bob}) == [bob_keep_entity]
+          assert zone_entities(done, {:hand, :carol}) == [carol_keep_entity]
+          assert length(Zones.ids(done, {:hand, :alice})) == 2
+          assert length(Zones.ids(done, {:graveyard, :bob})) == 3
+          assert length(Zones.ids(done, {:graveyard, :carol})) == 3
+
+          Map.new([:alice, :bob, :carol], &{&1, Zones.ids(sampled, {:library, &1})})
+        end
+
+      for pid <- [:alice, :bob, :carol] do
+        distinct_libs = stage0_libs |> Enum.map(& &1[pid]) |> Enum.uniq()
+
+        assert length(distinct_libs) > 1,
+               "expected #{pid}'s library to remain exchangeable at stage 0"
+      end
+
+      # Stage 1 (after first answer): Bob answered, Carol current.
+      stage1_libs =
+        for seed <- 1..25 do
+          {:ok, sampled} = Determinize.sample(s2, :alice, seed)
+
+          assert zone_identities(sampled, {:hand, :bob}) == bob_identities
+          assert zone_identities(sampled, {:hand, :carol}) == carol_identities
+          assert sampled.objects[bob_pick].zone == {:hand, :bob}
+          assert sampled.objects[bob_pick].entity_id == bob_pick_entity
+          assert sampled.pending_prompt.options.revealed_hand == carol_hand
+          assert sampled.pending_prompt.options.candidates == carol_cands
+
+          assert sampled.pending_prompt.options.earlier_choices == [
+                   %{player_id: :alice, choice: %{victim_id: :bob, object_id: bob_pick}}
+                 ]
+
+          assert {:ok, done, _} =
+                   Engine.handle_action(
+                     sampled,
+                     :alice,
+                     {:respond, sampled.pending_prompt.id, [carol_pick]}
+                   )
+
+          assert done.pending_prompt == nil
+          assert bob_pick_entity in zone_entities(done, {:graveyard, :bob})
+          assert carol_pick_entity in zone_entities(done, {:graveyard, :carol})
+          assert zone_entities(done, {:hand, :bob}) == [bob_keep_entity]
+          assert zone_entities(done, {:hand, :carol}) == [carol_keep_entity]
+          assert length(Zones.ids(done, {:hand, :alice})) == 2
+          assert length(Zones.ids(done, {:graveyard, :bob})) == 3
+          assert length(Zones.ids(done, {:graveyard, :carol})) == 3
+
+          Map.new([:alice, :bob, :carol], &{&1, Zones.ids(sampled, {:library, &1})})
+        end
+
+      for pid <- [:alice, :bob, :carol] do
+        distinct_libs = stage1_libs |> Enum.map(& &1[pid]) |> Enum.uniq()
+
+        assert length(distinct_libs) > 1,
+               "expected #{pid}'s library to remain exchangeable at stage 1"
+      end
+    end
+
+    test "RevealHand exile variant preserves full revealed hands, offers, exiled entities, and board at both stages" do
+      s0 = three_player_state(:alice)
+      op = {:reveal_hand_and_choose_exile, :controller, :each_opponent, {:type, :creature}}
+      {:awaiting_input, :alice, p1, s1, _} = start_op(s0, op)
+
+      bob_hand = Zones.ids(s1, {:hand, :bob})
+      carol_hand = Zones.ids(s1, {:hand, :carol})
+      bob_identities = zone_identities(s1, {:hand, :bob})
+      carol_identities = zone_identities(s1, {:hand, :carol})
+      bob_cands = p1.options.candidates
+      [bob_pick, bob_keep] = bob_hand
+      bob_pick_entity = s1.objects[bob_pick].entity_id
+      bob_keep_entity = s1.objects[bob_keep].entity_id
+
+      {:awaiting_input, :alice, p2, s2, _} =
+        Engine.handle_action(s1, :alice, {:respond, p1.id, [bob_pick]})
+
+      carol_cands = p2.options.candidates
+      [carol_pick, carol_keep] = carol_hand
+      carol_pick_entity = s2.objects[carol_pick].entity_id
+      carol_keep_entity = s2.objects[carol_keep].entity_id
+
+      # Stage 0
+      for seed <- 1..25 do
+        {:ok, sampled} = Determinize.sample(s1, :alice, seed)
+        assert zone_identities(sampled, {:hand, :bob}) == bob_identities
+        assert zone_identities(sampled, {:hand, :carol}) == carol_identities
+        assert sampled.pending_prompt.options.reason == :choose_reveal_exile
+        assert sampled.pending_prompt.options.candidates == bob_cands
+
+        {:awaiting_input, :alice, next_p2, next_s2, _} =
+          Engine.handle_action(sampled, :alice, {:respond, sampled.pending_prompt.id, [bob_pick]})
+
+        assert next_p2.options.revealed_hand == carol_hand
+        assert next_p2.options.candidates == carol_cands
+
+        assert {:ok, done, _} =
+                 Engine.handle_action(next_s2, :alice, {:respond, next_p2.id, [carol_pick]})
+
+        assert done.pending_prompt == nil
+
+        assert MapSet.new(zone_entities(done, :exile)) ==
+                 MapSet.new([bob_pick_entity, carol_pick_entity])
+
+        assert zone_entities(done, {:hand, :bob}) == [bob_keep_entity]
+        assert zone_entities(done, {:hand, :carol}) == [carol_keep_entity]
+        assert length(Zones.ids(done, {:graveyard, :bob})) == 2
+        assert length(Zones.ids(done, {:graveyard, :carol})) == 2
+      end
+
+      # Stage 1
+      stage1_libs =
+        for seed <- 1..25 do
+          {:ok, sampled} = Determinize.sample(s2, :alice, seed)
+          assert zone_identities(sampled, {:hand, :bob}) == bob_identities
+          assert zone_identities(sampled, {:hand, :carol}) == carol_identities
+          assert sampled.objects[bob_pick].zone == {:hand, :bob}
+          assert sampled.pending_prompt.options.revealed_hand == carol_hand
+          assert sampled.pending_prompt.options.candidates == carol_cands
+
+          assert {:ok, done, _} =
+                   Engine.handle_action(
+                     sampled,
+                     :alice,
+                     {:respond, sampled.pending_prompt.id, [carol_pick]}
+                   )
+
+          assert done.pending_prompt == nil
+
+          assert MapSet.new(zone_entities(done, :exile)) ==
+                   MapSet.new([bob_pick_entity, carol_pick_entity])
+
+          assert zone_entities(done, {:hand, :bob}) == [bob_keep_entity]
+          assert zone_entities(done, {:hand, :carol}) == [carol_keep_entity]
+          assert length(Zones.ids(done, {:graveyard, :bob})) == 2
+          assert length(Zones.ids(done, {:graveyard, :carol})) == 2
+
+          Map.new([:alice, :bob, :carol], &{&1, Zones.ids(sampled, {:library, &1})})
+        end
+
+      for pid <- [:alice, :bob, :carol] do
+        distinct_libs = stage1_libs |> Enum.map(& &1[pid]) |> Enum.uniq()
+        assert length(distinct_libs) > 1
+      end
+    end
+
+    test "RevealHand handles departing victims and skipped victims while preserving surviving reveals" do
+      s0 = three_player_state(:alice)
+
+      # Case 1: Answered victim (Bob) concedes at stage 1 under the exile variant.
+      exile_op = {:reveal_hand_and_choose_exile, :controller, :each_opponent, {:type, :creature}}
+      {:awaiting_input, :alice, p1, s1, _} = start_op(s0, exile_op)
+      [bob_pick | _] = p1.options.candidates
+
+      {:awaiting_input, :alice, p2, s2, _} =
+        Engine.handle_action(s1, :alice, {:respond, p1.id, [bob_pick]})
+
+      carol_hand = Zones.ids(s2, {:hand, :carol})
+      carol_identities = zone_identities(s2, {:hand, :carol})
+      carol_cands = p2.options.candidates
+      [carol_pick, carol_keep] = carol_hand
+      carol_pick_entity = s2.objects[carol_pick].entity_id
+      carol_keep_entity = s2.objects[carol_keep].entity_id
+
+      {:awaiting_input, :alice, p2_ref, s2_bob_gone, _} =
+        Engine.handle_action(s2, :bob, :concede)
+
+      assert p2_ref.id == p2.id
+
+      surviving_libs =
+        for seed <- 1..25 do
+          {:ok, sampled} = Determinize.sample(s2_bob_gone, :alice, seed)
+          assert zone_identities(sampled, {:hand, :carol}) == carol_identities
+          assert sampled.pending_prompt.options.revealed_hand == carol_hand
+          assert sampled.pending_prompt.options.candidates == carol_cands
+
+          assert {:ok, done, _} =
+                   Engine.handle_action(
+                     sampled,
+                     :alice,
+                     {:respond, sampled.pending_prompt.id, [carol_pick]}
+                   )
+
+          assert done.pending_prompt == nil
+          assert zone_entities(done, :exile) == [carol_pick_entity]
+          assert zone_entities(done, {:hand, :carol}) == [carol_keep_entity]
+
+          Map.new([:alice, :carol], &{&1, Zones.ids(sampled, {:library, &1})})
+        end
+
+      for pid <- [:alice, :carol] do
+        distinct_libs = surviving_libs |> Enum.map(& &1[pid]) |> Enum.uniq()
+        assert length(distinct_libs) > 1
+      end
+
+      # Case 2: Waiting victim (Carol) concedes at stage 0 under the discard variant.
+      discard_op =
+        {:reveal_hand_and_choose_discard, :controller, :each_opponent, {:type, :creature}}
+
+      {:awaiting_input, :alice, dp1, ds1, _} = start_op(s0, discard_op)
+      bob_hand = Zones.ids(ds1, {:hand, :bob})
+      bob_identities = zone_identities(ds1, {:hand, :bob})
+      [d_bob_pick, d_bob_keep] = bob_hand
+      d_bob_pick_entity = ds1.objects[d_bob_pick].entity_id
+      d_bob_keep_entity = ds1.objects[d_bob_keep].entity_id
+
+      {:awaiting_input, :alice, dp1_ref, ds1_carol_gone, _} =
+        Engine.handle_action(ds1, :carol, :concede)
+
+      assert dp1_ref.id == dp1.id
+
+      for seed <- 1..25 do
+        {:ok, sampled} = Determinize.sample(ds1_carol_gone, :alice, seed)
+        assert zone_identities(sampled, {:hand, :bob}) == bob_identities
+        assert sampled.pending_prompt.options.revealed_hand == bob_hand
+
+        assert {:ok, done, _} =
+                 Engine.handle_action(
+                   sampled,
+                   :alice,
+                   {:respond, sampled.pending_prompt.id, [d_bob_pick]}
+                 )
+
+        assert done.pending_prompt == nil
+        assert d_bob_pick_entity in zone_entities(done, {:graveyard, :bob})
+        assert zone_entities(done, {:hand, :bob}) == [d_bob_keep_entity]
+      end
+
+      # Case 3: Skipped victim (Bob has no creatures, only artifacts) keeps revealed hand intact.
+      non_creature_bob =
+        Enum.reduce(Zones.ids(s0, {:hand, :bob}), s0, fn oid, acc ->
+          put_in(acc.objects[oid].base, card("BobRelic#{oid}", [:artifact]))
+        end)
+
+      {:awaiting_input, :alice, sp1, ss1, _} = start_op(non_creature_bob, discard_op)
+      assert sp1.options.revealed_hand == Zones.ids(ss1, {:hand, :carol})
+      skipped_bob_identities = zone_identities(ss1, {:hand, :bob})
+
+      for seed <- 1..25 do
+        {:ok, sampled} = Determinize.sample(ss1, :alice, seed)
+        assert zone_identities(sampled, {:hand, :bob}) == skipped_bob_identities
+        assert zone_identities(sampled, {:hand, :carol}) == zone_identities(ss1, {:hand, :carol})
+      end
+
+      # Case 4: Current victim (Bob) concedes at stage 0, auto-advancing to Carol.
+      {:awaiting_input, :alice, cp1, cs1, _} = start_op(s0, exile_op)
+      c_carol_hand = Zones.ids(cs1, {:hand, :carol})
+      c_carol_identities = zone_identities(cs1, {:hand, :carol})
+      [c_carol_pick, c_carol_keep] = c_carol_hand
+      c_carol_pick_entity = cs1.objects[c_carol_pick].entity_id
+      c_carol_keep_entity = cs1.objects[c_carol_keep].entity_id
+
+      {:awaiting_input, :alice, cp_carol, cs_bob_gone, _} =
+        Engine.handle_action(cs1, :bob, :concede)
+
+      assert cp_carol.id != cp1.id or cp_carol.options.revealed_hand == c_carol_hand
+      assert cp_carol.options.revealed_hand == c_carol_hand
+
+      for seed <- 1..25 do
+        {:ok, sampled} = Determinize.sample(cs_bob_gone, :alice, seed)
+        assert zone_identities(sampled, {:hand, :carol}) == c_carol_identities
+
+        assert {:ok, done, _} =
+                 Engine.handle_action(
+                   sampled,
+                   :alice,
+                   {:respond, sampled.pending_prompt.id, [c_carol_pick]}
+                 )
+
+        assert done.pending_prompt == nil
+        assert zone_entities(done, :exile) == [c_carol_pick_entity]
+        assert zone_entities(done, {:hand, :carol}) == [c_carol_keep_entity]
+      end
+    end
+
+    test "LookTopAndPick with reveal_all? preserves revealed top cards in position, offers, entities, and board at both stages while keeping unrelated hidden cards exchangeable" do
+      # Four-card libraries ensure even the viewer's own deeper library has 2+ exchangeable slots.
+      s0 = four_card_library_state()
+
+      op =
+        {:look_top_and_pick, :each_player, 2, {:type, :creature},
+         %{
+           max: 1,
+           up_to?: true,
+           reveal_all?: true,
+           destination: :hand,
+           rest_destination: :graveyard
+         }}
+
+      {:awaiting_input, :alice, p_alice, s1, _} = start_op(s0, op)
+
+      orig_top =
+        Map.new([:alice, :bob, :carol], fn pid ->
+          top2 = Enum.take(Zones.ids(s1, {:library, pid}), 2)
+
+          identities =
+            Enum.map(top2, fn oid ->
+              obj = s1.objects[oid]
+              {oid, obj.entity_id, obj.base.name, obj.zone}
+            end)
+
+          {pid, %{ids: top2, identities: identities}}
+        end)
+
+      [a_pick, a_rest] = orig_top[:alice].ids
+      [b_pick, b_rest] = orig_top[:bob].ids
+      [c_pick, c_rest] = orig_top[:carol].ids
+
+      picked_entity = %{
+        alice: s1.objects[a_pick].entity_id,
+        bob: s1.objects[b_pick].entity_id,
+        carol: s1.objects[c_pick].entity_id
+      }
+
+      rest_entity = %{
+        alice: s1.objects[a_rest].entity_id,
+        bob: s1.objects[b_rest].entity_id,
+        carol: s1.objects[c_rest].entity_id
+      }
+
+      {:awaiting_input, :bob, _p_bob, s2, _} =
+        Engine.handle_action(s1, :alice, {:respond, p_alice.id, [a_pick]})
+
+      # Stage 0 (before Alice answers): Alice current, Bob & Carol waiting.
+      stage0_hidden =
+        for seed <- 1..25 do
+          {:ok, sampled} = Determinize.sample(s1, :alice, seed)
+
+          for pid <- [:alice, :bob, :carol] do
+            top2 = Enum.take(Zones.ids(sampled, {:library, pid}), 2)
+            assert top2 == orig_top[pid].ids
+
+            actual_ids =
+              Enum.map(top2, fn oid ->
+                obj = sampled.objects[oid]
+                {oid, obj.entity_id, obj.base.name, obj.zone}
+              end)
+
+            assert actual_ids == orig_top[pid].identities
+          end
+
+          assert sampled.pending_prompt.options.cards == orig_top[:alice].ids
+          assert sampled.pending_prompt.options.candidates == orig_top[:alice].ids
+
+          {:awaiting_input, :bob, next_p_bob, next_s2, _} =
+            Engine.handle_action(
+              sampled,
+              :alice,
+              {:respond, sampled.pending_prompt.id, [a_pick]}
+            )
+
+          assert next_p_bob.options.cards == orig_top[:bob].ids
+          assert next_p_bob.options.candidates == orig_top[:bob].ids
+          assert next_p_bob.options.earlier_choices == [%{player_id: :alice, choice: [a_pick]}]
+
+          {:awaiting_input, :carol, next_p_carol, next_s3, _} =
+            Engine.handle_action(next_s2, :bob, {:respond, next_p_bob.id, [b_pick]})
+
+          assert next_p_carol.options.cards == orig_top[:carol].ids
+          assert next_p_carol.options.candidates == orig_top[:carol].ids
+
+          assert next_p_carol.options.earlier_choices == [
+                   %{player_id: :alice, choice: [a_pick]},
+                   %{player_id: :bob, choice: [b_pick]}
+                 ]
+
+          assert {:ok, done, _} =
+                   Engine.handle_action(next_s3, :carol, {:respond, next_p_carol.id, [c_pick]})
+
+          assert done.pending_prompt == nil
+
+          for pid <- [:alice, :bob, :carol] do
+            assert picked_entity[pid] in zone_entities(done, {:hand, pid})
+            assert rest_entity[pid] in zone_entities(done, {:graveyard, pid})
+            refute picked_entity[pid] in zone_entities(done, {:library, pid})
+            refute rest_entity[pid] in zone_entities(done, {:library, pid})
+            assert length(Zones.ids(done, {:hand, pid})) == 3
+            assert length(Zones.ids(done, {:graveyard, pid})) == 3
+            assert length(Zones.ids(done, {:library, pid})) == 2
+          end
+
+          %{
+            alice_deep: Enum.drop(Zones.ids(sampled, {:library, :alice}), 2),
+            bob_hidden:
+              Zones.ids(sampled, {:hand, :bob}) ++
+                Enum.drop(Zones.ids(sampled, {:library, :bob}), 2),
+            carol_hidden:
+              Zones.ids(sampled, {:hand, :carol}) ++
+                Enum.drop(Zones.ids(sampled, {:library, :carol}), 2)
+          }
+        end
+
+      for key <- [:alice_deep, :bob_hidden, :carol_hidden] do
+        distinct = stage0_hidden |> Enum.map(& &1[key]) |> Enum.uniq()
+        assert length(distinct) > 1, "expected #{key} to remain exchangeable at stage 0"
+      end
+
+      # Stage 1 (after Alice picked a_pick): Alice answered, Bob current, Carol waiting.
+      stage1_hidden =
+        for seed <- 1..25 do
+          {:ok, sampled} = Determinize.sample(s2, :bob, seed)
+
+          for pid <- [:alice, :bob, :carol] do
+            top2 = Enum.take(Zones.ids(sampled, {:library, pid}), 2)
+            assert top2 == orig_top[pid].ids
+
+            actual_ids =
+              Enum.map(top2, fn oid ->
+                obj = sampled.objects[oid]
+                {oid, obj.entity_id, obj.base.name, obj.zone}
+              end)
+
+            assert actual_ids == orig_top[pid].identities
+          end
+
+          assert sampled.objects[a_pick].zone == {:library, :alice}
+          assert sampled.objects[a_rest].zone == {:library, :alice}
+          assert sampled.pending_prompt.options.cards == orig_top[:bob].ids
+          assert sampled.pending_prompt.options.candidates == orig_top[:bob].ids
+
+          assert sampled.pending_prompt.options.earlier_choices == [
+                   %{player_id: :alice, choice: [a_pick]}
+                 ]
+
+          {:awaiting_input, :carol, next_p_carol, next_s3, _} =
+            Engine.handle_action(sampled, :bob, {:respond, sampled.pending_prompt.id, [b_pick]})
+
+          assert next_p_carol.options.cards == orig_top[:carol].ids
+          assert next_p_carol.options.candidates == orig_top[:carol].ids
+
+          assert next_p_carol.options.earlier_choices == [
+                   %{player_id: :alice, choice: [a_pick]},
+                   %{player_id: :bob, choice: [b_pick]}
+                 ]
+
+          assert {:ok, done, _} =
+                   Engine.handle_action(next_s3, :carol, {:respond, next_p_carol.id, [c_pick]})
+
+          assert done.pending_prompt == nil
+
+          for pid <- [:alice, :bob, :carol] do
+            assert picked_entity[pid] in zone_entities(done, {:hand, pid})
+            assert rest_entity[pid] in zone_entities(done, {:graveyard, pid})
+            refute picked_entity[pid] in zone_entities(done, {:library, pid})
+            refute rest_entity[pid] in zone_entities(done, {:library, pid})
+            assert length(Zones.ids(done, {:hand, pid})) == 3
+            assert length(Zones.ids(done, {:graveyard, pid})) == 3
+            assert length(Zones.ids(done, {:library, pid})) == 2
+          end
+
+          %{
+            alice_hidden:
+              Zones.ids(sampled, {:hand, :alice}) ++
+                Enum.drop(Zones.ids(sampled, {:library, :alice}), 2),
+            bob_deep: Enum.drop(Zones.ids(sampled, {:library, :bob}), 2),
+            carol_hidden:
+              Zones.ids(sampled, {:hand, :carol}) ++
+                Enum.drop(Zones.ids(sampled, {:library, :carol}), 2)
+          }
+        end
+
+      for key <- [:alice_hidden, :bob_deep, :carol_hidden] do
+        distinct = stage1_hidden |> Enum.map(& &1[key]) |> Enum.uniq()
+        assert length(distinct) > 1, "expected #{key} to remain exchangeable at stage 1"
+      end
+    end
+
+    test "private Scry and Surveil do not pin other seats and complete accurately against sampled slots" do
+      for {op, bucket} <- [
+            {{:scry, :each_player, 2}, :bottom},
+            {{:surveil, :each_player, 2}, :graveyard}
+          ] do
+        s0 = three_player_state(:alice)
+        {:awaiting_input, :alice, p1, s1, _} = start_op(s0, op)
+        orig_alice_top = Enum.take(Zones.ids(s1, {:library, :alice}), 2)
+        orig_bob_top = Enum.take(Zones.ids(s1, {:library, :bob}), 2)
+        orig_carol_top = Enum.take(Zones.ids(s1, {:library, :carol}), 2)
+
+        sampled_tops =
+          for seed <- 1..25 do
+            {:ok, sampled} = Determinize.sample(s1, :alice, seed)
+
+            # Viewer's own looked cards stay pinned.
+            assert Enum.take(Zones.ids(sampled, {:library, :alice}), 2) == orig_alice_top
+            assert sampled.pending_prompt.options.cards == orig_alice_top
+
+            [a0, a1, a2] = Zones.ids(sampled, {:library, :alice})
+            [b0, b1, b2] = Zones.ids(sampled, {:library, :bob})
+            [c0, c1, c2] = Zones.ids(sampled, {:library, :carol})
+
+            {:awaiting_input, :bob, p_bob, s2, _} =
+              Engine.handle_action(
+                sampled,
+                :alice,
+                {:respond, sampled.pending_prompt.id, %{bucket => [a0], top: [a1]}}
+              )
+
+            assert p_bob.options.cards == [b0, b1]
+
+            {:awaiting_input, :carol, p_carol, s3, _} =
+              Engine.handle_action(
+                s2,
+                :bob,
+                {:respond, p_bob.id, %{bucket => [b0], top: [b1]}}
+              )
+
+            assert p_carol.options.cards == [c0, c1]
+
+            assert {:ok, done, _} =
+                     Engine.handle_action(
+                       s3,
+                       :carol,
+                       {:respond, p_carol.id, %{bucket => [c0], top: [c1]}}
+                     )
+
+            assert done.pending_prompt == nil
+
+            for {pid, [x0, x1, x2]} <- [
+                  alice: [a0, a1, a2],
+                  bob: [b0, b1, b2],
+                  carol: [c0, c1, c2]
+                ] do
+              x0_entity = sampled.objects[x0].entity_id
+
+              if bucket == :bottom do
+                assert Zones.ids(done, {:library, pid}) == [x1, x2, x0]
+              else
+                assert Zones.ids(done, {:library, pid}) == [x1, x2]
+                assert x0_entity in zone_entities(done, {:graveyard, pid})
+              end
+            end
+
+            {[b0, b1], [c0, c1]}
+          end
+
+        bob_differs? = Enum.any?(sampled_tops, fn {b_top, _} -> b_top != orig_bob_top end)
+        carol_differs? = Enum.any?(sampled_tops, fn {_, c_top} -> c_top != orig_carol_top end)
+
+        assert bob_differs?,
+               "expected other seat :bob private #{inspect(op)} plan not to be pinned"
+
+        assert carol_differs?,
+               "expected other seat :carol private #{inspect(op)} plan not to be pinned"
+
+        # After Alice answers, hidden answer must still refuse determinization.
+        [a0, a1] = p1.options.cards
+
+        {:awaiting_input, :bob, _p2, s2, _} =
+          Engine.handle_action(s1, :alice, {:respond, p1.id, %{bucket => [a0], top: [a1]}})
+
+        assert {:error, :batched_private_choices} = Determinize.sample(s2, :bob, 1)
+      end
+    end
+
+    test "EachPlayer.determinize_prompt fails closed if moves touch any pinned public-reveal card" do
+      s0 = three_player_state(:alice)
+
+      {:awaiting_input, :alice, rp, rs, _} =
+        start_op(
+          s0,
+          {:reveal_hand_and_choose_discard, :controller, :each_opponent, {:type, :creature}}
+        )
+
+      [carol_hand_card | _] = Zones.ids(rs, {:hand, :carol})
+      [carol_lib_card | _] = Zones.ids(rs, {:library, :carol})
+
+      assert {:error, :incompatible_checkpoint} =
+               EachPlayer.determinize_prompt(rs, rp, %{
+                 carol_hand_card => carol_lib_card,
+                 carol_lib_card => carol_hand_card
+               })
+
+      {:awaiting_input, :alice, lp, ls, _} =
+        start_op(
+          s0,
+          {:look_top_and_pick, :each_player, 2, {:type, :creature},
+           %{
+             max: 1,
+             up_to?: true,
+             reveal_all?: true,
+             destination: :hand,
+             rest_destination: :graveyard
+           }}
+        )
+
+      [bob_top_card | _] = Zones.ids(ls, {:library, :bob})
+      [bob_hand_card | _] = Zones.ids(ls, {:hand, :bob})
+
+      assert {:error, :incompatible_checkpoint} =
+               EachPlayer.determinize_prompt(ls, lp, %{
+                 bob_top_card => bob_hand_card,
+                 bob_hand_card => bob_top_card
+               })
     end
   end
 end

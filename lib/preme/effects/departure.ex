@@ -55,9 +55,6 @@ defmodule Preme.Effects.Departure do
   defp skip(_, :handle_scry, %{pending_players: pids, chosen_scries: choices}),
     do: {:scry, pids, choices}
 
-  defp skip(_, :handle_owner_library_position, %{remaining_items: items, chosen: chosen}),
-    do: {:position, items, chosen}
-
   defp skip(_, :handle_choose_manifest_or_cloak_from_hand, %{
          kind: kind,
          more_pids: pids,

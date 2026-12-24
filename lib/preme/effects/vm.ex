@@ -631,7 +631,7 @@ defmodule Preme.Effects.VM do
 
   # Fixed payments and choices belonging to the remaining player.
   defp refresh_after_departure(_, prompt, fun, _, _)
-       when fun in ~w(handle_pay_optional_cost handle_choose_exile_and_plot handle_choose_mana handle_explore_may_graveyard handle_may_pay_branch handle_may_pay_cost handle_owner_library_position handle_scry)a,
+       when fun in ~w(handle_pay_optional_cost handle_choose_exile_and_plot handle_choose_mana handle_explore_may_graveyard handle_may_pay_branch handle_may_pay_cost handle_scry)a,
        do: prompt
 
   defp refresh_after_departure(_, _, fun, _, _),
@@ -678,19 +678,6 @@ defmodule Preme.Effects.VM do
     gather_scry_choices(
       state,
       pids,
-      chosen,
-      meta.frames,
-      meta.ctx,
-      meta.env,
-      events,
-      meta.on_complete
-    )
-  end
-
-  defp resume_departure(state, meta, events, {:position, items, chosen}) do
-    gather_owner_library_position_choices(
-      state,
-      items,
       chosen,
       meta.frames,
       meta.ctx,
@@ -1634,17 +1621,8 @@ defmodule Preme.Effects.VM do
          on_complete
        ) do
     items = ZoneMove.owner_choices(state, subj, opts, ctx, env)
-
-    gather_owner_library_position_choices(
-      state,
-      items,
-      [],
-      rest,
-      ctx,
-      env,
-      events,
-      on_complete
-    )
+    cont = %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
+    EachPlayer.start_items(state, EachPlayer.LibraryPosition, items, %{}, events, cont)
   end
 
   # CR 400.3 / CR 400.7 / CR 400.7e / CR 603.6c: Move resolved objects to destination zone
@@ -6770,114 +6748,6 @@ defmodule Preme.Effects.VM do
     {next_state, Enum.reverse(rev_evs)}
   end
 
-  # CR 400.3 / CR 101.4: Gather each owner's top/bottom choice in APNAP order before moving.
-  defp gather_owner_library_position_choices(
-         state,
-         [],
-         chosen,
-         rest,
-         ctx,
-         env,
-         events,
-         on_complete
-       ) do
-    move_events = ZoneMove.positioned(state, chosen)
-
-    apply_and_step(state, move_events, rest, ctx, env, events, on_complete)
-  end
-
-  defp gather_owner_library_position_choices(
-         state,
-         [{owner_id, oid} | more],
-         chosen,
-         rest,
-         ctx,
-         env,
-         events,
-         on_complete
-       ) do
-    if not ZoneMove.pending?(state, owner_id, oid) do
-      gather_owner_library_position_choices(
-        state,
-        more,
-        chosen,
-        rest,
-        ctx,
-        env,
-        events,
-        on_complete
-      )
-    else
-      player = Map.fetch!(state.players, owner_id)
-      {prompt_id, state} = GameState.allocate_prompt_id(state)
-
-      prompt = %Prompt{
-        id: prompt_id,
-        player_id: owner_id,
-        kind: :choose_option,
-        message:
-          "#{player.name}: Choose whether to put the card on the top or bottom of your library.",
-        allow_mana_abilities?: false,
-        options: %{
-          options: [:top, :bottom],
-          reason: :library_position,
-          object_id: oid
-        },
-        continuation:
-          {__MODULE__, :handle_owner_library_position,
-           %{
-             owner_id: owner_id,
-             object_id: oid,
-             remaining_items: more,
-             chosen: chosen,
-             frames: rest,
-             ctx: ctx,
-             env: env,
-             on_complete: on_complete
-           }}
-      }
-
-      {:awaiting_input, owner_id, prompt,
-       %{state | priority_player_id: nil, pending_prompt: prompt}, events}
-    end
-  end
-
-  # Serialized `:choose_option` continuation for `:owner_choice` library moves
-  # (CR 400.3 / CR 101.4). Accepts `:top` or `:bottom` and advances APNAP gathering.
-  @doc false
-  def handle_owner_library_position(
-        %GameState{} = state,
-        %Prompt{},
-        choice,
-        %{
-          owner_id: owner_id,
-          object_id: oid,
-          remaining_items: more,
-          chosen: chosen,
-          frames: rest,
-          ctx: ctx,
-          env: env,
-          on_complete: on_complete
-        }
-      )
-      when choice in [:top, :bottom] do
-    cleared = %{state | pending_prompt: nil}
-
-    gather_owner_library_position_choices(
-      cleared,
-      more,
-      chosen ++ [{owner_id, oid, choice}],
-      rest,
-      ctx,
-      env,
-      [],
-      on_complete
-    )
-  end
-
-  def handle_owner_library_position(_state, _prompt, _answer, _meta),
-    do: {:error, :invalid_option_choice}
-
   # Synchronous producers have already applied their events. Record the
   # new batch once, keeping earlier caller events out of lexical captures.
   defp step_after_emission(state, emitted, rest, ctx, env, events, on_complete) do
@@ -8455,23 +8325,6 @@ defmodule Preme.Effects.VM do
       do: {:ok, p},
       else: {:error, :batched_private_choices}
   end
-
-  def determinize_prompt(
-        _state,
-        %Prompt{
-          continuation:
-            {__MODULE__, :handle_owner_library_position, %{remaining_items: [], chosen: []}}
-        } = p,
-        _m
-      ),
-      do: {:ok, p}
-
-  def determinize_prompt(
-        _state,
-        %Prompt{continuation: {__MODULE__, :handle_owner_library_position, %{}}},
-        _m
-      ),
-      do: {:error, :batched_private_choices}
 
   def determinize_prompt(_state, %Prompt{continuation: {__MODULE__, fun, %{}}} = p, _m)
       when fun in @single_seat_prompt_handlers,

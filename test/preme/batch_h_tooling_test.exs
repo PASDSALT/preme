@@ -21,6 +21,7 @@ defmodule Preme.BatchHToolingTest do
   alias Preme.Templates.AbilityWords
   alias Preme.Templates.Baseline
   alias Preme.Templates.Checker
+  alias Preme.Templates.ConditionGrammar
   alias Preme.Templates.CreatureTypes
   alias Preme.Templates.DryRun
   alias Preme.Templates.Fingerprint
@@ -606,14 +607,47 @@ defmodule Preme.BatchHToolingTest do
       assert Map.keys(SubjectGrammarParser.__manifest_clauses__()) |> Enum.sort() ==
                manifest["subject_grammar"]["parser_clauses"] |> Map.keys() |> Enum.sort()
 
-      # 2. Every table (with values, not just keys!) from all 6 table-owning modules' manifest_tables/0.
-      for mod <- [Loader, Slots, Matcher, Normalizer, AbilityWords, SubjectGrammar],
+      assert Map.keys(ConditionGrammar.__manifest_clauses__()) |> Enum.sort() ==
+               manifest["condition_grammar"]["clauses"] |> Map.keys() |> Enum.sort()
+
+      # 2. Every table (with values, not just keys!) from all 7 table-owning modules' manifest_tables/0.
+      for mod <- [
+            Loader,
+            Slots,
+            Matcher,
+            Normalizer,
+            AbilityWords,
+            SubjectGrammar,
+            ConditionGrammar
+          ],
           {table_key, raw_val} <- mod.manifest_tables() do
         expected =
-          if table_key == :domain_contracts do
-            Map.new(raw_val, fn {k, v} -> {to_string(k), stringify_nested_manifest_map(v)} end)
-          else
-            normalize_table_for_manifest_check(raw_val)
+          case table_key do
+            :domain_contracts ->
+              Map.new(raw_val, fn {k, v} -> {to_string(k), stringify_nested_manifest_map(v)} end)
+
+            :position_contracts ->
+              Map.new(raw_val, fn {k, c} ->
+                {to_string(k),
+                 %{
+                   "prefix" => c.prefix,
+                   "allowed_categories" => Enum.map(c.allowed_categories, &to_string/1),
+                   "allowed_referents" => Enum.map(c.allowed_referents, &to_string/1),
+                   "error_tag" => to_string(c.error_tag),
+                   "sample" => inspect(c.sample),
+                   "sentence_forms" => c.sentence_forms,
+                   "overlap_exclusions" =>
+                     Map.new(c.overlap_exclusions, fn {rid, info} ->
+                       {to_string(rid), %{"templates" => info.templates, "reason" => info.reason}}
+                     end)
+                 }}
+              end)
+
+            :rules_by_position ->
+              Map.new(raw_val, fn {k, v} -> {to_string(k), Enum.map(v, &to_string/1)} end)
+
+            _ ->
+              normalize_table_for_manifest_check(raw_val)
           end
 
         assert MapSet.member?(all_values, expected),

@@ -22,6 +22,7 @@ defmodule Preme.Templates.ConditionGrammar do
       and any referent outside `contract.allowed_referents` is rejected.
   """
 
+  alias Preme.Characteristics
   alias Preme.QualityPredicates
   alias Preme.Subtypes
   alias Preme.Templates.CreatureTypes
@@ -117,6 +118,8 @@ defmodule Preme.Templates.ConditionGrammar do
   @plural_perm_frag "creatures|lands|artifacts|enchantments|permanents"
   @subtype_token_frag "Time Lord|[A-Z][A-Za-z'’-]*"
   @ac_desc_frag "(?:Time Lord|[A-Za-z'’-]+)(?: [A-Za-z'’-]+)?"
+  @pt_counter_frag "(?:\\+(?:0|[1-9][0-9]*)\\/\\+(?:0|[1-9][0-9]*)|-(?:0|[1-9][0-9]*)\\/-(?:0|[1-9][0-9]*))"
+  @counter_kind_frag @pt_counter_frag <> "|[a-z][a-z-]*"
 
   @position_contracts %{
     if_condition: %{
@@ -503,6 +506,39 @@ defmodule Preme.Templates.ConditionGrammar do
       referents: [],
       ir: {:cmp, :gt, {:life_total, :controller}, {:starting_life, :controller}},
       positions: [:static_condition]
+    },
+    # --- Group B: Context-dependent literal rules ---
+    %{
+      id: :kicked_self,
+      text: "it was kicked",
+      category: :kicker,
+      referents: [:kicker_self],
+      ir: {:paid_cost?, :kicker},
+      positions: [:if_condition]
+    },
+    %{
+      id: :targets_tapped_creature,
+      text: "it targets a tapped creature",
+      category: :targets,
+      referents: [:targets],
+      ir: {:targets_match, {:and, [:permanent, {:type, :creature}, :tapped]}},
+      positions: [:if_condition]
+    },
+    %{
+      id: :self_attacking,
+      text: "it's attacking",
+      category: :self_state,
+      referents: [:self],
+      ir: {:matches, :self, :attacking},
+      positions: [:self_as_long_as_condition]
+    },
+    %{
+      id: :triggering_player_hand_empty,
+      text: "that player has no cards in hand",
+      category: :triggering_player,
+      referents: [:triggering_player],
+      ir: {:cmp, :eq, {:count, {:objects_in, {:hand_of, :triggering_player}, :card}}, 0},
+      positions: [:opponent_hand_condition]
     }
   ]
 
@@ -737,6 +773,74 @@ defmodule Preme.Templates.ConditionGrammar do
         if_condition: %{},
         activation_condition: %{}
       }
+    },
+    # --- Group B: Context-dependent parameterized rules ---
+    %{
+      id: :self_counters_plural,
+      category: :self_state,
+      referents: [:self],
+      sample_phrase: "{SELF} has three or more +1/+1 counters on it",
+      positions: %{
+        static_condition: %{form: :self_has},
+        activation_condition: %{form: :self_has},
+        self_condition: %{form: :bare_has},
+        self_as_long_as_condition: %{form: :it_has}
+      }
+    },
+    %{
+      id: :self_counters_there_are,
+      category: :self_state,
+      referents: [:self],
+      sample_phrase: "there are two or more charge counters on {SELF}",
+      positions: %{
+        activation_condition: %{}
+      }
+    },
+    %{
+      id: :self_counter_singular,
+      category: :self_state,
+      referents: [:self],
+      sample_phrase: "has a divinity counter on it",
+      positions: %{
+        self_condition: %{form: :bare_has},
+        self_as_long_as_condition: %{form: :it_has}
+      }
+    },
+    %{
+      id: :self_stat_cmp,
+      category: :self_state,
+      referents: [:self],
+      sample_phrase: "{SELF}'s power is 4 or greater",
+      positions: %{
+        activation_condition: %{}
+      }
+    },
+    %{
+      id: :enchanted_tapped_state,
+      category: :attached_state,
+      referents: [:enchanted_object],
+      sample_phrase: "enchanted creature is untapped",
+      positions: %{
+        activation_condition: %{}
+      }
+    },
+    %{
+      id: :self_dies_not_subtype,
+      category: :self_dies_lki,
+      referents: [:self_lki],
+      sample_phrase: "it wasn't a Demon",
+      positions: %{
+        self_dies_condition: %{}
+      }
+    },
+    %{
+      id: :triggering_player_hand_cmp,
+      category: :triggering_player,
+      referents: [:triggering_player],
+      sample_phrase: "that player has 2 or fewer cards in hand",
+      positions: %{
+        opponent_hand_condition: %{}
+      }
     }
   ]
 
@@ -850,9 +954,7 @@ defmodule Preme.Templates.ConditionGrammar do
     Regex.escape(contract.prefix) <> body
   end
 
-  @doc false
-  @spec body_regex_fragments(atom()) :: [String.t()]
-  def body_regex_fragments(pos) do
+  defp body_regex_fragments(pos) do
     lit_frags =
       @literal_rules
       |> Enum.filter(&(pos in &1.positions))
@@ -1087,6 +1189,54 @@ defmodule Preme.Templates.ConditionGrammar do
 
   defp rule_pattern(:existential_opponent_controls_color, _opts, c),
     do: "an opponent controls a " <> cap(@color_frag, c) <> " permanent"
+
+  defp rule_pattern(:self_counters_plural, %{form: form}, c) do
+    lead =
+      case form do
+        :self_has -> "\\{SELF\\} has "
+        :bare_has -> "has "
+        :it_has -> "it has "
+      end
+
+    lead <>
+      cap(@pos_num_frag, c) <> " or more " <> cap(@counter_kind_frag, c) <> " counters on it"
+  end
+
+  defp rule_pattern(:self_counters_there_are, _opts, c) do
+    "there are " <>
+      cap(@pos_num_frag, c) <>
+      " or more " <> cap(@counter_kind_frag, c) <> " counters on \\{SELF\\}"
+  end
+
+  defp rule_pattern(:self_counter_singular, %{form: form}, c) do
+    lead =
+      case form do
+        :bare_has -> "has "
+        :it_has -> "it has "
+      end
+
+    lead <> "(?:a|an|one|1) " <> cap(@counter_kind_frag, c) <> " counter on it"
+  end
+
+  defp rule_pattern(:self_stat_cmp, _opts, c) do
+    "\\{SELF\\}'s " <>
+      cap("power|toughness", c) <>
+      " is " <> cap(@pos_num_frag, c) <> " or " <> cap("greater|less", c)
+  end
+
+  defp rule_pattern(:enchanted_tapped_state, _opts, c) do
+    "enchanted " <>
+      cap("creature|permanent|land|artifact", c) <> " is " <> cap("untapped|tapped", c)
+  end
+
+  defp rule_pattern(:self_dies_not_subtype, _opts, c) do
+    "it wasn't an? " <> cap(@subtype_token_frag, c)
+  end
+
+  defp rule_pattern(:triggering_player_hand_cmp, _opts, c) do
+    "that player has " <>
+      cap(@pos_num_frag, c) <> " or " <> cap("fewer|more", c) <> " cards in hand"
+  end
 
   # --- Rule matching & IR construction ---
 
@@ -1331,7 +1481,68 @@ defmodule Preme.Templates.ConditionGrammar do
       {:controls_count_cmp, {:and, [:permanent, {:color, color}]}, :gte, 1}}}
   end
 
+  defp build_rule_ir(:self_counters_plural, [n_raw, kind_raw], _opts, _raw) do
+    build_self_counters_gte(n_raw, kind_raw)
+  end
+
+  defp build_rule_ir(:self_counters_there_are, [n_raw, kind_raw], _opts, _raw) do
+    build_self_counters_gte(n_raw, kind_raw)
+  end
+
+  defp build_rule_ir(:self_counter_singular, [kind_raw], _opts, _raw) do
+    with {:ok, kind} <- parse_counter_kind(kind_raw) do
+      {:ok, {:cmp, :gte, {:object_stat, {:counters, kind}, :self}, 1}}
+    end
+  end
+
+  defp build_rule_ir(:self_stat_cmp, [stat_str, n_raw, dir], _opts, _raw) do
+    stat = if stat_str == "power", do: :power, else: :toughness
+    cmp = if dir == "greater", do: :gte, else: :lte
+
+    with {:ok, n} <- parse_pos_number(n_raw) do
+      {:ok, {:cmp, cmp, {:object_stat, stat, :self}, n}}
+    end
+  end
+
+  defp build_rule_ir(:enchanted_tapped_state, [_noun, state_str], _opts, _raw) do
+    pred = if state_str == "tapped", do: :tapped, else: {:not, :tapped}
+    {:ok, {:matches, :enchanted_object, pred}}
+  end
+
+  defp build_rule_ir(:self_dies_not_subtype, [subtype], _opts, _raw) do
+    if CreatureTypes.member?(subtype) do
+      {:ok, {:not, {:lki_matches, :self, {:subtype, subtype}}}}
+    else
+      {:error, {:unknown_creature_type_in_condition, subtype}}
+    end
+  end
+
+  defp build_rule_ir(:triggering_player_hand_cmp, [n_raw, dir], _opts, _raw) do
+    cmp = if dir == "fewer", do: :lte, else: :gte
+
+    with {:ok, n} <- parse_pos_number(n_raw) do
+      {:ok, {:cmp, cmp, {:count, {:objects_in, {:hand_of, :triggering_player}, :card}}, n}}
+    end
+  end
+
   # --- Shared IR builder helpers ---
+
+  defp build_self_counters_gte(n_raw, kind_raw) do
+    with {:ok, n} <- parse_pos_number(n_raw),
+         {:ok, kind} <- parse_counter_kind(kind_raw) do
+      {:ok, {:cmp, :gte, {:object_stat, {:counters, kind}, :self}, n}}
+    end
+  end
+
+  defp parse_counter_kind(raw) when is_binary(raw) do
+    trimmed = String.trim(raw)
+
+    if Characteristics.valid_counter_kind_slot?(trimmed) do
+      {:ok, trimmed}
+    else
+      {:error, {:invalid_counter_kind, raw}}
+    end
+  end
 
   defp build_control_count(n_raw, color_str, noun) do
     with {:ok, n} <- parse_pos_number(n_raw),

@@ -408,6 +408,7 @@ defmodule Preme.Templates.Slots do
   @closed_samples Map.new(@closed_slots, fn {type, sample, values} ->
                     {type, Map.fetch!(values, sample)}
                   end)
+  @condition_types ConditionGrammar.positions()
 
   @mana_symbol_map %{
     "{W}" => :W,
@@ -1362,85 +1363,10 @@ defmodule Preme.Templates.Slots do
     parse_permanent_trigger_filter(String.trim(raw), raw, slot_ctx)
   end
 
-  def parse_value(:if_condition, raw, _slot_ctx) when is_binary(raw) do
-    case String.trim(raw) do
-      "if it was kicked" ->
-        {:ok, {:paid_cost?, :kicker}}
-
-      "if it targets a tapped creature" ->
-        {:ok, {:targets_match, {:and, [:permanent, {:type, :creature}, :tapped]}}}
-
-      _ ->
-        ConditionGrammar.parse(:if_condition, raw)
-    end
-  end
-
-  def parse_value(:while_condition, raw, _slot_ctx) when is_binary(raw) do
-    ConditionGrammar.parse(:while_condition, raw)
-  end
-
-  def parse_value(:self_dies_condition, raw, _slot_ctx) when is_binary(raw) do
-    trimmed = String.trim(raw)
-
-    case Regex.run(~r/^if it wasn't an? (Time Lord|[A-Z][A-Za-z'’-]*)$/u, trimmed) do
-      [_, subtype] ->
-        if CreatureTypes.member?(subtype),
-          do: {:ok, {:not, {:lki_matches, :self, {:subtype, subtype}}}},
-          else: {:error, {:unknown_creature_type_in_condition, subtype}}
-
-      _ ->
-        {:error, {:invalid_self_dies_condition, raw}}
-    end
-  end
-
-  def parse_value(:static_condition, raw, _slot_ctx) when is_binary(raw) do
-    trimmed = String.trim(raw)
-
-    case parse_sc_self_counters(trimmed) do
-      {:ok, _} = ok -> ok
-      nil -> ConditionGrammar.parse(:static_condition, raw)
-    end
-  end
-
-  # A condition whose subject is the source itself, written after "{SELF}" ("As long as
-  # {SELF} has three or more +1/+1 counters on it, it has ..." or "{SELF} has indestructible
-  # as long as it has a divinity counter on it."), so a following "it" can only mean `:self`.
-  def parse_value(:self_condition, raw, slot_ctx) when is_binary(raw) do
-    trimmed = String.trim(raw)
-
-    cond do
-      match =
-          Regex.run(
-            Regex.compile!("^has (a|an|one|1) (" <> @counter_kind_frag <> ") counter on it$"),
-            trimmed
-          ) ->
-        [_, _one, kind_raw] = match
-
-        with {:ok, kind} <- parse_value(:counter_kind, kind_raw, %{}) do
-          {:ok, {:cmp, :gte, {:object_stat, {:counters, kind}, :self}, 1}}
-        end
-
-      String.starts_with?(trimmed, "has ") ->
-        parse_value(:static_condition, "{SELF} " <> trimmed, slot_ctx)
-
-      true ->
-        {:error, {:invalid_self_condition, raw}}
-    end
-  end
-
-  def parse_value(:self_as_long_as_condition, raw, slot_ctx) when is_binary(raw) do
-    trimmed = String.trim(raw)
-
-    cond do
-      trimmed == "it's attacking" ->
-        {:ok, {:matches, :self, :attacking}}
-
-      String.starts_with?(trimmed, "it ") ->
-        parse_value(:self_condition, String.replace_prefix(trimmed, "it ", ""), slot_ctx)
-
-      true ->
-        {:error, {:invalid_self_as_long_as_condition, raw}}
-    end
+  # All ten condition slot types share one grammar and position-contract registry.
+  def parse_value(type, raw, _slot_ctx)
+      when type in unquote(@condition_types) and is_binary(raw) do
+    ConditionGrammar.parse(type, raw)
   end
 
   def parse_value(:dynamic_value, raw, _slot_ctx) when is_binary(raw) do
@@ -2102,10 +2028,6 @@ defmodule Preme.Templates.Slots do
   def parse_value(:self_graveyard_redirect, other, _),
     do: {:error, {:invalid_self_graveyard_redirect, other}}
 
-  def parse_value(:activation_condition, raw, _slot_ctx) when is_binary(raw) do
-    parse_activation_condition(String.trim(raw), raw)
-  end
-
   def parse_value(:unless_action, raw, _slot_ctx) when is_binary(raw) do
     parse_unless_action(String.trim(raw), raw)
   end
@@ -2115,10 +2037,6 @@ defmodule Preme.Templates.Slots do
       {:ok, val} -> {:ok, val}
       :error -> {:error, {:invalid_sentence_duration, raw}}
     end
-  end
-
-  def parse_value(:unless_condition, raw, _slot_ctx) when is_binary(raw) do
-    ConditionGrammar.parse(:unless_condition, raw)
   end
 
   def parse_value(:sac_permanent_filter, raw, _slot_ctx) when is_binary(raw) do
@@ -2173,16 +2091,8 @@ defmodule Preme.Templates.Slots do
     end
   end
 
-  def parse_value(:opponent_hand_condition, raw, _slot_ctx) when is_binary(raw) do
-    parse_opponent_hand_condition(String.trim(raw), raw)
-  end
-
   def parse_value(:prevention_damage_recipient, raw, _slot_ctx) when is_binary(raw) do
     parse_prevention_damage_recipient(String.trim(raw), raw)
-  end
-
-  def parse_value(:sentence_if_condition, raw, _slot_ctx) when is_binary(raw) do
-    ConditionGrammar.parse(:sentence_if_condition, raw)
   end
 
   def parse_value(:sacrifice_trigger_filter, raw, _slot_ctx) when is_binary(raw) do
@@ -3177,55 +3087,6 @@ defmodule Preme.Templates.Slots do
   defp det_other_prefix("another"), do: [:other]
   defp det_other_prefix(_det), do: []
 
-  defp parse_opponent_hand_condition("if that player has no cards in hand", _raw) do
-    {:ok, {:cmp, :eq, {:count, {:objects_in, {:hand_of, :triggering_player}, :card}}, 0}}
-  end
-
-  defp parse_opponent_hand_condition(trimmed, raw) do
-    cond do
-      match =
-          Regex.run(
-            ~r/\Aif that player has ([a-z]+|[1-9][0-9]*) or fewer cards in hand\z/,
-            trimmed
-          ) ->
-        [_, n_raw] = match
-
-        with {:ok, n} <- parse_value(:pos_number, n_raw, %{}) do
-          {:ok, {:cmp, :lte, {:count, {:objects_in, {:hand_of, :triggering_player}, :card}}, n}}
-        end
-
-      match =
-          Regex.run(
-            ~r/\Aif that player has ([a-z]+|[1-9][0-9]*) or more cards in hand\z/,
-            trimmed
-          ) ->
-        [_, n_raw] = match
-
-        with {:ok, n} <- parse_value(:pos_number, n_raw, %{}) do
-          {:ok, {:cmp, :gte, {:count, {:objects_in, {:hand_of, :triggering_player}, :card}}, n}}
-        end
-
-      true ->
-        {:error, {:invalid_opponent_hand_condition, raw}}
-    end
-  end
-
-  defp parse_sc_self_counters(trimmed) do
-    rx =
-      Regex.compile!(
-        "^\\{SELF\\} has ([a-z]+|[1-9][0-9]*) or more (" <>
-          @counter_kind_frag <> ") counters on it$"
-      )
-
-    with [_, n_raw, kind_raw] <- Regex.run(rx, trimmed),
-         {:ok, n} <- parse_value(:pos_number, n_raw, %{}),
-         {:ok, kind} <- parse_value(:counter_kind, kind_raw, %{}) do
-      {:ok, {:cmp, :gte, {:object_stat, {:counters, kind}, :self}, n}}
-    else
-      _ -> nil
-    end
-  end
-
   defp decode_type_phrase_captures(captures, raw) do
     [_, p_str, t_str, color_str, sub_str, ct_after_sub, ct_only] =
       captures ++ List.duplicate("", 7 - length(captures))
@@ -3861,15 +3722,8 @@ defmodule Preme.Templates.Slots do
     {:predicate, {:and, [{:type, :creature}, {:controller, :you}]}}
   end
 
-  def sample_value(:if_condition, _idx), do: {:attacked_this_turn, :controller}
-
-  def sample_value(:self_dies_condition, _idx),
-    do: {:not, {:lki_matches, :self, {:subtype, "Elf"}}}
-
-  def sample_value(:static_condition, _idx), do: :during_your_turn
-
-  def sample_value(:self_condition, _idx),
-    do: {:cmp, :gte, {:object_stat, {:counters, "+1/+1"}, :self}, 3}
+  def sample_value(type, _idx) when type in @condition_types,
+    do: ConditionGrammar.sample_value(type)
 
   def sample_value(:dynamic_value, _idx), do: {:life_total, :controller}
 
@@ -3995,8 +3849,6 @@ defmodule Preme.Templates.Slots do
 
   def sample_value(:damageable_creature_subject, _idx), do: {:slot, :t1}
 
-  def sample_value(:while_condition, _idx), do: ConditionGrammar.sample_value(:while_condition)
-
   def sample_value(:search_card_filter, _idx) do
     {:and, [:card, {:or, [{:type, :instant}, {:type, :sorcery}]}, {:mana_value_eq, 1}]}
   end
@@ -4011,8 +3863,6 @@ defmodule Preme.Templates.Slots do
   def sample_value(:self_graveyard_redirect, _),
     do: {:redirect, :owner_library, %{reveal?: true, shuffle?: true}}
 
-  def sample_value(:activation_condition, _idx), do: :during_your_turn
-
   def sample_value(:unless_action, idx) when rem(idx, 2) == 0 do
     %{option: :sacrifice, kind: :sacrifice, filter: :nonland_permanent, count: 1}
   end
@@ -4022,7 +3872,6 @@ defmodule Preme.Templates.Slots do
   end
 
   def sample_value(:sentence_duration, _idx), do: :until_end_of_your_next_turn
-  def sample_value(:unless_condition, _idx), do: ConditionGrammar.sample_value(:unless_condition)
   def sample_value(:gy_exile_multi_subject, _idx), do: {:slot, :t1}
   def sample_value(:landwalk_keyword, _idx), do: :swampwalk
   def sample_value(:cycling_mana_cost, _idx), do: %{generic: 2}
@@ -4041,20 +3890,13 @@ defmodule Preme.Templates.Slots do
   def sample_value(:combat_creature_filter, _idx), do: {:and, [:permanent, {:type, :creature}]}
   def sample_value(:delayed_dies_filter, _idx), do: {:and, [:permanent, {:type, :creature}]}
   def sample_value(:basic_land_type, _idx), do: "Island"
-  def sample_value(:self_as_long_as_condition, _idx), do: {:matches, :self, :attacking}
   def sample_value(:energy_amount, _idx), do: 2
   def sample_value(:gy_encore_filter, _idx), do: {:type, :creature}
-
-  def sample_value(:opponent_hand_condition, _idx),
-    do: {:cmp, :lte, {:count, {:objects_in, {:hand_of, :triggering_player}, :card}}, 2}
 
   def sample_value(:signed_x_pt_mod, _idx), do: {:x, :x}
   def sample_value(:x_mana_cost, _idx), do: %{X: 1, generic: 3, U: 1}
   def sample_value(:look_reveal_card_filter, _idx), do: {:type, :creature}
   def sample_value(:prevention_damage_recipient, _idx), do: :controller
-
-  def sample_value(:sentence_if_condition, _idx),
-    do: ConditionGrammar.sample_value(:sentence_if_condition)
 
   def sample_value(:sacrifice_trigger_filter, _idx),
     do: {:predicate, {:and, [:permanent, {:subtype, "Clue"}]}}
@@ -4201,40 +4043,8 @@ defmodule Preme.Templates.Slots do
       "|a (?:white|blue|black|red|green) creature you control|a creature an opponent controls|another nontoken creature|(?:another|an|a) (?:nontoken(?:, (?=non-)| ))?(?:non-(?:Time Lord|[A-Z][A-Za-z'’-]*) )?(?:artifact|creature|enchantment|land|planeswalker|permanent) you control|(?:another|an|a) (?:Time Lord|[A-Z][A-Za-z'’-]*) you control)"
   end
 
-  defp slot_regex_fragment(:if_condition, _subs) do
-    alts =
-      ["it was kicked", "it targets a tapped creature"] ++
-        ConditionGrammar.body_regex_fragments(:if_condition)
-
-    "if (?:" <> Enum.join(alts, "|") <> ")"
-  end
-
-  defp slot_regex_fragment(:while_condition, _subs) do
-    ConditionGrammar.regex_fragment(:while_condition)
-  end
-
-  defp slot_regex_fragment(:self_dies_condition, _subs) do
-    "if it wasn't an? (?:Time Lord|[A-Z][A-Za-z'’-]*)"
-  end
-
-  defp slot_regex_fragment(:self_condition, _subs) do
-    "has (?:(?:[a-z]+|[1-9][0-9]*) or more (?:" <>
-      @counter_kind_frag <>
-      ") counters on it|(?:a|an|one|1) (?:" <> @counter_kind_frag <> ") counter on it)"
-  end
-
-  defp slot_regex_fragment(:self_as_long_as_condition, subs) do
-    "(?:it's attacking|it " <> slot_regex_fragment(:self_condition, subs) <> ")"
-  end
-
-  defp slot_regex_fragment(:static_condition, _subs) do
-    alts =
-      [
-        "\\{SELF\\} has (?:[a-z]+|[1-9][0-9]*) or more (?:" <>
-          @counter_kind_frag <> ") counters on it"
-      ] ++ ConditionGrammar.body_regex_fragments(:static_condition)
-
-    "(?:" <> Enum.join(alts, "|") <> ")"
+  defp slot_regex_fragment(type, _subs) when type in unquote(@condition_types) do
+    ConditionGrammar.regex_fragment(type)
   end
 
   defp slot_regex_fragment(:type_phrase, _subs) do
@@ -4423,10 +4233,6 @@ defmodule Preme.Templates.Slots do
 
   defp slot_regex_fragment(:prevention_damage_recipient, _subs) do
     "(?:you or a permanent you control|you or a creature you control|a planeswalker you control|equipped creature|an? (?:Time Lord|[A-Z][A-Za-z'’-]*) creature you control|you)"
-  end
-
-  defp slot_regex_fragment(:sentence_if_condition, _subs) do
-    ConditionGrammar.regex_fragment(:sentence_if_condition)
   end
 
   defp slot_regex_fragment(:sacrifice_trigger_filter, _subs) do
@@ -4627,30 +4433,12 @@ defmodule Preme.Templates.Slots do
   defp slot_regex_fragment(:self_graveyard_redirect, _subs),
     do: ~S"(?:exile it|reveal \{SELF\} and shuffle it into its owner's library)"
 
-  defp slot_regex_fragment(:activation_condition, _subs) do
-    alts =
-      [
-        "\\{SELF\\}'s (?:power|toughness) is (?:[a-z]+|[1-9][0-9]*) or (?:greater|less)",
-        "there are (?:[a-z]+|[1-9][0-9]*) or more (?:" <>
-          @counter_kind_frag <> ") counters on \\{SELF\\}",
-        "\\{SELF\\} has (?:[a-z]+|[1-9][0-9]*) or more (?:" <>
-          @counter_kind_frag <> ") counters on it",
-        "enchanted (?:creature|permanent|land|artifact) is (?:untapped|tapped)"
-      ] ++ ConditionGrammar.body_regex_fragments(:activation_condition)
-
-    "(?:" <> Enum.join(alts, "|") <> ")"
-  end
-
   defp slot_regex_fragment(:energy_amount, _subs) do
     "(?:(?:\\{E\\})+|(?:[a-z]+|[1-9][0-9]*) \\{E\\})"
   end
 
   defp slot_regex_fragment(:gy_encore_filter, _subs) do
     "(?:artifact creature|creature)"
-  end
-
-  defp slot_regex_fragment(:opponent_hand_condition, _subs) do
-    "if that player has (?:no cards in hand|(?:[a-z]+|[1-9][0-9]*) or (?:fewer|more) cards in hand)"
   end
 
   defp slot_regex_fragment(:signed_x_pt_mod, _subs) do
@@ -4675,10 +4463,6 @@ defmodule Preme.Templates.Slots do
     |> Enum.sort_by(&(-String.length(&1)))
     |> Enum.map_join("|", &Regex.escape/1)
     |> then(&("(?:" <> &1 <> ")"))
-  end
-
-  defp slot_regex_fragment(:unless_condition, _subs) do
-    ConditionGrammar.regex_fragment(:unless_condition)
   end
 
   defp slot_regex_fragment(:sac_permanent_filter, _subs) do
@@ -4899,6 +4683,7 @@ defmodule Preme.Templates.Slots do
            ],
       do: true
 
+  def ambiguity_error?({:ambiguous_condition, _, _, _}), do: true
   def ambiguity_error?(_), do: false
 
   # Flat-entry-only subject phrase check against a single subject list without grammar lookup.
@@ -5245,7 +5030,7 @@ defmodule Preme.Templates.Slots do
     end
   end
 
-  # --- Creature token specs and activation/existential conditions ---
+  # --- Creature token specs ---
 
   @token_extra_card_types %{
     "artifact" => :artifact,
@@ -5320,76 +5105,6 @@ defmodule Preme.Templates.Slots do
 
   defp merge_time_lord_tokens([h | t]), do: [h | merge_time_lord_tokens(t)]
   defp merge_time_lord_tokens([]), do: []
-
-  # Group B context-dependent activation conditions remain here until Group B migration;
-  # all game-state, turn-event, hand/exile, and existential-player conditions delegate
-  # to `Preme.Templates.ConditionGrammar`.
-  defp parse_activation_condition(trimmed, raw) do
-    case try_ac_self_or_attached_conditions(trimmed) do
-      :nomatch -> ConditionGrammar.parse(:activation_condition, raw)
-      result -> result
-    end
-  end
-
-  defp try_ac_self_or_attached_conditions(trimmed) do
-    cond do
-      match =
-          Regex.run(
-            ~r/^\{SELF\}'s (power|toughness) is ([a-z]+|[1-9][0-9]*) or (greater|less)$/,
-            trimmed
-          ) ->
-        [_, stat_str, n_raw, dir] = match
-        parse_ac_self_stat(stat_str, n_raw, dir)
-
-      match = Regex.run(ac_self_counters_regex(), trimmed) ->
-        parse_ac_self_counters(match)
-
-      match =
-          Regex.run(
-            ~r/^enchanted (creature|permanent|land|artifact) is (untapped|tapped)$/,
-            trimmed
-          ) ->
-        [_, _noun, state_str] = match
-        pred = if state_str == "tapped", do: :tapped, else: {:not, :tapped}
-        {:ok, {:matches, :enchanted_object, pred}}
-
-      true ->
-        :nomatch
-    end
-  end
-
-  defp ac_self_counters_regex do
-    Regex.compile!(
-      "^(?:there are ([a-z]+|[1-9][0-9]*) or more (" <>
-        @counter_kind_frag <>
-        ") counters on \\{SELF\\}|\\{SELF\\} has ([a-z]+|[1-9][0-9]*) or more (" <>
-        @counter_kind_frag <> ") counters on it)$"
-    )
-  end
-
-  defp parse_ac_self_stat(stat_str, n_raw, dir) do
-    stat = if stat_str == "power", do: :power, else: :toughness
-    cmp = if dir == "greater", do: :gte, else: :lte
-
-    with {:ok, n} <- parse_value(:pos_number, n_raw, %{}) do
-      {:ok, {:cmp, cmp, {:object_stat, stat, :self}, n}}
-    end
-  end
-
-  defp parse_ac_self_counters([_, n1, k1]) do
-    parse_ac_self_counters_pair(n1, k1)
-  end
-
-  defp parse_ac_self_counters([_, "", "", n2, k2]) do
-    parse_ac_self_counters_pair(n2, k2)
-  end
-
-  defp parse_ac_self_counters_pair(n_raw, kind_raw) do
-    with {:ok, n} <- parse_value(:pos_number, n_raw, %{}),
-         {:ok, kind} <- parse_value(:counter_kind, kind_raw, %{}) do
-      {:ok, {:cmp, :gte, {:object_stat, {:counters, kind}, :self}, n}}
-    end
-  end
 
   defp parse_unless_action(trimmed, raw) do
     case Map.fetch(@unless_action_map, trimmed) do
@@ -6193,7 +5908,7 @@ defmodule Preme.Templates.Slots do
     }
   end
 
-  # --- Prevention recipients, sentence conditions, and trigger/copy filters ---
+  # --- Prevention recipients and trigger/copy filters ---
 
   defp parse_prevention_damage_recipient("you", _raw), do: {:ok, :controller}
 

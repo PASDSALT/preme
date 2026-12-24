@@ -262,5 +262,70 @@ defmodule Preme.PlayerBindingShapesTest do
       assert PlayerBinding.bind(pile, @bound, :each_opponent, :may) ==
                {:look_top_and_pile_split, @bound, :each_opponent, 5, %{chosen_dest: :hand}}
     end
+
+    test "uncommon shapes missed by 300-seed wide games bind, traverse, and validate cleanly" do
+      # Player-bearing shapes missed by seeds 1..300
+      player_ops = [
+        {:choose_and_untap, :each_opponent, {:type, :creature}, {:up_to, 1}},
+        {:choose_exile_from_hand_and_plot, :each_opponent, :card, %{up_to: 1}},
+        {:choose_keep_per_type_and_sacrifice, :each_opponent, [:artifact, :creature]},
+        {:cloak, :each_opponent, {:library_top, 1}},
+        {:lose_unspent_mana, :each_opponent},
+        {:reveal_hand, :each_opponent},
+        {:reveal_until_and_move, :each_opponent, {:type, :land}, :graveyard},
+        {:sacrifice_by, :each_opponent, :self},
+        {:tap_mana_lands, :each_opponent},
+        {:win_game, :each_opponent}
+      ]
+
+      for op <- player_ops do
+        assert :ok == Validator.validate_effect(op), inspect(op)
+        assert Preme.IR.Op.reachable_ops(op) == [op], inspect(op)
+        assert PlayerBinding.explicit_payer?(op, :each_opponent), inspect(op)
+        assert PlayerBinding.bind(op, @bound, :each_opponent, :may) == put_elem(op, 1, @bound)
+
+        # Controller fallback when no explicit payer is present
+        ctrl_op = put_elem(op, 1, :controller)
+        refute PlayerBinding.explicit_payer?(ctrl_op, :each_opponent), inspect(ctrl_op)
+
+        assert PlayerBinding.bind(ctrl_op, @bound, :each_opponent, :may) ==
+                 put_elem(op, 1, @bound)
+      end
+
+      # Playerless / object-only shapes missed by seeds 1..300
+      playerless_ops = [
+        {:backup_resolve, 1, :self},
+        {:become_renowned, :self},
+        {:cascade, :self},
+        {:counter_and_suspend, :self, 2},
+        {:double_power, :self, :until_end_of_turn},
+        {:exile_and_suspend, :self, 2},
+        {:mobilize, 1},
+        {:move_counter, :self, :self, "+1/+1"},
+        {:myriad},
+        {:retarget, :self, :change_all},
+        {:sacrifice_by_controller, :self}
+      ]
+
+      for op <- playerless_ops do
+        assert :ok == Validator.validate_effect(op), inspect(op)
+        assert Preme.IR.Op.reachable_ops(op) == [op], inspect(op)
+        refute PlayerBinding.explicit_payer?(op, :each_opponent), inspect(op)
+        assert PlayerBinding.bind(op, @bound, :each_opponent, :may) == op
+      end
+
+      # Wrapper shapes missed by seeds 1..300
+      let_int_op = {:let_int, :n, 2, {:draw_cards, :each_opponent, {:var_int, :n}}}
+      assert :ok == Validator.validate_effect(let_int_op)
+
+      assert Preme.IR.Op.reachable_ops(let_int_op) == [
+               {:draw_cards, :each_opponent, {:var_int, :n}}
+             ]
+
+      assert PlayerBinding.explicit_payer?(let_int_op, :each_opponent)
+
+      assert PlayerBinding.bind(let_int_op, @bound, :each_opponent, :may) ==
+               {:let_int, :n, 2, {:draw_cards, @bound, {:var_int, :n}}}
+    end
   end
 end

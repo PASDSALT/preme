@@ -190,32 +190,6 @@ defmodule Preme.Effects.LibraryActions do
   def handle_player_departed(
         %GameState{} = state,
         %Prompt{},
-        :handle_reveal_discard_choice,
-        %{
-          chooser_id: chooser_pid,
-          pred: pred,
-          chosen_pairs: chosen_pairs,
-          frames: rest,
-          ctx: ctx,
-          env: env,
-          on_complete: on_complete
-        } = meta,
-        events
-      ) do
-    cont = %{
-      hand_action: hand_action(meta),
-      frames: rest,
-      ctx: ctx,
-      env: env,
-      on_complete: on_complete
-    }
-
-    gather_reveal_discard_choices(state, chooser_pid, [], pred, chosen_pairs, events, cont)
-  end
-
-  def handle_player_departed(
-        %GameState{} = state,
-        %Prompt{},
         fun,
         %{
           rest_choosers: rest_choosers,
@@ -348,57 +322,6 @@ defmodule Preme.Effects.LibraryActions do
 
       _ ->
         dispatch_pile_opponents(cleared, live_opps, pile_ctx, events, cont)
-    end
-  end
-
-  def handle_other_player_departed(
-        %GameState{} = state,
-        %Prompt{} = prompt,
-        :handle_reveal_discard_choice,
-        {_departed_pid,
-         %{
-           chooser_id: chooser_pid,
-           victim_id: victim_pid,
-           rest_victims: rest_victims,
-           pred: pred,
-           chosen_pairs: chosen_pairs,
-           frames: rest,
-           ctx: ctx,
-           env: env,
-           on_complete: on_complete
-         } = meta},
-        events
-      ) do
-    live_rest = Enum.filter(rest_victims, &live_player?(state, &1))
-
-    if not live_player?(state, victim_pid) do
-      cont = %{
-        hand_action: hand_action(meta),
-        frames: rest,
-        ctx: ctx,
-        env: env,
-        on_complete: on_complete
-      }
-
-      gather_reveal_discard_choices(
-        %{state | pending_prompt: nil},
-        chooser_pid,
-        live_rest,
-        pred,
-        chosen_pairs,
-        events,
-        cont
-      )
-    else
-      updated_meta = %{meta | rest_victims: live_rest}
-
-      updated = %{
-        prompt
-        | continuation: {__MODULE__, :handle_reveal_discard_choice, updated_meta}
-      }
-
-      {:awaiting_input, prompt.player_id, updated,
-       %{state | priority_player_id: nil, pending_prompt: updated}, events}
     end
   end
 
@@ -2055,9 +1978,6 @@ defmodule Preme.Effects.LibraryActions do
 
   # --- Reveal hand and choose discard or exile (CR 701.20a, CR 701.9b, CR 101.4) ---
 
-  # Backwards-compatible default for serialized prompts saved before exile support was added.
-  defp hand_action(meta), do: Map.get(meta, :hand_action, :reveal_hand_and_choose_discard)
-
   @doc """
   Executes `{:reveal_hand_and_choose_discard, chooser, victim, pred}` and
   `{:reveal_hand_and_choose_exile, chooser, victim, pred}` (CR 701.20a,
@@ -2066,8 +1986,9 @@ defmodule Preme.Effects.LibraryActions do
   Reveals all resolved live victims' hands simultaneously via a public
   `%Preme.Events.CardsShown{reason: :reveal}` event, then prompts the first
   resolved live chooser once per victim that has at least one card matching
-  `pred`. Once every victim is processed, executes all chosen discards or
-  exiles in a single batch (controlled by `cont.hand_action`).
+  `pred` via `Preme.Effects.EachPlayer.RevealHand`. Once every victim is
+  processed, executes all chosen discards or exiles in a single batch
+  (controlled by `cont.hand_action`).
   """
   @spec run_reveal_hand_and_choose(
           GameState.t(),
@@ -2113,234 +2034,22 @@ defmodule Preme.Effects.LibraryActions do
           end
 
         {after_shown, shown_emitted} = EventPipeline.apply_all(state, shown_events)
+        action = Map.get(cont, :hand_action, :reveal_hand_and_choose_discard)
+        loop_cont = %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
+        items = Enum.map(victims, &{chooser_pid, &1})
 
-        gather_reveal_discard_choices(
+        EachPlayer.start_items(
           after_shown,
-          chooser_pid,
-          victims,
-          pred,
-          [],
+          EachPlayer.RevealHand,
+          items,
+          %{pred: pred, hand_action: action},
           events ++ shown_emitted,
-          cont
+          loop_cont,
+          order: :given
         )
 
       _ ->
         VM.resume(state, rest, ctx, env, events, on_complete)
-    end
-  end
-
-  defp gather_reveal_discard_choices(
-         state,
-         _chooser_pid,
-         [],
-         _pred,
-         chosen_pairs,
-         events,
-         %{frames: rest, ctx: ctx, env: env, on_complete: on_complete, hand_action: action}
-       ) do
-    choice_events =
-      chosen_pairs
-      |> Enum.filter(fn {v_pid, oid} ->
-        live_player?(state, v_pid) and Map.has_key?(state.objects, oid)
-      end)
-      |> Enum.map(fn {v_pid, oid} ->
-        if action == :reveal_hand_and_choose_exile do
-          %Events.MoveZone{object_id: oid, to: :exile, reason: :effect, position: :bottom}
-        else
-          %Events.DiscardCard{
-            player_id: v_pid,
-            object_id: oid,
-            reason: :effect,
-            caused_by_controller_id: Map.get(ctx, :controller_id)
-          }
-        end
-      end)
-
-    if choice_events == [] do
-      VM.resume(state, rest, ctx, env, events, on_complete)
-    else
-      VM.apply_and_resume(state, choice_events, rest, ctx, env, events, on_complete)
-    end
-  end
-
-  defp gather_reveal_discard_choices(
-         state,
-         chooser_pid,
-         [victim_pid | rest_victims],
-         pred,
-         chosen_pairs,
-         events,
-         %{ctx: ctx} = cont
-       ) do
-    cond do
-      not live_player?(state, chooser_pid) ->
-        gather_reveal_discard_choices(state, chooser_pid, [], pred, chosen_pairs, events, cont)
-
-      not live_player?(state, victim_pid) ->
-        gather_reveal_discard_choices(
-          state,
-          chooser_pid,
-          rest_victims,
-          pred,
-          chosen_pairs,
-          events,
-          cont
-        )
-
-      true ->
-        hand_oids = Zones.ids(state, {:hand, victim_pid})
-        candidates = reveal_discard_candidates(state, hand_oids, chooser_pid, pred, ctx)
-
-        if candidates == [] do
-          gather_reveal_discard_choices(
-            state,
-            chooser_pid,
-            rest_victims,
-            pred,
-            chosen_pairs,
-            events,
-            cont
-          )
-        else
-          prompt_reveal_discard(
-            state,
-            chooser_pid,
-            victim_pid,
-            rest_victims,
-            {hand_oids, candidates, pred, chosen_pairs},
-            events,
-            cont
-          )
-        end
-    end
-  end
-
-  defp reveal_discard_candidates(state, hand_oids, chooser_pid, pred, ctx) do
-    chars_map = Characteristics.all(state)
-    norm_pred = Predicate.normalize(pred)
-    src_oid = Map.get(ctx, :source_object_id)
-
-    base_ctx = %{
-      controller_id: chooser_pid,
-      source_object_id: src_oid,
-      source_entity_id: Map.get(ctx, :source_entity_id),
-      triggering_player_id: Eval.eval_triggering_player_id(state, ctx),
-      x_value: Map.get(ctx, :x_value),
-      choices: source_choices_map(state, src_oid, ctx)
-    }
-
-    Enum.filter(hand_oids, fn oid ->
-      case {Map.get(state.objects, oid), Map.get(chars_map, oid)} do
-        {%GameObject{} = obj, %Characteristics{} = chars} ->
-          Predicate.matches_object?(
-            chars,
-            norm_pred,
-            Predicate.context_for_object(state, obj, base_ctx)
-          )
-
-        _ ->
-          false
-      end
-    end)
-  end
-
-  defp prompt_reveal_discard(
-         state,
-         chooser_pid,
-         victim_pid,
-         rest_victims,
-         {hand_oids, candidates, pred, chosen_pairs},
-         events,
-         %{frames: rest, ctx: ctx, env: env, on_complete: on_complete, hand_action: action}
-       ) do
-    exile? = action == :reveal_hand_and_choose_exile
-    verb = if exile?, do: "exiled", else: "discarded"
-    chooser = Map.fetch!(state.players, chooser_pid)
-    {prompt_id, state} = GameState.allocate_prompt_id(state)
-
-    prompt = %Prompt{
-      id: prompt_id,
-      player_id: chooser_pid,
-      kind: :choose_objects,
-      message: "#{chooser.name}: Choose a card from revealed hand to be #{verb}.",
-      allow_mana_abilities?: false,
-      options: %{
-        candidates: candidates,
-        revealed_hand: hand_oids,
-        min: 1,
-        max: 1,
-        reason: if(exile?, do: :choose_reveal_exile, else: :choose_reveal_discard)
-      },
-      continuation:
-        {__MODULE__, :handle_reveal_discard_choice,
-         %{
-           hand_action: action,
-           chooser_id: chooser_pid,
-           victim_id: victim_pid,
-           rest_victims: rest_victims,
-           pred: pred,
-           candidates: candidates,
-           chosen_pairs: chosen_pairs,
-           frames: rest,
-           ctx: ctx,
-           env: env,
-           on_complete: on_complete
-         }}
-    }
-
-    {:awaiting_input, chooser_pid, prompt,
-     %{state | priority_player_id: nil, pending_prompt: prompt}, events}
-  end
-
-  # Serialized prompt continuation for `:choose_objects` raised by
-  # `run_reveal_hand_and_choose/6`. Accepts either `[oid]` or bare `oid` from
-  # `meta.candidates` and returns `{:error, :invalid_choose_objects}` otherwise.
-  @doc false
-  @spec handle_reveal_discard_choice(GameState.t(), Prompt.t(), term(), map()) :: term()
-  def handle_reveal_discard_choice(
-        %GameState{} = state,
-        %Prompt{},
-        answer,
-        %{
-          chooser_id: chooser_pid,
-          victim_id: victim_pid,
-          candidates: candidates,
-          frames: rest,
-          ctx: ctx,
-          env: env,
-          on_complete: on_complete
-        } = meta
-      ) do
-    chosen =
-      case answer do
-        [oid] when is_integer(oid) -> oid
-        oid when is_integer(oid) -> oid
-        _ -> nil
-      end
-
-    if chosen != nil and chosen in candidates do
-      cleared = %{state | pending_prompt: nil}
-      prior_pairs = Map.get(meta, :chosen_pairs, [])
-
-      cont = %{
-        hand_action: hand_action(meta),
-        frames: rest,
-        ctx: ctx,
-        env: env,
-        on_complete: on_complete
-      }
-
-      gather_reveal_discard_choices(
-        cleared,
-        chooser_pid,
-        Map.get(meta, :rest_victims, []),
-        meta.pred,
-        prior_pairs ++ [{victim_pid, chosen}],
-        [],
-        cont
-      )
-    else
-      {:error, :invalid_choose_objects}
     end
   end
 
@@ -2949,13 +2658,6 @@ defmodule Preme.Effects.LibraryActions do
         _m
       ),
       do: {:error, :batched_private_choices}
-
-  def determinize_prompt(
-        _state,
-        %Prompt{continuation: {__MODULE__, :handle_reveal_discard_choice, %{}}} = p,
-        _m
-      ),
-      do: {:ok, p}
 
   def determinize_prompt(_state, _prompt, _moves), do: {:error, :incompatible_checkpoint}
 

@@ -1,7 +1,7 @@
 defmodule Preme.DepartureQueueTest do
   use ExUnit.Case, async: true
   alias Preme.{Combat, CombatState, Engine, EventPipeline, Events, Prompt}
-  alias Preme.Effects.{LibraryActions, VM}
+  alias Preme.Effects.{EachPlayer, LibraryActions, VM}
   import Preme.Test.Vintage
 
   setup do
@@ -12,7 +12,7 @@ defmodule Preme.DepartureQueueTest do
         step: :precombat_main,
         players: %{
           a: %{battlefield: [entry("Bear Cub")], hand: [entry("Valgavoth's Lair")]},
-          b: %{},
+          b: %{hand: [entry("Bear Cub")]},
           c: %{library: [entry("Bear Cub")]},
           d: %{}
         }
@@ -41,28 +41,80 @@ defmodule Preme.DepartureQueueTest do
   test "reveal-discard and pile prompts skip lost participants, including prior losses", %{
     lost: s
   } do
-    for {handler, attrs, current, rest} <- [
-          {:handle_reveal_discard_choice, %{chooser_id: :a, pred: :card, chosen_pairs: []},
-           :victim_id, :rest_victims},
-          {:handle_choose_pile, %{pile_acc: %{pending_moves: []}}, :chooser_id, :rest_choosers}
-        ] do
-      meta =
-        Map.merge(attrs, %{frames: [], ctx: %{controller_id: :a}, env: %{}, on_complete: nil})
-        |> Map.put(current, :b)
-        |> Map.put(rest, [:c, :d])
+    # Pile prompt on LibraryActions
+    pile_meta = %{
+      pile_acc: %{pending_moves: []},
+      chooser_id: :b,
+      rest_choosers: [:c, :d],
+      frames: [],
+      ctx: %{controller_id: :a},
+      env: %{},
+      on_complete: nil
+    }
 
-      p = prompt(:a, LibraryActions, handler, meta)
+    p = prompt(:a, LibraryActions, :handle_choose_pile, pile_meta)
 
-      assert {:awaiting_input, :a, updated, _, _} =
-               LibraryActions.handle_other_player_departed(s, p, handler, {:d, meta}, [])
+    assert {:awaiting_input, :a, updated, _, _} =
+             LibraryActions.handle_other_player_departed(
+               s,
+               p,
+               :handle_choose_pile,
+               {:d, pile_meta},
+               []
+             )
 
-      {_, _, next} = updated.continuation
-      assert Map.fetch!(next, rest) == []
-      departed = Map.put(next, current, :c)
+    {_, _, next} = updated.continuation
+    assert next.rest_choosers == []
+    departed = Map.put(next, :chooser_id, :c)
 
-      assert {:ok, %{pending_prompt: nil}, _} =
-               LibraryActions.handle_other_player_departed(s, p, handler, {:d, departed}, [])
-    end
+    assert {:ok, %{pending_prompt: nil}, _} =
+             LibraryActions.handle_other_player_departed(
+               s,
+               p,
+               :handle_choose_pile,
+               {:d, departed},
+               []
+             )
+
+    # Reveal-hand prompt on EachPlayer.RevealHand
+    reveal_meta = %{
+      question: EachPlayer.RevealHand,
+      current: {:a, :b},
+      waiting: [{:a, :c}, {:a, :d}],
+      answers: [],
+      params: %{pred: :card, hand_action: :reveal_hand_and_choose_discard},
+      frames: [],
+      ctx: %{controller_id: :a},
+      env: %{},
+      on_complete: nil
+    }
+
+    rp = prompt(:a, EachPlayer, :handle_answer, reveal_meta)
+
+    assert {:awaiting_input, :a, updated_rp, paused_rp, _} =
+             EachPlayer.handle_other_player_departed(
+               s,
+               rp,
+               :handle_answer,
+               {:d, reveal_meta},
+               []
+             )
+
+    [cub] = updated_rp.options.candidates
+
+    assert {:ok, %{pending_prompt: nil}, _} =
+             Engine.handle_action(paused_rp, :a, {:respond, updated_rp.id, [cub]})
+
+    departed_reveal = %{reveal_meta | current: {:a, :c}}
+
+    assert {:ok, %{pending_prompt: nil}, _} =
+             EachPlayer.handle_other_player_departed(
+               s,
+               rp,
+               :handle_answer,
+               {:d, departed_reveal},
+               []
+             )
   end
 
   test "block declaration keeps only live defenders in its continuation", %{lost: s} do

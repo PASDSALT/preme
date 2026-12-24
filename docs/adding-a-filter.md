@@ -1,6 +1,6 @@
 # Adding a filter
 
-Paths below start in `lib/preme/`. For a new event, see [Adding an event](adding-an-event.md).
+Paths below start in `lib/preme/`. For a new event, see [Adding an event](adding-an-event.md); for a new effect instruction, see [Adding an effect shape](adding-an-effect-shape.md).
 
 1. Define the term in `predicate.ex`. In `ir/validator.ex`, add a general atom to
    `@predicate_atoms` or a restricted form to `do_validate_predicate/3`. Check target,

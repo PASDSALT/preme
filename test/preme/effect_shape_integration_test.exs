@@ -307,6 +307,255 @@ defmodule Preme.EffectShapeIntegrationTest do
     assert Enum.any?(rep_notes, &(&1.op == :redirect_owner_library))
   end
 
+  test "OptionalAction enforces all 12 slot-object guards, custom guards, and always-possible exemptions independently" do
+    store = Preme.TestCardStore.default!()
+    bear = %{card_def: Map.fetch!(store.by_name, "Bear Cub")}
+    empty_board = %{battlefield: [], hand: [], library: [], graveyard: []}
+    live_board = %{battlefield: [bear], hand: [bear], library: [bear], graveyard: [bear]}
+
+    {:ok, s_live, _} =
+      Preme.Engine.from_setup(%{
+        turn_order: [:alice, :bob],
+        active_player_id: :alice,
+        step: :precombat_main,
+        seed: 13,
+        players: %{alice: live_board, bob: live_board}
+      })
+
+    {:ok, s_empty, _} =
+      Preme.Engine.from_setup(%{
+        turn_order: [:alice, :bob],
+        active_player_id: :alice,
+        step: :precombat_main,
+        seed: 13,
+        players: %{alice: empty_board, bob: empty_board}
+      })
+
+    [alice_oid, bob_oid] = s_live.zones.battlefield
+
+    ctx_live = %{
+      controller_id: :alice,
+      source_object_id: alice_oid,
+      source_entity_id: s_live.objects[alice_oid].entity_id,
+      targets: %{t1: [{:object, bob_oid}]},
+      x_value: 1,
+      choices: %{}
+    }
+
+    ctx_missing = %{
+      controller_id: :alice,
+      source_object_id: alice_oid,
+      source_entity_id: s_live.objects[alice_oid].entity_id,
+      targets: %{t1: []},
+      illegal_targets: %{t1: [{:object, 999}]},
+      x_value: 1,
+      choices: %{}
+    }
+
+    # All 12 slot-object shapes: legal when {:slot, :t1} resolves, refused when empty.
+    slot_object_ops = [
+      {:destroy, {:slot, :t1}},
+      {:destroy, {:slot, :t1}, %{cant_be_regenerated?: true}},
+      {:tap, {:slot, :t1}},
+      {:untap, {:slot, :t1}},
+      {:regenerate, {:slot, :t1}},
+      {:counter_stack_object, {:slot, :t1}},
+      {:exile_until, {:slot, :t1}, {:leaves_battlefield, :self}},
+      {:double_counters, {:slot, :t1}, "+1/+1"},
+      {:double_power, {:slot, :t1}, :until_end_of_turn},
+      {:exile_and_suspend, {:slot, :t1}, 2},
+      {:counter_and_suspend, {:slot, :t1}, 2},
+      {:skip_next_untap, {:slot, :t1}, :controllers_next}
+    ]
+
+    for op <- slot_object_ops do
+      assert Preme.Effects.OptionalAction.may_option_legal?(
+               s_live,
+               :alice,
+               op,
+               {false, :controller},
+               ctx_live,
+               %{}
+             ),
+             "expected live slot legal for #{inspect(op)}"
+
+      refute Preme.Effects.OptionalAction.may_option_legal?(
+               s_live,
+               :alice,
+               op,
+               {false, :controller},
+               ctx_missing,
+               %{}
+             ),
+             "expected empty slot refused for #{inspect(op)}"
+    end
+
+    # Custom legality rules reject impossible states (CR 608.2d / CR 701.17b)
+    impossible_ops = [
+      {:mill, :controller, 1},
+      {:discard_cards, :controller, 1},
+      {:discard_cards_random, :controller, 1},
+      {:sacrifice, :self},
+      {:sacrifice_by, :controller, :self},
+      {:choose_and_sacrifice, :controller, :creature, 1},
+      {:choose_and_move, :controller, :your_graveyard, :card, :hand, %{min: 1}},
+      {:move_counter, :self, {:slot, :t1}, "+1/+1"},
+      {:attach_self, {:slot, :t1}},
+      {:attach, :self, {:slot, :t1}},
+      {:move_zone, :self, :hand, %{}}
+    ]
+
+    ctx_empty = %{controller_id: :alice, targets: %{t1: []}, x_value: 1, choices: %{}}
+
+    for op <- impossible_ops do
+      refute Preme.Effects.OptionalAction.may_option_legal?(
+               s_empty,
+               :alice,
+               op,
+               {false, :controller},
+               ctx_empty,
+               %{}
+             ),
+             "expected impossible action refused: #{inspect(op)}"
+    end
+
+    # Always-possible exemptions remain legal even on empty zones (CR 121.3 / CR 701.23a)
+    for op <- [
+          {:draw_cards, :controller, 1},
+          {:search_library, :controller, :any, %{destination: :hand, max: 1}},
+          {:change_life, :gain, :controller, 2},
+          {:scry, :controller, 1},
+          {:surveil, :controller, 1},
+          {:proliferate},
+          :end_turn
+        ] do
+      assert Preme.Effects.OptionalAction.may_option_legal?(
+               s_empty,
+               :alice,
+               op,
+               {false, :controller},
+               ctx_empty,
+               %{}
+             ),
+             "expected always-possible action offered: #{inspect(op)}"
+    end
+  end
+
+  test "uncommon shapes behave consistently across PlayerBinding, Op.reachable_ops, RuntimeSemantics, and VM" do
+    store = Preme.TestCardStore.default!()
+    bear = %{card_def: Map.fetch!(store.by_name, "Bear Cub")}
+    board = %{battlefield: [bear], hand: [bear], library: [bear, bear, bear], graveyard: [bear]}
+
+    {:ok, s, _} =
+      Preme.Engine.from_setup(%{
+        turn_order: [:alice, :bob],
+        active_player_id: :alice,
+        step: :precombat_main,
+        seed: 17,
+        players: %{alice: board, bob: board}
+      })
+
+    # unless_player_acts: alternatives are payment data, not nested effects; player binds cleanly
+    unless_op =
+      {:unless_player_acts, :each_opponent, %{option: :lose_life, kind: :lose_life, amount: 3},
+       [%{option: :discard, kind: :discard, filter: :card, count: 1}]}
+
+    assert :ok == Validator.validate_effect(unless_op)
+    assert Preme.IR.Op.reachable_ops(unless_op) == [unless_op]
+
+    assert Preme.Effects.PlayerBinding.bind(
+             unless_op,
+             {:player_list, [:bob]},
+             :each_opponent,
+             :may
+           ) == put_elem(unless_op, 1, {:player_list, [:bob]})
+
+    assert {:awaiting_input, :bob, %{kind: :choose_option}, _, _} =
+             Preme.Effects.VM.run(s, unless_op, %{controller_id: :alice})
+
+    # Two-player hand inspection keeps chooser and victim distinct at runtime
+    reveal_op = {:reveal_hand_and_choose_discard, :controller, :each_opponent, :card}
+    assert :ok == Validator.validate_effect(reveal_op)
+
+    bound_reveal =
+      Preme.Effects.PlayerBinding.bind(reveal_op, {:player_list, [:bob]}, :each_opponent, :may)
+
+    assert bound_reveal ==
+             {:reveal_hand_and_choose_discard, :controller, {:player_list, [:bob]}, :card}
+
+    assert {:awaiting_input, :alice, %{kind: :choose_objects, player_id: :alice}, _, _} =
+             Preme.Effects.VM.run(s, bound_reveal, %{controller_id: :alice})
+
+    # look_top_and_pick with :library_owner rebinds chooser without clobbering library_owner
+    look_owner =
+      {:look_top_and_pick, :controller, 2, :card,
+       %{
+         max: 1,
+         destination: :library_top,
+         rest_destination: :bottom_any_order,
+         library_owner: :each_opponent
+       }}
+
+    assert :ok == Validator.validate_effect(look_owner)
+
+    assert Preme.Effects.PlayerBinding.bind(
+             look_owner,
+             {:player_list, [:bob]},
+             :each_opponent,
+             :may
+           ) == put_elem(look_owner, 1, {:player_list, [:bob]})
+
+    # Non-effect leaves and 1-tuples stay leaves in reachable_ops and keep exact RuntimeSemantics notes
+    for leaf <- [
+          {:proliferate},
+          {:station_add_charge_counters},
+          {:myriad},
+          {:encore_create_tokens},
+          {:put_self_onto_bf_tapped_and_attacking},
+          {:living_swap, :creature},
+          {:add_extra_phase, :combat, :after_current},
+          {:move_random_card, :your_graveyard, {:type, :creature}, :hand, 1},
+          {:cumulative_upkeep, :self, [{:mana, %{generic: 1}}]},
+          :end_turn
+        ] do
+      assert :ok == Validator.validate_effect(leaf), inspect(leaf)
+      assert Preme.IR.Op.reachable_ops(leaf) == [leaf], inspect(leaf)
+    end
+  end
+
+  test "Matcher anaphora rejects trailing 'Exile it.' after object-introducing ops and allows it after non-introducing ops" do
+    lib = Preme.Templates.load!()
+
+    # Object-introducing ops block anaphoric 'it'
+    for text <- [
+          "{T}: Draw a card. Exile it.",
+          "{T}: Mill a card. Exile it.",
+          "{T}: Investigate. Exile it."
+        ] do
+      norm = %Preme.Templates.Normalizer.NormalizedAbility{
+        line: 1,
+        raw: text,
+        text: text,
+        bullets: nil
+      }
+
+      assert :nomatch == Preme.Templates.Matcher.match(lib, norm), text
+    end
+
+    # Non-object-introducing op ('You gain 1 life.') after a target allows 'it' to bind to the target
+    allowed = "Tap target creature. You gain 1 life. Exile it."
+
+    norm_ok = %Preme.Templates.Normalizer.NormalizedAbility{
+      line: 1,
+      raw: allowed,
+      text: allowed,
+      bullets: nil
+    }
+
+    assert {:ok, %{effect: {:seq, _}}, _} =
+             Preme.Templates.Matcher.match(lib, norm_ok, spell_card?: true)
+  end
+
   defp ability_effects(%{modes: modes}) when is_list(modes) do
     Enum.flat_map(modes, fn
       %{effect: eff} when not is_nil(eff) -> [eff]

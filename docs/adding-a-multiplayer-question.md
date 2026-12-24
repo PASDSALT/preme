@@ -1,7 +1,7 @@
 # Adding a question for several players
 
-Paths below start in `lib/preme/`. See also [Adding a filter](adding-a-filter.md)
-and [Adding an event](adding-an-event.md).
+Paths below start in `lib/preme/`. See also [Adding a filter](adding-a-filter.md),
+[Adding an event](adding-an-event.md), and [Adding an effect shape](adding-an-effect-shape.md).
 
 Use `Preme.Effects.EachPlayer` (`effects/each_player.ex`) whenever an effect asks
 one or more players in sequence, remembers their answers, and carries all results

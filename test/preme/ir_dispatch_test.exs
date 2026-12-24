@@ -1,40 +1,25 @@
 defmodule Preme.IRDispatchTest do
   use ExUnit.Case, async: true
 
-  defp collect_ops(tuple, acc) when is_tuple(tuple) do
-    acc =
-      if tuple_size(tuple) > 0 and is_atom(elem(tuple, 0)),
-        do: Map.put_new(acc, elem(tuple, 0), tuple),
-        else: acc
-
-    collect_ops(Tuple.to_list(tuple), acc)
-  end
-
-  defp collect_ops(map, acc) when is_map(map), do: collect_ops(Map.values(map), acc)
-  defp collect_ops(list, acc) when is_list(list), do: Enum.reduce(list, acc, &collect_ops/2)
-  defp collect_ops(_, acc), do: acc
-
-  test "each validated action reaches VM execution" do
+  test "each validated action shape reaches VM execution" do
     store = Preme.TestCardStore.default!()
 
     examples =
       store.by_name
       |> Enum.sort_by(&elem(&1, 0))
       |> Enum.reduce(%{}, fn {_, card}, acc ->
-        if card.supported?, do: collect_ops(card.abilities, acc), else: acc
+        if card.supported?, do: collect_shapes(card.abilities, acc), else: acc
       end)
-
-    # Keyword expansion and legacy validator forms without a printed effect.
-    examples =
-      Map.merge(examples, %{
-        become_renowned: {:become_renowned, :self},
-        end_turn: :end_turn,
-        myriad: {:myriad},
-        sacrifice_by: {:sacrifice_by, :controller, :self},
-        backup_resolve: {:backup_resolve, 1, :self},
-        cascade: {:cascade, :controller},
-        move_counter: {:move_counter, :self, :self, "+1/+1"},
-        sacrifice_by_controller: {:sacrifice_by_controller, :self}
+      |> Map.merge(%{
+        {:backup_resolve, 3} => {:backup_resolve, 1, :self},
+        {:become_renowned, 2} => {:become_renowned, :self},
+        {:cascade, 2} => {:cascade, :self},
+        {:end_turn, :atom} => :end_turn,
+        {:mobilize, 2} => {:mobilize, 1},
+        {:move_counter, 4} => {:move_counter, :self, :self, "+1/+1"},
+        {:myriad, 1} => {:myriad},
+        {:sacrifice_by, 3} => {:sacrifice_by, :controller, :self},
+        {:sacrifice_by_controller, 2} => {:sacrifice_by_controller, :self}
       })
 
     body = %{card_def: Map.fetch!(store.by_name, "Bear Cub")}
@@ -61,13 +46,13 @@ defmodule Preme.IRDispatchTest do
       choices: %{}
     }
 
-    for tag <- tags(parse("ir/validator"), :do_validate_effect, 0) do
-      op = Map.fetch!(examples, tag)
+    for key <- shapes(parse("ir/validator"), :do_validate_effect, 0) do
+      op = Map.fetch!(examples, key)
 
       case Preme.Effects.VM.run(s, op, ctx) do
         {:ok, _, _} -> :ok
         {:awaiting_input, _, _, _, _} -> :ok
-        err -> flunk("VM failed for #{inspect(op)}: #{inspect(err, limit: 8)}")
+        err -> flunk("VM failed for #{inspect(key)} (#{inspect(op)}): #{inspect(err, limit: 8)}")
       end
     end
   end

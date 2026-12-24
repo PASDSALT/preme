@@ -73,6 +73,7 @@ test/preme/template_record_test.exs
 test/preme/effects/face_down_characteristics_test.exs
 test/preme/stack/payment_answer_test.exs
 test/preme/effects/effect_scope_test.exs
+test/preme/effects/effect_shape_test.exs
 test/preme/effect_scope_integration_test.exs
 test/preme/resumable_batch_test.exs
 test/preme/architecture_ratchets_test.exs

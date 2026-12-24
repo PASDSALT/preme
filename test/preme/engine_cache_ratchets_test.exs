@@ -206,8 +206,7 @@ defmodule Preme.EngineCacheRatchetsTest do
         {:or, [:player, {:and, [:permanent, {:type, :creature}]}]},
         {:or, [{:in_zone, :graveyard}, {:in_zone, :exile}]},
         {:not, {:type, :land}},
-        {:and, [:player, {:not_in_slot, :t1}]},
-        {:and, [:player, :unrecognized_future_pred]}
+        {:and, [:player, {:not_in_slot, :t1}]}
       ]
 
       for filter <- filters do
@@ -215,6 +214,15 @@ defmodule Preme.EngineCacheRatchetsTest do
 
         assert Targeting.legal_targets(state, spec, ctx, cm) == full_scan.(filter),
                "mismatch for filter #{inspect(filter)}"
+      end
+
+      unknown = {:and, [:player, :unrecognized_future_pred]}
+      spec = %TargetSpec{id: :t1, filter: unknown, count: 1}
+
+      assert_raise ArgumentError, ~r/unrecognized_future_pred/, fn -> full_scan.(unknown) end
+
+      assert_raise ArgumentError, ~r/unrecognized_future_pred/, fn ->
+        Targeting.legal_targets(state, spec, ctx, cm)
       end
     end
   end

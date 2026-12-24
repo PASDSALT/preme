@@ -66,9 +66,6 @@ defmodule Preme.Effects.Departure do
   defp skip(_, :handle_owner_library_position, %{remaining_items: items, chosen: chosen}),
     do: {:position, items, chosen}
 
-  defp skip(_, fun, %{pending_players: pids, default_action: _, alternatives: _, decisions: _})
-       when fun in [:handle_unless_option, :handle_unless_objects], do: {:unless, pids}
-
   defp skip(_, :handle_choose_manifest_or_cloak_from_hand, %{
          kind: kind,
          more_pids: pids,
@@ -227,38 +224,6 @@ defmodule Preme.Effects.Departure do
 
   defp candidate_field(%{kind: :discard}), do: :hand
   defp candidate_field(_), do: :candidates
-
-  @doc """
-  Builds the ordered option-tag list for an `:unless_player_acts` prompt (`legal` alternatives
-  followed by `default`).
-  """
-  def unless_options(legal, default),
-    do: Enum.map(legal, fn {alt, _} -> alt.option end) ++ [default.option]
-
-  @doc """
-  Refreshes either the top-level option prompt or the object-selection sub-prompt for an
-  `:unless_player_acts` choice.
-
-  If the player's previously selected alternative is no longer legal in `legal`, re-queues the
-  player onto `{:unless, [player_id | pids]}`.
-  """
-  def unless_choice(prompt, %{legal_options: _} = meta, legal, pids) do
-    options = unless_options(legal, meta.default_action)
-    updated = %{meta | legal_alts: legal, legal_options: options, pending_players: pids}
-    refresh(prompt, updated, %{options: options})
-  end
-
-  def unless_choice(prompt, meta, legal, pids) do
-    case List.keyfind(legal, Map.get(meta, :alternative), 0) do
-      nil ->
-        {:unless, [prompt.player_id | pids]}
-
-      {_, ids} ->
-        refresh(prompt, %{meta | candidates: ids, pending_players: pids}, %{
-          candidate_field(prompt) => ids
-        })
-    end
-  end
 
   @doc """
   Resolves a pending attachment prompt after a departure.

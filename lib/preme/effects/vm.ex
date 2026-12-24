@@ -569,13 +569,6 @@ defmodule Preme.Effects.VM do
     Departure.named_cost(prompt, meta, branch, legal)
   end
 
-  defp refresh_after_departure(state, prompt, fun, departed, %{alternatives: alternatives} = meta)
-       when fun in [:handle_unless_option, :handle_unless_objects] do
-    legal = legal_unless_alternatives(state, prompt.player_id, alternatives, meta.ctx)
-    pids = Departure.remaining(state, meta.pending_players, departed)
-    Departure.unless_choice(prompt, meta, legal, pids)
-  end
-
   defp refresh_after_departure(
          state,
          prompt,
@@ -748,18 +741,6 @@ defmodule Preme.Effects.VM do
       meta.env,
       events,
       meta.on_complete
-    )
-  end
-
-  defp resume_departure(state, meta, events, {:unless, pids}) do
-    gather_unless_choices(
-      state,
-      pids,
-      meta.default_action,
-      meta.alternatives,
-      meta.decisions,
-      events,
-      departure_context(meta)
     )
   end
 
@@ -4189,7 +4170,15 @@ defmodule Preme.Effects.VM do
        ) do
     pids = Eval.resolve_live_players_apnap(state, player_subj, ctx, env)
     cont = %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
-    gather_unless_choices(state, pids, default_action, alternatives, [], events, cont)
+
+    EachPlayer.start(
+      state,
+      EachPlayer.Unless,
+      pids,
+      %{default_action: default_action, alternatives: alternatives},
+      events,
+      cont
+    )
   end
 
   defp step(
@@ -8475,335 +8464,6 @@ defmodule Preme.Effects.VM do
 
   defp resolve_chosen_in_pred(other, _choices), do: other
 
-  defp gather_unless_choices(
-         state,
-         [],
-         default_action,
-         _alternatives,
-         decisions,
-         events,
-         %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
-       ) do
-    chars_map = Characteristics.all(state)
-
-    batch_events =
-      Enum.flat_map(
-        decisions,
-        &unless_decision_events(state, chars_map, default_action, &1, ctx, env)
-      )
-
-    apply_and_step(state, batch_events, rest, ctx, env, events, on_complete)
-  end
-
-  defp gather_unless_choices(
-         state,
-         [pid | rest_pids],
-         default_action,
-         alternatives,
-         decisions,
-         events,
-         %{frames: rest, ctx: ctx, env: env, on_complete: on_complete} = cont
-       ) do
-    if ExecutionContext.live_player?(state, pid) do
-      legal_alts = legal_unless_alternatives(state, pid, alternatives, ctx)
-
-      legal_options = Departure.unless_options(legal_alts, default_action)
-
-      player = Map.fetch!(state.players, pid)
-      {prompt_id, state} = GameState.allocate_prompt_id(state)
-
-      prompt = %Prompt{
-        id: prompt_id,
-        player_id: pid,
-        kind: :choose_option,
-        message: "#{player.name}: Choose an option.",
-        allow_mana_abilities?: false,
-        options: %{
-          options: legal_options,
-          reason: :unless_action,
-          source_entity_id: Map.get(ctx, :source_entity_id)
-        },
-        continuation:
-          {__MODULE__, :handle_unless_option,
-           %{
-             pending_players: rest_pids,
-             default_action: default_action,
-             alternatives: alternatives,
-             legal_alts: legal_alts,
-             legal_options: legal_options,
-             decisions: decisions,
-             frames: rest,
-             ctx: ctx,
-             env: env,
-             on_complete: on_complete
-           }}
-      }
-
-      {:awaiting_input, pid, prompt, %{state | priority_player_id: nil, pending_prompt: prompt},
-       events}
-    else
-      gather_unless_choices(
-        state,
-        rest_pids,
-        default_action,
-        alternatives,
-        decisions,
-        events,
-        cont
-      )
-    end
-  end
-
-  defp legal_unless_alternatives(state, pid, alternatives, ctx) do
-    chars_map = Characteristics.all(state)
-
-    Enum.flat_map(alternatives, fn alt ->
-      cands = ObjectChoices.matching_unless_candidates(state, chars_map, pid, alt, ctx)
-      if length(cands) >= alt.count, do: [{alt, cands}], else: []
-    end)
-  end
-
-  defp unless_decision_events(
-         state,
-         chars_map,
-         _default_action,
-         {:sacrifice, pid, oids},
-         _ctx,
-         _env
-       ) do
-    if ExecutionContext.live_player?(state, pid) do
-      Enum.flat_map(oids, &unless_sacrifice_event(state, chars_map, pid, &1))
-    else
-      []
-    end
-  end
-
-  defp unless_decision_events(
-         state,
-         _chars_map,
-         _default_action,
-         {:discard, pid, oids},
-         ctx,
-         _env
-       ) do
-    if ExecutionContext.live_player?(state, pid) do
-      cause_ctrl = Map.get(ctx, :controller_id)
-      Enum.flat_map(oids, &unless_discard_event(state, pid, &1, cause_ctrl))
-    else
-      []
-    end
-  end
-
-  defp unless_decision_events(state, _chars_map, default_action, {:default, pid}, ctx, env) do
-    with true <- ExecutionContext.live_player?(state, pid),
-         {:ok, amt} when amt > 0 <- Eval.eval_int_checked(state, default_action.amount, ctx, env),
-         %Player{life: life} <- Map.get(state.players, pid) do
-      [
-        %Events.LifeChange{
-          player_id: pid,
-          delta: -amt,
-          new_life: life - amt,
-          reason: :effect,
-          source_id: Map.get(ctx, :source_object_id)
-        }
-      ]
-    else
-      _ -> []
-    end
-  end
-
-  defp unless_sacrifice_event(state, chars_map, pid, oid) do
-    with %GameObject{zone: :battlefield, owner_id: owner_id} <- Map.get(state.objects, oid),
-         %Characteristics{controller_id: ^pid} <- Map.get(chars_map, oid) do
-      [
-        %Events.MoveZone{
-          object_id: oid,
-          from: :battlefield,
-          to: {:graveyard, owner_id},
-          controller_id: owner_id,
-          reason: :sacrifice,
-          position: :top
-        }
-      ]
-    else
-      _ -> []
-    end
-  end
-
-  defp unless_discard_event(state, pid, oid, cause_ctrl) do
-    case Map.get(state.objects, oid) do
-      %GameObject{zone: {:hand, ^pid}} ->
-        [
-          %Events.DiscardCard{
-            player_id: pid,
-            object_id: oid,
-            reason: :effect,
-            caused_by_controller_id: cause_ctrl
-          }
-        ]
-
-      _ ->
-        []
-    end
-  end
-
-  # Serialized `:choose_option` continuation for `{:unless_player_acts, ...}`
-  # (CR 118.12a / CR 101.4). Accepts either the default option or a legal
-  # sacrifice/discard alternative (prompting for object selection when chosen).
-  @doc false
-  def handle_unless_option(
-        %GameState{} = state,
-        %Prompt{player_id: pid},
-        choice,
-        %{
-          pending_players: rest_pids,
-          default_action: default_action,
-          alternatives: alternatives,
-          legal_alts: legal_alts,
-          legal_options: legal_options,
-          decisions: decisions,
-          frames: rest,
-          ctx: ctx,
-          env: env,
-          on_complete: on_complete
-        }
-      )
-      when is_atom(choice) do
-    cond do
-      choice not in legal_options ->
-        {:error, :invalid_option_choice}
-
-      choice == default_action.option ->
-        cleared = %{state | pending_prompt: nil}
-        cont = %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
-
-        gather_unless_choices(
-          cleared,
-          rest_pids,
-          default_action,
-          alternatives,
-          decisions ++ [{:default, pid}],
-          [],
-          cont
-        )
-
-      true ->
-        {alt, candidates} = Enum.find(legal_alts, fn {a, _} -> a.option == choice end)
-        cleared = %{state | pending_prompt: nil}
-        player = Map.fetch!(cleared.players, pid)
-        {prompt_id, cleared} = GameState.allocate_prompt_id(cleared)
-
-        {kind, msg, opts} =
-          case alt.kind do
-            :sacrifice ->
-              {
-                :sacrifice_objects,
-                "#{player.name}: Choose #{alt.count} permanent(s) to sacrifice.",
-                %{
-                  count: alt.count,
-                  min: alt.count,
-                  max: alt.count,
-                  filter: alt.filter,
-                  candidates: candidates,
-                  source_entity_id: Map.get(ctx, :source_entity_id)
-                }
-              }
-
-            :discard ->
-              {
-                :discard,
-                "#{player.name}: Discard #{alt.count} card(s).",
-                %{
-                  hand: candidates,
-                  count: alt.count,
-                  source_entity_id: Map.get(ctx, :source_entity_id)
-                }
-              }
-          end
-
-        prompt = %Prompt{
-          id: prompt_id,
-          player_id: pid,
-          kind: kind,
-          message: msg,
-          allow_mana_abilities?: false,
-          options: opts,
-          continuation:
-            {__MODULE__, :handle_unless_objects,
-             %{
-               pending_players: rest_pids,
-               default_action: default_action,
-               alternatives: alternatives,
-               alternative: alt,
-               action_kind: alt.kind,
-               count: alt.count,
-               candidates: candidates,
-               decisions: decisions,
-               frames: rest,
-               ctx: ctx,
-               env: env,
-               on_complete: on_complete
-             }}
-        }
-
-        {:awaiting_input, pid, prompt,
-         %{cleared | priority_player_id: nil, pending_prompt: prompt}, []}
-    end
-  end
-
-  def handle_unless_option(_state, _prompt, _answer, _meta),
-    do: {:error, :invalid_option_choice}
-
-  # Serialized `:sacrifice_objects` / `:discard` continuation for a chosen
-  # alternative in `{:unless_player_acts, ...}`; records the decision and advances
-  # APNAP gathering.
-  @doc false
-  def handle_unless_objects(
-        %GameState{} = state,
-        %Prompt{player_id: pid},
-        chosen_ids,
-        %{
-          pending_players: rest_pids,
-          default_action: default_action,
-          alternatives: alternatives,
-          action_kind: action_kind,
-          count: count,
-          candidates: candidates,
-          decisions: decisions,
-          frames: rest,
-          ctx: ctx,
-          env: env,
-          on_complete: on_complete
-        }
-      )
-      when is_list(chosen_ids) do
-    if Prompt.valid_selection?(chosen_ids, candidates, count, count) do
-      cleared = %{state | pending_prompt: nil}
-      cont = %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
-
-      gather_unless_choices(
-        cleared,
-        rest_pids,
-        default_action,
-        alternatives,
-        decisions ++ [{action_kind, pid, chosen_ids}],
-        [],
-        cont
-      )
-    else
-      case action_kind do
-        :sacrifice -> {:error, :invalid_sacrifice_choice}
-        :discard -> {:error, :invalid_discard_choice}
-      end
-    end
-  end
-
-  def handle_unless_objects(_state, _prompt, _answer, %{action_kind: :discard}),
-    do: {:error, :invalid_discard_choice}
-
-  def handle_unless_objects(_state, _prompt, _answer, _meta),
-    do: {:error, :invalid_sacrifice_choice}
-
   defp step_counter_unless_pays(
          state,
          %{
@@ -8950,24 +8610,6 @@ defmodule Preme.Effects.VM do
   def determinize_prompt(state, %Prompt{continuation: {__MODULE__, :handle_scry, _}} = p, m) do
     LibraryChoice.resample(state, p, m)
   end
-
-  def determinize_prompt(
-        _state,
-        %Prompt{
-          continuation: {__MODULE__, fun, %{pending_players: [], decisions: []}}
-        } = p,
-        _m
-      )
-      when fun in [:handle_unless_option, :handle_unless_objects],
-      do: {:ok, p}
-
-  def determinize_prompt(
-        _state,
-        %Prompt{continuation: {__MODULE__, fun, %{}}},
-        _m
-      )
-      when fun in [:handle_unless_option, :handle_unless_objects],
-      do: {:error, :batched_private_choices}
 
   def determinize_prompt(
         _state,

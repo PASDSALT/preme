@@ -123,7 +123,11 @@ defmodule Preme.DepartureExamplesTest do
 
   defp check_nested_choice(%{pending_prompt: %{kind: :choose_option}} = s, left) do
     s = Engine.handle_action(s, :bob, {:respond, :sacrifice}) |> next_state()
-    assert {_, :handle_unless_objects, _} = s.pending_prompt.continuation
+
+    assert {Preme.Effects.EachPlayer, :handle_answer,
+            %{question: Preme.Effects.EachPlayer.Unless, current: {:bob, {:objects, _}}}} =
+             s.pending_prompt.continuation
+
     s = Engine.handle_action(s, left, :concede) |> next_state()
     survivor = if left == :bob, do: :carol, else: :bob
     s = answer(s, survivor) |> answer(:dave)

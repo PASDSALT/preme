@@ -62,6 +62,7 @@ defmodule Preme.Effects.LibraryActions do
   """
 
   alias Preme.Characteristics
+  alias Preme.Effects.EachPlayer
   alias Preme.Effects.ExecutionContext
   alias Preme.Effects.LibraryChoice
   alias Preme.Effects.VM
@@ -120,32 +121,6 @@ defmodule Preme.Effects.LibraryActions do
       state,
       rest_players,
       chosen_surveils,
-      rest_frames,
-      ctx,
-      env,
-      events,
-      on_complete
-    )
-  end
-
-  def handle_player_departed(
-        %GameState{} = state,
-        %Prompt{},
-        :handle_discard,
-        %{
-          pending_players: rest_players,
-          chosen_discards: chosen_discards,
-          frames: rest_frames,
-          ctx: ctx,
-          env: env,
-          on_complete: on_complete
-        },
-        events
-      ) do
-    gather_discard_choices(
-      state,
-      rest_players,
-      chosen_discards,
       rest_frames,
       ctx,
       env,
@@ -553,7 +528,7 @@ defmodule Preme.Effects.LibraryActions do
   end
 
   def handle_other_player_departed(state, %Prompt{} = prompt, fun, _info, events)
-      when fun in ~w(handle_discard handle_search_library handle_separate_piles handle_surveil)a do
+      when fun in ~w(handle_search_library handle_separate_piles handle_surveil)a do
     {:awaiting_input, prompt.player_id, prompt,
      %{state | priority_player_id: nil, pending_prompt: prompt}, events}
   end
@@ -729,137 +704,11 @@ defmodule Preme.Effects.LibraryActions do
     case Eval.eval_int_checked(state, count_expr, ctx, env) do
       {:ok, n} when n > 0 ->
         pids = Eval.resolve_live_players_apnap(state, subj, ctx, env)
-
-        pending =
-          Enum.map(pids, fn pid ->
-            hand = Zones.ids(state, {:hand, pid})
-            {pid, hand, min(n, length(hand))}
-          end)
-
-        gather_discard_choices(state, pending, [], rest, ctx, env, events, on_complete)
+        cont = %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
+        EachPlayer.start(state, EachPlayer.Discard, pids, %{count: n}, events, cont)
 
       _ ->
         VM.resume(state, rest, ctx, env, events, on_complete)
-    end
-  end
-
-  # Serialized prompt continuation for `:discard` (CR 701.9a–b, CR 101.4).
-  # Validates `count` distinct object IDs from `prompt.options.hand`; returns
-  # `{:error, :invalid_discard_choice}` on mismatch.
-  @doc false
-  @spec handle_discard(GameState.t(), Prompt.t(), term(), map()) :: term()
-  def handle_discard(
-        %GameState{} = state,
-        %Prompt{player_id: pid, options: %{hand: expected_hand, count: req}},
-        chosen_ids,
-        %{
-          pending_players: rest_players,
-          chosen_discards: chosen_discards,
-          frames: rest_frames,
-          ctx: ctx,
-          env: env,
-          on_complete: on_complete
-        }
-      )
-      when is_list(chosen_ids) do
-    if Prompt.valid_selection?(chosen_ids, expected_hand, req, req) do
-      cleared = %{state | pending_prompt: nil}
-
-      gather_discard_choices(
-        cleared,
-        rest_players,
-        chosen_discards ++ [{pid, chosen_ids}],
-        rest_frames,
-        ctx,
-        env,
-        [],
-        on_complete
-      )
-    else
-      {:error, :invalid_discard_choice}
-    end
-  end
-
-  def handle_discard(_state, _prompt, _answer, _meta), do: {:error, :invalid_discard_choice}
-
-  defp gather_discard_choices(
-         state,
-         [],
-         chosen_discards,
-         rest_frames,
-         ctx,
-         env,
-         events,
-         on_complete
-       ) do
-    # CR 101.4: Execute all players' chosen discards simultaneously after every choice is gathered.
-    discard_events =
-      chosen_discards
-      |> Enum.filter(fn {pid, _} -> live_player?(state, pid) end)
-      |> Enum.flat_map(fn {pid, oids} ->
-        Enum.map(oids, fn oid ->
-          %Events.DiscardCard{
-            player_id: pid,
-            object_id: oid,
-            reason: :effect,
-            caused_by_controller_id: Map.get(ctx, :controller_id)
-          }
-        end)
-      end)
-
-    # CR 616.1: discarded cards may face a replacement choice.
-    VM.apply_and_resume(state, discard_events, rest_frames, ctx, env, events, on_complete)
-  end
-
-  defp gather_discard_choices(
-         state,
-         [{pid, hand, req} | rest_players],
-         chosen_discards,
-         rest_frames,
-         ctx,
-         env,
-         events,
-         on_complete
-       ) do
-    if live_player?(state, pid) and req != 0 do
-      player = Map.fetch!(state.players, pid)
-      {prompt_id, state} = GameState.allocate_prompt_id(state)
-
-      prompt = %Prompt{
-        id: prompt_id,
-        player_id: pid,
-        kind: :discard,
-        message: "#{player.name}: Discard #{req} card(s).",
-        options: %{
-          hand: hand,
-          count: req
-        },
-        continuation:
-          {__MODULE__, :handle_discard,
-           %{
-             pending_players: rest_players,
-             chosen_discards: chosen_discards,
-             frames: rest_frames,
-             ctx: ctx,
-             env: env,
-             on_complete: on_complete
-           }},
-        allow_mana_abilities?: false
-      }
-
-      {:awaiting_input, pid, prompt, %{state | priority_player_id: nil, pending_prompt: prompt},
-       events}
-    else
-      gather_discard_choices(
-        state,
-        rest_players,
-        chosen_discards,
-        rest_frames,
-        ctx,
-        env,
-        events,
-        on_complete
-      )
     end
   end
 
@@ -3008,22 +2857,6 @@ defmodule Preme.Effects.LibraryActions do
   def determinize_prompt(state, %Prompt{continuation: {__MODULE__, :handle_surveil, _}} = p, m) do
     LibraryChoice.resample(state, p, m)
   end
-
-  def determinize_prompt(
-        _state,
-        %Prompt{
-          continuation: {__MODULE__, :handle_discard, %{pending_players: [], chosen_discards: []}}
-        } = p,
-        _m
-      ),
-      do: {:ok, p}
-
-  def determinize_prompt(
-        _state,
-        %Prompt{continuation: {__MODULE__, :handle_discard, %{}}},
-        _m
-      ),
-      do: {:error, :batched_private_choices}
 
   def determinize_prompt(
         _state,

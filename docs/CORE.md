@@ -1,6 +1,6 @@
 # PREME Core Design
 
-Contributor checklists — [Adding a filter](adding-a-filter.md) and [Adding an event](adding-an-event.md).
+Contributor checklists — [Adding a filter](adding-a-filter.md), [Adding an event](adding-an-event.md), [Adding an effect shape](adding-an-effect-shape.md), and [Adding a condition](adding-a-condition.md).
 
 Design note for the pure rules engine core, Scryfall card loader, per-viewer projection, and oracle scenario adapter (Batch 1 foundations, extended in Batch 2 alongside `docs/TEMPLATES.md`, Batch 3 triggered abilities, and Batch 4 targets, spells, continuous effects/layers 6 & 7c, static abilities, and Auras). Governed by D1, D4, D13, D16–D19 (`oracle/docs/DECISIONS.md`) and `oracle/docs/SCENARIOS.md`.
 

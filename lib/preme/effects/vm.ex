@@ -132,7 +132,7 @@ defmodule Preme.Effects.VM do
       :eval_copy_spell_count,
       :dispatch_play_permission,
       :prompt_cast_from_exile,
-      :move_objects_to_battlefield,
+      :battlefield_move_events,
       :register_granted_play_permission,
       :effective_create_token_opts,
       :effective_delayed_trigger_opts,

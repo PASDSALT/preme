@@ -1,2 +1,2 @@
-oracle 642506c6ecbfb70b0a97ac1aa621b118efcea9274f2dfa1aad9be3b64188f5cb 19727
-%{pending: 237, pass: 19490}
+oracle d5008b126d81df0d79408ff9dba5f6c6f0291e365c2ae55a881e8d986cdb8f56 19827
+%{pending: 162, pass: 19665}

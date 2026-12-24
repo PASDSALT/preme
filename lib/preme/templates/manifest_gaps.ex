@@ -1516,7 +1516,7 @@ defmodule Preme.Templates.ManifestGaps do
          collect_vm_step_opt_reads(vm, ":move_zone"),
          collect_fun_opt_reads(vm, [
            "non_bf_zone_dest/3",
-           "move_objects_to_battlefield/8",
+           "battlefield_move_events/5",
            "effective_move_zone_opts/2"
          ])
        ), extract_validator_opt_keys(vc, "validate_move_zone_opts/4"),

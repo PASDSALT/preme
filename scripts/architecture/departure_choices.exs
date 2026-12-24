@@ -33,14 +33,13 @@ rows =
          answers: [],
          params: %{pred: :any, count: 2}
        }},
-      {VM, :handle_choose_and_untap,
+      {EachPlayer, :handle_answer,
        %{
-         rest_pids: [:bob],
-         pred: :any,
-         orig_max: 2,
-         chosen_pairs: [],
-         max: 2,
-         candidates: oids
+         question: EachPlayer.Untap,
+         current: {:alice, nil},
+         waiting: [{:bob, nil}],
+         answers: [],
+         params: %{pred: :any, max: 2}
        }},
       {VM, :handle_choose_keep_per_type,
        %{

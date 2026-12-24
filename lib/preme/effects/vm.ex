@@ -657,27 +657,6 @@ defmodule Preme.Effects.VM do
     Departure.named_move(prompt, meta, pids, legal)
   end
 
-  defp refresh_after_departure(
-         state,
-         prompt,
-         :handle_choose_and_untap,
-         departed,
-         %{
-           rest_pids: _,
-           pred: _,
-           orig_max: _,
-           chosen_pairs: _,
-           frames: _,
-           ctx: _,
-           env: _,
-           on_complete: _
-         } = meta
-       ) do
-    pids = Departure.remaining(state, meta.rest_pids, departed)
-    ids = ObjectChoices.untap_candidates(state, prompt.player_id, meta.pred, meta.ctx)
-    Departure.untap(state, prompt, meta, pids, ids)
-  end
-
   defp refresh_after_departure(state, prompt, fun, departed, %{alternatives: alternatives} = meta)
        when fun in [:handle_unless_option, :handle_unless_objects] do
     legal = legal_unless_alternatives(state, prompt.player_id, alternatives, meta.ctx)
@@ -882,18 +861,6 @@ defmodule Preme.Effects.VM do
       meta.default_action,
       meta.alternatives,
       meta.decisions,
-      events,
-      departure_context(meta)
-    )
-  end
-
-  defp resume_departure(state, meta, events, {:untap, pids}) do
-    gather_choose_and_untap_choices(
-      state,
-      pids,
-      meta.pred,
-      meta.orig_max,
-      meta.chosen_pairs,
       events,
       departure_context(meta)
     )
@@ -2440,7 +2407,7 @@ defmodule Preme.Effects.VM do
        when is_integer(max_n) and max_n > 0 do
     pids = Eval.resolve_live_players_apnap(state, player_subj, ctx, env)
     cont = %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
-    gather_choose_and_untap_choices(state, pids, pred, max_n, [], events, cont)
+    EachPlayer.start(state, EachPlayer.Untap, pids, %{pred: pred, max: max_n}, events, cont)
   end
 
   defp step(
@@ -5072,90 +5039,6 @@ defmodule Preme.Effects.VM do
     end
   end
 
-  # CR 101.4: Gather all players' untap choices in APNAP order before untapping
-  # all chosen permanents simultaneously in one batch.
-  defp gather_choose_and_untap_choices(
-         state,
-         [],
-         _pred,
-         _max_n,
-         chosen_pairs,
-         events,
-         %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
-       ) do
-    untap_events =
-      chosen_pairs
-      |> Enum.filter(fn {pid, oid} ->
-        ExecutionContext.live_player?(state, pid) and
-          match?(%GameObject{zone: :battlefield}, Map.get(state.objects, oid))
-      end)
-      |> Enum.uniq_by(fn {_pid, oid} -> oid end)
-      |> Enum.map(fn {pid, oid} ->
-        %Events.UntapPermanent{object_id: oid, player_id: pid}
-      end)
-
-    if untap_events == [] do
-      step(state, rest, ctx, env, events, on_complete)
-    else
-      apply_and_step(state, untap_events, rest, ctx, env, events, on_complete)
-    end
-  end
-
-  defp gather_choose_and_untap_choices(
-         state,
-         [pid | rest_pids],
-         pred,
-         max_n,
-         chosen_pairs,
-         events,
-         %{frames: rest, ctx: ctx, env: env, on_complete: on_complete} = cont
-       ) do
-    if ExecutionContext.live_player?(state, pid) do
-      candidates = ObjectChoices.untap_candidates(state, pid, pred, ctx)
-
-      if candidates == [] do
-        gather_choose_and_untap_choices(state, rest_pids, pred, max_n, chosen_pairs, events, cont)
-      else
-        eff_max = min(max_n, length(candidates))
-        player = Map.fetch!(state.players, pid)
-        {prompt_id, state} = GameState.allocate_prompt_id(state)
-
-        prompt = %Prompt{
-          id: prompt_id,
-          player_id: pid,
-          kind: :choose_objects,
-          message: "#{player.name}: Choose up to #{eff_max} permanent(s) to untap.",
-          allow_mana_abilities?: false,
-          options: %{
-            candidates: candidates,
-            min: 0,
-            max: eff_max,
-            reason: :choose_to_untap
-          },
-          continuation:
-            {__MODULE__, :handle_choose_and_untap,
-             %{
-               candidates: candidates,
-               max: eff_max,
-               rest_pids: rest_pids,
-               pred: pred,
-               orig_max: max_n,
-               chosen_pairs: chosen_pairs,
-               frames: rest,
-               ctx: ctx,
-               env: env,
-               on_complete: on_complete
-             }}
-        }
-
-        {:awaiting_input, pid, prompt, %{state | priority_player_id: nil, pending_prompt: prompt},
-         events}
-      end
-    else
-      gather_choose_and_untap_choices(state, rest_pids, pred, max_n, chosen_pairs, events, cont)
-    end
-  end
-
   # --- Plot and cast-from-exile handlers ---
 
   # Serialized `:choose_objects` continuation for `{:choose_exile_from_hand_and_plot, ...}`
@@ -6052,47 +5935,6 @@ defmodule Preme.Effects.VM do
        }}
     ]
   end
-
-  # Serialized `:choose_objects` continuation for `{:choose_and_untap, ...}`
-  # (CR 101.4). Validates up to `max` candidates and advances APNAP gathering.
-  @doc false
-  def handle_choose_and_untap(
-        %GameState{} = state,
-        %Prompt{player_id: pid},
-        chosen_ids,
-        %{
-          candidates: candidates,
-          max: max_n,
-          frames: rest,
-          ctx: ctx,
-          env: env,
-          on_complete: on_complete
-        } = meta
-      )
-      when is_list(chosen_ids) do
-    if Prompt.valid_selection?(chosen_ids, candidates, 0, max_n) do
-      cleared = %{state | pending_prompt: nil}
-      prior_pairs = Map.get(meta, :chosen_pairs, [])
-      new_pairs = Enum.map(chosen_ids, &{pid, &1})
-      rest_pids = Map.get(meta, :rest_pids, [])
-      cont = %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
-
-      gather_choose_and_untap_choices(
-        cleared,
-        rest_pids,
-        meta.pred,
-        meta.orig_max,
-        prior_pairs ++ new_pairs,
-        [],
-        cont
-      )
-    else
-      {:error, :invalid_choose_objects}
-    end
-  end
-
-  def handle_choose_and_untap(_state, _prompt, _answer, _meta),
-    do: {:error, :invalid_choose_objects}
 
   # CR 608.2d, 701.3b. Avoid a prompt when none or only one of several
   # hosts is legal. The event pipeline validates single attachments too.
@@ -9749,22 +9591,6 @@ defmodule Preme.Effects.VM do
         _m
       )
       when fun in [:handle_choose_and_move, :handle_optional_named_move],
-      do: {:error, :batched_private_choices}
-
-  def determinize_prompt(
-        _state,
-        %Prompt{
-          continuation: {__MODULE__, :handle_choose_and_untap, %{rest_pids: [], chosen_pairs: []}}
-        } = p,
-        _m
-      ),
-      do: {:ok, p}
-
-  def determinize_prompt(
-        _state,
-        %Prompt{continuation: {__MODULE__, :handle_choose_and_untap, %{}}},
-        _m
-      ),
       do: {:error, :batched_private_choices}
 
   def determinize_prompt(

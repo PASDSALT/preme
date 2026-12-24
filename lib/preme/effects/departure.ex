@@ -77,9 +77,6 @@ defmodule Preme.Effects.Departure do
   defp skip(_, fun, %{pending_players: pids, default_action: _, alternatives: _, decisions: _})
        when fun in [:handle_unless_option, :handle_unless_objects], do: {:unless, pids}
 
-  defp skip(_, :handle_choose_and_untap, %{rest_pids: pids, pred: _, orig_max: _, chosen_pairs: _}),
-       do: {:untap, pids}
-
   defp skip(_, :handle_choose_manifest_or_cloak_from_hand, %{
          kind: kind,
          more_pids: pids,
@@ -303,24 +300,6 @@ defmodule Preme.Effects.Departure do
     do: {:refresh, prompt, %{meta | remaining_pids: pids}}
 
   def named_move(_prompt, _meta, pids, false), do: {:declined, :move_zone, {:move, pids}}
-
-  @doc """
-  Refreshes a choose-and-untap prompt with surviving `ids` (clamping `max` to
-  `meta.orig_max`), or returns `{:untap, pids}` when no candidates remain.
-  """
-  def untap(_state, _prompt, _meta, pids, []), do: {:untap, pids}
-
-  def untap(state, prompt, meta, pids, ids) do
-    max_n = min(meta.orig_max, length(ids))
-    player = Map.fetch!(state.players, prompt.player_id)
-    prompt = %{prompt | message: "#{player.name}: Choose up to #{max_n} permanent(s) to untap."}
-
-    refresh(
-      prompt,
-      %{meta | candidates: ids, max: max_n, rest_pids: pids},
-      %{candidates: ids, max: max_n}
-    )
-  end
 
   defp candidate_field(%{kind: :discard}), do: :hand
   defp candidate_field(_), do: :candidates

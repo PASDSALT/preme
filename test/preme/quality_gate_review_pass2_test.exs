@@ -400,10 +400,10 @@ defmodule Preme.QualityGateReviewPass2Test do
       assert st2.pending_prompt.player_id == :carol
     end
 
-    test "VM :handle_choose_and_untap continues frames when chooser concedes" do
+    test "VM choose_and_untap continues frames when chooser concedes" do
       bear = vanilla_creature("f6-bear", "Tapped Bear")
 
-      {state, labels} =
+      {state, _labels} =
         build_state(
           three_players(%{
             alice: %{battlefield: [%{card_def: bear, label: "b", tapped?: true}]}
@@ -411,33 +411,20 @@ defmodule Preme.QualityGateReviewPass2Test do
           turn_order: [:alice, :bob, :carol]
         )
 
-      b_oid = oid_for(state, labels, "b")
-      {pr_id, state} = GameState.allocate_prompt_id(state)
+      op =
+        {:seq,
+         [
+           {:choose_and_untap, :controller, :any, {:up_to, 1}},
+           {:change_life, :gain, :each_opponent, 3}
+         ]}
 
-      prompt = %Prompt{
-        id: pr_id,
-        player_id: :alice,
-        kind: :choose_objects,
-        message: "Choose up to 1 tapped creature to untap.",
-        options: %{candidates: [b_oid], min: 0, max: 1},
-        continuation:
-          {VM, :handle_choose_and_untap,
-           %{
-             rest_pids: [],
-             pred: :any,
-             orig_max: 1,
-             chosen_pairs: [],
-             candidates: [b_oid],
-             min: 0,
-             max: 1,
-             frames: [{:change_life, :gain, :each_opponent, 3}],
-             ctx: %{controller_id: :alice},
-             env: %{},
-             on_complete: {__MODULE__, :on_test_done, %{}}
-           }}
-      }
-
-      st1 = %{state | pending_prompt: prompt, priority_player_id: nil}
+      assert {:awaiting_input, :alice, %Prompt{kind: :choose_objects}, st1, _} =
+               VM.run(
+                 state,
+                 op,
+                 %{controller_id: :alice, source_object_id: nil},
+                 {__MODULE__, :on_test_done, %{}}
+               )
 
       # Alice concedes -> remaining VM frame runs and gains surviving opponents 3 life without crashing.
       assert {:ok, st2, _} = Engine.handle_action(st1, :alice, :concede)

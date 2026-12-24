@@ -1491,9 +1491,10 @@ defmodule Preme.Oracle.Checks do
   # its hidden-zone source card's name.
   defp add_prompt_authorized_names(
          acc,
-         %{continuation: {Preme.Effects.VM, _fun, %{ctx: %{source_revealed?: true} = vm_ctx}}},
+         %{continuation: {mod, _fun, %{ctx: %{source_revealed?: true} = vm_ctx}}},
          omni
-       ) do
+       )
+       when mod in [Preme.Effects.VM, Preme.Effects.EachPlayer] do
     add_ability_source_names_from_omni(acc, omni, vm_ctx)
   end
 

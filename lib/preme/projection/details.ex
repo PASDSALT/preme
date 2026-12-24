@@ -29,6 +29,7 @@ defmodule Preme.Projection.Details do
   alias Preme.Characteristics
   alias Preme.CombatState
   alias Preme.Effects.CounterMove
+  alias Preme.Effects.EachPlayer
   alias Preme.Effects.LibraryActions
   alias Preme.Effects.VM
   alias Preme.EventPipeline
@@ -2413,7 +2414,7 @@ defmodule Preme.Projection.Details do
         %Prompt{continuation: {mod, _fun, meta}},
         v
       )
-      when mod in [VM, LibraryActions] and is_map(meta) do
+      when mod in [VM, LibraryActions, EachPlayer] and is_map(meta) do
     project_vm_prompt_source(state, cm, rules, meta, v)
   end
 

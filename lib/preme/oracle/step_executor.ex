@@ -139,6 +139,8 @@ defmodule Preme.Oracle.StepExecutor do
       cast_mode_orders: %{},
       trigger_mode_orders: %{},
       step_choices: nil,
+      step_asked: nil,
+      asked_players: [],
       event_leak_error: nil,
       valid_card_names: CardStore.valid_names_from_options(opts)
     }
@@ -181,11 +183,11 @@ defmodule Preme.Oracle.StepExecutor do
   end
 
   defp run_step(ctx, step) do
-    [action] = Map.keys(step) -- ["choices"]
+    [action] = Map.keys(step) -- ["choices", "asked"]
     val = step[action]
     pool = ChoicePool.new(step["choices"])
     view = Projection.omniscient(ctx.state)
-    ctx = %{ctx | step_choices: step["choices"]}
+    ctx = %{ctx | step_choices: step["choices"], step_asked: step["asked"], asked_players: []}
 
     if view.status == :finished and action != "expect" do
       {:fail, "action #{action} attempted after game finished"}
@@ -245,10 +247,29 @@ defmodule Preme.Oracle.StepExecutor do
       |> then(&settle_replacement_order(next_ctx, &1))
       |> then(&settle_auto_declined_mays(next_ctx, &1))
 
-    case ChoicePool.check_all_used(settled_pool) do
-      :ok -> {:ok, next_ctx}
+    with :ok <- ChoicePool.check_all_used(settled_pool),
+         :ok <- check_asked_order(next_ctx) do
+      {:ok, next_ctx}
+    else
       {:error, msg} -> {:fail, msg}
     end
+  end
+
+  defp check_asked_order(%{step_asked: nil}), do: :ok
+
+  defp check_asked_order(%{step_asked: expected_names, asked_players: asked_rev}) do
+    actual_names = asked_rev |> Enum.reverse() |> Enum.map(&Atom.to_string/1)
+
+    if actual_names == expected_names do
+      :ok
+    else
+      {:error,
+       "asked order mismatch: expected #{inspect(expected_names)}, got #{inspect(actual_names)}"}
+    end
+  end
+
+  defp record_asked(%{asked_players: asked} = ctx, pid) do
+    if pid in asked, do: ctx, else: %{ctx | asked_players: [pid | asked]}
   end
 
   # --- Illegal step handling ---
@@ -3340,41 +3361,66 @@ defmodule Preme.Oracle.StepExecutor do
        when kind in [:declare_attackers, :declare_blockers],
        do: submit_prompt_answer(ctx, pid, %{}, pool, false, :normal)
 
-  defp resolve_prompts(ctx, pid, %Prompt{kind: kind} = prompt, pool, auto_empty_combat?, mode)
+  defp resolve_prompts(ctx, pid, prompt, pool, auto_empty_combat?, mode),
+    do:
+      do_resolve_prompts(
+        record_asked(ctx, pid),
+        pid,
+        prompt,
+        pool,
+        auto_empty_combat?,
+        mode
+      )
+
+  defp do_resolve_prompts(ctx, pid, %Prompt{kind: kind} = prompt, pool, auto_empty_combat?, mode)
        when kind in [:cleanup_discard, :discard],
        do: answer_cleanup_discard(ctx, pid, prompt, pool, auto_empty_combat?, mode)
 
-  defp resolve_prompts(ctx, pid, %Prompt{kind: :assign_combat_damage} = prompt, pool, auto, mode),
-    do: answer_combat_damage(ctx, pid, prompt, pool, auto, mode)
+  defp do_resolve_prompts(
+         ctx,
+         pid,
+         %Prompt{kind: :assign_combat_damage} = prompt,
+         pool,
+         auto,
+         mode
+       ),
+       do: answer_combat_damage(ctx, pid, prompt, pool, auto, mode)
 
-  defp resolve_prompts(ctx, pid, %Prompt{kind: :scry} = prompt, pool, auto, mode),
+  defp do_resolve_prompts(ctx, pid, %Prompt{kind: :scry} = prompt, pool, auto, mode),
     do: answer_scry(ctx, pid, prompt, pool, auto, mode)
 
-  defp resolve_prompts(ctx, pid, %Prompt{kind: :surveil} = prompt, pool, auto, mode),
+  defp do_resolve_prompts(ctx, pid, %Prompt{kind: :surveil} = prompt, pool, auto, mode),
     do: answer_surveil(ctx, pid, prompt, pool, auto, mode)
 
-  defp resolve_prompts(ctx, pid, %Prompt{kind: :search_library} = prompt, pool, auto, mode),
+  defp do_resolve_prompts(ctx, pid, %Prompt{kind: :search_library} = prompt, pool, auto, mode),
     do: answer_search_library(ctx, pid, prompt, pool, auto, mode)
 
-  defp resolve_prompts(ctx, pid, %Prompt{kind: :confirm_may} = prompt, pool, auto, mode),
+  defp do_resolve_prompts(ctx, pid, %Prompt{kind: :confirm_may} = prompt, pool, auto, mode),
     do: answer_confirm_may(ctx, pid, prompt, pool, auto, mode)
 
-  defp resolve_prompts(ctx, pid, %Prompt{kind: :order_triggers} = prompt, pool, auto, mode),
+  defp do_resolve_prompts(ctx, pid, %Prompt{kind: :order_triggers} = prompt, pool, auto, mode),
     do: answer_order_triggers(ctx, pid, prompt, pool, auto, mode)
 
-  defp resolve_prompts(ctx, pid, %Prompt{kind: :choose_modes} = prompt, pool, auto, mode),
+  defp do_resolve_prompts(ctx, pid, %Prompt{kind: :choose_modes} = prompt, pool, auto, mode),
     do: answer_trigger_modes(ctx, pid, prompt, pool, auto, mode)
 
-  defp resolve_prompts(ctx, pid, %Prompt{kind: :choose_targets} = prompt, pool, auto, mode),
+  defp do_resolve_prompts(ctx, pid, %Prompt{kind: :choose_targets} = prompt, pool, auto, mode),
     do: answer_trigger_targets(ctx, pid, prompt, pool, auto, mode)
 
-  defp resolve_prompts(ctx, pid, %Prompt{kind: :divide_among_targets} = prompt, pool, auto, mode),
-    do: answer_divide_among_targets(ctx, pid, prompt, pool, auto, mode)
+  defp do_resolve_prompts(
+         ctx,
+         pid,
+         %Prompt{kind: :divide_among_targets} = prompt,
+         pool,
+         auto,
+         mode
+       ),
+       do: answer_divide_among_targets(ctx, pid, prompt, pool, auto, mode)
 
-  defp resolve_prompts(ctx, pid, %Prompt{kind: :pay_optional_cost} = prompt, pool, auto, mode),
+  defp do_resolve_prompts(ctx, pid, %Prompt{kind: :pay_optional_cost} = prompt, pool, auto, mode),
     do: answer_pay_optional_cost(ctx, pid, prompt, pool, auto, mode)
 
-  defp resolve_prompts(ctx, pid, %Prompt{kind: :proliferate} = prompt, pool, auto, mode) do
+  defp do_resolve_prompts(ctx, pid, %Prompt{kind: :proliferate} = prompt, pool, auto, mode) do
     answer_choice_prompt(ctx, pid, prompt, pool, auto, mode, %{
       key: "choose",
       translate: &translate_proliferate(ctx, &1, prompt.options.candidates),
@@ -3392,31 +3438,52 @@ defmodule Preme.Oracle.StepExecutor do
     })
   end
 
-  defp resolve_prompts(ctx, pid, %Prompt{kind: :choose_objects} = prompt, pool, auto, mode),
+  defp do_resolve_prompts(ctx, pid, %Prompt{kind: :choose_objects} = prompt, pool, auto, mode),
     do: answer_choose_objects(ctx, pid, prompt, pool, auto, mode)
 
-  defp resolve_prompts(ctx, pid, %Prompt{kind: :legend_rule} = prompt, pool, auto, mode),
+  defp do_resolve_prompts(ctx, pid, %Prompt{kind: :legend_rule} = prompt, pool, auto, mode),
     do: answer_legend_rule(ctx, pid, prompt, pool, auto, mode)
 
-  defp resolve_prompts(ctx, pid, %Prompt{kind: :choose_replacement} = prompt, pool, auto, mode),
-    do: answer_replacement_order(ctx, pid, prompt, pool, auto, mode)
+  defp do_resolve_prompts(
+         ctx,
+         pid,
+         %Prompt{kind: :choose_replacement} = prompt,
+         pool,
+         auto,
+         mode
+       ),
+       do: answer_replacement_order(ctx, pid, prompt, pool, auto, mode)
 
-  defp resolve_prompts(ctx, pid, %Prompt{kind: :choose_creature_type} = prompt, pool, auto, mode),
-    do: answer_creature_type(ctx, pid, prompt, pool, auto, mode)
+  defp do_resolve_prompts(
+         ctx,
+         pid,
+         %Prompt{kind: :choose_creature_type} = prompt,
+         pool,
+         auto,
+         mode
+       ),
+       do: answer_creature_type(ctx, pid, prompt, pool, auto, mode)
 
-  defp resolve_prompts(ctx, pid, %Prompt{kind: :choose_card_name} = prompt, pool, auto, mode),
+  defp do_resolve_prompts(ctx, pid, %Prompt{kind: :choose_card_name} = prompt, pool, auto, mode),
     do: answer_card_name(ctx, pid, prompt, pool, auto, mode)
 
-  defp resolve_prompts(ctx, pid, %Prompt{kind: :choose_color} = prompt, pool, auto, mode),
+  defp do_resolve_prompts(ctx, pid, %Prompt{kind: :choose_color} = prompt, pool, auto, mode),
     do: answer_choose_color(ctx, pid, prompt, pool, auto, mode)
 
-  defp resolve_prompts(ctx, pid, %Prompt{kind: :choose_mana} = prompt, pool, auto, mode),
+  defp do_resolve_prompts(ctx, pid, %Prompt{kind: :choose_mana} = prompt, pool, auto, mode),
     do: answer_choose_mana(ctx, pid, prompt, pool, auto, mode)
 
-  defp resolve_prompts(ctx, pid, %Prompt{kind: :choose_new_targets} = prompt, pool, auto, mode),
-    do: answer_new_targets(ctx, pid, prompt, pool, auto, mode)
+  defp do_resolve_prompts(
+         ctx,
+         pid,
+         %Prompt{kind: :choose_new_targets} = prompt,
+         pool,
+         auto,
+         mode
+       ),
+       do: answer_new_targets(ctx, pid, prompt, pool, auto, mode)
 
-  defp resolve_prompts(
+  defp do_resolve_prompts(
          ctx,
          pid,
          %Prompt{kind: :retarget_stack_object} = prompt,
@@ -3426,10 +3493,10 @@ defmodule Preme.Oracle.StepExecutor do
        ),
        do: answer_new_targets(ctx, pid, prompt, pool, auto, mode)
 
-  defp resolve_prompts(ctx, pid, %Prompt{kind: :sacrifice_objects} = prompt, pool, auto, mode),
+  defp do_resolve_prompts(ctx, pid, %Prompt{kind: :sacrifice_objects} = prompt, pool, auto, mode),
     do: answer_sacrifice_objects(ctx, pid, prompt, pool, auto, mode)
 
-  defp resolve_prompts(
+  defp do_resolve_prompts(
          ctx,
          pid,
          %Prompt{kind: :choose_cast_from_exile} = prompt,
@@ -3439,10 +3506,10 @@ defmodule Preme.Oracle.StepExecutor do
        ),
        do: answer_cast_from_exile(ctx, pid, prompt, pool, auto, mode)
 
-  defp resolve_prompts(ctx, pid, %Prompt{kind: :choose_attach} = prompt, pool, auto, mode),
+  defp do_resolve_prompts(ctx, pid, %Prompt{kind: :choose_attach} = prompt, pool, auto, mode),
     do: answer_choose_attach(ctx, pid, prompt, pool, auto, mode)
 
-  defp resolve_prompts(
+  defp do_resolve_prompts(
          ctx,
          pid,
          %Prompt{kind: :choose_play_permission} = prompt,
@@ -3452,19 +3519,26 @@ defmodule Preme.Oracle.StepExecutor do
        ),
        do: answer_choose_play_permission(ctx, pid, prompt, pool, auto, mode)
 
-  defp resolve_prompts(ctx, pid, %Prompt{kind: :choose_keep_per_type} = prompt, pool, auto, mode),
-    do: answer_choose_keep_per_type(ctx, pid, prompt, pool, auto, mode)
+  defp do_resolve_prompts(
+         ctx,
+         pid,
+         %Prompt{kind: :choose_keep_per_type} = prompt,
+         pool,
+         auto,
+         mode
+       ),
+       do: answer_choose_keep_per_type(ctx, pid, prompt, pool, auto, mode)
 
-  defp resolve_prompts(ctx, pid, %Prompt{kind: :separate_piles} = prompt, pool, auto, mode),
+  defp do_resolve_prompts(ctx, pid, %Prompt{kind: :separate_piles} = prompt, pool, auto, mode),
     do: answer_separate_piles(ctx, pid, prompt, pool, auto, mode)
 
-  defp resolve_prompts(ctx, pid, %Prompt{kind: :choose_pile} = prompt, pool, auto, mode),
+  defp do_resolve_prompts(ctx, pid, %Prompt{kind: :choose_pile} = prompt, pool, auto, mode),
     do: answer_choose_pile(ctx, pid, prompt, pool, auto, mode)
 
-  defp resolve_prompts(ctx, pid, %Prompt{kind: :choose_option} = prompt, pool, auto, mode),
+  defp do_resolve_prompts(ctx, pid, %Prompt{kind: :choose_option} = prompt, pool, auto, mode),
     do: answer_choose_option(ctx, pid, prompt, pool, auto, mode)
 
-  defp resolve_prompts(
+  defp do_resolve_prompts(
          ctx,
          pid,
          %Prompt{kind: :choose_starting_player} = prompt,
@@ -3474,16 +3548,16 @@ defmodule Preme.Oracle.StepExecutor do
        ),
        do: answer_starting_player(ctx, pid, prompt, pool, auto, mode)
 
-  defp resolve_prompts(ctx, pid, %Prompt{kind: :mulligan_decision} = prompt, pool, auto, mode),
+  defp do_resolve_prompts(ctx, pid, %Prompt{kind: :mulligan_decision} = prompt, pool, auto, mode),
     do: answer_mulligan_decision(ctx, pid, prompt, pool, auto, mode)
 
-  defp resolve_prompts(ctx, pid, %Prompt{kind: :mulligan_bottom} = prompt, pool, auto, mode),
+  defp do_resolve_prompts(ctx, pid, %Prompt{kind: :mulligan_bottom} = prompt, pool, auto, mode),
     do: answer_mulligan_bottom(ctx, pid, prompt, pool, auto, mode)
 
-  defp resolve_prompts(ctx, pid, %Prompt{kind: :opening_hand} = prompt, pool, auto, mode),
+  defp do_resolve_prompts(ctx, pid, %Prompt{kind: :opening_hand} = prompt, pool, auto, mode),
     do: answer_opening_hand(ctx, pid, prompt, pool, auto, mode)
 
-  defp resolve_prompts(ctx, pid, %Prompt{kind: kind} = prompt, pool, auto, mode)
+  defp do_resolve_prompts(ctx, pid, %Prompt{kind: kind} = prompt, pool, auto, mode)
        when kind in [:order_library_cards, :order_graveyard_cards] do
     case CardOrder.answer(ctx, pid, prompt, pool) do
       {:ok, next_pool, answer} ->
@@ -3497,15 +3571,15 @@ defmodule Preme.Oracle.StepExecutor do
     end
   end
 
-  defp resolve_prompts(_ctx, pid, %Prompt{kind: :choose_player}, _pool, _auto, _mode) do
+  defp do_resolve_prompts(_ctx, pid, %Prompt{kind: :choose_player}, _pool, _auto, _mode) do
     {:fail,
      "unanswered prompt :choose_player for #{pid} (multiplayer prompt has no SCENARIOS.md choice key)"}
   end
 
-  defp resolve_prompts(ctx, pid, prompt, pool, auto_empty_combat?, :illegal),
+  defp do_resolve_prompts(ctx, pid, prompt, pool, auto_empty_combat?, :illegal),
     do: try_all_illegal_prompt_answers(ctx, pid, prompt, pool, auto_empty_combat?)
 
-  defp resolve_prompts(_ctx, pid, %Prompt{kind: other}, _pool, _auto, _mode),
+  defp do_resolve_prompts(_ctx, pid, %Prompt{kind: other}, _pool, _auto, _mode),
     do: {:fail, "unanswered prompt #{inspect(other)} for #{pid}"}
 
   defp answer_divide_among_targets(ctx, pid, %Prompt{options: opts} = prompt, pool, auto, mode) do
@@ -4055,7 +4129,7 @@ defmodule Preme.Oracle.StepExecutor do
     pool = ChoicePool.delete_replacement_rest(pool, pid)
 
     with {:ok, pool} <- maybe_test_illegal_replacement_order(ctx, pid, prompt, pool) do
-      case ChoicePool.pop_legal(pool, pid, "replacement_order") do
+      case ChoicePool.pop_legal_replacement_order(pool, pid) do
         {:ok, list, next_pool} ->
           validate_and_choose_replacement(
             ctx,
@@ -4069,6 +4143,13 @@ defmodule Preme.Oracle.StepExecutor do
 
         :none ->
           answer_replacement_without_list(ctx, pid, prompt, pool, auto_empty_combat?, mode)
+
+        :exhausted ->
+          if mode == :illegal do
+            try_all_illegal_prompt_answers(ctx, pid, prompt, pool, auto_empty_combat?)
+          else
+            {:fail, "unanswered question: replacement_order exhausted for #{pid}"}
+          end
       end
     end
   end
@@ -4920,6 +5001,32 @@ defmodule Preme.Oracle.StepExecutor do
     Enum.reduce(ChoicePool.unused_legal(pool, "replacement_order"), pool, fn {pid, labels}, acc ->
       maybe_settle_player_replacement_order(ctx, pid, labels, acc)
     end)
+  end
+
+  defp maybe_settle_player_replacement_order(ctx, pid, %{"each" => lists} = val, acc)
+       when is_list(lists) and lists != [] and map_size(val) == 1 do
+    player_self_ordered =
+      for {p, eids} <- ctx.self_ordered, p == pid, do: eids
+
+    matched? =
+      Enum.reduce_while(lists, {:ok, player_self_ordered}, fn labels, {:ok, remaining} ->
+        case resolve_replacement_order_labels(ctx.labels, labels, pid) do
+          {:ok, pairs} ->
+            listed = MapSet.new(pairs, &elem(&1, 1))
+
+            case Enum.find_index(remaining, &MapSet.equal?(&1, listed)) do
+              nil -> {:halt, :no_match}
+              idx -> {:cont, {:ok, List.delete_at(remaining, idx)}}
+            end
+
+          {:fail, _} ->
+            {:halt, :no_match}
+        end
+      end)
+
+    if match?({:ok, _}, matched?),
+      do: ChoicePool.mark_used(acc, pid, "replacement_order"),
+      else: acc
   end
 
   defp maybe_settle_player_replacement_order(ctx, pid, labels, acc) do

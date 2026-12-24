@@ -207,8 +207,15 @@ defmodule Preme.Oracle.Expectations do
   end
 
   defp check_top_key(state, view, label, ospec, labels, shown_to, _batches) when is_map(ospec) do
-    with {:ok, obj} <- fetch_labeled_object(view, label, labels) do
-      check_object_keys(state, view, label, obj, ospec, labels, shown_to)
+    case fetch_labeled_object(view, label, labels) do
+      {:ok, obj} ->
+        check_object_keys(state, view, label, obj, ospec, labels, shown_to)
+
+      {:error, :unknown_label} ->
+        {:fail, "unknown label in expect: #{label}"}
+
+      {:error, :missing_object, eid} ->
+        check_phased_out_or_missing(state, label, eid, ospec)
     end
   end
 
@@ -320,8 +327,41 @@ defmodule Preme.Oracle.Expectations do
          {:object, {:ok, oid}} <- {:object, Map.fetch(view.entity_to_object, eid)} do
       {:ok, Map.fetch!(view.objects, oid)}
     else
-      {:label, :error} -> {:fail, "unknown label in expect: #{label}"}
-      {:object, :error} -> {:fail, "label #{label} no longer exists in any zone"}
+      {:label, :error} -> {:error, :unknown_label}
+      {:object, :error} -> {:error, :missing_object, Map.fetch!(labels, label)}
+    end
+  end
+
+  defp check_phased_out_or_missing(state, label, eid, ospec) do
+    if Map.has_key?(Projection.phased_out_ids(state), eid) do
+      check_phased_out_object(label, ospec)
+    else
+      {:fail, "label #{label} no longer exists in any zone"}
+    end
+  end
+
+  # CR 702.26b: A phased-out permanent keeps its label and remains on the
+  # battlefield, so `phased_out: true` (optionally alongside `zone: battlefield`)
+  # matches while `phased_out: false` or other expectations fail.
+  defp check_phased_out_object(label, ospec) do
+    case Map.fetch(ospec, "phased_out") do
+      {:ok, false} ->
+        {:fail, "#{label}.phased_out: expected false, got true"}
+
+      {:ok, true} ->
+        Enum.reduce_while(Map.delete(ospec, "phased_out"), :ok, fn
+          {"zone", "battlefield"}, :ok ->
+            {:cont, :ok}
+
+          {"zone", other}, :ok ->
+            {:halt, {:fail, "#{label}.zone: expected #{other}, got battlefield"}}
+
+          {k, _}, :ok ->
+            {:halt, {:fail, "#{label}.#{k}: permanent is phased out"}}
+        end)
+
+      :error ->
+        {:fail, "label #{label} is phased out"}
     end
   end
 
@@ -681,6 +721,12 @@ defmodule Preme.Oracle.Expectations do
     if actual == expected,
       do: :ok,
       else: {:fail, "#{label}.face_down: expected #{expected}, got #{actual}"}
+  end
+
+  defp check_object_key(_state, _view, label, _obj, "phased_out", expected, _labels, _shown_to) do
+    if expected == false,
+      do: :ok,
+      else: {:fail, "#{label}.phased_out: expected #{expected}, got false"}
   end
 
   defp check_object_key(_state, _view, label, obj, "name", nil, _labels, _shown_to) do

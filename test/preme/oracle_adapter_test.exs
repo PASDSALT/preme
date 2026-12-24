@@ -367,4 +367,172 @@ defmodule Preme.OracleAdapterTest do
 
     assert %{status: :pass} = Runner.run_scenario(lib_order_map_scen, "test.yaml", store)
   end
+
+  test "asked checks player prompt order and fails on wrong order or invalid shape", %{
+    store: store
+  } do
+    scenario = fn asked ->
+      %{
+        "id" => "asked-order-check",
+        "setup" => %{
+          "turn" => %{"active" => "bob", "step" => "precombat_main"},
+          "alice" => %{"battlefield" => [%{"alice_cub" => "Bear Cub"}]},
+          "bob" => %{
+            "battlefield" => [%{"bob_cub" => "Bear Cub"}, "Swamp"],
+            "hand" => [%{"blood" => "Innocent Blood"}]
+          }
+        },
+        "steps" => [
+          %{"cast" => %{"card" => "blood"}},
+          %{"pass" => "bob"},
+          %{
+            "pass" => "alice",
+            "asked" => asked,
+            "choices" => %{
+              "bob" => %{"sacrifice" => ["bob_cub"]},
+              "alice" => %{"sacrifice" => ["alice_cub"]}
+            }
+          }
+        ]
+      }
+    end
+
+    assert %{status: :pass} = Runner.run_scenario(scenario.(["bob", "alice"]), "test.yaml", store)
+
+    assert %{status: :fail, reason: reason} =
+             Runner.run_scenario(scenario.(["alice", "bob"]), "test.yaml", store)
+
+    assert reason =~ "asked order mismatch"
+
+    assert %{status: :blocked} =
+             Runner.run_scenario(scenario.(["bob", "bob"]), "test.yaml", store)
+  end
+
+  test "phased_out expectation passes on matching status and fails on mismatch", %{store: store} do
+    phased_out_scenario = fn expect_out, expect_in ->
+      %{
+        "id" => "phased-out-check",
+        "setup" => %{
+          "alice" => %{
+            "battlefield" => [
+              %{"efreet" => "Rainbow Efreet"},
+              %{"card" => "Island", "count" => 2}
+            ]
+          },
+          "bob" => %{}
+        },
+        "steps" => [
+          %{"expect" => %{"efreet" => %{"phased_out" => expect_in}}},
+          %{"activate" => %{"card" => "efreet", "line" => 2}},
+          %{"pass_until" => "stack_empty"},
+          %{"expect" => %{"efreet" => %{"phased_out" => expect_out}}}
+        ]
+      }
+    end
+
+    assert %{status: :pass} =
+             Runner.run_scenario(phased_out_scenario.(true, false), "test.yaml", store)
+
+    assert %{status: :fail, reason: reason_in} =
+             Runner.run_scenario(phased_out_scenario.(true, true), "test.yaml", store)
+
+    assert reason_in =~ "efreet.phased_out: expected true, got false"
+
+    assert %{status: :fail, reason: reason_out} =
+             Runner.run_scenario(phased_out_scenario.(false, false), "test.yaml", store)
+
+    assert reason_out =~ "efreet.phased_out: expected false, got true"
+
+    assert %{status: :blocked} =
+             Runner.run_scenario(phased_out_scenario.("yes", false), "test.yaml", store)
+  end
+
+  test "replacement_order { each: [...] } answers sequential prompts and fails on swapped or bad lists",
+       %{store: store} do
+    prismari_scenario = fn replacement_order ->
+      %{
+        "id" => "replacement-order-each-check",
+        "setup" => %{
+          "alice" => %{
+            "battlefield" => [
+              %{"tyrant" => "Twinflame Tyrant"},
+              %{"rip" => "Rest in Peace"},
+              %{"card" => "Island", "count" => 2},
+              "Mountain"
+            ],
+            "hand" => [%{"command" => "Prismari Command"}]
+          },
+          "bob" => %{
+            "filler" => 0,
+            "battlefield" => [
+              %{"armor" => "Urza's Armor"},
+              %{"weapon" => "Legacy Weapon"}
+            ]
+          }
+        },
+        "steps" => [
+          %{
+            "cast" => %{
+              "card" => "command",
+              "mode" => [1, 4],
+              "targets" => [["bob"], ["weapon"]]
+            }
+          },
+          %{"pass" => "alice"},
+          %{
+            "pass" => "bob",
+            "choices" => %{"bob" => %{"replacement_order" => replacement_order}}
+          },
+          %{"expect" => %{"bob" => %{"life" => 18}, "weapon" => %{"zone" => "library"}}}
+        ]
+      }
+    end
+
+    assert %{status: :pass} =
+             Runner.run_scenario(
+               prismari_scenario.(%{"each" => [["armor", "tyrant"], ["weapon", "rip"]]}),
+               "test.yaml",
+               store
+             )
+
+    # Swapping the two replacement lists fails because the first event offers [armor, tyrant].
+    assert %{status: :fail, reason: swapped_reason} =
+             Runner.run_scenario(
+               prismari_scenario.(%{"each" => [["weapon", "rip"], ["armor", "tyrant"]]}),
+               "test.yaml",
+               store
+             )
+
+    assert swapped_reason =~ "replacement_order"
+
+    # Swapping order within an entry changes the damage math from 18 to 17 life and fails expect.
+    assert %{status: :fail, reason: life_reason} =
+             Runner.run_scenario(
+               prismari_scenario.(%{"each" => [["tyrant", "armor"], ["weapon", "rip"]]}),
+               "test.yaml",
+               store
+             )
+
+    assert life_reason =~ "bob.life: expected 18, got 17"
+
+    # Extra entry fails as unused choice.
+    assert %{status: :fail, reason: unused_reason} =
+             Runner.run_scenario(
+               prismari_scenario.(%{
+                 "each" => [["armor", "tyrant"], ["weapon", "rip"], ["armor", "tyrant"]]
+               }),
+               "test.yaml",
+               store
+             )
+
+    assert unused_reason =~ "unused choices: bob.replacement_order"
+
+    # Single-entry each is blocked by preflight.
+    assert %{status: :blocked} =
+             Runner.run_scenario(
+               prismari_scenario.(%{"each" => [["armor", "tyrant"]]}),
+               "test.yaml",
+               store
+             )
+  end
 end

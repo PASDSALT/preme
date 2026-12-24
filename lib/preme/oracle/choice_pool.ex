@@ -402,6 +402,16 @@ defmodule Preme.Oracle.ChoicePool do
   @spec pop_legal_surveil(t(), atom()) :: {:ok, term(), t()} | :none | :exhausted
   def pop_legal_surveil(%__MODULE__{} = pool, pid), do: pop_legal_each(pool, pid, "surveil")
 
+  @doc """
+  Pops one `"replacement_order"` label list for `pid`, supporting both a single
+  list (`replacement_order: [a, b]`) and a FIFO queue
+  (`%{"each" => [[a, b], [c, d]]}`), one list per replacement-order choice in
+  the order asked.
+  """
+  @spec pop_legal_replacement_order(t(), atom()) :: {:ok, term(), t()} | :none | :exhausted
+  def pop_legal_replacement_order(%__MODULE__{} = pool, pid),
+    do: pop_legal_each(pool, pid, "replacement_order")
+
   # A single answer answers exactly one question: the key is marked used on the first
   # pop, so a second question in the same step finds it exhausted. An `each` entry is
   # marked used only once the tail empties, leaving an unconsumed tail for

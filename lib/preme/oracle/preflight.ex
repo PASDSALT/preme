@@ -40,7 +40,7 @@ defmodule Preme.Oracle.Preflight do
   @supported_zone_expect_keys ~w(count includes excludes top bottom tokens)
   @supported_object_expect_keys ~w(zone owner controller tapped counters power toughness damage
                                    has lacks attached_to types supertypes subtypes colors token
-                                   name mana_value visible_to shown_to face_down)
+                                   name mana_value visible_to shown_to face_down phased_out)
 
   @doc """
   Validates a parsed `scenario` map against `store` and optional `token_index`.
@@ -394,21 +394,39 @@ defmodule Preme.Oracle.Preflight do
   end
 
   defp check_step(step, store, known_labels) when is_map(step) do
-    actions = Map.keys(step) -- ["choices"]
+    actions = Map.keys(step) -- ["choices", "asked"]
 
     case actions do
       ["expect"] ->
-        with :ok <- check_expect(step["expect"], store, known_labels) do
-          check_choices(step["choices"])
+        with :ok <- check_expect(step["expect"], store, known_labels),
+             :ok <- check_choices(step["choices"]) do
+          check_asked(step["asked"], step["choices"])
         end
 
       [action] ->
-        with :ok <- check_action(action, step[action], store) do
-          check_choices(step["choices"])
+        with :ok <- check_action(action, step[action], store),
+             :ok <- check_choices(step["choices"]) do
+          check_asked(step["asked"], step["choices"])
         end
 
       _ ->
         {:blocked, "unsupported step shape: #{inspect(step)}"}
+    end
+  end
+
+  defp check_asked(nil, _choices), do: :ok
+
+  defp check_asked(asked, choices) do
+    cond do
+      not (is_list(asked) and Enum.sort(asked) == @players) ->
+        {:blocked, "unsupported asked value: #{inspect(asked)}"}
+
+      not (is_map(choices) and
+               Enum.all?(@players, &(is_map(choices[&1]) and map_size(choices[&1]) > 0))) ->
+        {:blocked, "asked requires choices for both players"}
+
+      true ->
+        :ok
     end
   end
 
@@ -895,7 +913,32 @@ defmodule Preme.Oracle.Preflight do
   defp check_single_choice_value("surveil", val, illegal?),
     do: check_look_choice(val, ["top", "graveyard"], "surveil", illegal?)
 
+  defp check_single_choice_value("replacement_order", %{"each" => _} = val, true),
+    do: {:blocked, "unsupported illegal replacement_order choice value: #{inspect(val)}"}
+
+  defp check_single_choice_value("replacement_order", %{"each" => lists} = val, false)
+       when is_list(lists) and length(lists) >= 2 and map_size(val) == 1 do
+    Enum.reduce_while(lists, :ok, fn entry, :ok ->
+      case check_replacement_order_list(entry) do
+        :ok -> {:cont, :ok}
+        {:blocked, _} = b -> {:halt, b}
+      end
+    end)
+  end
+
+  defp check_single_choice_value("replacement_order", val, _illegal?),
+    do: check_replacement_order_list(val)
+
   defp check_single_choice_value(key, val, _illegal?), do: check_single_choice_value(key, val)
+
+  defp check_replacement_order_list(list) when is_list(list) do
+    if Enum.all?(list, &is_binary/1),
+      do: :ok,
+      else: {:blocked, "unsupported replacement_order choice entry: #{inspect(list)}"}
+  end
+
+  defp check_replacement_order_list(other),
+    do: {:blocked, "unsupported replacement_order choice value: #{inspect(other)}"}
 
   defp check_bottom_round(nil, true), do: :ok
 
@@ -1170,15 +1213,6 @@ defmodule Preme.Oracle.Preflight do
   defp check_single_choice_value("creature_type", other),
     do: {:blocked, "unsupported creature_type choice value: #{inspect(other)}"}
 
-  defp check_single_choice_value("replacement_order", list) when is_list(list) do
-    if Enum.all?(list, &is_binary/1),
-      do: :ok,
-      else: {:blocked, "unsupported replacement_order choice entry: #{inspect(list)}"}
-  end
-
-  defp check_single_choice_value("replacement_order", other),
-    do: {:blocked, "unsupported replacement_order choice value: #{inspect(other)}"}
-
   defp check_single_choice_value(other_key, _val),
     do: {:blocked, "unsupported choice key: #{inspect(other_key)}"}
 
@@ -1372,6 +1406,9 @@ defmodule Preme.Oracle.Preflight do
 
       not valid_optional_boolean?(ospec, "face_down") ->
         {:blocked, "unsupported face_down expect value: #{inspect(ospec["face_down"])}"}
+
+      not valid_optional_boolean?(ospec, "phased_out") ->
+        {:blocked, "unsupported phased_out expect value: #{inspect(ospec["phased_out"])}"}
 
       not valid_optional_name_expect?(ospec) ->
         {:blocked, "unsupported name expect value: #{inspect(ospec["name"])}"}

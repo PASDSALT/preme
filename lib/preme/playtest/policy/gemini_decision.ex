@@ -441,7 +441,8 @@ defmodule Preme.Playtest.Policy.GeminiDecision do
 
       :choose_x ->
         min_x = Map.get(opts, :min, 0)
-        avail = StateFormatter.count_untapped_mana_sources(proj, proj.viewer_id)
+        mana = Preme.Projection.mana_summary(proj, proj.viewer_id)
+        avail = mana.floating_plus_untapped_sources
         upper = min(Map.get(opts, :max) || max(min_x, avail), max(min_x, avail + 1))
 
         items =
@@ -455,7 +456,7 @@ defmodule Preme.Playtest.Policy.GeminiDecision do
         ask_choice(
           input,
           "x_val",
-          "Choose X (you have #{avail} untapped mana sources; subtract the spell's colored/fixed mana symbols so X is affordable and useful).",
+          "Choose X (floating mana: #{mana.floating_total}, untapped mana sources: #{mana.untapped_sources}; estimate only — account for colored/fixed costs, multi-mana sources, restrictions, and discounts).",
           items,
           ctx,
           fallback

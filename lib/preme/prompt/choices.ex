@@ -30,52 +30,59 @@ defmodule Preme.Prompt.Choices do
   Returns `{:ok, answer}` when `prompt` has a single forced legal response, or `:none`
   when the answering player still has a genuine choice.
 
-  Recognizes empty combat/opening-hand candidate lists, single mandatory targets, single
-  allowed mana types (including repeated `any_combination?` picks), forced mode sets,
-  single starting-player/trigger-order lists, and single replacement candidates.
+  Accepts either a `%Preme.Prompt{}` struct or a projected prompt map (such as
+  `Preme.Projection.for_player(state, pid).pending_prompt` or
+  `Preme.Projection.describe_prompt(state, pid)`). Recognizes empty
+  combat/opening-hand candidate lists, single mandatory targets, single allowed
+  mana types (including repeated `any_combination?` picks), forced mode sets
+  (respecting `allow_repeat?: true`), single starting-player/trigger-order
+  lists, and single replacement candidates.
   """
-  def trivial_answer(%Prompt{kind: kind, options: %{candidates: []}})
+  @spec trivial_answer(Prompt.t() | map()) :: {:ok, term()} | :none
+  def trivial_answer(%{kind: kind, options: %{candidates: []}})
       when kind in [:declare_attackers, :declare_blockers], do: {:ok, %{}}
 
-  def trivial_answer(%Prompt{kind: :opening_hand, options: %{candidates: []}}), do: {:ok, []}
+  def trivial_answer(%{kind: :opening_hand, options: %{candidates: []}}), do: {:ok, []}
 
-  def trivial_answer(%Prompt{
+  def trivial_answer(%{
         kind: :choose_targets,
         options: %{legal_targets: [only], min_targets: 1, max_targets: 1}
       }),
       do: {:ok, [only]}
 
-  def trivial_answer(%Prompt{
+  def trivial_answer(%{
         kind: :choose_mana,
         options: %{allowed: [only], any_combination?: true, amount: n}
-      }),
+      })
+      when is_integer(n) and n >= 0,
       do: {:ok, List.duplicate(only, n)}
 
-  def trivial_answer(%Prompt{kind: :choose_mana, options: %{allowed: [only]}}),
+  def trivial_answer(%{kind: :choose_mana, options: %{allowed: [only]}}),
     do: {:ok, only}
 
-  def trivial_answer(%Prompt{
+  def trivial_answer(%{
         kind: :choose_modes,
         options: %{allow_repeat?: true, legal_modes: [only], min: n, max: n}
-      }),
+      })
+      when is_integer(n) and n >= 0,
       do: {:ok, List.duplicate(only, n)}
 
-  def trivial_answer(%Prompt{kind: :choose_modes, options: %{allow_repeat?: true}}), do: :none
+  def trivial_answer(%{kind: :choose_modes, options: %{allow_repeat?: true}}), do: :none
 
-  def trivial_answer(%Prompt{
+  def trivial_answer(%{
         kind: :choose_modes,
         options: %{legal_modes: legal, min: m, max: m}
       })
       when is_list(legal) and length(legal) == m,
       do: {:ok, legal}
 
-  def trivial_answer(%Prompt{kind: :choose_starting_player, options: %{players: [only]}}),
+  def trivial_answer(%{kind: :choose_starting_player, options: %{players: [only]}}),
     do: {:ok, only}
 
-  def trivial_answer(%Prompt{kind: :order_triggers, options: %{trigger_ids: [only]}}),
+  def trivial_answer(%{kind: :order_triggers, options: %{trigger_ids: [only]}}),
     do: {:ok, [only]}
 
-  def trivial_answer(%Prompt{
+  def trivial_answer(%{
         kind: :choose_replacement,
         options: %{candidates: [%{id: id}]}
       }),

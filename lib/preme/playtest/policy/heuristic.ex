@@ -14,6 +14,8 @@ defmodule Preme.Playtest.Policy.Heuristic do
 
   alias Preme.Playtest.Policy
   alias Preme.Playtest.StateFormatter
+  alias Preme.Projection
+  alias Preme.Prompt.Choices
   alias Preme.Templates.CreatureTypes
 
   @doc """
@@ -109,7 +111,8 @@ defmodule Preme.Playtest.Policy.Heuristic do
   @spec default_prompt_answer(map(), map(), map()) :: {term(), map()}
   def default_prompt_answer(proj, %{kind: :choose_squad, options: opts}, ctx) do
     spare =
-      StateFormatter.count_untapped_mana_sources(proj, proj.viewer_id) - opts.base_mana_value
+      Projection.mana_summary(proj, proj.viewer_id).floating_plus_untapped_sources -
+        opts.base_mana_value
 
     count = div(max(spare, 0), max(Preme.ManaCost.mana_value(opts.squad_cost), 1))
     {count, ctx}
@@ -215,9 +218,7 @@ defmodule Preme.Playtest.Policy.Heuristic do
           min(max(min_x, 2), max_x)
 
         :choose_modes ->
-          legal = Map.get(opts, :legal_modes, [])
-          min_m = Map.get(opts, :min, 1)
-          Enum.take(legal, min_m)
+          choose_heuristic_modes(prompt, opts)
 
         :choose_targets ->
           choose_heuristic_targets(proj, opts)
@@ -351,11 +352,30 @@ defmodule Preme.Playtest.Policy.Heuristic do
   end
 
   defp choose_additional_cost(proj, %{choices: [%{id: :offspring} = pay, decline]} = opts) do
-    available = StateFormatter.count_untapped_mana_sources(proj, proj.viewer_id)
+    available = Projection.mana_summary(proj, proj.viewer_id).floating_plus_untapped_sources
     if available >= opts.base_mana_value + pay.mana_value, do: pay.index, else: decline.index
   end
 
   defp choose_additional_cost(_, %{choices: [first | _]}), do: first.index
+
+  defp choose_heuristic_modes(prompt, opts) do
+    case Choices.trivial_answer(prompt) do
+      {:ok, forced} ->
+        forced
+
+      :none ->
+        legal = Map.get(opts, :legal_modes, [])
+        min_m = Map.get(opts, :min, 1)
+        allow_repeat? = Map.get(opts, :allow_repeat?, false)
+        picked = Enum.take(legal, min_m)
+
+        if allow_repeat? and length(picked) < min_m and legal != [] do
+          List.duplicate(hd(legal), min_m - length(picked)) ++ picked
+        else
+          picked
+        end
+    end
+  end
 
   defp card_id(%{object_id: oid}), do: oid
   defp card_id(oid) when is_integer(oid), do: oid

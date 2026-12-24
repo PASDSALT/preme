@@ -95,38 +95,8 @@ defmodule Preme.IRDispatchTest do
 
   @walkers [
     {"effects/optional_action", :leading, 0},
-    {"effects/optional_action", :guard_legal?, 1},
-    {"templates/runtime_semantics", :walk_effect_ops, 0},
-    {"templates/matcher", :introduces_object_op?, 0}
+    {"effects/optional_action", :guard_legal?, 1}
   ]
-
-  defp walker_tags(ast, :introduces_object_op?, _) do
-    {_, tags} =
-      Macro.prewalk(ast, [], fn
-        {:@, _, [{:object_introducing_op_tags, _, [{_, _, [values]}]}]} = node, acc ->
-          {node, values ++ acc}
-
-        {:defp, _, [{:introduces_object_op?, _, _}, body]} = node, acc ->
-          {_, found} =
-            Macro.prewalk(body, acc, fn
-              {:->, _, [[{:when, _, [arg, guard]}], _]} = branch, a ->
-                {branch, extract(arg, guard, %{}) ++ a}
-
-              {:->, _, [[arg], _]} = branch, a ->
-                {branch, extract(arg, nil, %{}) ++ a}
-
-              branch, a ->
-                {branch, a}
-            end)
-
-          {node, found}
-
-        node, acc ->
-          {node, acc}
-      end)
-
-    MapSet.new(tags)
-  end
 
   defp walker_tags(ast, :guard_legal?, i),
     do: MapSet.union(tags(ast, :guard_legal?, i), tags(ast, :empty_slot_object_subject, 0))
@@ -148,21 +118,6 @@ defmodule Preme.IRDispatchTest do
       discard_cards_random double_counters double_power exile_and_suspend exile_until
       explore mill modify_counters move_counter move_zone regenerate register_effect
       sacrifice sacrifice_by skip_next_untap tap untap
-    )a,
-    walk_effect_ops: ~w(
-      add_mana_tracked create_delayed_trigger create_emblem create_token if let let_int
-      let_objects may may_pay_cost queue_reflexive_trigger register_effect
-      remove_counter_if_you_do seq
-    )a,
-    introduces_object_op?: ~w(
-      cast_from_objects choose_and_move choose_and_sacrifice choose_and_untap
-      choose_exile_from_hand_and_plot choose_keep_per_type_and_sacrifice cloak copy_spell
-      counter_unless_pays create_emblem create_token discard_cards discard_hand draw_cards
-      exile_top if investigate let let_int let_objects look_top_and_pick
-      look_top_and_pile_split manifest manifest_dread may may_pay_cost mill
-      remove_counter_if_you_do reveal_hand reveal_hand_and_choose_discard
-      reveal_hand_and_choose_exile reveal_until_and_move search_library seq
-      unless_player_acts
     )a
   }
 

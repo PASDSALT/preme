@@ -260,6 +260,53 @@ defmodule Preme.EffectShapeIntegrationTest do
     end
   end
 
+  test "RuntimeSemantics surfaces op notes across immediate children and validated separate abilities including CR 114 single-ability emblems" do
+    # Real validated emblem carries a single ability map (CR 114), not %{abilities: [...]}.
+    emblem_ab = %{
+      id: {:line, 1},
+      line: 1,
+      kind: :triggered,
+      event: {:step_begins, :end_step},
+      filter: :controller,
+      effect: {:create_token, :controller, {:predefined, :clue}, 1},
+      targets: []
+    }
+
+    emblem_op = {:create_emblem, :controller, emblem_ab}
+    assert :ok == Validator.validate_effect(emblem_op)
+
+    emblem_notes =
+      Preme.Templates.RuntimeSemantics.analyze_ability(%{kind: :spell, effect: emblem_op}).op_notes
+
+    assert Enum.any?(emblem_notes, &(&1.op == :create_token))
+
+    # Absent optional branch key in :may_pay_cost still surfaces nested notes
+    paid_only =
+      {:may_pay_cost, :controller, [{:pay_life, 1}],
+       %{if_paid: {:search_library, :controller, :any, %{destination: :hand, max: 1}}}}
+
+    paid_notes =
+      Preme.Templates.RuntimeSemantics.analyze_ability(%{kind: :spell, effect: paid_only}).op_notes
+
+    assert Enum.any?(paid_notes, &(&1.op == :search_library))
+
+    # Replacement owner_library redirect note is preserved
+    rep_op =
+      {:register_effect, :replacement,
+       %{
+         duration: :until_end_of_turn,
+         affected: :self,
+         kind: :replacement,
+         pattern: {:zone_move, %{object: :affected, from: :battlefield, to: :graveyard}},
+         modification: {:redirect, :owner_library, %{}}
+       }}
+
+    rep_notes =
+      Preme.Templates.RuntimeSemantics.analyze_ability(%{kind: :spell, effect: rep_op}).op_notes
+
+    assert Enum.any?(rep_notes, &(&1.op == :redirect_owner_library))
+  end
+
   defp ability_effects(%{modes: modes}) when is_list(modes) do
     Enum.flat_map(modes, fn
       %{effect: eff} when not is_nil(eff) -> [eff]

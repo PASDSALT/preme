@@ -55,6 +55,7 @@ defmodule Preme.Templates.Matcher do
   diagnostics (`diagnose_ambiguities/3`).
   """
 
+  alias Preme.IR.EffectShape
   alias Preme.IR.Validator
   alias Preme.ModeSpec
   alias Preme.Predicate
@@ -3820,70 +3821,19 @@ defmodule Preme.Templates.Matcher do
 
   defp creature_or_planeswalker_filter?(_), do: false
 
-  @object_introducing_op_tags MapSet.new([
-                                :create_token,
-                                :investigate,
-                                :create_emblem,
-                                :search_library,
-                                :look_top_and_pick,
-                                :look_top_and_pile_split,
-                                :choose_and_move,
-                                :exile_top,
-                                :reveal_until_and_move,
-                                :cast_from_objects,
-                                :copy_spell,
-                                :choose_and_sacrifice,
-                                :choose_keep_per_type_and_sacrifice,
-                                :discard_cards,
-                                :discard_hand,
-                                :reveal_hand,
-                                :choose_exile_from_hand_and_plot,
-                                :draw_cards,
-                                :mill,
-                                :reveal_hand_and_choose_exile,
-                                :reveal_hand_and_choose_discard,
-                                :choose_and_untap,
-                                :unless_player_acts,
-                                :manifest,
-                                :manifest_dread,
-                                :cloak
-                              ])
-
   defp introduces_object_op?(ops) do
-    Enum.any?(ops, fn
-      {:seq, inner} ->
-        introduces_object_op?(inner)
+    Enum.any?(ops, fn op ->
+      case EffectShape.describe(op) do
+        {:ok, %{introduces_object?: true}} ->
+          true
 
-      {:if, _, t, e} ->
-        introduces_object_op?([t, e])
+        {:ok, _} ->
+          cost_introduces_object?(EffectShape.payment_costs(op)) or
+            introduces_object_op?(EffectShape.immediate_children(op))
 
-      {:may, _, inner} ->
-        introduces_object_op?([inner])
-
-      {:let, _, producer, body} ->
-        introduces_object_op?([producer, body])
-
-      {wrapper, _, _, body} when wrapper in [:let_objects, :let_int] ->
-        introduces_object_op?([body])
-
-      {:remove_counter_if_you_do, _, _, _, body} ->
-        introduces_object_op?([body])
-
-      {:may_pay_cost, _, costs, %{if_paid: p, if_not_paid: np}} ->
-        cost_introduces_object?(costs) or
-          introduces_object_op?(Enum.reject([p, np], &is_nil/1))
-
-      {:may_pay_cost, _, costs, {:reflexive_trigger, _body}} ->
-        cost_introduces_object?(costs)
-
-      {:counter_unless_pays, _, costs, _stack_subj} ->
-        cost_introduces_object?(costs)
-
-      op when is_tuple(op) and tuple_size(op) >= 2 ->
-        MapSet.member?(@object_introducing_op_tags, elem(op, 0))
-
-      _ ->
-        false
+        :unknown ->
+          false
+      end
     end)
   end
 

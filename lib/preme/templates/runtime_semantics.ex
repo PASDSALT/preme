@@ -30,6 +30,7 @@ defmodule Preme.Templates.RuntimeSemantics do
   alias Preme.Characteristics
   alias Preme.Effects.LibraryActions
   alias Preme.Effects.VM
+  alias Preme.IR.EffectShape
   alias Preme.Layers
   alias Preme.Replacements
   alias Preme.Stack
@@ -290,88 +291,49 @@ defmodule Preme.Templates.RuntimeSemantics do
   end
 
   defp walk_effect_ops(nil), do: []
-  defp walk_effect_ops({:seq, ops}) when is_list(ops), do: Enum.flat_map(ops, &walk_effect_ops/1)
 
-  defp walk_effect_ops({:if, _cond, then_op, else_op}),
-    do: walk_effect_ops(then_op) ++ walk_effect_ops(else_op)
+  defp walk_effect_ops(op) do
+    case EffectShape.describe(op) do
+      {:ok, %{kind: :combinator, key: key}} when key != {:may, 3} ->
+        op |> EffectShape.immediate_children() |> Enum.flat_map(&walk_effect_ops/1)
 
-  defp walk_effect_ops({:may, _subj, inner} = op), do: [op | walk_effect_ops(inner)]
+      {:ok, _} ->
+        self_ops =
+          case op do
+            {:register_effect, :replacement,
+             %{modification: {:redirect, :owner_library, _} = mod}} ->
+              [op, mod]
 
-  defp walk_effect_ops({:let, _var, producer, body}),
-    do: walk_effect_ops(producer) ++ walk_effect_ops(body)
+            :end_turn ->
+              []
 
-  defp walk_effect_ops({:let_objects, _var, _subj, body}), do: walk_effect_ops(body)
-  defp walk_effect_ops({:let_int, _var, _expr, body}), do: walk_effect_ops(body)
+            _ ->
+              [op]
+          end
 
-  defp walk_effect_ops({:remove_counter_if_you_do, _subj, _kind, _n, body} = op),
-    do: [op | walk_effect_ops(body)]
+        child_ops = op |> EffectShape.immediate_children() |> Enum.flat_map(&walk_effect_ops/1)
 
-  defp walk_effect_ops({:may_pay_cost, _subj, _costs, {:reflexive_trigger, %{effect: eff}}} = op),
-    do: [op | walk_effect_ops(eff)]
+        nested_ops =
+          op
+          |> EffectShape.separate_abilities()
+          |> Enum.flat_map(fn
+            {kind, eff}
+            when kind in [:delayed_trigger, :reflexive_trigger, :tracked_mana_trigger] ->
+              walk_effect_ops(eff)
 
-  defp walk_effect_ops({:may_pay_cost, _subj, _costs, %{} = branch_spec} = op) do
-    [op] ++
-      walk_effect_ops(Map.get(branch_spec, :if_paid)) ++
-      walk_effect_ops(Map.get(branch_spec, :if_not_paid))
-  end
+            {_kind, ab} when is_map(ab) ->
+              collect_all_ops(ab)
+          end)
 
-  defp walk_effect_ops({:create_delayed_trigger, %{body: %{effect: eff}}} = op),
-    do: [op | walk_effect_ops(eff)]
+        self_ops ++ child_ops ++ nested_ops
 
-  defp walk_effect_ops({:add_mana_tracked, _mana, _mult, %{body: %{effect: eff}}} = op),
-    do: [op | walk_effect_ops(eff)]
+      :unknown when is_tuple(op) ->
+        [op]
 
-  defp walk_effect_ops({:queue_reflexive_trigger, %{effect: eff}} = op),
-    do: [op | walk_effect_ops(eff)]
-
-  defp walk_effect_ops({:register_effect, :continuous, %{modifications: mods}} = op)
-       when is_list(mods) do
-    granted =
-      Enum.flat_map(mods, fn
-        {:layer6, {:grant_ability, inner_ab}} when is_map(inner_ab) -> collect_all_ops(inner_ab)
-        _ -> []
-      end)
-
-    [op | granted]
-  end
-
-  defp walk_effect_ops({:create_token, _subj, {:custom, %{abilities: abs}, _kws}, _cnt} = op)
-       when is_list(abs) do
-    [op | Enum.flat_map(abs, &collect_all_ops/1)]
-  end
-
-  defp walk_effect_ops(
-         {:create_token, _subj, {:custom, %{abilities: abs}, _kws}, _cnt, _opts} = op
-       )
-       when is_list(abs) do
-    [op | Enum.flat_map(abs, &collect_all_ops/1)]
-  end
-
-  defp walk_effect_ops({:create_token, _subj, {:copy_of, _obj, %{add_abilities: abs}}, _cnt} = op)
-       when is_list(abs) do
-    [op | Enum.flat_map(abs, &collect_all_ops/1)]
-  end
-
-  defp walk_effect_ops(
-         {:create_token, _subj, {:copy_of, _obj, %{add_abilities: abs}}, _cnt, _opts} = op
-       )
-       when is_list(abs) do
-    [op | Enum.flat_map(abs, &collect_all_ops/1)]
-  end
-
-  defp walk_effect_ops({:create_emblem, _subj, %{abilities: abs}} = op) when is_list(abs) do
-    [op | Enum.flat_map(abs, &collect_all_ops/1)]
-  end
-
-  defp walk_effect_ops({:register_effect, :replacement, %{modification: mod}} = op) do
-    case mod do
-      {:redirect, :owner_library, _opts} -> [op, mod]
-      _ -> [op]
+      :unknown ->
+        []
     end
   end
-
-  defp walk_effect_ops(op) when is_tuple(op), do: [op]
-  defp walk_effect_ops(_), do: []
 
   defp inspect_op_defaults({:search_library, _subj, filter_pred, opts}) when is_map(opts) do
     eff = LibraryActions.effective_search_library_opts(filter_pred, opts)

@@ -97,7 +97,7 @@ defmodule Preme.VintageEffectHistoryTest do
     {:awaiting_input, :a, p, s, _} =
       execute(state(:battlefield), {:let_objects, :chosen, :self, body})
 
-    {VM, :handle_confirm_may, meta} = p.continuation
+    {Preme.Effects.EachPlayer, :handle_answer, meta} = p.continuation
     [id] = s.zones.battlefield -- [101]
     assert [id] == Eval.resolve_objects(s, {:var, :chosen}, meta.ctx, meta.env)
     {:ok, done, _} = Engine.handle_action(s, :a, {:respond, p.id, true})
@@ -166,7 +166,7 @@ defmodule Preme.VintageEffectHistoryTest do
     {:awaiting_input, :a, next_prompt, s, second} =
       Engine.handle_action(s, :a, {:respond, p.id, :done})
 
-    {VM, :handle_confirm_may, meta} = next_prompt.continuation
+    {Preme.Effects.EachPlayer, :handle_answer, meta} = next_prompt.continuation
     moves = fn events -> Enum.filter(events, &match?(%Events.MoveZone{}, &1)) end
 
     assert [%Events.MoveZone{to: :exile}, %Events.MoveZone{to: {:library, :a}}] =
@@ -276,7 +276,7 @@ defmodule Preme.VintageEffectHistoryTest do
     body = {:may, :controller, {:change_life, :gain, :controller, 1}}
     op = {:seq, [{:change_life, :gain, :controller, 1}, {:let, :seen, producer, body}]}
     {:awaiting_input, :a, p, _, events} = execute(state(:battlefield), op)
-    {VM, :handle_confirm_may, meta} = p.continuation
+    {Preme.Effects.EachPlayer, :handle_answer, meta} = p.continuation
     assert [%Events.LifeChange{} | emitted] = events
     assert [%Events.AddMana{}, %Events.AddMana{}, %Events.RegisterReplacementEffect{}] = emitted
     assert meta.env.seen == emitted

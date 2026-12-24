@@ -710,9 +710,21 @@ defmodule Preme.Batch5Test do
 
       assert length(Zones.ids(state_m_done, {:library, :alice})) == 1
 
-      # Direct handle_confirm_may still defensively rejects `true` when illegal.
+      # Direct EachPlayer.handle_answer still defensively rejects `true` when illegal.
+      meta = %{
+        question: Preme.Effects.EachPlayer.May,
+        current: {:alice, nil},
+        waiting: [],
+        answers: [],
+        params: %{inner_op: {:mill, :controller, 2}, bind_players?: {false, :controller}},
+        frames: [],
+        ctx: ctx,
+        env: %{},
+        on_complete: nil
+      }
+
       assert {:error, :illegal_may_choice} =
-               VM.handle_confirm_may(
+               Preme.Effects.EachPlayer.handle_answer(
                  state,
                  %Prompt{
                    id: 1,
@@ -720,19 +732,10 @@ defmodule Preme.Batch5Test do
                    kind: :confirm_may,
                    message: "",
                    options: %{},
-                   continuation: {VM, :handle_confirm_may, %{}}
+                   continuation: {Preme.Effects.EachPlayer, :handle_answer, meta}
                  },
                  true,
-                 %{
-                   inner_op: {:mill, :controller, 2},
-                   pending_players: [],
-                   consenting: [],
-                   bind_players?: {false, :controller},
-                   frames: [],
-                   ctx: ctx,
-                   env: %{},
-                   on_complete: nil
-                 }
+                 meta
                )
 
       # Discard 1 from empty hand: choice is not offered, completes without discarding.

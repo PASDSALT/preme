@@ -2129,8 +2129,13 @@ defmodule Preme.Projection.Details do
 
   def add_counter_move(view, state, %Prompt{
         continuation:
-          {VM, :handle_confirm_may,
-           %{inner_op: {:move_counter, _, _, _} = op, ctx: ctx, env: env}}
+          {Preme.Effects.EachPlayer, :handle_answer,
+           %{
+             question: Preme.Effects.EachPlayer.May,
+             params: %{inner_op: {:move_counter, _, _, _} = op},
+             ctx: ctx,
+             env: env
+           }}
       }) do
     case CounterMove.resolve(state, op, ctx, env) do
       nil -> view

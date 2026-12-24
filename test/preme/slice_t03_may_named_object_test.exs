@@ -457,17 +457,17 @@ defmodule Preme.SliceT03MayNamedObjectTest do
 
       assert Descriptions.describe_may_action(pr.options.action) == "sacrifice permanent"
 
-      {VM, :handle_confirm_may, meta} = pr.continuation
+      {EachPlayer, :handle_answer, meta} = pr.continuation
 
-      assert {:ok, state_true, _events} = VM.handle_confirm_may(state1, pr, true, meta)
+      assert {:ok, state_true, _events} = EachPlayer.handle_answer(state1, pr, true, meta)
       assert zone_of_entity(state_true, labels["cub"]) == {:graveyard, :alice}
 
       assert {:awaiting_input, :alice, %Prompt{kind: :confirm_may} = pr2, state2, []} =
                VM.run(state, effect, ctx)
 
-      {VM, :handle_confirm_may, meta2} = pr2.continuation
+      {EachPlayer, :handle_answer, meta2} = pr2.continuation
 
-      assert {:ok, state_false, _events} = VM.handle_confirm_may(state2, pr2, false, meta2)
+      assert {:ok, state_false, _events} = EachPlayer.handle_answer(state2, pr2, false, meta2)
       assert zone_of(state_false, cub_oid) == :battlefield
     end
 
@@ -498,18 +498,18 @@ defmodule Preme.SliceT03MayNamedObjectTest do
 
       assert pr.options.action == :move_zone
 
-      {VM, :handle_confirm_may, meta} = pr.continuation
+      {EachPlayer, :handle_answer, meta} = pr.continuation
 
       # May: true — the object moves with no second pick prompt (min forced to 1).
-      assert {:ok, state_true, _events} = VM.handle_confirm_may(state1, pr, true, meta)
+      assert {:ok, state_true, _events} = EachPlayer.handle_answer(state1, pr, true, meta)
       assert zone_of_entity(state_true, labels["cub"]) == {:hand, :alice}
 
       assert {:awaiting_input, :alice, %Prompt{kind: :confirm_may} = pr2, state2, []} =
                VM.run(state, effect, ctx)
 
-      {VM, :handle_confirm_may, meta2} = pr2.continuation
+      {EachPlayer, :handle_answer, meta2} = pr2.continuation
 
-      assert {:ok, state_false, _events} = VM.handle_confirm_may(state2, pr2, false, meta2)
+      assert {:ok, state_false, _events} = EachPlayer.handle_answer(state2, pr2, false, meta2)
       assert zone_of(state_false, cub_oid) == :battlefield
     end
 
@@ -916,9 +916,9 @@ defmodule Preme.SliceT03MayNamedObjectTest do
       assert {:awaiting_input, :alice, %Prompt{kind: :confirm_may} = pr, state1, []} =
                VM.run(state, effect, ctx_for(cub_oid))
 
-      {VM, :handle_confirm_may, meta} = pr.continuation
+      {EachPlayer, :handle_answer, meta} = pr.continuation
 
-      assert {:ok, state_true, _events} = VM.handle_confirm_may(state1, pr, true, meta)
+      assert {:ok, state_true, _events} = EachPlayer.handle_answer(state1, pr, true, meta)
       assert state_true.pending_prompt == nil
       assert zone_of_entity(state_true, labels["cub"]) == {:hand, :alice}
     end
@@ -951,9 +951,9 @@ defmodule Preme.SliceT03MayNamedObjectTest do
       assert {:awaiting_input, :alice, %Prompt{kind: :confirm_may} = pr, state1, []} =
                VM.run(state, effect, ctx_for(cub_oid))
 
-      {VM, :handle_confirm_may, meta} = pr.continuation
+      {EachPlayer, :handle_answer, meta} = pr.continuation
 
-      assert {:ok, state_true, _events} = VM.handle_confirm_may(state1, pr, true, meta)
+      assert {:ok, state_true, _events} = EachPlayer.handle_answer(state1, pr, true, meta)
       assert state_true.pending_prompt == nil
       assert zone_of_entity(state_true, labels["cub"]) == {:hand, :alice}
     end
@@ -1011,11 +1011,11 @@ defmodule Preme.SliceT03MayNamedObjectTest do
       assert {:awaiting_input, :alice, %Prompt{kind: :confirm_may} = pr, state1, []} =
                VM.run(state, effect, ctx_for(cub_oid))
 
-      {VM, :handle_confirm_may, meta} = pr.continuation
+      {EachPlayer, :handle_answer, meta} = pr.continuation
 
       # Accepting the single :may prompt must move the named object and run the :let body
       # directly — never emit a second :confirm_may (CR 608.2d).
-      assert {:ok, state_true, _events} = VM.handle_confirm_may(state1, pr, true, meta)
+      assert {:ok, state_true, _events} = EachPlayer.handle_answer(state1, pr, true, meta)
       assert state_true.pending_prompt == nil
       assert zone_of_entity(state_true, labels["cub"]) == {:hand, :alice}
       assert state_true.players[:alice].life == 22
@@ -1047,10 +1047,10 @@ defmodule Preme.SliceT03MayNamedObjectTest do
       assert {:awaiting_input, :alice, %Prompt{kind: :confirm_may} = pr1, state1, []} =
                VM.run(state, effect, ctx_for(cub_oid))
 
-      {VM, :handle_confirm_may, meta1} = pr1.continuation
+      {EachPlayer, :handle_answer, meta1} = pr1.continuation
 
       assert {:awaiting_input, :alice, %Prompt{kind: :confirm_may} = pr2, state2, _events1} =
-               VM.handle_confirm_may(state1, pr1, true, meta1)
+               EachPlayer.handle_answer(state1, pr1, true, meta1)
 
       assert state2.players[:alice].life == 21
       assert {EachPlayer, :handle_answer, meta2} = pr2.continuation
@@ -1087,11 +1087,11 @@ defmodule Preme.SliceT03MayNamedObjectTest do
       assert {:awaiting_input, :alice, %Prompt{kind: :confirm_may} = pr, state1, []} =
                VM.run(state, effect, ctx_for(cub_oid))
 
-      {VM, :handle_confirm_may, meta} = pr.continuation
+      {EachPlayer, :handle_answer, meta} = pr.continuation
 
       # Bob does not control the Bear Cub so Bob auto-declines; Alice's `true` moves it
       # directly with no second `:confirm_may`.
-      assert {:ok, state_true, events} = VM.handle_confirm_may(state1, pr, true, meta)
+      assert {:ok, state_true, events} = EachPlayer.handle_answer(state1, pr, true, meta)
       assert state_true.pending_prompt == nil
       assert zone_of_entity(state_true, labels["cub"]) == {:hand, :alice}
 
@@ -1163,8 +1163,8 @@ defmodule Preme.SliceT03MayNamedObjectTest do
       assert {:awaiting_input, :alice, %Prompt{kind: :confirm_may} = pr, state1, []} =
                VM.run(state, legal_effect, legal_ctx)
 
-      {VM, :handle_confirm_may, meta} = pr.continuation
-      assert {:ok, state_true, _events} = VM.handle_confirm_may(state1, pr, true, meta)
+      {EachPlayer, :handle_answer, meta} = pr.continuation
+      assert {:ok, state_true, _events} = EachPlayer.handle_answer(state1, pr, true, meta)
       assert zone_of_entity(state_true, labels["bob_cub"]) == {:hand, :bob}
 
       # Alice decides whether target player Bob moves `:self` (which Alice controls, not Bob):

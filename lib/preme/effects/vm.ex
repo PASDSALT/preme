@@ -599,38 +599,6 @@ defmodule Preme.Effects.VM do
   defp refresh_after_departure(
          state,
          prompt,
-         :handle_confirm_may,
-         departed,
-         %{
-           inner_op: _,
-           pending_players: _,
-           consenting: _,
-           bind_players?: _,
-           frames: _,
-           ctx: _,
-           env: _,
-           on_complete: _
-         } = meta
-       ) do
-    pids = Departure.remaining(state, meta.pending_players, departed)
-
-    if OptionalAction.may_option_legal?(
-         state,
-         prompt.player_id,
-         meta.inner_op,
-         meta.bind_players?,
-         meta.ctx,
-         meta.env
-       ) do
-      Departure.confirm(prompt, meta, pids)
-    else
-      {:declined, may_action_tag(meta.inner_op), {:may, pids}}
-    end
-  end
-
-  defp refresh_after_departure(
-         state,
-         prompt,
          :handle_pay_optional_cost,
          _departed,
          %{stack_oids: [_ | _] = ids, gather: gather} = meta
@@ -691,18 +659,6 @@ defmodule Preme.Effects.VM do
       meta.env,
       events,
       meta.on_complete
-    )
-  end
-
-  defp resume_departure(state, meta, events, {:may, pids}) do
-    prompt_next_may(
-      state,
-      pids,
-      meta.consenting,
-      meta.bind_players?,
-      meta.inner_op,
-      events,
-      departure_context(meta)
     )
   end
 
@@ -788,67 +744,6 @@ defmodule Preme.Effects.VM do
 
     step(state, frames, next_ctx, env, events, on_complete)
   end
-
-  # Serialized `:confirm_may` continuation (CR 603.5 / CR 608.2d / CR 101.4).
-  # Re-verifies legality on `true`, accumulates consenting players in APNAP
-  # order, and returns `{:error, :illegal_may_choice | :invalid_may_choice}`
-  # on illegal or malformed answers.
-  @doc false
-  @spec handle_confirm_may(GameState.t(), Prompt.t(), term(), map()) :: result()
-  def handle_confirm_may(
-        %GameState{} = state,
-        %Prompt{player_id: pid},
-        true,
-        %{
-          inner_op: inner_op,
-          pending_players: more_players,
-          consenting: consenting,
-          bind_players?: bind_players?,
-          frames: rest,
-          ctx: ctx,
-          env: env,
-          on_complete: on_complete
-        }
-      ) do
-    if OptionalAction.may_option_legal?(state, pid, inner_op, bind_players?, ctx, env) do
-      cleared = %{state | pending_prompt: nil}
-      cont = %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
-
-      prompt_next_may(
-        cleared,
-        more_players,
-        consenting ++ [pid],
-        bind_players?,
-        inner_op,
-        [],
-        cont
-      )
-    else
-      {:error, :illegal_may_choice}
-    end
-  end
-
-  def handle_confirm_may(
-        %GameState{} = state,
-        _prompt,
-        false,
-        %{
-          inner_op: inner_op,
-          pending_players: more_players,
-          consenting: consenting,
-          bind_players?: bind_players?,
-          frames: rest,
-          ctx: ctx,
-          env: env,
-          on_complete: on_complete
-        }
-      ) do
-    cleared = %{state | pending_prompt: nil}
-    cont = %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
-    prompt_next_may(cleared, more_players, consenting, bind_players?, inner_op, [], cont)
-  end
-
-  def handle_confirm_may(_state, _prompt, _answer, _meta), do: {:error, :invalid_may_choice}
 
   # Serialized `:pay_optional_cost` continuation for counter-unless-pays effects
   # (e.g. ward, CR 702.21a). Accepts `false` / `:decline` (counters the stack
@@ -6789,99 +6684,16 @@ defmodule Preme.Effects.VM do
     players = Eval.resolve_live_players_apnap(state, subj, ctx, env)
     ctrl = Map.get(ctx, :controller_id)
     bind_players? = length(players) > 1 or match?([only] when only != ctrl, players)
-
     cont = %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
-    prompt_next_may(state, players, [], {bind_players?, subj}, inner_op, events, cont)
-  end
 
-  defp prompt_next_may(
-         state,
-         [],
-         consenting,
-         bind_spec,
-         inner_op,
-         events,
-         %{frames: rest, ctx: ctx, env: env, on_complete: on_complete}
-       ) do
-    live_consenting = Enum.filter(consenting, &ExecutionContext.live_player?(state, &1))
-
-    case live_consenting do
-      [] ->
-        step(state, rest, ctx, env, events, on_complete)
-
-      players ->
-        # CR 101.4 / CR 608.2d: consenting players act simultaneously.
-        bound_op = OptionalAction.bind_consent(inner_op, players, bind_spec, ctx)
-        step(state, [bound_op | rest], ctx, env, events, on_complete)
-    end
-  end
-
-  defp prompt_next_may(
-         state,
-         [pid | more_players],
-         consenting,
-         bind_players?,
-         inner_op,
-         events,
-         %{frames: rest, ctx: ctx, env: env, on_complete: on_complete} = cont
-       ) do
-    case Map.get(state.players, pid) do
-      %Player{lost?: false} = player ->
-        if OptionalAction.may_option_legal?(state, pid, inner_op, bind_players?, ctx, env) do
-          {prompt_id, state} = GameState.allocate_prompt_id(state)
-
-          options = OptionalAction.prompt_options(inner_op)
-
-          description =
-            Preme.Projection.Descriptions.describe_may_action(
-              Map.get(options, :action_steps, options.action)
-            )
-
-          prompt = %Prompt{
-            id: prompt_id,
-            player_id: pid,
-            kind: :confirm_may,
-            message: "#{player.name}: Choose whether to #{description}.",
-            options: options,
-            continuation:
-              {__MODULE__, :handle_confirm_may,
-               %{
-                 inner_op: inner_op,
-                 pending_players: more_players,
-                 consenting: consenting,
-                 bind_players?: bind_players?,
-                 frames: rest,
-                 ctx: ctx,
-                 env: env,
-                 on_complete: on_complete
-               }},
-            allow_mana_abilities?: false
-          }
-
-          {:awaiting_input, pid, prompt,
-           %{state | priority_player_id: nil, pending_prompt: prompt}, events}
-        else
-          # CR 608.2d / CR 701.17b: A player can't choose an illegal or impossible optional action;
-          # do not offer the choice (automatically decline, record `OptionalActionDeclined`, and continue).
-          declined_ev = %Events.OptionalActionDeclined{
-            player_id: pid,
-            action: may_action_tag(inner_op)
-          }
-
-          prompt_next_may(
-            state,
-            more_players,
-            consenting,
-            bind_players?,
-            inner_op,
-            events ++ [declined_ev],
-            cont
-          )
-        end
-
-      _ ->
-        prompt_next_may(state, more_players, consenting, bind_players?, inner_op, events, cont)
-    end
+    EachPlayer.start(
+      state,
+      EachPlayer.May,
+      players,
+      %{inner_op: inner_op, bind_players?: {bind_players?, subj}},
+      events,
+      cont
+    )
   end
 
   defp bind_controller_in_predicate({:controller, :you}, pid), do: {:controller, {:player, pid}}
@@ -8609,17 +8421,6 @@ defmodule Preme.Effects.VM do
           {:ok, Prompt.t()} | {:error, :batched_private_choices | :incompatible_checkpoint}
   def determinize_prompt(state, %Prompt{continuation: {__MODULE__, :handle_scry, _}} = p, m) do
     LibraryChoice.resample(state, p, m)
-  end
-
-  def determinize_prompt(
-        _state,
-        %Prompt{continuation: {__MODULE__, :handle_confirm_may, ctx}} = p,
-        _m
-      )
-      when is_map(ctx) do
-    if Map.get(ctx, :pending_players, []) == [] and Map.get(ctx, :consenting, []) == [],
-      do: {:ok, p},
-      else: {:error, :batched_private_choices}
   end
 
   def determinize_prompt(

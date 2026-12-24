@@ -221,7 +221,7 @@ defmodule Preme.VintageProliferateReviewTest do
 
     for c <- choice.options.candidates do
       {done, events} = reply(pending, c.id)
-      assert {VM, :handle_confirm_may, meta} = done.pending_prompt.continuation
+      assert {Preme.Effects.EachPlayer, :handle_answer, meta} = done.pending_prompt.continuation
       assert [^inside | captured] = meta.env.seen
       assert captured == events
       assert done.players.a.life == 24

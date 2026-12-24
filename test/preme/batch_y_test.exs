@@ -492,11 +492,11 @@ defmodule Preme.BatchYTest do
       assert {:awaiting_input, :alice, %Prompt{kind: :confirm_may} = pr, _st, []} =
                VM.run(state, {:may, :controller, {:attach, :self, :triggering_object}}, legal_ctx)
 
-      # Direct handle_confirm_may with `true` when impossible is rejected with :illegal_may_choice
-      {VM, :handle_confirm_may, meta} = pr.continuation
+      # Direct EachPlayer.handle_answer with `true` when impossible is rejected with :illegal_may_choice
+      {Preme.Effects.EachPlayer, :handle_answer, meta} = pr.continuation
 
       assert {:error, :illegal_may_choice} =
-               VM.handle_confirm_may(state, pr, true, %{meta | ctx: absent_ctx})
+               Preme.Effects.EachPlayer.handle_answer(state, pr, true, %{meta | ctx: absent_ctx})
 
       # Already attached to cub -> still legal to prompt under CR 701.3b
       attached_state =

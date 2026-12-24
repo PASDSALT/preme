@@ -34,14 +34,6 @@ defmodule Preme.Effects.Departure do
 
   def owner(_, _, _), do: :fallback
 
-  defp skip(_, :handle_confirm_may, %{
-         pending_players: pids,
-         consenting: _,
-         bind_players?: _,
-         inner_op: _
-       }),
-       do: {:may, pids}
-
   defp skip(_, :handle_may_pay_cost, %{reflexive_body: _}), do: :skip_reflexive_payment
 
   # CR 800.4f: An interrupted payer is unpaid even if no longer in turn order.
@@ -242,10 +234,4 @@ defmodule Preme.Effects.Departure do
       })
 
   def attach(_, _, _, _), do: :resume
-
-  @doc """
-  Refreshes a `:may` confirmation prompt with the remaining live `pending_players`.
-  """
-  def confirm(prompt, meta, pids),
-    do: {:refresh, prompt, %{meta | pending_players: pids}}
 end

@@ -35,7 +35,12 @@ defmodule Preme.OptionalPayerTest do
       {:ok, s, _} ->
         {:declined, Zones.count(s, :battlefield), s.players.b.life}
 
-      {:awaiting_input, :b, %{continuation: {VM, :handle_confirm_may, _}} = prompt, s, _} ->
+      {:awaiting_input, :b,
+       %{
+         continuation:
+           {Preme.Effects.EachPlayer, :handle_answer, %{question: Preme.Effects.EachPlayer.May}}
+       } =
+           prompt, s, _} ->
         assert {:ok, result, _} = Preme.Engine.handle_action(s, :b, {:respond, prompt.id, answer})
 
         {if(answer, do: :accepted, else: :refused), Zones.count(result, :battlefield),

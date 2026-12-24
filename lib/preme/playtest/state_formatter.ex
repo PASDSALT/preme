@@ -558,19 +558,29 @@ defmodule Preme.Playtest.StateFormatter do
   @doc """
   Builds an `%{object_id => object_map}` index of every visible object in `proj`
   across the battlefield, stack, exile, command, entering-battlefield buffer,
-  visible hands, and graveyards.
+  visible hands, graveyards, and visible library tops.
   """
   @spec index_objects(map()) :: %{optional(integer()) => map()}
   def index_objects(proj) do
-    hand_objs =
-      proj.players
-      |> Map.values()
-      |> Enum.flat_map(fn p -> if is_list(p.hand), do: p.hand, else: [] end)
+    players = Map.values(proj.players)
 
-    gy_objs =
-      proj.players
-      |> Map.values()
-      |> Enum.flat_map(& &1.graveyard)
+    hand_objs =
+      Enum.flat_map(players, fn p ->
+        case Map.get(p, :hand) do
+          list when is_list(list) -> list
+          _ -> []
+        end
+      end)
+
+    gy_objs = Enum.flat_map(players, &Map.get(&1, :graveyard, []))
+
+    lib_top_objs =
+      Enum.flat_map(players, fn p ->
+        case Map.get(p, :library) do
+          %{top: %{object_id: _} = top} -> [top]
+          _ -> []
+        end
+      end)
 
     all =
       proj.battlefield ++
@@ -579,7 +589,8 @@ defmodule Preme.Playtest.StateFormatter do
         proj.command ++
         Map.get(proj, :entering_battlefield, []) ++
         hand_objs ++
-        gy_objs
+        gy_objs ++
+        lib_top_objs
 
     Map.new(all, &{&1.object_id, &1})
   end

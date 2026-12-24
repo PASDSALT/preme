@@ -106,6 +106,7 @@ defmodule Preme.Templates.Slots do
   alias Preme.Characteristics
   alias Preme.ManaCost
   alias Preme.Subtypes
+  alias Preme.Templates.ConditionGrammar
   alias Preme.Templates.CreatureTypes
   alias Preme.Templates.Instantiator
   alias Preme.Templates.Matcher
@@ -500,14 +501,6 @@ defmodule Preme.Templates.Slots do
     "Until the end of your next turn" => :until_end_of_your_next_turn
   }
 
-  @plural_perm_noun_map %{
-    "creatures" => {:and, [:permanent, {:type, :creature}]},
-    "lands" => {:and, [:permanent, {:type, :land}]},
-    "artifacts" => {:and, [:permanent, {:type, :artifact}]},
-    "enchantments" => {:and, [:permanent, {:type, :enchantment}]},
-    "permanents" => :permanent
-  }
-
   @unless_action_map %{
     "sacrifices a nonland permanent of their choice" => %{
       option: :sacrifice,
@@ -545,10 +538,6 @@ defmodule Preme.Templates.Slots do
       filter: :card,
       count: 1
     }
-  }
-
-  @unless_condition_map %{
-    "you attacked this turn" => {:attacked_this_turn, :controller}
   }
 
   @keyword_text_map %{
@@ -848,9 +837,9 @@ defmodule Preme.Templates.Slots do
       counter_kinds: @counter_kind_set |> MapSet.to_list() |> Enum.sort(),
       duration: @duration_map,
       sentence_duration: @sentence_duration_map,
-      plural_perm_noun: @plural_perm_noun_map,
+      plural_perm_noun: ConditionGrammar.plural_perm_nouns(),
       unless_action: @unless_action_map,
-      unless_condition: @unless_condition_map,
+      unless_condition: ConditionGrammar.unless_condition_literals(),
       keyword_text: @keyword_text_map,
       landwalk_keyword: @landwalk_keyword_map,
       step_name: @step_name_map,
@@ -1374,25 +1363,20 @@ defmodule Preme.Templates.Slots do
   end
 
   def parse_value(:if_condition, raw, _slot_ctx) when is_binary(raw) do
-    parse_if_condition(String.trim(raw), raw)
+    case String.trim(raw) do
+      "if it was kicked" ->
+        {:ok, {:paid_cost?, :kicker}}
+
+      "if it targets a tapped creature" ->
+        {:ok, {:targets_match, {:and, [:permanent, {:type, :creature}, :tapped]}}}
+
+      _ ->
+        ConditionGrammar.parse(:if_condition, raw)
+    end
   end
 
   def parse_value(:while_condition, raw, _slot_ctx) when is_binary(raw) do
-    trimmed = String.trim(raw)
-
-    case Regex.run(~r/^you control a creature with power ([1-9][0-9]*) or greater$/, trimmed) do
-      [_, n_str] ->
-        n = String.to_integer(n_str)
-
-        {:ok,
-         {:exists,
-          {:objects_in, :battlefield,
-           {:and,
-            [:permanent, {:type, :creature}, {:controller, :you}, {:stat_cmp, :power, :gte, n}]}}}}
-
-      _ ->
-        {:error, {:invalid_while_condition, raw}}
-    end
+    ConditionGrammar.parse(:while_condition, raw)
   end
 
   def parse_value(:self_dies_condition, raw, _slot_ctx) when is_binary(raw) do
@@ -1410,7 +1394,12 @@ defmodule Preme.Templates.Slots do
   end
 
   def parse_value(:static_condition, raw, _slot_ctx) when is_binary(raw) do
-    parse_static_condition(String.trim(raw), raw)
+    trimmed = String.trim(raw)
+
+    case parse_sc_self_counters(trimmed) do
+      {:ok, _} = ok -> ok
+      nil -> ConditionGrammar.parse(:static_condition, raw)
+    end
   end
 
   # A condition whose subject is the source itself, written after "{SELF}" ("As long as
@@ -2129,18 +2118,7 @@ defmodule Preme.Templates.Slots do
   end
 
   def parse_value(:unless_condition, raw, _slot_ctx) when is_binary(raw) do
-    trimmed = String.trim(raw)
-
-    case Map.fetch(@unless_condition_map, trimmed) do
-      {:ok, val} ->
-        {:ok, val}
-
-      :error ->
-        case parse_existential_life_condition(trimmed) do
-          {:ok, cond_expr} -> {:ok, cond_expr}
-          _ -> {:error, {:invalid_unless_condition, raw}}
-        end
-    end
+    ConditionGrammar.parse(:unless_condition, raw)
   end
 
   def parse_value(:sac_permanent_filter, raw, _slot_ctx) when is_binary(raw) do
@@ -2204,7 +2182,7 @@ defmodule Preme.Templates.Slots do
   end
 
   def parse_value(:sentence_if_condition, raw, _slot_ctx) when is_binary(raw) do
-    parse_sentence_if_condition(String.trim(raw), raw)
+    ConditionGrammar.parse(:sentence_if_condition, raw)
   end
 
   def parse_value(:sacrifice_trigger_filter, raw, _slot_ctx) when is_binary(raw) do
@@ -3199,93 +3177,6 @@ defmodule Preme.Templates.Slots do
   defp det_other_prefix("another"), do: [:other]
   defp det_other_prefix(_det), do: []
 
-  defp parse_if_condition("if you attacked this turn", _raw),
-    do: {:ok, {:attacked_this_turn, :controller}}
-
-  defp parse_if_condition(
-         "if a permanent left the battlefield under your control this turn",
-         _raw
-       ),
-       do: {:ok, :permanent_left_under_your_control}
-
-  defp parse_if_condition("if a creature died this turn", _raw),
-    do: {:ok, :creature_died_this_turn}
-
-  defp parse_if_condition("if an opponent lost life this turn", _raw),
-    do: {:ok, {:lost_life_this_turn, :each_opponent}}
-
-  defp parse_if_condition("if it was kicked", _raw),
-    do: {:ok, {:paid_cost?, :kicker}}
-
-  defp parse_if_condition("if it targets a tapped creature", _raw),
-    do: {:ok, {:targets_match, {:and, [:permanent, {:type, :creature}, :tapped]}}}
-
-  defp parse_if_condition(trimmed, raw) do
-    parsers = [
-      &parse_if_control_count/1,
-      &parse_if_gained_life/1,
-      &parse_if_graveyard_count/1,
-      &parse_if_battlefield_creatures/1,
-      &parse_if_total_power/1,
-      &parse_if_creature_power/1,
-      &parse_if_control_subtype/1,
-      &parse_if_hand_or_exile/1,
-      &parse_if_existential_player/1
-    ]
-
-    Enum.find_value(parsers, {:error, {:invalid_if_condition, raw}}, & &1.(trimmed))
-  end
-
-  defp parse_if_hand_or_exile("if " <> rest), do: parse_hand_or_exile_condition(rest)
-  defp parse_if_hand_or_exile(_), do: nil
-
-  defp parse_if_existential_player("if " <> rest), do: parse_existential_player_condition(rest)
-  defp parse_if_existential_player(_), do: nil
-
-  defp parse_hand_or_exile_condition("you have no cards in hand"),
-    do: {:ok, {:cmp, :eq, {:count, {:objects_in, :your_hand, :card}}, 0}}
-
-  defp parse_hand_or_exile_condition("an opponent has no cards in hand"),
-    do: {:ok, :any_opponent_has_no_cards_in_hand}
-
-  defp parse_hand_or_exile_condition("you have a card in hand"),
-    do: {:ok, {:cmp, :gte, {:count, {:objects_in, :your_hand, :card}}, 1}}
-
-  defp parse_hand_or_exile_condition("you own a card in exile"),
-    do: {:ok, {:exists, {:objects_in, :exile, {:and, [:card, {:owner, :you}]}}}}
-
-  defp parse_hand_or_exile_condition("an opponent owns a card in exile"),
-    do: {:ok, {:exists, {:objects_in, :exile, {:and, [:card, {:owner, :opponent}]}}}}
-
-  defp parse_hand_or_exile_condition(rest) do
-    cond do
-      match = Regex.run(~r/\Ayou have ([a-z]+|[1-9][0-9]*) or more cards in hand\z/, rest) ->
-        [_, n_raw] = match
-
-        with {:ok, n} <- parse_value(:pos_number, n_raw, %{}) do
-          {:ok, {:cmp, :gte, {:count, {:objects_in, :your_hand, :card}}, n}}
-        end
-
-      match = Regex.run(~r/\Ayou have ([a-z]+|[1-9][0-9]*) or fewer cards in hand\z/, rest) ->
-        [_, n_raw] = match
-
-        with {:ok, n} <- parse_value(:pos_number, n_raw, %{}) do
-          {:ok, {:cmp, :lte, {:count, {:objects_in, :your_hand, :card}}, n}}
-        end
-
-      match =
-          Regex.run(~r/\Ayou have exactly ([a-z]+|[1-9][0-9]*) cards in (?:your )?hand\z/, rest) ->
-        [_, n_raw] = match
-
-        with {:ok, n} <- parse_value(:pos_number, n_raw, %{}) do
-          {:ok, {:cmp, :eq, {:count, {:objects_in, :your_hand, :card}}, n}}
-        end
-
-      true ->
-        nil
-    end
-  end
-
   defp parse_opponent_hand_condition("if that player has no cards in hand", _raw) do
     {:ok, {:cmp, :eq, {:count, {:objects_in, {:hand_of, :triggering_player}, :card}}, 0}}
   end
@@ -3316,186 +3207,6 @@ defmodule Preme.Templates.Slots do
 
       true ->
         {:error, {:invalid_opponent_hand_condition, raw}}
-    end
-  end
-
-  defp parse_if_control_count(trimmed) do
-    with [_, n_raw, noun] <-
-           Regex.run(
-             ~r/^if you control ([a-z]+|[1-9][0-9]*) or more (creatures|lands|artifacts|enchantments|permanents)$/,
-             trimmed
-           ) do
-      with {:ok, n} <- parse_value(:pos_number, n_raw, %{}) do
-        base_pred = Map.fetch!(@plural_perm_noun_map, noun)
-        pred = append_controller_you(base_pred)
-        {:ok, {:cmp, :gte, {:count, {:objects_in, :battlefield, pred}}, n}}
-      end
-    end
-  end
-
-  defp parse_if_gained_life(trimmed) do
-    with [_, n_raw] <-
-           Regex.run(~r/^if you've gained ([a-z]+|[1-9][0-9]*) or more life this turn$/, trimmed) do
-      with {:ok, n} <- parse_value(:pos_number, n_raw, %{}) do
-        {:ok, {:cmp, :gte, {:life_gained_this_turn, :controller}, n}}
-      end
-    end
-  end
-
-  defp parse_if_graveyard_count(trimmed) do
-    with [_, n_raw] <-
-           Regex.run(
-             ~r/^if there are ([a-z]+|[1-9][0-9]*) or more cards in your graveyard$/,
-             trimmed
-           ) do
-      with {:ok, n} <- parse_value(:pos_number, n_raw, %{}) do
-        {:ok, {:cmp, :gte, {:count, {:objects_in, :your_graveyard, :card}}, n}}
-      end
-    end
-  end
-
-  defp parse_if_battlefield_creatures(trimmed) do
-    with [_, n_raw] <-
-           Regex.run(
-             ~r/^if there are ([a-z]+|[1-9][0-9]*) or more creatures on the battlefield$/,
-             trimmed
-           ) do
-      with {:ok, n} <- parse_value(:pos_number, n_raw, %{}) do
-        {:ok,
-         {:cmp, :gte,
-          {:count, {:objects_in, :battlefield, {:and, [:permanent, {:type, :creature}]}}}, n}}
-      end
-    end
-  end
-
-  defp parse_if_total_power(trimmed) do
-    with [_, n_str] <-
-           Regex.run(
-             ~r/^if creatures you control have total power ([1-9][0-9]*) or greater$/,
-             trimmed
-           ) do
-      n = String.to_integer(n_str)
-
-      {:ok,
-       {:cmp, :gte,
-        {:sum_stat, :power,
-         {:objects_in, :battlefield,
-          {:and, [:permanent, {:type, :creature}, {:controller, :you}]}}}, n}}
-    end
-  end
-
-  defp parse_if_creature_power(trimmed) do
-    with [_, det, n_str] <-
-           Regex.run(
-             ~r/^if you control (another|a) creature with power ([1-9][0-9]*) or greater$/,
-             trimmed
-           ) do
-      n = String.to_integer(n_str)
-
-      parts =
-        det_other_prefix(det) ++
-          [:permanent, {:type, :creature}, {:controller, :you}, {:stat_cmp, :power, :gte, n}]
-
-      {:ok, {:exists, {:objects_in, :battlefield, {:and, parts}}}}
-    end
-  end
-
-  defp parse_if_control_subtype(trimmed) do
-    with [_, det, subtype] <-
-           Regex.run(~r/^if you control (another|an|a) (Time Lord|[A-Z][A-Za-z'’-]*)$/u, trimmed) do
-      if CreatureTypes.member?(subtype) do
-        preds = det_other_prefix(det) ++ [{:subtype, subtype}, {:controller, :you}]
-        {:ok, {:exists, {:objects_in, :battlefield, {:and, preds}}}}
-      else
-        {:error, {:unknown_creature_type_in_condition, subtype}}
-      end
-    end
-  end
-
-  defp parse_static_condition("your life total is greater than your starting life total", _raw) do
-    {:ok, {:cmp, :gt, {:life_total, :controller}, {:starting_life, :controller}}}
-  end
-
-  defp parse_static_condition(trimmed, raw) do
-    parsers = [
-      &parse_sc_life_above_starting/1,
-      &parse_sc_colored_permanent/1,
-      &parse_sc_life_at_least/1,
-      &parse_sc_gy_instant_sorcery/1,
-      &parse_sc_control_subtype/1,
-      &parse_sc_gy_cards/1,
-      &parse_sc_self_counters/1,
-      &parse_hand_or_exile_condition/1,
-      &parse_static_existential_player_condition/1
-    ]
-
-    Enum.find_value(parsers, {:error, {:invalid_static_condition, raw}}, & &1.(trimmed))
-  end
-
-  defp parse_sc_life_above_starting(trimmed) do
-    with [_, n_str] <-
-           Regex.run(
-             ~r/^your life total is at least ([1-9][0-9]*) greater than your starting life total$/,
-             trimmed
-           ) do
-      n = String.to_integer(n_str)
-      {:ok, {:cmp, :gte, {:life_total, :controller}, {:add, {:starting_life, :controller}, n}}}
-    end
-  end
-
-  defp parse_sc_colored_permanent(trimmed) do
-    with [_, color_str] <-
-           Regex.run(~r/^any player controls a (white|blue|black|red|green) permanent$/, trimmed) do
-      color = Map.fetch!(@card_color_map, color_str)
-      {:ok, {:exists, {:objects_in, :battlefield, {:and, [:permanent, {:color, color}]}}}}
-    end
-  end
-
-  defp parse_sc_life_at_least(trimmed) do
-    with [_, n_str] <- Regex.run(~r/^you have ([1-9][0-9]*) or more life$/, trimmed) do
-      {:ok, {:cmp, :gte, {:life_total, :controller}, String.to_integer(n_str)}}
-    end
-  end
-
-  defp parse_sc_gy_instant_sorcery(trimmed) do
-    with [_, n_raw] <-
-           Regex.run(
-             ~r/^there are ([a-z]+|[1-9][0-9]*) or more instant and\/or sorcery cards in your graveyard$/,
-             trimmed
-           ) do
-      with {:ok, n} <- parse_value(:pos_number, n_raw, %{}) do
-        {:ok,
-         {:cmp, :gte,
-          {:count,
-           {:objects_in, :your_graveyard,
-            {:and, [:card, {:or, [{:type, :instant}, {:type, :sorcery}]}]}}}, n}}
-      end
-    end
-  end
-
-  defp parse_sc_control_subtype(trimmed) do
-    with [_, subtype] <-
-           Regex.run(~r/^you control (?:an|a) (Time Lord|[A-Z][A-Za-z'’-]*)$/u, trimmed) do
-      if CreatureTypes.member?(subtype) do
-        {:ok,
-         {:exists,
-          {:objects_in, :battlefield,
-           {:and, [:permanent, {:subtype, subtype}, {:controller, :you}]}}}}
-      else
-        {:error, {:unknown_creature_type_in_condition, subtype}}
-      end
-    end
-  end
-
-  defp parse_sc_gy_cards(trimmed) do
-    with [_, n_raw] <-
-           Regex.run(
-             ~r/^there are ([a-z]+|[1-9][0-9]*) or more cards in your graveyard$/,
-             trimmed
-           ) do
-      with {:ok, n} <- parse_value(:pos_number, n_raw, %{}) do
-        {:ok, {:cmp, :gte, {:count, {:objects_in, :your_graveyard, :card}}, n}}
-      end
     end
   end
 
@@ -4284,11 +3995,7 @@ defmodule Preme.Templates.Slots do
 
   def sample_value(:damageable_creature_subject, _idx), do: {:slot, :t1}
 
-  def sample_value(:while_condition, _idx) do
-    {:exists,
-     {:objects_in, :battlefield,
-      {:and, [:permanent, {:type, :creature}, {:controller, :you}, {:stat_cmp, :power, :gte, 4}]}}}
-  end
+  def sample_value(:while_condition, _idx), do: ConditionGrammar.sample_value(:while_condition)
 
   def sample_value(:search_card_filter, _idx) do
     {:and, [:card, {:or, [{:type, :instant}, {:type, :sorcery}]}, {:mana_value_eq, 1}]}
@@ -4315,7 +4022,7 @@ defmodule Preme.Templates.Slots do
   end
 
   def sample_value(:sentence_duration, _idx), do: :until_end_of_your_next_turn
-  def sample_value(:unless_condition, _idx), do: {:attacked_this_turn, :controller}
+  def sample_value(:unless_condition, _idx), do: ConditionGrammar.sample_value(:unless_condition)
   def sample_value(:gy_exile_multi_subject, _idx), do: {:slot, :t1}
   def sample_value(:landwalk_keyword, _idx), do: :swampwalk
   def sample_value(:cycling_mana_cost, _idx), do: %{generic: 2}
@@ -4347,9 +4054,7 @@ defmodule Preme.Templates.Slots do
   def sample_value(:prevention_damage_recipient, _idx), do: :controller
 
   def sample_value(:sentence_if_condition, _idx),
-    do:
-      {:exists,
-       {:objects_in, :battlefield, {:and, [:permanent, {:subtype, "Giant"}, {:controller, :you}]}}}
+    do: ConditionGrammar.sample_value(:sentence_if_condition)
 
   def sample_value(:sacrifice_trigger_filter, _idx),
     do: {:predicate, {:and, [:permanent, {:subtype, "Clue"}]}}
@@ -4364,11 +4069,6 @@ defmodule Preme.Templates.Slots do
 
   def sample_value(:copy_permanent_filter, _idx),
     do: {:and, [:permanent, {:type, :creature}]}
-
-  defp append_controller_you({:and, parts}) when is_list(parts),
-    do: {:and, parts ++ [{:controller, :you}]}
-
-  defp append_controller_you(pred), do: {:and, [pred, {:controller, :you}]}
 
   # --- Regex fragment generation ---
 
@@ -4502,12 +4202,15 @@ defmodule Preme.Templates.Slots do
   end
 
   defp slot_regex_fragment(:if_condition, _subs) do
-    "if (?:you attacked this turn|a creature died this turn|a permanent left the battlefield under your control this turn|an opponent lost life this turn|it was kicked|it targets a tapped creature|you've gained (?:[a-z]+|[1-9][0-9]*) or more life this turn|there are (?:[a-z]+|[1-9][0-9]*) or more cards in your graveyard|there are (?:[a-z]+|[1-9][0-9]*) or more creatures on the battlefield|creatures you control have total power [1-9][0-9]* or greater|you control (?:[a-z]+|[1-9][0-9]*) or more (?:creatures|lands|artifacts|enchantments|permanents)|you control (?:another|a) creature with power [1-9][0-9]* or greater|you control (?:another|an|a) (?:Time Lord|[A-Z][A-Za-z'’-]*)|" <>
-      hand_or_exile_condition_frag() <> "|" <> existential_player_condition_frag() <> ")"
+    alts =
+      ["it was kicked", "it targets a tapped creature"] ++
+        ConditionGrammar.body_regex_fragments(:if_condition)
+
+    "if (?:" <> Enum.join(alts, "|") <> ")"
   end
 
   defp slot_regex_fragment(:while_condition, _subs) do
-    "you control a creature with power [1-9][0-9]* or greater"
+    ConditionGrammar.regex_fragment(:while_condition)
   end
 
   defp slot_regex_fragment(:self_dies_condition, _subs) do
@@ -4525,11 +4228,13 @@ defmodule Preme.Templates.Slots do
   end
 
   defp slot_regex_fragment(:static_condition, _subs) do
-    "(?:your life total is greater than your starting life total|your life total is at least [1-9][0-9]* greater than your starting life total|any player controls a (?:white|blue|black|red|green) permanent|you have [1-9][0-9]* or more life|there are (?:[a-z]+|[1-9][0-9]*) or more instant and/or sorcery cards in your graveyard|there are (?:[a-z]+|[1-9][0-9]*) or more cards in your graveyard|you control (?:an|a) (?:Time Lord|[A-Z][A-Za-z'’-]*)\\b|\\{SELF\\} has (?:[a-z]+|[1-9][0-9]*) or more (?:" <>
-      @counter_kind_frag <>
-      ") counters on it|" <>
-      hand_or_exile_condition_frag() <>
-      "|" <> existential_player_condition_frag(include_opponent_color?: false) <> ")"
+    alts =
+      [
+        "\\{SELF\\} has (?:[a-z]+|[1-9][0-9]*) or more (?:" <>
+          @counter_kind_frag <> ") counters on it"
+      ] ++ ConditionGrammar.body_regex_fragments(:static_condition)
+
+    "(?:" <> Enum.join(alts, "|") <> ")"
   end
 
   defp slot_regex_fragment(:type_phrase, _subs) do
@@ -4721,8 +4426,7 @@ defmodule Preme.Templates.Slots do
   end
 
   defp slot_regex_fragment(:sentence_if_condition, _subs) do
-    "If (?:you attacked this turn|a creature died this turn|an opponent lost life this turn|you've gained (?:[a-z]+|[1-9][0-9]*) or more life this turn|there are (?:[a-z]+|[1-9][0-9]*) or more cards in your graveyard|there are (?:[a-z]+|[1-9][0-9]*) or more creatures on the battlefield|creatures you control have total power (?:[a-z]+|[1-9][0-9]*) or greater|you control (?:[a-z]+|[1-9][0-9]*) or more (?:creatures|lands|artifacts|enchantments|permanents)|you control (?:another|a) creature with power (?:[a-z]+|[1-9][0-9]*) or greater|you control (?:another|an|a) (?:artifact|creature|enchantment|land|planeswalker|permanent|Time Lord|[A-Z][A-Za-z'’-]*)|" <>
-      hand_or_exile_condition_frag() <> ")"
+    ConditionGrammar.regex_fragment(:sentence_if_condition)
   end
 
   defp slot_regex_fragment(:sacrifice_trigger_filter, _subs) do
@@ -4924,25 +4628,17 @@ defmodule Preme.Templates.Slots do
     do: ~S"(?:exile it|reveal \{SELF\} and shuffle it into its owner's library)"
 
   defp slot_regex_fragment(:activation_condition, _subs) do
-    "(?:you attacked this turn|a creature died this turn" <>
-      "|there are (?:[a-z]+|[1-9][0-9]*) or more cards in your graveyard" <>
-      "|you control a creature with power [1-9][0-9]* or greater" <>
-      "|creatures you control have total power (?:[a-z]+|[1-9][0-9]*) or greater" <>
-      "|you control no (?:creatures|lands|artifacts|enchantments|permanents)" <>
-      "|you control (?:[a-z]+|[1-9][0-9]*) or more (?:(?:white|blue|black|red|green) )?(?:creatures|lands|artifacts|enchantments|permanents)" <>
-      "|you control an? (?:(?:Time Lord|[A-Za-z'’-]+)(?: [A-Za-z'’-]+)?)(?: or an? (?:(?:Time Lord|[A-Za-z'’-]+)(?: [A-Za-z'’-]+)?))?" <>
-      "|you have at least (?:[a-z]+|[1-9][0-9]*) life more than your starting life total" <>
-      "|\\{SELF\\}'s (?:power|toughness) is (?:[a-z]+|[1-9][0-9]*) or (?:greater|less)" <>
-      "|there are (?:[a-z]+|[1-9][0-9]*) or more (?:" <>
-      @counter_kind_frag <>
-      ") counters on \\{SELF\\}" <>
-      "|\\{SELF\\} has (?:[a-z]+|[1-9][0-9]*) or more (?:" <>
-      @counter_kind_frag <>
-      ") counters on it" <>
-      "|enchanted (?:creature|permanent|land|artifact) is (?:untapped|tapped)" <>
-      "|" <>
-      hand_or_exile_condition_frag() <>
-      "|" <> existential_player_condition_frag() <> ")"
+    alts =
+      [
+        "\\{SELF\\}'s (?:power|toughness) is (?:[a-z]+|[1-9][0-9]*) or (?:greater|less)",
+        "there are (?:[a-z]+|[1-9][0-9]*) or more (?:" <>
+          @counter_kind_frag <> ") counters on \\{SELF\\}",
+        "\\{SELF\\} has (?:[a-z]+|[1-9][0-9]*) or more (?:" <>
+          @counter_kind_frag <> ") counters on it",
+        "enchanted (?:creature|permanent|land|artifact) is (?:untapped|tapped)"
+      ] ++ ConditionGrammar.body_regex_fragments(:activation_condition)
+
+    "(?:" <> Enum.join(alts, "|") <> ")"
   end
 
   defp slot_regex_fragment(:energy_amount, _subs) do
@@ -4982,13 +4678,7 @@ defmodule Preme.Templates.Slots do
   end
 
   defp slot_regex_fragment(:unless_condition, _subs) do
-    static_alts =
-      @unless_condition_map
-      |> Map.keys()
-      |> Enum.sort_by(&(-String.length(&1)))
-      |> Enum.map_join("|", &Regex.escape/1)
-
-    "(?:" <> static_alts <> "|(?:a player|an opponent) has (?:[a-z]+|[1-9][0-9]*) or less life)"
+    ConditionGrammar.regex_fragment(:unless_condition)
   end
 
   defp slot_regex_fragment(:sac_permanent_filter, _subs) do
@@ -5044,10 +4734,6 @@ defmodule Preme.Templates.Slots do
 
         "(?:" <> kw <> "(?:(?:, " <> kw <> ")+, and " <> kw <> "| and " <> kw <> ")?)"
     end
-  end
-
-  defp hand_or_exile_condition_frag do
-    "you have no cards in hand|an opponent has no cards in hand|you have a card in hand|you have (?:[a-z]+|[1-9][0-9]*) or (?:more|fewer) cards in hand|you have exactly (?:[a-z]+|[1-9][0-9]*) cards in (?:your )?hand|you own a card in exile|an opponent owns a card in exile"
   end
 
   defp protection_quality_list_regex_fragment do
@@ -5635,241 +5321,18 @@ defmodule Preme.Templates.Slots do
   defp merge_time_lord_tokens([h | t]), do: [h | merge_time_lord_tokens(t)]
   defp merge_time_lord_tokens([]), do: []
 
-  # Shares condition expressions with intervening-if triggers (CR 603.4). Activated
-  # ability restrictions (CR 602.5b) are checked at activation time before cost payment,
-  # never re-checked on resolution.
-  defp parse_activation_condition(condition, raw)
-       when condition in ["you attacked this turn", "a creature died this turn"],
-       do: parse_if_condition("if " <> condition, raw)
-
-  defp parse_activation_condition("you control a creature with power " <> _ = text, raw),
-    do: parse_if_creature_power("if " <> text) || {:error, {:invalid_activation_condition, raw}}
-
+  # Group B context-dependent activation conditions remain here until Group B migration;
+  # all game-state, turn-event, hand/exile, and existential-player conditions delegate
+  # to `Preme.Templates.ConditionGrammar`.
   defp parse_activation_condition(trimmed, raw) do
-    with nil <- parse_if_graveyard_count("if " <> trimmed),
-         :nomatch <- try_ac_control_conditions(trimmed, raw),
-         :nomatch <- try_ac_life_or_self_conditions(trimmed),
-         nil <- parse_hand_or_exile_condition(trimmed),
-         nil <- parse_existential_player_condition(trimmed) do
-      {:error, {:invalid_activation_condition, raw}}
+    case try_ac_self_or_attached_conditions(trimmed) do
+      :nomatch -> ConditionGrammar.parse(:activation_condition, raw)
+      result -> result
     end
   end
 
-  defp existential_player_condition_frag(opts \\ []) do
-    num = "(?:[a-z]+|[1-9][0-9]*)"
-
-    color_alt =
-      if Keyword.get(opts, :include_opponent_color?, true) do
-        "|an opponent controls a (?:white|blue|black|red|green|multicolored) permanent"
-      else
-        "|an opponent controls a multicolored permanent"
-      end
-
-    "(?:a player|an opponent) has " <>
-      num <>
-      " or less life" <>
-      "|a player has no cards in hand" <>
-      "|an opponent has " <>
-      num <>
-      " or more cards in their graveyard" <>
-      "|an opponent has " <>
-      num <>
-      " or more poison counters" <>
-      "|an opponent is poisoned" <>
-      "|an opponent controls " <>
-      num <>
-      " or more (?:creatures|lands|artifacts|enchantments|permanents)" <>
-      color_alt <>
-      "|an opponent controls more (?:lands|creatures) than you" <>
-      "|an opponent has more (?:life|cards in hand) than you" <>
-      "|an opponent discarded a card this turn" <>
-      "|an opponent lost life this turn" <>
-      "|an opponent was dealt damage this turn"
-  end
-
-  defp parse_existential_life_condition(rest) do
-    case Regex.run(~r/\A(a player|an opponent) has ([a-z]+|[1-9][0-9]*) or less life\z/, rest) do
-      [_, scope_str, n_raw] ->
-        scope = if scope_str == "a player", do: :any_player, else: :opponent
-
-        case parse_value(:pos_number, n_raw, %{}) do
-          {:ok, n} -> {:ok, {:any_player_satisfies, scope, {:life_cmp, :lte, n}}}
-          _ -> nil
-        end
-
-      _ ->
-        nil
-    end
-  end
-
-  # Excludes `"an opponent controls a {color} permanent"` so static-condition templates
-  # do not overlap ambiguously with the dedicated opponent-colored-permanent static template.
-  defp parse_static_existential_player_condition(rest) do
-    if Regex.match?(~r/\Aan opponent controls a (?:white|blue|black|red|green) permanent\z/, rest) do
-      nil
-    else
-      parse_existential_player_condition(rest)
-    end
-  end
-
-  defp parse_existential_player_condition("a player has no cards in hand"),
-    do: {:ok, {:any_player_satisfies, :any_player, {:zone_count_cmp, :hand, :eq, 0}}}
-
-  defp parse_existential_player_condition("an opponent is poisoned"),
-    do: {:ok, {:any_player_satisfies, :opponent, {:player_counter_cmp, "poison", :gte, 1}}}
-
-  defp parse_existential_player_condition("an opponent discarded a card this turn"),
-    do: {:ok, {:any_player_satisfies, :opponent, :discarded_card_this_turn}}
-
-  defp parse_existential_player_condition("an opponent lost life this turn"),
-    do: {:ok, {:lost_life_this_turn, :each_opponent}}
-
-  defp parse_existential_player_condition("an opponent was dealt damage this turn"),
-    do: {:ok, {:any_player_satisfies, :opponent, :dealt_damage_this_turn}}
-
-  defp parse_existential_player_condition("an opponent has more life than you"),
-    do: {:ok, {:any_player_satisfies, :opponent, :more_life_than_controller}}
-
-  defp parse_existential_player_condition("an opponent has more cards in hand than you"),
-    do: {:ok, {:any_player_satisfies, :opponent, :more_cards_in_hand_than_controller}}
-
-  defp parse_existential_player_condition("an opponent controls more lands than you"),
-    do:
-      {:ok,
-       {:any_player_satisfies, :opponent,
-        {:controls_more_than_controller, {:and, [:permanent, {:type, :land}]}}}}
-
-  defp parse_existential_player_condition("an opponent controls more creatures than you"),
-    do:
-      {:ok,
-       {:any_player_satisfies, :opponent,
-        {:controls_more_than_controller, {:and, [:permanent, {:type, :creature}]}}}}
-
-  defp parse_existential_player_condition("an opponent controls a multicolored permanent"),
-    do:
-      {:ok,
-       {:any_player_satisfies, :opponent,
-        {:controls_count_cmp, {:and, [:permanent, @multicolored_pred]}, :gte, 1}}}
-
-  defp parse_existential_player_condition(rest) do
-    Enum.find_value(
-      [
-        &parse_existential_life_condition/1,
-        &parse_existential_gy_count_condition/1,
-        &parse_existential_poison_count_condition/1,
-        &parse_existential_controls_count_condition/1,
-        &parse_existential_controls_color_condition/1
-      ],
-      & &1.(rest)
-    )
-  end
-
-  defp parse_existential_gy_count_condition(rest) do
-    with [_, n_raw] <-
-           Regex.run(
-             ~r/\Aan opponent has ([a-z]+|[1-9][0-9]*) or more cards in their graveyard\z/,
-             rest
-           ),
-         {:ok, n} <- parse_value(:pos_number, n_raw, %{}) do
-      {:ok, {:any_player_satisfies, :opponent, {:zone_count_cmp, :graveyard, :gte, n}}}
-    else
-      _ -> nil
-    end
-  end
-
-  defp parse_existential_poison_count_condition(rest) do
-    with [_, n_raw] <-
-           Regex.run(~r/\Aan opponent has ([a-z]+|[1-9][0-9]*) or more poison counters\z/, rest),
-         {:ok, n} <- parse_value(:pos_number, n_raw, %{}) do
-      {:ok, {:any_player_satisfies, :opponent, {:player_counter_cmp, "poison", :gte, n}}}
-    else
-      _ -> nil
-    end
-  end
-
-  defp parse_existential_controls_count_condition(rest) do
-    with [_, n_raw, noun] <-
-           Regex.run(
-             ~r/\Aan opponent controls ([a-z]+|[1-9][0-9]*) or more (creatures|lands|artifacts|enchantments|permanents)\z/,
-             rest
-           ),
-         {:ok, n} <- parse_value(:pos_number, n_raw, %{}) do
-      pred = Map.fetch!(@plural_perm_noun_map, noun)
-      {:ok, {:any_player_satisfies, :opponent, {:controls_count_cmp, pred, :gte, n}}}
-    else
-      _ -> nil
-    end
-  end
-
-  defp parse_existential_controls_color_condition(rest) do
-    case Regex.run(~r/\Aan opponent controls a (white|blue|black|red|green) permanent\z/, rest) do
-      [_, color_str] ->
-        color = Map.fetch!(@card_color_map, color_str)
-
-        {:ok,
-         {:any_player_satisfies, :opponent,
-          {:controls_count_cmp, {:and, [:permanent, {:color, color}]}, :gte, 1}}}
-
-      _ ->
-        nil
-    end
-  end
-
-  defp try_ac_control_conditions(trimmed, raw) do
+  defp try_ac_self_or_attached_conditions(trimmed) do
     cond do
-      match =
-          Regex.run(
-            ~r/^creatures you control have total power ([a-z]+|[1-9][0-9]*) or greater$/,
-            trimmed
-          ) ->
-        [_, n_raw] = match
-
-        with {:ok, n} <- parse_value(:pos_number, n_raw, %{}) do
-          {:ok,
-           {:cmp, :gte,
-            {:sum_stat, :power,
-             {:objects_in, :battlefield,
-              {:and, [:permanent, {:type, :creature}, {:controller, :you}]}}}, n}}
-        end
-
-      match =
-          Regex.run(
-            ~r/^you control no (creatures|lands|artifacts|enchantments|permanents)$/,
-            trimmed
-          ) ->
-        [_, noun] = match
-        pred = append_controller_you(Map.fetch!(@plural_perm_noun_map, noun))
-        {:ok, {:not, {:exists, {:objects_in, :battlefield, pred}}}}
-
-      match =
-          Regex.run(
-            ~r/^you control ([a-z]+|[1-9][0-9]*) or more (?:(white|blue|black|red|green) )?(creatures|lands|artifacts|enchantments|permanents)$/,
-            trimmed
-          ) ->
-        [_, n_raw, color_str, noun] = match
-        parse_ac_control_count(n_raw, color_str, noun)
-
-      match =
-          Regex.run(
-            ~r/^you control an? ((?:Time Lord|[A-Za-z'’-]+)(?: [A-Za-z'’-]+)?)(?: or an? ((?:Time Lord|[A-Za-z'’-]+)(?: [A-Za-z'’-]+)?))?$/u,
-            trimmed
-          ) ->
-        parse_ac_control_perm(match, raw)
-
-      true ->
-        :nomatch
-    end
-  end
-
-  defp try_ac_life_or_self_conditions(trimmed) do
-    cond do
-      match =
-          Regex.run(
-            ~r/^you have at least ([a-z]+|[1-9][0-9]*) life more than your starting life total$/,
-            trimmed
-          ) ->
-        parse_ac_life_above_starting(match)
-
       match =
           Regex.run(
             ~r/^\{SELF\}'s (power|toughness) is ([a-z]+|[1-9][0-9]*) or (greater|less)$/,
@@ -5904,29 +5367,6 @@ defmodule Preme.Templates.Slots do
     )
   end
 
-  defp parse_ac_life_above_starting([_, n_raw]) do
-    with {:ok, n} <- parse_value(:pos_number, n_raw, %{}) do
-      {:ok, {:cmp, :gte, {:life_total, :controller}, {:add, {:starting_life, :controller}, n}}}
-    end
-  end
-
-  defp parse_ac_control_count(n_raw, color_str, noun) do
-    with {:ok, n} <- parse_value(:pos_number, n_raw, %{}),
-         {:ok, with_color} <-
-           apply_optional_color_pred(Map.fetch!(@plural_perm_noun_map, noun), color_str) do
-      pred = append_controller_you(with_color)
-      {:ok, {:cmp, :gte, {:count, {:objects_in, :battlefield, pred}}, n}}
-    end
-  end
-
-  defp apply_optional_color_pred(base_pred, ""), do: {:ok, base_pred}
-
-  defp apply_optional_color_pred(base_pred, color_str) do
-    with {:ok, c} <- parse_value(:color, color_str, %{}) do
-      {:ok, append_pred_conjunct(base_pred, {:color, c})}
-    end
-  end
-
   defp parse_ac_self_stat(stat_str, n_raw, dir) do
     stat = if stat_str == "power", do: :power, else: :toughness
     cmp = if dir == "greater", do: :gte, else: :lte
@@ -5950,73 +5390,6 @@ defmodule Preme.Templates.Slots do
       {:ok, {:cmp, :gte, {:object_stat, {:counters, kind}, :self}, n}}
     end
   end
-
-  defp parse_ac_control_perm([_, p1], raw) do
-    with {:ok, pred} <- parse_control_perm_descriptor(p1, raw) do
-      {:ok, {:exists, {:objects_in, :battlefield, append_controller_you(pred)}}}
-    end
-  end
-
-  defp parse_ac_control_perm([_, p1, p2], raw) do
-    with {:ok, pred1} <- parse_control_perm_descriptor(p1, raw),
-         {:ok, pred2} <- parse_control_perm_descriptor(p2, raw) do
-      {:ok,
-       {:or,
-        [
-          {:exists, {:objects_in, :battlefield, append_controller_you(pred1)}},
-          {:exists, {:objects_in, :battlefield, append_controller_you(pred2)}}
-        ]}}
-    end
-  end
-
-  @singular_perm_type_map %{
-    "creature" => {:and, [:permanent, {:type, :creature}]},
-    "land" => {:and, [:permanent, {:type, :land}]},
-    "artifact" => {:and, [:permanent, {:type, :artifact}]},
-    "enchantment" => {:and, [:permanent, {:type, :enchantment}]},
-    "planeswalker" => {:and, [:permanent, {:type, :planeswalker}]},
-    "permanent" => :permanent,
-    "nonland permanent" => :nonland_permanent,
-    "nontoken creature" => {:and, [:permanent, {:type, :creature}, :nontoken]}
-  }
-
-  defp parse_control_perm_descriptor(desc, raw) do
-    case Map.fetch(@singular_perm_type_map, desc) do
-      {:ok, pred} ->
-        {:ok, pred}
-
-      :error ->
-        parse_subtype_perm_descriptor(desc, raw)
-    end
-  end
-
-  defp parse_subtype_perm_descriptor(desc, raw) do
-    cond do
-      Subtypes.permanent_subtype?(desc) ->
-        {:ok, {:and, [:permanent, {:subtype, desc}]}}
-
-      match =
-          Regex.run(
-            ~r/\A(Time Lord|[A-Z][A-Za-z'’-]*) (creature|land|artifact|enchantment|planeswalker)\z/u,
-            desc
-          ) ->
-        [_, sub, type_str] = match
-        type_atom = String.to_existing_atom(type_str)
-
-        if Subtypes.permanent_subtype?(sub) and
-             Subtypes.correlated?(Subtypes.set_of(sub), [type_atom]) do
-          {:ok, {:and, [:permanent, {:type, type_atom}, {:subtype, sub}]}}
-        else
-          {:error, {:invalid_activation_condition, raw}}
-        end
-
-      true ->
-        {:error, {:invalid_activation_condition, raw}}
-    end
-  end
-
-  defp append_pred_conjunct({:and, list}, extra), do: {:and, list ++ [extra]}
-  defp append_pred_conjunct(single, extra), do: {:and, [single, extra]}
 
   defp parse_unless_action(trimmed, raw) do
     case Map.fetch(@unless_action_map, trimmed) do
@@ -6847,113 +6220,6 @@ defmodule Preme.Templates.Slots do
 
       _ ->
         {:error, {:invalid_prevention_damage_recipient, raw}}
-    end
-  end
-
-  defp parse_sentence_if_condition("If " <> rest, raw) do
-    if rest in ["it was kicked", "{SELF} was kicked"] do
-      {:error, {:invalid_sentence_if_condition, raw}}
-    else
-      parse_sentence_if_rest(rest, raw)
-    end
-  end
-
-  defp parse_sentence_if_condition(_trimmed, raw),
-    do: {:error, {:invalid_sentence_if_condition, raw}}
-
-  defp parse_sentence_if_rest("you attacked this turn", _raw),
-    do: {:ok, {:attacked_this_turn, :controller}}
-
-  defp parse_sentence_if_rest("a creature died this turn", _raw),
-    do: {:ok, :creature_died_this_turn}
-
-  defp parse_sentence_if_rest("an opponent lost life this turn", _raw),
-    do: {:ok, {:lost_life_this_turn, :each_opponent}}
-
-  defp parse_sentence_if_rest(rest, raw) do
-    lower_if = "if " <> rest
-
-    parsers = [
-      fn -> parse_sentence_if_control_type_or_subtype(rest) end,
-      fn -> parse_if_control_count(lower_if) end,
-      fn -> parse_sentence_if_creature_power(rest) end,
-      fn -> parse_sentence_if_total_power(rest) end,
-      fn -> parse_if_gained_life(lower_if) end,
-      fn -> parse_if_graveyard_count(lower_if) end,
-      fn -> parse_if_battlefield_creatures(lower_if) end,
-      fn -> parse_hand_or_exile_condition(rest) end
-    ]
-
-    Enum.find_value(parsers, {:error, {:invalid_sentence_if_condition, raw}}, fn f -> f.() end)
-  end
-
-  defp parse_sentence_if_control_type_or_subtype(rest) do
-    cond do
-      match =
-          Regex.run(
-            ~r/\Ayou control (another|an|a) (artifact|creature|enchantment|land|planeswalker|permanent)\z/,
-            rest
-          ) ->
-        [_, det, noun] = match
-
-        type_preds =
-          if noun == "permanent",
-            do: [:permanent],
-            else: [:permanent, {:type, String.to_existing_atom(noun)}]
-
-        parts = det_other_prefix(det) ++ type_preds ++ [{:controller, :you}]
-        {:ok, {:exists, {:objects_in, :battlefield, {:and, parts}}}}
-
-      match =
-          Regex.run(
-            ~r/\Ayou control (another|an|a) (Time Lord|[A-Z][A-Za-z'’-]*)\z/u,
-            rest
-          ) ->
-        [_, det, st] = match
-
-        if Subtypes.permanent_subtype?(st) do
-          parts = det_other_prefix(det) ++ [:permanent, {:subtype, st}, {:controller, :you}]
-          {:ok, {:exists, {:objects_in, :battlefield, {:and, parts}}}}
-        else
-          {:error, {:unknown_permanent_subtype_in_condition, st}}
-        end
-
-      true ->
-        nil
-    end
-  end
-
-  defp parse_sentence_if_creature_power(rest) do
-    with [_, det, n_raw] <-
-           Regex.run(
-             ~r/\Ayou control (another|a) creature with power ([a-z]+|[1-9][0-9]*) or greater\z/,
-             rest
-           ),
-         {:ok, n} <- parse_value(:pos_number, n_raw, %{}) do
-      parts =
-        det_other_prefix(det) ++
-          [:permanent, {:type, :creature}, {:controller, :you}, {:stat_cmp, :power, :gte, n}]
-
-      {:ok, {:exists, {:objects_in, :battlefield, {:and, parts}}}}
-    else
-      _ -> nil
-    end
-  end
-
-  defp parse_sentence_if_total_power(rest) do
-    with [_, n_raw] <-
-           Regex.run(
-             ~r/\Acreatures you control have total power ([a-z]+|[1-9][0-9]*) or greater\z/,
-             rest
-           ),
-         {:ok, n} <- parse_value(:pos_number, n_raw, %{}) do
-      {:ok,
-       {:cmp, :gte,
-        {:sum_stat, :power,
-         {:objects_in, :battlefield,
-          {:and, [:permanent, {:type, :creature}, {:controller, :you}]}}}, n}}
-    else
-      _ -> nil
     end
   end
 

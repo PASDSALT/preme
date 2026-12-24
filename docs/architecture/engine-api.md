@@ -96,6 +96,42 @@ supplied digest. Treat ETF bundles as trusted private inputs.
   counts live tap-only activated sources with recognizable mana outputs.
   A five-color choice contributes to each color and to `:any`. Triggered
   bonuses, conditional outputs and spending limits require the planner.
+* `Projection.mana_summary(view, player_id)` exposes a single projection-only
+  view combining `player.mana_pool` (`:floating`, `:floating_total`) with
+  `player.mana_supply` (`:untapped_sources`, `:untapped_lands`, `:total_lands`,
+  `:sources_by_mana`) and `:floating_plus_untapped_sources` (counting floating
+  mana once, marked `estimate_only?: true`). The legacy
+  `Playtest.StateFormatter.count_untapped_mana_sources/2` is preserved for
+  existing callers and **already adds** floating pool mana; do not add
+  `mana_pool` again. Neither projection helper proves payability or gives an
+  exact mana maximum (multi-mana sources, external discounts and alternate
+  faces can allow more; restricted mana and color requirements can allow less).
+* For engine-verified payment feasibility while preserving unknown verdicts:
+  * During priority, `Engine.legal_actions_with_stats/2` separates confirmed
+    offers from `stats.unsure_actions`.
+  * During `:pay_mana` or `:pay_optional_cost` (`allow_mana_abilities?: true`),
+    use `PaymentPlanner.feasibility/3` (`:ok | {:unsure, reason} | {:error, reason}`),
+    `PaymentPlanner.plan/3` (for activation previews, e.g. `sources: :auto`),
+    and `PaymentPlanner.auto_pay/3` (which fails closed on `{:unsure, reason}`).
+    For `has_x?: true` optional payments, `PaymentPlanner.max_payable_x/4`
+    probes live battlefield sources directly and `feasibility/3` / `plan/3`
+    accept `x_value: x`.
+  * Before payment (at `:choose_x` or `:choose_squad`, where
+    `allow_mana_abilities?: false`), `PaymentPlanner.max_payable_x/4` is exact
+    for pool-only states and returns `{:error, {:unsure, :set_aside_sources}}`
+    when unprobed battlefield sources exist. Drivers holding `GameState` can
+    verify candidate `X` or squad answers through
+    `Engine.handle_action(state, pid, {:respond, n}) |> LegalActions.reachability(pid, :commit)`
+    (`:reachable | {:unknown, reason} | :unreachable`), then pay or cancel at
+    `:pay_mana`.
+* `Playtest.StateFormatter.describe_legal_action/2` renders offered faces,
+  `:as` choices, `:with` sources, casting methods and `:turn_face_up` methods
+  using only the viewer's projection (keeping private face names hidden from
+  other viewers). Keep the original `Engine.legal_action()` term as action
+  identity and submission payload.
+* `Prompt.Choices.trivial_answer/1` (and `Projection.describe_prompt/2`'s
+  `:trivial_answer`) is the single forced-answer contract for both `%Prompt{}`
+  structs and projected prompt maps, including repeatable `:choose_modes`.
 * [Determinize.sample/4](../../lib/preme/determinize.ex) supports open
   decklists. Always handle an error, including another seat's private
   choice, earlier private answers, incompatible

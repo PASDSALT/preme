@@ -125,6 +125,20 @@ defmodule Preme.PaymentPlanner do
           | {:unsure, unsure_reason()}
           | term()
 
+  @typedoc """
+  Three-way engine-verified payment feasibility verdict returned by
+  `feasibility/3`:
+
+    * `:ok` — engine-verified payable under the requested `:sources` policy.
+    * `{:unsure, reason}` — inconclusive (set-aside sources, search or bundle
+      cutoff, or verification ambiguity); callers must preserve uncertainty
+      rather than treating it as proven unpayable or silently auto-paying.
+    * `{:error, reason}` — proven unpayable or inapplicable (such as
+      `:cannot_pay`, `:insufficient_life`, `:no_pending_payment`, or
+      `:wrong_prompt_player`).
+  """
+  @type feasibility_result :: :ok | {:unsure, unsure_reason()} | {:error, term()}
+
   @typedoc "Cached catalog of probed mana abilities returned by `probe_sources/3`."
   @type probe_catalog :: Prober.probe_catalog()
 
@@ -379,17 +393,48 @@ defmodule Preme.PaymentPlanner do
   end
 
   @doc """
-  Returns `true` if `player_id` can pay (or the planner is unsure, failing open)
-  the pending payment prompt in `state`. Defaults to `:all_sources` for feasibility.
+  Checks whether `player_id` can pay the pending `:pay_mana` or
+  `:pay_optional_cost` prompt in `state`, preserving inconclusive planner
+  verdicts.
+
+  Defaults to `sources: :all_sources`. Returns:
+
+    * `:ok` — engine-verified payable under the requested `:sources` policy.
+    * `{:unsure, reason}` — inconclusive (set-aside sources, search or bundle
+      cutoff, or verification ambiguity). Callers must not treat this as proven
+      unpayable or silently auto-pay.
+    * `{:error, reason}` — proven unpayable or inapplicable (such as
+      `:cannot_pay`, `:insufficient_life`, `:no_pending_payment`, or
+      `:wrong_prompt_player`).
+
+  Accepts the same options as `plan_and_verify/3` (including `:sources`,
+  `:mode`, `:x_value` for `has_x?: true` optional costs, `:probes`, and
+  `:snapshot`).
   """
-  @spec can_pay?(GameState.t(), Player.id(), keyword()) :: boolean()
-  def can_pay?(%GameState{} = state, player_id, opts \\ []) do
+  @spec feasibility(GameState.t(), Player.id(), keyword()) :: feasibility_result()
+  def feasibility(%GameState{} = state, player_id, opts \\ []) when is_list(opts) do
     opts = Keyword.put_new(opts, :sources, :all_sources)
 
     case feasibility_with_budget(state, player_id, opts) do
-      {:ok, _, _} -> true
-      {{:error, {:unsure, _}}, _, _} -> true
-      {{:error, _}, _, _} -> false
+      {:ok, _, _} -> :ok
+      {{:error, {:unsure, reason}}, _, _} -> {:unsure, reason}
+      {{:error, reason}, _, _} -> {:error, reason}
+    end
+  end
+
+  @doc """
+  Returns `true` if `player_id` can pay (or the planner is unsure, failing open)
+  the pending payment prompt in `state`. Defaults to `:all_sources` for feasibility.
+
+  Use `feasibility/3` or `plan/3` when callers must distinguish engine-verified
+  payability from `{:unsure, reason}`.
+  """
+  @spec can_pay?(GameState.t(), Player.id(), keyword()) :: boolean()
+  def can_pay?(%GameState{} = state, player_id, opts \\ []) do
+    case feasibility(state, player_id, opts) do
+      :ok -> true
+      {:unsure, _} -> true
+      {:error, _} -> false
     end
   end
 

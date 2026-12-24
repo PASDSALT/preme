@@ -26,6 +26,7 @@ defmodule Preme.Projection.Facts do
   @mana_types Preme.ManaTypes.types()
   alias Preme.Characteristics
   @colors Preme.ManaTypes.colored_symbols()
+  @mana_supply_keys [:W, :U, :B, :R, :G, :C, :any]
   @zero %{
     total_lands: 0,
     untapped_lands: 0,
@@ -38,6 +39,47 @@ defmodule Preme.Projection.Facts do
     C: 0,
     any: 0
   }
+
+  @typedoc """
+  Public, projection-only summary of a player's floating mana pool and
+  repeatable battlefield mana source counts.
+
+    * `:floating` — non-zero floating mana map currently in the player's pool
+      (`proj.players[player_id].mana_pool`).
+    * `:floating_total` — sum of floating mana units currently in `:floating`.
+    * `:untapped_sources` — count of untapped, non-summoning-sick battlefield
+      permanents with repeatable `[:tap]` mana abilities (from `:mana_supply`).
+      Does not include floating mana.
+    * `:untapped_lands` — count of untapped lands controlled (from
+      `:mana_supply`).
+    * `:total_lands` — total lands controlled (from `:mana_supply`).
+    * `:sources_by_mana` — per-symbol repeatable source counts (`:W`, `:U`,
+      `:B`, `:R`, `:G`, `:C`, `:any`); counts distinct sources per symbol
+      (multi-color sources overlap; multi-mana sources still count once).
+    * `:floating_plus_untapped_sources` — `floating_total + untapped_sources`
+      (counts floating mana once). Coarse count estimate only, never an exact
+      maximum payable mana.
+    * `:estimate_only?` — always `true`; use `Preme.PaymentPlanner` or
+      `Preme.LegalActions` for engine-verified payment feasibility.
+  """
+  @type mana_summary :: %{
+          floating: %{optional(atom()) => pos_integer()},
+          floating_total: non_neg_integer(),
+          untapped_sources: non_neg_integer(),
+          untapped_lands: non_neg_integer(),
+          total_lands: non_neg_integer(),
+          sources_by_mana: %{
+            W: non_neg_integer(),
+            U: non_neg_integer(),
+            B: non_neg_integer(),
+            R: non_neg_integer(),
+            G: non_neg_integer(),
+            C: non_neg_integer(),
+            any: non_neg_integer()
+          },
+          floating_plus_untapped_sources: non_neg_integer(),
+          estimate_only?: true
+        }
 
   @doc """
   Enriches a projected battlefield permanent map (`base`) with derived public
@@ -123,15 +165,70 @@ defmodule Preme.Projection.Facts do
     }
   end
 
+  @doc """
+  Returns a single projection-only mana summary (`t:mana_summary/0`) for
+  `player_id` from a viewer projection `view`.
+
+  Reuses `view.players[player_id].mana_supply` when already attached by
+  `supply/1`, and falls back to deriving the same repeatable-source counts from
+  `view.battlefield` when `:mana_supply` is absent. Counts floating pool mana
+  once in `:floating_total` and `:floating_plus_untapped_sources`.
+
+  This view is an estimate over public projection facts only: it does not
+  account for multi-mana yields, extra-cost or sacrifice mana abilities,
+  CR 106.6 spending restrictions, external cost modifiers, or alternate-face
+  costs. Use `Preme.PaymentPlanner` (`feasibility/3`, `plan/3`,
+  `max_payable_x/4`) and `Preme.LegalActions` (`for_player_with_stats/2`,
+  `reachability/3`) for engine-verified payment feasibility.
+  """
+  @spec mana_summary(map(), term()) :: mana_summary()
+  def mana_summary(view, player_id) when is_map(view) do
+    player = view |> Map.get(:players, %{}) |> Map.get(player_id, %{})
+    floating = normalize_floating_pool(Map.get(player, :mana_pool))
+    floating_total = floating |> Map.values() |> Enum.sum()
+
+    supply =
+      case Map.get(player, :mana_supply) do
+        %{} = existing ->
+          Map.merge(@zero, existing)
+
+        _ ->
+          battlefield = Map.get(view, :battlefield, [])
+          owned = Enum.filter(battlefield, &(Map.get(&1, :controller_id) == player_id))
+          Enum.reduce(owned, @zero, &count/2)
+      end
+
+    %{
+      floating: floating,
+      floating_total: floating_total,
+      untapped_sources: supply.untapped_sources,
+      untapped_lands: supply.untapped_lands,
+      total_lands: supply.total_lands,
+      sources_by_mana: Map.take(supply, @mana_supply_keys),
+      floating_plus_untapped_sources: floating_total + supply.untapped_sources,
+      estimate_only?: true
+    }
+  end
+
+  defp normalize_floating_pool(pool) when is_map(pool) do
+    for {k, v} <- pool, is_integer(v) and v > 0, into: %{}, do: {k, v}
+  end
+
+  defp normalize_floating_pool(_), do: %{}
+
   defp count(obj, acc) do
-    land = :land in obj.types
+    types = Map.get(obj, :types, [])
+    tapped? = Map.get(obj, :tapped?, false)
+    sick? = Map.get(obj, :summoning_sick?, false)
+    colors = Map.get(obj, :repeatable_mana_colors, [])
+    land = :land in types
     acc = if land, do: increment(:total_lands, acc), else: acc
-    acc = if land and not obj.tapped?, do: increment(:untapped_lands, acc), else: acc
+    acc = if land and not tapped?, do: increment(:untapped_lands, acc), else: acc
 
     # Untapped, non-summoning-sick permanents with repeatable tap mana abilities
     # contribute once to `:untapped_sources` and once to each producible symbol.
-    if not obj.tapped? and not obj.summoning_sick? and obj.repeatable_mana_colors != [] do
-      Enum.reduce([:untapped_sources | obj.repeatable_mana_colors], acc, &increment/2)
+    if not tapped? and not sick? and colors != [] do
+      Enum.reduce([:untapped_sources | colors], acc, &increment/2)
     else
       acc
     end

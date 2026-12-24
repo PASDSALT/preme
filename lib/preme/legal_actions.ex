@@ -317,19 +317,29 @@ defmodule Preme.LegalActions do
 
   # --- Constructive completability driver ---
 
-  @doc """
-  Tests whether an in-progress engine transition `result` for `player_id` can reach the
-  requested `stage` (`:payment` or `:commit`).
+  @typedoc """
+  Three-way constructive reachability verdict returned by `reachability/3`:
 
-  Used by `Preme.Stack`, `Preme.Prompt.Announcement`, and `Preme.Playtest.Runner` to filter
-  mid-announcement branches. Stops with `true` upon reaching `:pay_mana` when `stage` is
-  `:payment`, or drives through payment to commit/handoff when `stage` is `:commit`.
-
-  Fails open on inconclusive exploration (returning `true` for `{:unknown, _}` verdicts)
-  and returns `false` only when every continuation fails with an error or a matching
-  CR 734.1 cancellation.
+    * `:reachable` — constructively verified a legal path to the target stage.
+    * `{:unknown, reason}` — exploration hit a depth/budget limit, dynamic `X`
+      cost, or inconclusive payment-planner verdict; preserved rather than
+      collapsed into a boolean.
+    * `:unreachable` — every explored continuation failed or cancelled.
   """
-  def can_reach?(result, player_id, stage) when stage in [:payment, :commit] do
+  @type reachability_result :: :reachable | {:unknown, term()} | :unreachable
+
+  @doc """
+  Tests whether an in-progress engine transition `result` for `player_id` can
+  reach the requested `stage` (`:payment` or `:commit`), preserving inconclusive
+  verdicts.
+
+  Returns `:reachable` when constructively verified, `{:unknown, reason}` when
+  bounded exploration or payment planning was inconclusive, or `:unreachable`
+  when every continuation fails with an error or a matching CR 734.1
+  cancellation.
+  """
+  @spec reachability(Engine.result(), Player.id(), :payment | :commit) :: reachability_result()
+  def reachability(result, player_id, stage) when stage in [:payment, :commit] do
     {outer_id, target} =
       case result do
         {:awaiting_input, _, %Prompt{id: id} = prompt, _, _} ->
@@ -340,8 +350,30 @@ defmodule Preme.LegalActions do
       end
 
     acc = Map.merge(init_acc(), %{stage: stage, cancel_target: target})
-    {verdict, _} = drive_to_commit(result, player_id, outer_id, 0, acc)
-    not match?({:no, _, _}, verdict)
+
+    case drive_to_commit(result, player_id, outer_id, 0, acc) do
+      {{:yes, _}, _} -> :reachable
+      {{:unknown, reason}, _} -> {:unknown, reason}
+      {{:no, _, _}, _} -> :unreachable
+    end
+  end
+
+  @doc """
+  Tests whether an in-progress engine transition `result` for `player_id` can reach the
+  requested `stage` (`:payment` or `:commit`).
+
+  Used by `Preme.Stack`, `Preme.Prompt.Announcement`, and `Preme.Playtest.Runner` to filter
+  mid-announcement branches. Stops with `true` upon reaching `:pay_mana` when `stage` is
+  `:payment`, or drives through payment to commit/handoff when `stage` is `:commit`.
+
+  Fails open on inconclusive exploration (returning `true` for `{:unknown, _}` verdicts)
+  and returns `false` only when every continuation fails with an error or a matching
+  CR 734.1 cancellation. Use `reachability/3` when callers must distinguish verified
+  reachability from `{:unknown, reason}`.
+  """
+  @spec can_reach?(Engine.result(), Player.id(), :payment | :commit) :: boolean()
+  def can_reach?(result, player_id, stage) when stage in [:payment, :commit] do
+    reachability(result, player_id, stage) != :unreachable
   end
 
   defp completable_action?(state, player_id, action, outer_prompt_id, acc) do

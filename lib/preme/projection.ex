@@ -41,6 +41,7 @@ defmodule Preme.Projection do
   alias Preme.Player
   alias Preme.Projection.Details
   alias Preme.Projection.Events, as: EventFilter
+  alias Preme.Projection.Facts
   alias Preme.Projection.View
 
   @typedoc "Viewer identifier: a player ID or `:spectator`."
@@ -75,6 +76,9 @@ defmodule Preme.Projection do
 
   @typedoc "Player-facing targeting slot specification (`id`, `description`, `min`, `max`, `constraint`, `divide`)."
   @type projected_target_spec :: Details.projected_target_spec()
+
+  @typedoc "Projection-only summary of a player's floating mana pool and repeatable untapped source counts."
+  @type mana_summary :: Facts.mana_summary()
 
   @doc """
   Filters raw `events` emitted by a single engine transition (`before_state` to
@@ -141,6 +145,20 @@ defmodule Preme.Projection do
     snapshot = Preme.Characteristics.snapshot(state)
     Map.new(ids, &{&1, View.for_player_with_snapshot(state, snapshot, &1)})
   end
+
+  @doc """
+  Returns a single projection-only mana summary (`t:mana_summary/0`) for
+  `player_id` from a viewer projection `view`, combining floating pool mana
+  (`player.mana_pool`) with repeatable battlefield mana source counts
+  (`player.mana_supply`, or derived from `view.battlefield` when absent).
+
+  Counts floating mana once and marks `:estimate_only?` as `true`. For
+  engine-verified payment feasibility while preserving inconclusive results,
+  use `Preme.PaymentPlanner.feasibility/3`, `Preme.PaymentPlanner.plan/3`,
+  `Preme.PaymentPlanner.max_payable_x/4`, or `Preme.LegalActions.reachability/3`.
+  """
+  @spec mana_summary(map(), viewer()) :: mana_summary()
+  defdelegate mana_summary(view, player_id), to: Facts
 
   @doc """
   Describes the currently pending prompt for its answering player, augmenting

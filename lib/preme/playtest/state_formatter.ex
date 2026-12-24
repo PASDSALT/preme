@@ -184,10 +184,21 @@ defmodule Preme.Playtest.StateFormatter do
   end
 
   @doc """
-  Estimates the total mana immediately accessible to `player_id` from public
-  projection data by summing untapped lands, untapped nonland permanents with a
-  `:mana` ability (or `"Add {"` / `"Add one mana"` ability text), and unspent
-  mana in `player_id`'s mana pool.
+  Legacy projection estimate summing untapped battlefield lands/mana-like
+  permanents and unspent floating mana in `player_id`'s mana pool.
+
+  > #### Already includes floating mana {: .warning}
+  >
+  > Despite its name, this function **already adds** `proj.players[player_id].mana_pool`
+  > to its battlefield count. Callers must **not** add floating mana a second time.
+  >
+  > This helper is preserved for backwards compatibility with existing playtest
+  > callers. It ignores summoning sickness, multi-mana yields, extra activation
+  > costs, CR 106.6 spending restrictions, external cost modifiers, and
+  > alternate-face costs. Prefer `Preme.Projection.mana_summary/2` for a
+  > clearly separated view of floating mana and projection-fact untapped source
+  > counts, and use `Preme.PaymentPlanner` / `Preme.LegalActions` for
+  > engine-verified payment feasibility.
   """
   @spec count_untapped_mana_sources(map(), term()) :: non_neg_integer()
   def count_untapped_mana_sources(proj, player_id) do

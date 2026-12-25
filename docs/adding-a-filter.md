@@ -27,46 +27,81 @@ Paths below start in `lib/preme/`. For a new event, see [Adding an event](adding
 Follow the [card and release checks](adding-an-event.md#card-and-release-checks)
 after changing grammar, support or engine behavior.
 
-## Card-filter slots in `templates/slots.ex`
+## Card, graveyard, hand, cycling, and discard filter slots in `templates/slots.ex`
 
-Five card-noun filter slots share canonical predicate ASTs in `@card_predicates`
-inside `lib/preme/templates/slots.ex`, while each position keeps its own
-accepted phrase list and surface contract explicit:
+Repeated card-zone predicate meanings live in one leaf module,
+`Preme.Templates.CardPredicates` (`lib/preme/templates/card_predicates.ex`),
+consumed by `Preme.Templates.Slots`. Each phrase maps canonically to its flat
+conjunct list (`conjuncts/1`), while `fetch/1` projects single-element lists to
+their bare predicate and multi-element lists (`"basic land"`, `"artifact creature"`)
+to `{:and, list}`. This lets callers preserve flat versus nested conjunctions
+without duplicating predicate definitions.
 
-| Slot | Surface owned by slot | `:card` in slot IR | Definition in `slots.ex` |
+* **Battlefield permanent vs card-zone permanent vs discard permanent:**
+  - On the battlefield (CR 110.1), `Preme.Templates.PermanentNouns` maps
+    unrestricted `"permanent"` to `[]` (any permanent on the battlefield, zero
+    card-type conjuncts).
+  - In hand, library, and graveyard card zones (CR 110.4a), `CardPredicates`
+    maps `"permanent"` to `:permanent_card` (consumed by
+    `:look_reveal_card_filter`, `:choose_hand_card`, and
+    `:choose_hand_cards_plural`).
+  - Discard costs enumerate `CardPredicates.permanent_card_types_predicate/0`
+    (`{:or, [{:type, :artifact}, {:type, :battle}, {:type, :creature}, {:type, :enchantment}, {:type, :land}, {:type, :planeswalker}]}`)
+    under `:card` (including `:battle`, uncolored only). Preserve that distinction.
+
+Each position in `lib/preme/templates/slots.ex` keeps its own accepted wording,
+surface contract, wrappers, color-prefix rules, exclusions, quantities, and
+subtype fallbacks explicit:
+
+| Position | Surface owned by position | `:card` / conjunction shape in IR | Definition in `slots.ex` |
 |---|---|---|---|
-| `:card_filter` | Bare phrase (article and `"card"` live in template) | No (GY/replacement templates wrap `:card`) | `@card_filter_bare_phrases` (`@shared_bare_card_filters`) + `@basic_land_type_set` |
-| `:hand_cycling_card_filter` | Bare phrase (`"Each {filter} card in your hand"`) | No (template wraps `{:in_zone, :your_hand}` and `:card`) | `@hand_cycling_card_filter_map` (`@shared_bare_card_filters ++ [...]`) |
-| `:hand_card_filter` | Article + phrase + `"card"` | Yes (`{:and, [:card, ...]}`) | `@hand_card_filter_map` |
-| `:search_card_filter` | Article + phrase + `"card with mana value ..."` | Yes (`{:and, [:card, pred, mv]}`) | Local `parse_value(:search_card_filter, ...)` + `slot_regex_fragment/2` |
-| `:look_reveal_card_filter` | Article + phrase (`"card"` stays in template) | No (`"a permanent"` returns `:permanent_card`) | `@look_reveal_card_filter_map` + local subtype-or-land regex |
+| `:card_filter` | Bare phrase (article and `"card"` live in template) | Bare (`fetch!/1`; GY/replacement templates wrap nested `{:and, [:card, "$filter"]}`) | `@card_filter_bare_phrases` (`@shared_bare_card_filters`) + `@basic_land_type_set` |
+| `:hand_cycling_card_filter` | Bare phrase (`"Each {filter} card in your hand"`) | Bare (`fetch!/1`; template wraps `{:in_zone, :your_hand}` + `:card`, nested) | `@hand_cycling_card_filter_map` (`@shared_bare_card_filters ++ [...]`) |
+| `:hand_card_filter` | Article + phrase + `"card"` | Wrapped `{:and, [:card, ...]}` | `@hand_card_filter_map` |
+| `:search_card_filter` | Article + phrase + `"card with mana value ..."` | Wrapped `{:and, [:card, pred, mv]}` | Local `parse_value(:search_card_filter, ...)` + `slot_regex_fragment/2` |
+| `:look_reveal_card_filter` | Article + phrase (`"card"` stays in template) | Bare (`"a permanent"` -> `:permanent_card`) | `@look_reveal_card_filter_map` + local subtype-or-land regex |
+| `:gy_unearth_filter` | Bare phrase (`"Each {filter} card in your graveyard"`) | Bare (`fetch!/1`; template wraps `{:in_zone, :your_graveyard}` + `:card`, nested) | `@gy_unearth_filter_phrases` / `@gy_unearth_filter_map` |
+| `:gy_encore_filter` | Bare phrase (`"Each {filter} card in your graveyard"`) | Bare (`fetch!/1`; stricter subset of unearth; template wraps zone + `:card`, nested) | `@gy_encore_filter_phrases` / `@gy_encore_filter_map` |
+| `:cycling_type` | Capitalized type/subtype prefix (`"{kind}cycling"`) | Flat `{:and, [:card \| conjuncts]}` (all 9 card types, `"Basic land"`, permanent/spell subtypes) | `@cycling_type_card_types`, `parse_value(:cycling_type, ...)` |
+| `:choose_hand_card` / `:choose_hand_cards_plural` | Article/plural + modifier + noun + `"card(s)"` | Flat `[:card \| conjuncts] ++ mods` (`"permanent"` -> `[:permanent_card]`); noun before modifier | `@choose_hand_card_nouns`, `parse_choose_hand_card/2`, `parse_choose_hand_cards_plural/2` |
+| `:cost_list` discard costs | `"Discard <qty> [other] [color] <desc> card(s) [at random]"` | Flat `{:and, [:card \| color \| conjuncts \| other]}`; uncolored-only `"basic land"` and 6-type `"permanent"` (incl. `:battle`) | `@discard_card_filter_types`, `@discard_noncolor_conjuncts`, `@discard_uncolored_only_conjuncts`, `parse_discard_cost_phrase/2` |
+
+Graveyard targeting/mass slots (`:gy_return_subject`, `:gy_exile_subject`,
+`:gy_exile_single_subject`, `:gy_exile_multi_subject`, `:gy_cast_subject`,
+`:gy_flashback_subject`, `:gy_mass_subject`) belong to the truly independent
+compositional `Preme.Templates.SubjectGrammar` (`templates/subject_parts.yaml`),
+and `:gy_card_types_scope` is a closed graveyard-scope enum.
 
 ### Adding a phrase in only one position
 
-1. **Reuse or define the predicate once:** check `@card_predicates` first. If
-   the bare predicate does not exist yet (for example, `"planeswalker" => {:type, :planeswalker}`),
-   add it once to `@card_predicates`. Do not add it to `@shared_bare_card_filters`
-   unless both `:card_filter` and `:hand_cycling_card_filter` should accept it.
-2. **Opt in only the target slot:**
-   - **`:card_filter` only:** change `@card_filter_bare_phrases` from
-     `@shared_bare_card_filters` to `@shared_bare_card_filters ++ ["<phrase>"]`.
-     Both `@card_filter_map` and `slot_regex_fragment(:card_filter, _)` derive
-     from `@card_filter_bare_phrases`; `:hand_cycling_card_filter` stays unchanged.
-   - **`:hand_cycling_card_filter` only:** append `"<phrase>"` to the list in
-     `@hand_cycling_card_filter_map`. Its parser and regex derive from that map;
-     `:card_filter` stays unchanged.
-   - **`:hand_card_filter` only:** add `{"a <phrase> card", ["<key>"]}` (or
-     multiple keys in exact conjunction order) to `@hand_card_filter_map`. Its
-     `:card` wrapper, parser, and regex derive from that list.
-   - **`:look_reveal_card_filter` only:** add `{"a" | "an", "<key>"}` to
-     `@look_reveal_card_filter_map`. Its closed parser lookup, manifest table,
-     and closed regex alternation derive from that map.
+1. **Reuse or define the predicate once:** check `Preme.Templates.CardPredicates`
+   first. Add a new canonical card phrase once in `@compound_conjuncts` (as its
+   flat conjunct list) rather than duplicating predicate ASTs inside `Slots`.
+   Do not add it to `@shared_bare_card_filters` unless both `:card_filter` and
+   `:hand_cycling_card_filter` should accept it.
+2. **Opt in only the target position in `lib/preme/templates/slots.ex`:**
+   - **`:card_filter` only:** extend `@card_filter_bare_phrases`.
+   - **`:hand_cycling_card_filter` only:** append to `@hand_cycling_card_filter_map`.
+   - **`:hand_card_filter` only:** add `{phrase, keys}` to `@hand_card_filter_map`.
+   - **`:look_reveal_card_filter` only:** add `{art, key}` to `@look_reveal_card_filter_map`.
    - **`:search_card_filter` only:** add an explicit mana-value branch in
-     `parse_value(:search_card_filter, ...)` using `Map.fetch!(@card_predicates, ...)`
+     `parse_value(:search_card_filter, ...)` using `CardPredicates.fetch!/1`
      and the matching alternation in `slot_regex_fragment(:search_card_filter, _)`.
      Always require a mana-value (or other disjoint) qualifier so it cannot
      overlap `search_library_hand_reveal` (`:card_filter`).
-3. **Verify:** run `mix test test/preme/card_filter_grid_test.exs test/preme/slot_patterns_test.exs test/preme/slot_manifest_test.exs`,
+   - **`:gy_unearth_filter` / `:gy_encore_filter` only:** add the phrase to
+     `@gy_unearth_filter_phrases` or `@gy_encore_filter_phrases` (parser,
+     `slot_regex_fragment/2`, manifest `closed_values`, and `SlotPatternsTest`
+     derive automatically from the slot map).
+   - **`:choose_hand_card` / `:choose_hand_cards_plural`:** extend
+     `@choose_hand_card_nouns` (shared by `CardPredicates.conjuncts_allowed/2`
+     and both slot regex fragments) or `parse_choose_hand_mod/2`.
+   - **Discard costs (`:cost_list`):** add to `@discard_noncolor_phrases` for
+     both bare and color-prefixed discard costs, or to
+     `@discard_uncolored_only_conjuncts` for uncolored-only phrases. Never
+     replace the six-type permanent disjunction (including `:battle`) with
+     `:permanent_card` or battlefield `:permanent`.
+3. **Verify:** run `mix test test/preme/card_filter_grid_test.exs test/preme/card_graveyard_discard_grid_test.exs test/preme/card_predicates_test.exs test/preme/slot_patterns_test.exs test/preme/slot_manifest_test.exs`,
    update the comparison grid rows for the newly accepted cells, refresh the
    compiler manifest snapshot if `Manifest.check_snapshot/1` reports drift, and
    confirm zero multi-match lines across the Vintage pool.

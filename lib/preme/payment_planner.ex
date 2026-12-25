@@ -33,6 +33,7 @@ defmodule Preme.PaymentPlanner do
   """
 
   alias Preme.CostSolver
+  alias Preme.Effects.VM
   alias Preme.Engine
   alias Preme.Events
   alias Preme.GameObject
@@ -40,6 +41,7 @@ defmodule Preme.PaymentPlanner do
   alias Preme.Layers
   alias Preme.ManaCost
   alias Preme.ManaPool
+  alias Preme.PaymentPlanner.Capacity
   alias Preme.PaymentPlanner.Choices
   alias Preme.PaymentPlanner.D1Solver
   alias Preme.PaymentPlanner.Helpers
@@ -235,6 +237,284 @@ defmodule Preme.PaymentPlanner do
       {:error, _} = error -> error
     end
   end
+
+  # Cross-module sound upper bound on total mana units (floating pool + controlled
+  # mana abilities + `:all_sources` helper payments) that `player_id` can spend
+  # under `policy` for `spec`. Returns `{:ok, max_units}` only when every source
+  # and interaction is soundly upper-bounded; returns `:unknown` otherwise.
+  @doc false
+  @spec mana_supply_upper_bound(
+          GameState.t(),
+          Player.id(),
+          map(),
+          source_policy(),
+          probe_catalog() | nil
+        ) :: {:ok, non_neg_integer()} | :unknown
+  def mana_supply_upper_bound(%GameState{} = state, player_id, spec, policy, probes) do
+    snapshot = spec.snapshot
+    live_sources = Prober.controlled_sources(state, player_id, snapshot)
+    pool_total = ManaPool.total(state.players[player_id].mana_pool)
+
+    cond do
+      live_sources == [] ->
+        {:ok, pool_total + helper_upper_bound(state, player_id, spec, policy)}
+
+      probes_cover_live_sources?(probes, player_id, live_sources) ->
+        probed_supply_upper_bound(state, player_id, spec, policy, probes, pool_total)
+
+      true ->
+        static_entries =
+          Map.new(live_sources, fn src -> {src.key, %{ability: src.ab, outcomes: []}} end)
+
+        capacity_supply_upper_bound(state, player_id, spec, static_entries, policy)
+    end
+  end
+
+  defp probes_cover_live_sources?(
+         %{player_id: pid, entries: entries},
+         pid,
+         live_sources
+       )
+       when is_map(entries) do
+    map_size(entries) == length(live_sources) and
+      Enum.all?(live_sources, fn src ->
+        case Map.get(entries, src.key) do
+          %{sig: sig, pending?: pending?} ->
+            sig == src.sig and (not pending? or src.locked?)
+
+          _ ->
+            false
+        end
+      end)
+  end
+
+  defp probes_cover_live_sources?(_, _, _), do: false
+
+  defp probed_supply_upper_bound(state, player_id, spec, policy, probes, pool_total) do
+    cond do
+      not no_mana_interference?(state, spec.snapshot) ->
+        :unknown
+
+      Prober.unresolved?(state, probes, spec, policy) ->
+        :unknown
+
+      has_unstable_non_life_tap?(state, player_id, spec, policy, probes) ->
+        :unknown
+
+      has_battlefield_altering_source?(state, probes, spec, policy) ->
+        capacity_supply_upper_bound(state, player_id, spec, probes.entries, policy)
+
+      true ->
+        case probed_non_altering_total(state, player_id, spec, policy, probes) do
+          {:ok, source_total} ->
+            {:ok, pool_total + source_total + helper_upper_bound(state, player_id, spec, policy)}
+
+          :fallback_capacity ->
+            capacity_supply_upper_bound(state, player_id, spec, probes.entries, policy)
+
+          :unknown ->
+            :unknown
+        end
+    end
+  end
+
+  defp has_unstable_non_life_tap?(state, player_id, spec, policy, probes) do
+    unstable = Independence.unstable(probes, policy)
+
+    if MapSet.size(unstable) == 0 do
+      false
+    else
+      # When no admitted source alters the battlefield, a constant `life_tap?`
+      # ability (such as `{T}: Add {C}{C}. Deal 2 damage to you.`) with no
+      # activation condition has a fixed upper-bound yield independent of other
+      # non-altering activations, even though `Independence.unstable/2` keeps
+      # life-changing `{:seq, ...}` effects out of exact lower-bound `max_payable_x`.
+      has_battlefield_altering_source?(state, probes, spec, policy) or
+        Enum.any?(unstable, fn oid ->
+          not stable_life_tap_permanent?(state, player_id, oid, spec, policy, probes)
+        end)
+    end
+  end
+
+  defp stable_life_tap_permanent?(state, player_id, oid, spec, policy, probes) do
+    outcomes = Map.get(probes.outcomes_by_oid, oid, [])
+    admitted = filter_admitted_outcomes(state, oid, outcomes, spec, policy)
+    chars = spec.snapshot.chars[oid]
+
+    admitted != [] and not is_nil(chars) and
+      Enum.all?(admitted, fn o ->
+        case Map.get(probes.entries, {oid, o.ab_id}) do
+          %{ability: ab, incomplete?: false, blocked?: false} ->
+            (o.d1_self_only? or o.life_tap?) and
+              is_nil(ab[:activation_condition]) and
+              constant_mana_effect?(state, player_id, oid, chars, ab)
+
+          _ ->
+            false
+        end
+      end)
+  end
+
+  defp probed_non_altering_total(state, player_id, spec, policy, probes) do
+    probes.outcomes_by_oid
+    |> Enum.reduce_while({:ok, 0}, fn {oid, outcomes}, {:ok, acc} ->
+      if Map.has_key?(state.objects, oid) do
+        admitted = filter_admitted_outcomes(state, oid, outcomes, spec, policy)
+
+        case admitted_permanent_upper_bound(
+               oid,
+               admitted,
+               probes.entries,
+               state,
+               player_id,
+               spec.snapshot
+             ) do
+          {:ok, max_yield} -> {:cont, {:ok, acc + max_yield}}
+          :fallback_capacity -> {:halt, :fallback_capacity}
+          :unknown -> {:halt, :unknown}
+        end
+      else
+        {:cont, {:ok, acc}}
+      end
+    end)
+  end
+
+  defp admitted_permanent_upper_bound(_oid, [], _entries, _state, _pid, _snapshot), do: {:ok, 0}
+
+  defp admitted_permanent_upper_bound(oid, admitted, entries, state, pid, snapshot) do
+    chars = snapshot.chars[oid]
+
+    outcomes_bounded? =
+      Enum.all?(admitted, fn o ->
+        (o.d1_self_only? or o.life_tap?) and
+          case Map.get(entries, {oid, o.ab_id}) do
+            %{scope: :battlefield} ->
+              true
+
+            %{scope: :general, ability: ab} when not is_nil(chars) ->
+              constant_mana_effect?(state, pid, oid, chars, ab)
+
+            _ ->
+              false
+          end
+      end)
+
+    if not outcomes_bounded? do
+      :unknown
+    else
+      ab_count = admitted |> Enum.map(& &1.ab_id) |> Enum.uniq() |> length()
+
+      cond do
+        Enum.all?(admitted, &is_nil(&1.mana_cost)) ->
+          if mutually_exclusive_outcomes?(admitted, ab_count) do
+            {:ok, admitted |> Enum.map(& &1.total_yield) |> Enum.max()}
+          else
+            total =
+              admitted
+              |> Enum.group_by(& &1.ab_id)
+              |> Enum.reduce(0, fn {_ab_id, outs}, acc ->
+                acc + (outs |> Enum.map(& &1.total_yield) |> Enum.max())
+              end)
+
+            {:ok, total}
+          end
+
+        filter_d1?(admitted, ab_count) ->
+          {:ok, 0}
+
+        true ->
+          :fallback_capacity
+      end
+    end
+  end
+
+  defp constant_mana_effect?(state, pid, oid, chars, %{effect: {:seq, ops}}) do
+    case Enum.reject(ops, &Capacity.life_effect?/1) do
+      [op] -> constant_mana_effect?(state, pid, oid, chars, %{effect: op})
+      _ -> false
+    end
+  end
+
+  defp constant_mana_effect?(state, pid, oid, chars, %{effect: {op, types, n, opts}})
+       when op in [:add_mana, :add_mana_choice] and is_integer(n) and n > 0 and is_map(opts) do
+    match?(
+      {:ok, [_ | _]},
+      VM.tap_production(
+        state,
+        pid,
+        oid,
+        chars,
+        {op, types, n, Map.delete(opts, :any_combination?)}
+      )
+    )
+  end
+
+  defp constant_mana_effect?(state, pid, oid, chars, %{effect: effect}) do
+    match?({:ok, [_ | _]}, VM.tap_production(state, pid, oid, chars, effect))
+  end
+
+  defp constant_mana_effect?(_, _, _, _, _), do: false
+
+  defp no_mana_interference?(state, snapshot) do
+    state.replacement_effects == [] and
+      state.delayed_triggers == [] and
+      state.exile_links == [] and
+      Enum.all?(Zones.ids(state, :battlefield), fn id ->
+        Enum.all?(snapshot.chars[id].abilities, &non_interfering_ability?/1)
+      end)
+  end
+
+  defp non_interfering_ability?(%{kind: :triggered, event: :enters_battlefield}), do: true
+  defp non_interfering_ability?(%{kind: :triggered}), do: false
+
+  defp non_interfering_ability?(%{
+         kind: :replacement,
+         pattern: {:zone_move, %{to: :graveyard}},
+         modification: {:redirect, :owner_library, _}
+       }),
+       do: true
+
+  defp non_interfering_ability?(%{kind: :replacement}), do: false
+
+  defp non_interfering_ability?(%{kind: :static, modifications: mods} = ab) when is_list(mods) do
+    Enum.all?(mods, &non_mana_granting_mod?/1) or
+      (is_nil(ab[:condition]) and not mentions_tap_state?(ab[:filter]))
+  end
+
+  defp non_interfering_ability?(%{kind: :static_group}), do: false
+  defp non_interfering_ability?(_), do: true
+
+  defp non_mana_granting_mod?({:rule, _}), do: true
+  defp non_mana_granting_mod?({layer, _}) when layer in [:layer7b, :layer7c, :layer7d], do: true
+
+  defp non_mana_granting_mod?({:layer6, {:grant_keyword, kw}}),
+    do: kw not in [:convoke, :improvise, :delve]
+
+  defp non_mana_granting_mod?(_), do: false
+
+  defp mentions_tap_state?(atom) when atom in [:tapped, :untapped], do: true
+
+  defp mentions_tap_state?(tuple) when is_tuple(tuple),
+    do: mentions_tap_state?(Tuple.to_list(tuple))
+
+  defp mentions_tap_state?(list) when is_list(list), do: Enum.any?(list, &mentions_tap_state?/1)
+  defp mentions_tap_state?(map) when is_map(map), do: mentions_tap_state?(Map.values(map))
+  defp mentions_tap_state?(_), do: false
+
+  defp capacity_supply_upper_bound(state, player_id, spec, entries, policy) do
+    case Capacity.upper(state, player_id, spec, entries) do
+      %{total: mana_total} ->
+        {:ok, mana_total + helper_upper_bound(state, player_id, spec, policy)}
+
+      :unknown ->
+        :unknown
+    end
+  end
+
+  defp helper_upper_bound(state, player_id, spec, :all_sources),
+    do: Helpers.available_count(state, player_id, spec)
+
+  defp helper_upper_bound(_state, _player_id, _spec, _policy), do: 0
 
   # Cross-module entry point returning `{result, updated_catalog}` for callers
   # that reuse probes across multiple queries in the same state.

@@ -354,8 +354,9 @@ defmodule Preme.Prompt.PaymentSpec do
   end
 
   defp announcement_facts(state, pid, snapshot, %Prompt{
-         continuation: {Stack, :handle_cast_choose_x, %{cast_ctx: cast}}
-       }) do
+         continuation: {Stack, fun, %{cast_ctx: cast}}
+       })
+       when fun in [:handle_cast_choose_x, :handle_choose_squad] do
     {context, any?} =
       spell_permissions(
         state,

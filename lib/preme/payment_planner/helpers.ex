@@ -21,6 +21,11 @@ defmodule Preme.PaymentPlanner.Helpers do
   @doc "Returns `true` if `spec` enables convoke, improvise, or delve."
   def enabled?(spec), do: Enum.any?(spec.helpers, &elem(&1, 1))
 
+  @doc false
+  def available_count(state, pid, spec) do
+    if enabled?(spec), do: length(resources(state, pid, spec)), else: 0
+  end
+
   @doc """
   Returns `true` when even an optimistic upper bound over `entries`, the mana
   pool, and available (or `fixed`) helpers cannot cover any hybrid expansion of

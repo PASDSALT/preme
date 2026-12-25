@@ -199,35 +199,39 @@ defmodule Preme.PaymentPlanner.Prober do
         do: {:activate_mana_ability, source.obj.object_id, source.ab.id}
   end
 
+  @doc false
+  def controlled_sources(state, pid, snapshot, filter \\ fn _, _, _ -> true end) do
+    locks = ActionFacts.locked_abilities(state.pending_prompt)
+
+    for {obj, chars} <- controlled_mana_objects(state, pid, snapshot.chars),
+        ab <- chars.abilities,
+        Characteristics.mana_ability?(ab),
+        Characteristics.functions_in_zone?(ab, Zones.zone_kind(obj.zone)),
+        filter.(obj, chars, ab) do
+      key = {obj.object_id, ab.id}
+
+      sig =
+        {obj, chars, ab, state.turn_history.ability_activations[key],
+         state.turn_history.ability_resolutions[key]}
+
+      %{
+        key: key,
+        sig: sig,
+        scope: scope(ab, chars),
+        obj: obj,
+        chars: chars,
+        ab: ab,
+        locked?: MapSet.member?(locks, key)
+      }
+    end
+  end
+
   defp inventory(state, pid, opts, catalog) do
     snapshot = Keyword.get_lazy(opts, :snapshot, fn -> Layers.evaluate_snapshot(state) end)
 
-    locks = ActionFacts.locked_abilities(state.pending_prompt)
     battlefield = Zones.ids(state, :battlefield)
     filter = Keyword.get(opts, :source_filter, fn _, _, _ -> true end)
-
-    sources =
-      for {obj, chars} <- controlled_mana_objects(state, pid, snapshot.chars),
-          ab <- chars.abilities,
-          Characteristics.mana_ability?(ab),
-          Characteristics.functions_in_zone?(ab, Zones.zone_kind(obj.zone)),
-          filter.(obj, chars, ab) do
-        key = {obj.object_id, ab.id}
-
-        sig =
-          {obj, chars, ab, state.turn_history.ability_activations[key],
-           state.turn_history.ability_resolutions[key]}
-
-        %{
-          key: key,
-          sig: sig,
-          scope: scope(ab, chars),
-          obj: obj,
-          chars: chars,
-          ab: ab,
-          locked?: MapSet.member?(locks, key)
-        }
-      end
+    sources = controlled_sources(state, pid, snapshot, filter)
 
     has_general? = Enum.any?(sources, &(&1.scope == :general))
 

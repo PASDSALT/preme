@@ -95,6 +95,104 @@ defmodule Preme.Prompt.ActionFacts do
   def x_payment(_), do: :unknown
 
   @doc """
+  Extracts cost and upper-bound facts for a supported `:choose_x` or
+  `:choose_squad` prompt continuation, or returns `:unknown` for unsupported
+  prompt continuations.
+
+  Covers spell casts (`:spell_x`, `:spell_squad`), non-mana activated abilities
+  (`:activated_ability_x`), mana abilities (`:mana_ability_x`), and special
+  actions (`:special_action_x` for `:suspend` and `:turn_face_up`).
+  """
+  def choice_payment(%Prompt{
+        continuation: {Stack, :handle_cast_choose_x, %{cast_ctx: cast, max: max}}
+      }) do
+    {:spell_x,
+     %{
+       spell_id: cast.spell_id,
+       base_cost: cast.base_cost || %{},
+       base_cost_reduction: Map.get(cast, :base_cost_reduction, %{}),
+       self_reductions: cast.self_reductions || [],
+       additional_mana:
+         if(Map.get(cast, :hybrid_includes_additional?, false),
+           do: %{},
+           else: CastCost.raw_additional_mana(cast)
+         )
+     }, max}
+  end
+
+  def choice_payment(%Prompt{
+        continuation:
+          {Stack, :handle_choose_squad, %{cast_ctx: cast, choice: %{squad_cost: squad_cost}}},
+        options: opts
+      }) do
+    {:spell_squad,
+     %{
+       spell_id: cast.spell_id,
+       base_cost: cast.base_cost || %{},
+       base_cost_reduction: Map.get(cast, :base_cost_reduction, %{}),
+       self_reductions: cast.self_reductions || [],
+       additional_mana:
+         if(Map.get(cast, :hybrid_includes_additional?, false),
+           do: %{},
+           else: CastCost.raw_additional_mana(cast)
+         ),
+       squad_cost: squad_cost || %{}
+     }, Map.get(opts || %{}, :max)}
+  end
+
+  def choice_payment(%Prompt{
+        continuation: {Stack, :handle_activate_choose_x, %{act_ctx: act}},
+        options: opts
+      }) do
+    ability = Map.get(act, :ability, %{})
+
+    {:activated_ability_x,
+     %{
+       source_oid: Map.get(act, :source_oid),
+       mana_cost: ability_mana_cost(act, ability),
+       cycling?: Map.get(ability, :cycling?, false),
+       ninjutsu?: Map.get(ability, :ninjutsu?, false)
+     }, Map.get(opts || %{}, :max)}
+  end
+
+  def choice_payment(%Prompt{
+        continuation: {Stack, :handle_mana_ability_choose_x, %{mana_ctx: mana}},
+        options: opts
+      }) do
+    ability = Map.get(mana, :ability, %{})
+
+    {:mana_ability_x,
+     %{
+       source_oid: Map.get(mana, :source_oid),
+       mana_cost: ability_mana_cost(mana, ability)
+     }, Map.get(opts || %{}, :max)}
+  end
+
+  def choice_payment(%Prompt{
+        continuation: {Preme.SpecialActions, :handle_choose_x, %{kind: kind, raw_cost: raw_cost}},
+        options: opts
+      })
+      when kind in [:suspend, :turn_face_up] do
+    {:special_action_x,
+     %{
+       kind: kind,
+       mana_cost: raw_cost || %{}
+     }, Map.get(opts || %{}, :max)}
+  end
+
+  def choice_payment(_), do: :unknown
+
+  defp ability_mana_cost(ctx, ability) do
+    costs = Map.get(ability, :cost, [])
+
+    Map.get(ctx, :mana_cost) ||
+      Enum.find_value(costs, %{}, fn
+        {:mana, mc} -> mc
+        _ -> nil
+      end)
+  end
+
+  @doc """
   Returns predicates from `{:targets_match, pred}` self-cost-reductions on a spell
   `:choose_targets` prompt, or `[]` for other prompts.
   """

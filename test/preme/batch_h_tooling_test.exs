@@ -31,6 +31,7 @@ defmodule Preme.BatchHToolingTest do
   alias Preme.Templates.ManifestGaps
   alias Preme.Templates.Matcher
   alias Preme.Templates.Normalizer
+  alias Preme.Templates.NounPositions
   alias Preme.Templates.PoolCoverage
   alias Preme.Templates.Slots
   alias Preme.Templates.SubjectGrammar
@@ -614,7 +615,10 @@ defmodule Preme.BatchHToolingTest do
       assert Map.keys(AmountGrammar.__manifest_clauses__()) |> Enum.sort() ==
                manifest["amount_grammar"]["clauses"] |> Map.keys() |> Enum.sort()
 
-      # 2. Every table (with values, not just keys!) from all 8 table-owning modules' manifest_tables/0.
+      assert Map.keys(NounPositions.__manifest_clauses__()) |> Enum.sort() ==
+               manifest["noun_positions"]["clauses"] |> Map.keys() |> Enum.sort()
+
+      # 2. Every table (with values, not just keys!) from all 9 table-owning modules' manifest_tables/0.
       for mod <- [
             Loader,
             Slots,
@@ -623,7 +627,8 @@ defmodule Preme.BatchHToolingTest do
             AbilityWords,
             SubjectGrammar,
             ConditionGrammar,
-            AmountGrammar
+            AmountGrammar,
+            NounPositions
           ],
           {table_key, raw_val} <- mod.manifest_tables() do
         expected =
@@ -662,6 +667,26 @@ defmodule Preme.BatchHToolingTest do
                      Map.new(c.overlap_exclusions, fn {rid, info} ->
                        {to_string(rid), %{"templates" => info.templates, "reason" => info.reason}}
                      end)
+                 }}
+              end)
+
+            {NounPositions, :modifier_noun_specs} ->
+              Map.new(raw_val, fn {pos, spec} ->
+                {to_string(pos),
+                 %{
+                   "noun_source" => to_string(spec.noun_source),
+                   "allowed_nouns" => spec.allowed_nouns,
+                   "determiners" => spec.determiners,
+                   "simple_modifiers" =>
+                     Map.new(spec.simple_modifiers, fn {k, v} -> {to_string(k), inspect(v)} end),
+                   "allow_color?" => spec.allow_color?,
+                   "allow_noncolor?" => spec.allow_noncolor?,
+                   "allow_color_or?" => spec.allow_color_or?,
+                   "forbid_same_color_or?" => spec.forbid_same_color_or?,
+                   "allow_subtype_permanent?" => spec.allow_subtype_permanent?,
+                   "suffix" => spec.suffix,
+                   "case_insensitive?" => spec.case_insensitive?,
+                   "error_tag" => to_string(spec.error_tag)
                  }}
               end)
 

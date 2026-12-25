@@ -22,6 +22,7 @@ defmodule Preme.Templates.Manifest do
   alias Preme.Templates.Loader
   alias Preme.Templates.Matcher
   alias Preme.Templates.Normalizer
+  alias Preme.Templates.NounPositions
   alias Preme.Templates.Slots
   alias Preme.Templates.SubjectGrammar
   alias Preme.Templates.SubjectGrammar.Parser, as: SubjectGrammarParser
@@ -94,6 +95,8 @@ defmodule Preme.Templates.Manifest do
     cgc = ConditionGrammar.__manifest_clauses__()
     agt = AmountGrammar.manifest_tables()
     agc = AmountGrammar.__manifest_clauses__()
+    npt = NounPositions.manifest_tables()
+    npc = NounPositions.__manifest_clauses__()
 
     %{
       "schema_version" => 1,
@@ -102,6 +105,7 @@ defmodule Preme.Templates.Manifest do
       "subject_grammar" => build_subject_grammar_section(sgt, sgc, sgpc),
       "condition_grammar" => build_condition_grammar_section(cgt, cgc),
       "amount_grammar" => build_amount_grammar_section(agt, agc),
+      "noun_positions" => build_noun_positions_section(npt, npc),
       "predicates" => build_predicates_section(lt, lc),
       "ir_terms" => build_ir_terms_section(lt, lc),
       "durations" => build_durations_section(lt, st),
@@ -138,6 +142,7 @@ defmodule Preme.Templates.Manifest do
     sg = Map.get(manifest, "subject_grammar", %{})
     cg = Map.get(manifest, "condition_grammar", %{})
     ag = Map.get(manifest, "amount_grammar", %{})
+    np = Map.get(manifest, "noun_positions", %{})
 
     sections = [
       "# PREME Template Compiler Manifest (schema #{manifest["schema_version"]})",
@@ -254,7 +259,11 @@ defmodule Preme.Templates.Manifest do
       "",
       "## 13. Amount Grammar",
       "Positions (#{length(Map.get(ag, "positions", []))}): #{Enum.join(Map.get(ag, "positions", []), ", ")}",
-      "Canonical rules (#{length(Map.get(ag, "canonical_rule_ids", []))}): #{Enum.join(Map.get(ag, "canonical_rule_ids", []), ", ")}"
+      "Canonical rules (#{length(Map.get(ag, "canonical_rule_ids", []))}): #{Enum.join(Map.get(ag, "canonical_rule_ids", []), ", ")}",
+      "",
+      "## 14. Noun Positions",
+      "Positions (#{length(Map.get(np, "positions", []))}): #{Enum.join(Map.get(np, "positions", []), ", ")}",
+      "Modifier-noun specs (#{map_size(Map.get(np, "modifier_noun_specs", %{}))}): #{join_keys(Map.get(np, "modifier_noun_specs", %{}))}"
     ]
 
     Enum.join(sections, "\n")
@@ -492,6 +501,42 @@ defmodule Preme.Templates.Manifest do
       "dynamic_value_literals" => stringify_map(agt.dynamic_value_literals),
       "for_each_value_literals" => stringify_map(agt.for_each_value_literals),
       "clauses" => Map.new(agc, fn {k, v} -> {k, normalize_clauses(v)} end)
+    }
+  end
+
+  defp build_noun_positions_section(npt, npc) do
+    %{
+      "positions" => Enum.map(npt.positions, &Atom.to_string/1),
+      "modifier_noun_specs" =>
+        Map.new(npt.modifier_noun_specs, fn {pos, spec} ->
+          {Atom.to_string(pos), stringify_modifier_noun_spec(spec)}
+        end),
+      "rules_by_position" =>
+        Map.new(npt.rules_by_position, fn {pos, ids} ->
+          {Atom.to_string(pos), Enum.map(ids, &Atom.to_string/1)}
+        end),
+      "permanent_trigger_filter" => stringify_map(npt.permanent_trigger_filter),
+      "copy_permanent_filter" => stringify_map(npt.copy_permanent_filter),
+      "choose_own_permanent_nouns" => npt.choose_own_permanent_nouns,
+      "choose_hand_card_nouns" => npt.choose_hand_card_nouns,
+      "clauses" => Map.new(npc, fn {k, v} -> {k, normalize_clauses(v)} end)
+    }
+  end
+
+  defp stringify_modifier_noun_spec(spec) when is_map(spec) do
+    %{
+      "noun_source" => Atom.to_string(spec.noun_source),
+      "allowed_nouns" => spec.allowed_nouns,
+      "determiners" => spec.determiners,
+      "simple_modifiers" => stringify_map(spec.simple_modifiers),
+      "allow_color?" => spec.allow_color?,
+      "allow_noncolor?" => spec.allow_noncolor?,
+      "allow_color_or?" => spec.allow_color_or?,
+      "forbid_same_color_or?" => spec.forbid_same_color_or?,
+      "allow_subtype_permanent?" => spec.allow_subtype_permanent?,
+      "suffix" => spec.suffix,
+      "case_insensitive?" => spec.case_insensitive?,
+      "error_tag" => Atom.to_string(spec.error_tag)
     }
   end
 

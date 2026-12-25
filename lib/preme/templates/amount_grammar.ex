@@ -27,6 +27,7 @@ defmodule Preme.Templates.AmountGrammar do
 
   alias Preme.Subtypes
   alias Preme.Templates.CreatureTypes
+  alias Preme.Templates.PermanentNouns
 
   use Preme.Templates.ClauseRecorder,
     prefixes: ["parse_", "build_", "rule_pattern", "match_"],
@@ -44,15 +45,6 @@ defmodule Preme.Templates.AmountGrammar do
     :for_each_value
   ]
 
-  @permanent_noun_map %{
-    "artifact" => {:type, :artifact},
-    "creature" => {:type, :creature},
-    "enchantment" => {:type, :enchantment},
-    "land" => {:type, :land},
-    "planeswalker" => {:type, :planeswalker},
-    "permanent" => nil
-  }
-
   # Kept in sync with `Preme.Templates.Slots` (`:proper_name`) while keeping
   # `Slots -> AmountGrammar` strictly acyclic.
   @proper_name_word "[\\p{Lu}][\\p{L}'’-]*"
@@ -63,7 +55,7 @@ defmodule Preme.Templates.AmountGrammar do
 
   @plural_subtype_frag "Time Lords|[A-Z][A-Za-z'’-]*"
   @singular_subtype_frag "Time Lord|[A-Z][A-Za-z'’-]*"
-  @permanent_noun_frag "artifact|creature|enchantment|land|planeswalker|permanent"
+  @permanent_noun_frag PermanentNouns.core_regex_alternation()
 
   @instant_or_sorcery_pred {:or, [{:type, :instant}, {:type, :sorcery}]}
 
@@ -468,7 +460,7 @@ defmodule Preme.Templates.AmountGrammar do
 
   @doc "Returns the singular permanent noun map used by `:controlled_permanent_type`."
   @spec permanent_nouns() :: %{optional(String.t()) => term()}
-  def permanent_nouns, do: @permanent_noun_map
+  def permanent_nouns, do: PermanentNouns.core_nouns()
 
   @doc "Returns the proper-name regex fragment used by `:controlled_other_named_creatures`."
   @spec proper_name_fragment() :: String.t()
@@ -519,7 +511,7 @@ defmodule Preme.Templates.AmountGrammar do
 
           {pos, params}
         end),
-      permanent_nouns: @permanent_noun_map,
+      permanent_nouns: PermanentNouns.core_nouns(),
       proper_name_fragment: @proper_name_frag,
       dynamic_value_literals: closed_literals(:dynamic_value),
       for_each_value_literals: closed_literals(:for_each_value)
@@ -805,10 +797,7 @@ defmodule Preme.Templates.AmountGrammar do
     do: {:count, battlefield_objects({:and, conjuncts})}
 
   defp controlled_permanent_pred(noun) do
-    case Map.fetch!(@permanent_noun_map, noun) do
-      nil -> {:and, [:permanent, {:controller, :you}]}
-      type_pred -> {:and, [:permanent, type_pred, {:controller, :you}]}
-    end
+    {:and, [:permanent] ++ PermanentNouns.fetch_core!(noun) ++ [{:controller, :you}]}
   end
 
   defp count_controlled_permanent(noun),

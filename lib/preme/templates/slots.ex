@@ -113,6 +113,7 @@ defmodule Preme.Templates.Slots do
   alias Preme.Templates.Matcher
   alias Preme.Templates.Normalizer
   alias Preme.Templates.Normalizer.NormalizedAbility
+  alias Preme.Templates.PermanentNouns
   alias Preme.Templates.SubjectGrammar
   alias Preme.Templates.WordFilter
 
@@ -628,14 +629,96 @@ defmodule Preme.Templates.Slots do
   # CR 305.6: The five basic land types.
   @basic_land_type_set MapSet.new(["Plains", "Island", "Swamp", "Mountain", "Forest"])
 
-  @permanent_noun_map %{
-    "artifact" => {:type, :artifact},
-    "creature" => {:type, :creature},
-    "enchantment" => {:type, :enchantment},
-    "land" => {:type, :land},
-    "planeswalker" => {:type, :planeswalker},
-    "permanent" => nil
+  # Permanent-filter position restrictions and closed phrase tables.
+  # Repeated permanent noun meanings live in `Preme.Templates.PermanentNouns`;
+  # each position below explicitly declares its accepted wording, source
+  # exclusion (:other), controller scope, token restriction, and IR wrapper.
+
+  # 1. `:permanent_trigger_filter` — accepts all six core permanent nouns under
+  # "<det> [nontoken] [non-Sub] <noun> you control", plus three closed literal
+  # forms below and creature/subtype-specialized branches in `parse_permanent_trigger_filter/3`.
+  # Bare "another creature" and "a creature" stay excluded so dedicated prefixes
+  # own them without double-matching. Trigger filters wrap predicates in `{:predicate, ...}`.
+  @permanent_trigger_nouns PermanentNouns.core_noun_names()
+  @permanent_trigger_noun_frag PermanentNouns.regex_alternation(@permanent_trigger_nouns)
+  @permanent_trigger_literal_map %{
+    "{SELF} or another creature you control" =>
+      {:predicate,
+       {:or,
+        [
+          :self,
+          {:and,
+           [:other, :permanent] ++ PermanentNouns.fetch!("creature") ++ [{:controller, :you}]}
+        ]}},
+    "a creature an opponent controls" =>
+      {:predicate,
+       {:and, [:permanent] ++ PermanentNouns.fetch!("creature") ++ [{:controller, :opponent}]}},
+    "another nontoken creature" =>
+      {:predicate, {:and, [:other, :permanent, :nontoken] ++ PermanentNouns.fetch!("creature")}}
   }
+
+  # 2. `:sac_permanent_filter` — optional sacrifice filters ("You may sacrifice {what}.
+  # When/If you do, ..."). CR 701.17a supplies `{:controller, :you}` implicitly;
+  # only these two phrases are accepted.
+  @sac_permanent_filter_map Map.new(
+                              [
+                                {"a", "land", false},
+                                {"another", "creature", true}
+                              ],
+                              fn {det, noun, other?} ->
+                                other_parts = if other?, do: [:other], else: []
+
+                                parts =
+                                  [:permanent] ++
+                                    PermanentNouns.fetch!(noun) ++
+                                    other_parts ++ [{:controller, :you}]
+
+                                {det <> " " <> noun, {:and, parts}}
+                              end
+                            )
+
+  # 3. `:choose_own_permanent` — excludes "planeswalker", compounds, and subtypes;
+  # omits controller from slot IR because the template ("you/they control") and
+  # consumers (`ObjectChoices.choose_and_move_candidates` / `Replacements.entry_offer`)
+  # supply acting-player controller scope. Bare "a permanent" unwraps to `:permanent`.
+  @choose_own_permanent_nouns ~w(land creature permanent artifact enchantment)
+  @choose_own_permanent_noun_frag PermanentNouns.regex_alternation(@choose_own_permanent_nouns)
+
+  # 4. `:copy_permanent_filter` — copy-on-entry replacement filters (CR 707.5).
+  # Source exclusion belongs to `Replacements` (excluding `entering_oid`), so
+  # `:other` never appears here and predicates are unwrapped (no `{:predicate, ...}`).
+  @copy_permanent_filter_map Map.new(
+                               [
+                                 {"any", "creature", :battlefield},
+                                 {"a", "creature", :you},
+                                 {"a", "creature", :opponent},
+                                 {"an", "artifact or creature", :you},
+                                 {"any", "artifact or creature", :battlefield},
+                                 {"any", "artifact", :battlefield},
+                                 {"any", "enchantment", :battlefield},
+                                 {"an", "enchantment", :you},
+                                 {"any", "artifact or enchantment", :battlefield},
+                                 {"any", "land", :battlefield},
+                                 {"any", "nonland permanent", :battlefield}
+                               ],
+                               fn {det, noun, scope} ->
+                                 {suffix, ctrl_parts} =
+                                   case scope do
+                                     :battlefield ->
+                                       {" on the battlefield", []}
+
+                                     :you ->
+                                       {" you control", [{:controller, :you}]}
+
+                                     :opponent ->
+                                       {" an opponent controls", [{:controller, :opponent}]}
+                                   end
+
+                                 {det <> " " <> noun <> suffix,
+                                  {:and,
+                                   [:permanent] ++ PermanentNouns.fetch!(noun) ++ ctrl_parts}}
+                               end
+                             )
 
   # Shared card predicates referenced by :card_filter, :hand_cycling_card_filter,
   # :hand_card_filter, :search_card_filter, and :look_reveal_card_filter.
@@ -674,11 +757,6 @@ defmodule Preme.Templates.Slots do
                                   @shared_bare_card_filters ++ ~w(enchantment sorcery nonland),
                                   &{&1, Map.fetch!(@card_predicates, &1)}
                                 )
-
-  @sac_permanent_filter_map %{
-    "a land" => {:and, [:permanent, {:type, :land}, {:controller, :you}]},
-    "another creature" => {:and, [:permanent, {:type, :creature}, :other, {:controller, :you}]}
-  }
 
   @dynamic_pt_mod_map %{
     "+X/+X" => {:x, :x}
@@ -828,7 +906,11 @@ defmodule Preme.Templates.Slots do
       landwalk_keyword: @landwalk_keyword_map,
       step_name: @step_name_map,
       basic_land_types: @basic_land_type_set |> MapSet.to_list() |> Enum.sort(),
-      permanent_noun: @permanent_noun_map,
+      permanent_noun: PermanentNouns.core_nouns(),
+      permanent_noun_compounds: PermanentNouns.compound_nouns(),
+      permanent_trigger_filter: @permanent_trigger_literal_map,
+      choose_own_permanent_nouns: @choose_own_permanent_nouns,
+      copy_permanent_filter: @copy_permanent_filter_map,
       card_filter: @card_filter_map,
       hand_cycling_card_filter: @hand_cycling_card_filter_map,
       cycling_type_card_types: @cycling_type_card_types,
@@ -1936,12 +2018,8 @@ defmodule Preme.Templates.Slots do
     end
   end
 
-  def parse_value(:sac_permanent_filter, raw, _slot_ctx) when is_binary(raw) do
-    case Map.fetch(@sac_permanent_filter_map, raw |> String.trim() |> String.downcase()) do
-      {:ok, pred} -> {:ok, pred}
-      :error -> {:error, {:invalid_sac_permanent_filter, raw}}
-    end
-  end
+  def parse_value(:sac_permanent_filter, raw, _slot_ctx) when is_binary(raw),
+    do: parse_downcase_map(@sac_permanent_filter_map, :invalid_sac_permanent_filter, raw)
 
   def parse_value(:dynamic_pt_mod, raw, _slot_ctx) when is_binary(raw) do
     case Map.fetch(@dynamic_pt_mod_map, String.trim(raw)) do
@@ -2225,32 +2303,16 @@ defmodule Preme.Templates.Slots do
   defp parse_choose_own_permanent(trimmed, raw) do
     down = String.downcase(trimmed)
 
-    case Regex.run(
-           ~r/\A(a|an|another)\s+(?:(.+?)\s+)?(land|creature|permanent|artifact|enchantment)\z/,
-           down
-         ) do
-      [_, det, mod_str, noun] ->
-        other_parts = if det == "another", do: [:other], else: []
-        noun_parts = choose_perm_noun_parts(noun)
-
-        case parse_choose_own_permanent_mod(mod_str) do
-          {:ok, mod_parts} ->
-            {:ok, combine_pred_parts([:permanent] ++ other_parts ++ mod_parts ++ noun_parts)}
-
-          :error ->
-            {:error, {:invalid_choose_own_permanent, raw}}
-        end
-
-      _ ->
-        {:error, {:invalid_choose_own_permanent, raw}}
+    with [_, det, mod_str, noun] <-
+           Regex.run(~r/\A(a|an|another)\s+(?:(.+?)\s+)?([a-z]+)\z/, down),
+         {:ok, noun_parts} <- PermanentNouns.fetch_allowed(noun, @choose_own_permanent_nouns),
+         {:ok, mod_parts} <- parse_choose_own_permanent_mod(mod_str) do
+      other_parts = if det == "another", do: [:other], else: []
+      {:ok, combine_pred_parts([:permanent] ++ other_parts ++ mod_parts ++ noun_parts)}
+    else
+      _ -> {:error, {:invalid_choose_own_permanent, raw}}
     end
   end
-
-  defp choose_perm_noun_parts("permanent"), do: []
-  defp choose_perm_noun_parts("land"), do: [{:type, :land}]
-  defp choose_perm_noun_parts("creature"), do: [{:type, :creature}]
-  defp choose_perm_noun_parts("artifact"), do: [{:type, :artifact}]
-  defp choose_perm_noun_parts("enchantment"), do: [{:type, :enchantment}]
 
   defp parse_choose_own_permanent_mod(""), do: {:ok, []}
   defp parse_choose_own_permanent_mod("nonland"), do: {:ok, [{:not, {:type, :land}}]}
@@ -2840,34 +2902,26 @@ defmodule Preme.Templates.Slots do
     end
   end
 
-  defp parse_permanent_trigger_filter("{SELF} or another creature you control", _raw, _slot_ctx) do
-    {:ok,
-     {:predicate,
-      {:or, [:self, {:and, [:other, :permanent, {:type, :creature}, {:controller, :you}]}]}}}
-  end
-
-  defp parse_permanent_trigger_filter("a creature an opponent controls", _raw, _slot_ctx) do
-    {:ok, {:predicate, {:and, [:permanent, {:type, :creature}, {:controller, :opponent}]}}}
-  end
-
-  defp parse_permanent_trigger_filter("another nontoken creature", _raw, _slot_ctx) do
-    {:ok, {:predicate, {:and, [:other, :permanent, :nontoken, {:type, :creature}]}}}
-  end
-
   defp parse_permanent_trigger_filter(trimmed, raw, slot_ctx) do
-    parsers = [
-      &parse_ptf_self_or_subtype/3,
-      &parse_ptf_nontoken_subtype/3,
-      &parse_ptf_colored_creature/3,
-      &parse_ptf_power_creature/3,
-      &parse_ptf_keyword_creature/3,
-      &parse_ptf_general_permanent/3,
-      &parse_ptf_subtype/3
-    ]
+    case Map.fetch(@permanent_trigger_literal_map, trimmed) do
+      {:ok, val} ->
+        {:ok, val}
 
-    Enum.find_value(parsers, {:error, {:invalid_permanent_trigger_filter, raw}}, fn parser ->
-      parser.(trimmed, raw, slot_ctx)
-    end)
+      :error ->
+        parsers = [
+          &parse_ptf_self_or_subtype/3,
+          &parse_ptf_nontoken_subtype/3,
+          &parse_ptf_colored_creature/3,
+          &parse_ptf_power_creature/3,
+          &parse_ptf_keyword_creature/3,
+          &parse_ptf_general_permanent/3,
+          &parse_ptf_subtype/3
+        ]
+
+        Enum.find_value(parsers, {:error, {:invalid_permanent_trigger_filter, raw}}, fn parser ->
+          parser.(trimmed, raw, slot_ctx)
+        end)
+    end
   end
 
   defp parse_ptf_self_or_subtype(trimmed, raw, _slot_ctx) do
@@ -2911,19 +2965,21 @@ defmodule Preme.Templates.Slots do
 
   defp parse_ptf_colored_creature(trimmed, _raw, _slot_ctx) do
     with [_, color_str] <-
-           Regex.run(~r/^a (white|blue|black|red|green) creature you control$/, trimmed) do
+           Regex.run(~r/\Aa (white|blue|black|red|green) creature you control\z/, trimmed) do
       color = Map.fetch!(@card_color_map, color_str)
 
       {:ok,
        {:predicate,
-        {:and, [:permanent, {:type, :creature}, {:color, color}, {:controller, :you}]}}}
+        {:and,
+         [:permanent] ++
+           PermanentNouns.fetch!("creature") ++ [{:color, color}, {:controller, :you}]}}}
     end
   end
 
   defp parse_ptf_power_creature(trimmed, _raw, _slot_ctx) do
     with [_, det, n_str, dir] <-
            Regex.run(
-             ~r/^(another|a) creature you control with power (0|[1-9][0-9]*) or (greater|less)$/,
+             ~r/\A(another|a) creature you control with power (0|[1-9][0-9]*) or (greater|less)\z/,
              trimmed
            ) do
       n = String.to_integer(n_str)
@@ -2931,7 +2987,8 @@ defmodule Preme.Templates.Slots do
 
       parts =
         det_other_prefix(det) ++
-          [:permanent, {:type, :creature}, {:controller, :you}, {:stat_cmp, :power, cmp, n}]
+          [:permanent] ++
+          PermanentNouns.fetch!("creature") ++ [{:controller, :you}, {:stat_cmp, :power, cmp, n}]
 
       {:ok, {:predicate, {:and, parts}}}
     end
@@ -2939,14 +2996,15 @@ defmodule Preme.Templates.Slots do
 
   defp parse_ptf_keyword_creature(trimmed, raw, slot_ctx) do
     with [_, det, kw_str] <-
-           Regex.run(~r/^(another|a) creature you control with ([A-Za-z ]+)$/, trimmed) do
+           Regex.run(~r/\A(another|a) creature you control with ([A-Za-z ]+)\z/, trimmed) do
       kw_lookup = keyword_lookup_map(slot_ctx)
 
       case Map.fetch(kw_lookup, String.downcase(String.trim(kw_str))) do
         {:ok, kw} ->
           parts =
             det_other_prefix(det) ++
-              [:permanent, {:type, :creature}, {:controller, :you}, {:keyword, kw}]
+              [:permanent] ++
+              PermanentNouns.fetch!("creature") ++ [{:controller, :you}, {:keyword, kw}]
 
           {:ok, {:predicate, {:and, parts}}}
 
@@ -2959,13 +3017,16 @@ defmodule Preme.Templates.Slots do
   defp parse_ptf_general_permanent(trimmed, raw, _slot_ctx) do
     with [_, det, nontok, non_sub, noun] <-
            Regex.run(
-             ~r/^(another|an|a) (?:(nontoken)(?:, (?=non-)| ))?(?:non-(Time Lord|[A-Z][A-Za-z'’-]*) )?(artifact|creature|enchantment|land|planeswalker|permanent) you control$/u,
+             ~r/\A(another|an|a) (?:(nontoken)(?:, (?=non-)| ))?(?:non-(Time Lord|[A-Z][A-Za-z'’-]*) )?([a-z]+) you control\z/u,
              trimmed
-           ) do
+           ),
+         {:ok, noun_preds} <- PermanentNouns.fetch_allowed(noun, @permanent_trigger_nouns) do
       # CR 205.3m: "non-[type]" must name an existing creature type.
       if non_sub == "" or CreatureTypes.member?(non_sub),
-        do: {:ok, {:predicate, permanent_trigger_pred(det, nontok, non_sub, noun)}},
+        do: {:ok, {:predicate, permanent_trigger_pred(det, nontok, non_sub, noun_preds)}},
         else: {:error, {:invalid_subtype, non_sub, raw}}
+    else
+      _ -> nil
     end
   end
 
@@ -3504,24 +3565,15 @@ defmodule Preme.Templates.Slots do
   end
 
   # "another nontoken non-Human creature you control" → its predicate parts.
-  defp permanent_trigger_pred(det, nontok, non_sub, noun) do
-    type_parts =
-      case Map.fetch!(@permanent_noun_map, noun) do
-        nil -> []
-        type_pred -> [type_pred]
-      end
-
+  defp permanent_trigger_pred(det, nontok, non_sub, noun_preds) do
     parts =
       [:permanent] ++
-        if(det == "another", do: [:other], else: []) ++
-        if(nontok == "nontoken", do: [:nontoken], else: []) ++
+        det_other_prefix(det) ++
+        nontoken_prefix(nontok) ++
         if(non_sub == "", do: [], else: [{:not, {:subtype, non_sub}}]) ++
-        type_parts ++ [{:controller, :you}]
+        noun_preds ++ [{:controller, :you}]
 
-    case parts do
-      [single] -> single
-      many -> {:and, many}
-    end
+    {:and, parts}
   end
 
   defp parse_type_phrase_card_types(""), do: {:ok, []}
@@ -3617,7 +3669,7 @@ defmodule Preme.Templates.Slots do
   def sample_value(:step_name, idx), do: Enum.at([:upkeep, :end_step], rem(idx, 2))
 
   def sample_value(:permanent_trigger_filter, _idx) do
-    {:predicate, {:and, [{:type, :creature}, {:controller, :you}]}}
+    {:predicate, {:and, PermanentNouns.fetch!("creature") ++ [{:controller, :you}]}}
   end
 
   def sample_value(type, _idx) when type in @condition_types,
@@ -3751,7 +3803,7 @@ defmodule Preme.Templates.Slots do
   end
 
   def sample_value(:sac_permanent_filter, _idx) do
-    {:and, [:permanent, {:type, :land}, {:controller, :you}]}
+    Map.fetch!(@sac_permanent_filter_map, "a land")
   end
 
   def sample_value(:dynamic_pt_mod, _idx), do: {:x, :x}
@@ -3781,7 +3833,10 @@ defmodule Preme.Templates.Slots do
     do: {:and, [{:type, :creature}, {:keyword, :flying}]}
 
   def sample_value(:next_spell_cascade_filter, _idx), do: {:and, [:spell, {:type, :creature}]}
-  def sample_value(:choose_own_permanent, _idx), do: {:and, [:permanent, {:type, :land}]}
+
+  def sample_value(:choose_own_permanent, _idx),
+    do: combine_pred_parts([:permanent | PermanentNouns.fetch!("land")])
+
   def sample_value(:choose_hand_card, _idx), do: {:and, [:card, {:type, :land}]}
   def sample_value(:choose_hand_cards_plural, _idx), do: {:and, [:card, {:type, :creature}]}
   def sample_value(:combat_creature_filter, _idx), do: {:and, [:permanent, {:type, :creature}]}
@@ -3810,7 +3865,7 @@ defmodule Preme.Templates.Slots do
        {:and, [:permanent, {:supertype, :legendary}, {:type, :creature}, {:controller, :you}]}}
 
   def sample_value(:copy_permanent_filter, _idx),
-    do: {:and, [:permanent, {:type, :creature}]}
+    do: Map.fetch!(@copy_permanent_filter_map, "any creature on the battlefield")
 
   # --- Regex fragment generation ---
 
@@ -3938,9 +3993,13 @@ defmodule Preme.Templates.Slots do
   defp slot_regex_fragment(:permanent_trigger_filter, slot_ctx) do
     kw_frag = slot_regex_fragment(:keyword, slot_ctx)
 
-    "(?:\\{SELF\\} or another creature you control|\\{SELF\\} or another (?:nontoken )?(?:Time Lord|[A-Z][A-Za-z'’-]*) you control|(?:another|an|a) nontoken (?:Time Lord|[A-Z][A-Za-z'’-]*) you control|(?:another|a) creature you control with power (?:0|[1-9][0-9]*) or (?:greater|less)|(?:another|a) creature you control with " <>
+    "(?:\\{SELF\\} or another (?:nontoken )?(?:Time Lord|[A-Z][A-Za-z'’-]*) you control|(?:another|an|a) nontoken (?:Time Lord|[A-Z][A-Za-z'’-]*) you control|(?:another|a) creature you control with power (?:0|[1-9][0-9]*) or (?:greater|less)|(?:another|a) creature you control with " <>
       kw_frag <>
-      "|a (?:white|blue|black|red|green) creature you control|a creature an opponent controls|another nontoken creature|(?:another|an|a) (?:nontoken(?:, (?=non-)| ))?(?:non-(?:Time Lord|[A-Z][A-Za-z'’-]*) )?(?:artifact|creature|enchantment|land|planeswalker|permanent) you control|(?:another|an|a) (?:Time Lord|[A-Z][A-Za-z'’-]*) you control)"
+      "|a (?:white|blue|black|red|green) creature you control|(?:another|an|a) (?:nontoken(?:, (?=non-)| ))?(?:non-(?:Time Lord|[A-Z][A-Za-z'’-]*) )?(?:" <>
+      @permanent_trigger_noun_frag <>
+      ") you control|" <>
+      closed_regex_alternation(@permanent_trigger_literal_map) <>
+      "|(?:another|an|a) (?:Time Lord|[A-Z][A-Za-z'’-]*) you control)"
   end
 
   defp slot_regex_fragment(type, _subs) when type in unquote(@condition_types) do
@@ -4123,7 +4182,9 @@ defmodule Preme.Templates.Slots do
   end
 
   defp slot_regex_fragment(:copy_permanent_filter, _subs) do
-    "(?:a creature you control with power (?:[a-z]+|[1-9][0-9]*) or greater|an artifact or creature you control|any artifact or creature on the battlefield|any artifact or enchantment on the battlefield|any nonland permanent on the battlefield|a creature an opponent controls|a creature you control|an enchantment you control|any creature on the battlefield|any artifact on the battlefield|any enchantment on the battlefield|any land on the battlefield|any (?:Time Lord|[A-Z][A-Za-z'’-]*) creature on the battlefield|any (?:Time Lord|[A-Z][A-Za-z'’-]*) on the battlefield)"
+    "(?:a creature you control with power (?:[a-z]+|[1-9][0-9]*) or greater|" <>
+      closed_regex_alternation(@copy_permanent_filter_map) <>
+      "|any (?:Time Lord|[A-Z][A-Za-z'’-]*) creature on the battlefield|any (?:Time Lord|[A-Z][A-Za-z'’-]*) on the battlefield)"
   end
 
   defp slot_regex_fragment(:divide_targets, _subs) do
@@ -4201,7 +4262,7 @@ defmodule Preme.Templates.Slots do
         " or " <>
         c <> "|non" <> c <> "|" <> c <> "|nonland|basic|nonbasic|legendary|untapped|tapped) )?"
 
-    "(?i:(?:a|an|another) " <> mod <> "(?:land|creature|permanent|artifact|enchantment))"
+    "(?i:(?:a|an|another) " <> mod <> "(?:" <> @choose_own_permanent_noun_frag <> "))"
   end
 
   defp slot_regex_fragment(:choose_hand_card, _subs) do
@@ -4335,10 +4396,7 @@ defmodule Preme.Templates.Slots do
   end
 
   defp slot_regex_fragment(:sac_permanent_filter, _subs) do
-    @sac_permanent_filter_map
-    |> Map.keys()
-    |> Enum.sort_by(&(-String.length(&1)))
-    |> Enum.map_join("|", &Regex.escape/1)
+    closed_regex_alternation(@sac_permanent_filter_map)
   end
 
   defp slot_regex_fragment(:dynamic_pt_mod, _subs) do
@@ -5983,42 +6041,17 @@ defmodule Preme.Templates.Slots do
     end
   end
 
-  defp parse_copy_permanent_filter("any creature on the battlefield", _raw),
-    do: {:ok, {:and, [:permanent, {:type, :creature}]}}
-
-  defp parse_copy_permanent_filter("a creature you control", _raw),
-    do: {:ok, {:and, [:permanent, {:type, :creature}, {:controller, :you}]}}
-
-  defp parse_copy_permanent_filter("a creature an opponent controls", _raw),
-    do: {:ok, {:and, [:permanent, {:type, :creature}, {:controller, :opponent}]}}
-
-  defp parse_copy_permanent_filter("an artifact or creature you control", _raw),
-    do:
-      {:ok,
-       {:and, [:permanent, {:or, [{:type, :artifact}, {:type, :creature}]}, {:controller, :you}]}}
-
-  defp parse_copy_permanent_filter("any artifact or creature on the battlefield", _raw),
-    do: {:ok, {:and, [:permanent, {:or, [{:type, :artifact}, {:type, :creature}]}]}}
-
-  defp parse_copy_permanent_filter("any artifact on the battlefield", _raw),
-    do: {:ok, {:and, [:permanent, {:type, :artifact}]}}
-
-  defp parse_copy_permanent_filter("any enchantment on the battlefield", _raw),
-    do: {:ok, {:and, [:permanent, {:type, :enchantment}]}}
-
-  defp parse_copy_permanent_filter("an enchantment you control", _raw),
-    do: {:ok, {:and, [:permanent, {:type, :enchantment}, {:controller, :you}]}}
-
-  defp parse_copy_permanent_filter("any artifact or enchantment on the battlefield", _raw),
-    do: {:ok, {:and, [:permanent, {:or, [{:type, :artifact}, {:type, :enchantment}]}]}}
-
-  defp parse_copy_permanent_filter("any land on the battlefield", _raw),
-    do: {:ok, {:and, [:permanent, {:type, :land}]}}
-
-  defp parse_copy_permanent_filter("any nonland permanent on the battlefield", _raw),
-    do: {:ok, {:and, [:permanent, {:not, {:type, :land}}]}}
-
   defp parse_copy_permanent_filter(trimmed, raw) do
+    case Map.fetch(@copy_permanent_filter_map, trimmed) do
+      {:ok, pred} ->
+        {:ok, pred}
+
+      :error ->
+        parse_copy_permanent_filter_dynamic(trimmed, raw)
+    end
+  end
+
+  defp parse_copy_permanent_filter_dynamic(trimmed, raw) do
     cond do
       match =
           Regex.run(
@@ -6030,7 +6063,9 @@ defmodule Preme.Templates.Slots do
         with {:ok, n} <- parse_value(:pos_number, n_raw, %{}) do
           {:ok,
            {:and,
-            [:permanent, {:type, :creature}, {:controller, :you}, {:stat_cmp, :power, :gte, n}]}}
+            [:permanent] ++
+              PermanentNouns.fetch!("creature") ++
+              [{:controller, :you}, {:stat_cmp, :power, :gte, n}]}}
         end
 
       match =
@@ -6041,7 +6076,7 @@ defmodule Preme.Templates.Slots do
         [_, st] = match
 
         if CreatureTypes.member?(st) do
-          {:ok, {:and, [:permanent, {:type, :creature}, {:subtype, st}]}}
+          {:ok, {:and, [:permanent] ++ PermanentNouns.fetch!("creature") ++ [{:subtype, st}]}}
         else
           {:error, {:invalid_copy_permanent_filter, raw}}
         end

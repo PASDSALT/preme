@@ -49,6 +49,7 @@ defmodule Preme.Playtest.Runner do
           auto_passes: non_neg_integer(),
           auto_pays: non_neg_integer(),
           policy_decisions: non_neg_integer(),
+          preparation_counts: map(),
           prompt_retries: non_neg_integer(),
           unsure_legal_actions: non_neg_integer(),
           cards_cast: [String.t()],
@@ -80,6 +81,15 @@ defmodule Preme.Playtest.Runner do
     * `:policy_mod` / `:policy_ctx` — default `{module, ctx}` applied to every
       player when `:policies` is not provided (default
       `Preme.Playtest.Policy.Heuristic` / `%{}`).
+    * `:prepare_prompt` — map of player IDs to trusted host functions taking
+      full state, player ID, projected prompt and that seat's context. Only
+      install trusted code. Return the original prompt optionally enriched
+      with public payment_bounds, disposition, forced_answer and reason.
+      A :decide result uses :none and nil. :engine_forced and
+      :strategic_shortcut require {:ok, answer} and an atom reason.
+      Invalid results stall before selection. Automatic steps bypass hooks.
+      policy_decisions counts callbacks, preparation_counts counts dispositions,
+      and decision_ref numbers both selected and preanswered decisions.
     * `:policies` — explicit `%{player_id => {policy_mod, policy_ctx}}` map.
     * `:check_invariants?` — run `Preme.Playtest.Invariants` checks during the
       game (default `true`).
@@ -143,6 +153,11 @@ defmodule Preme.Playtest.Runner do
       max_steps: max_steps,
       max_turns: max_turns,
       policies: policies,
+      prepare_prompt: Keyword.get(opts, :prepare_prompt, %{}),
+      preparation_counts: %{engine_forced: 0, strategic_shortcut: 0, decide: 0},
+      decision_ref: 0,
+      prompt_source: :policy,
+      prompt_exclusion: nil,
       card_store: store,
       engine_opts: engine_opts,
       check_invariants?: check_invariants?,
@@ -307,6 +322,7 @@ defmodule Preme.Playtest.Runner do
       acc = %{
         acc
         | policies: Map.put(acc.policies, pid, {pmod, next_pctx}),
+          decision_ref: acc.decision_ref + 1,
           policy_decisions: acc.policy_decisions + 1
       }
 
@@ -367,7 +383,7 @@ defmodule Preme.Playtest.Runner do
   # --- Payment and prompt handling ---
 
   defp handle_pay_mana(state, %Prompt{player_id: pid}, acc) do
-    opts = Keyword.put(acc.engine_opts, :decision_ref, acc.policy_decisions)
+    opts = Keyword.put(acc.engine_opts, :decision_ref, acc.decision_ref)
     {result, records, session} = Auto.payment(acc.session, state, opts)
     acc = %{acc | session: session, attempts: Enum.reverse(records, acc.attempts)}
     action = session.last.action
@@ -396,17 +412,57 @@ defmodule Preme.Playtest.Runner do
     recent = Map.get(acc.recent_events_by_player, pid, [])
 
     {pmod, pctx} = Map.fetch!(acc.policies, pid)
-    {answer, next_pctx} = pmod.answer_prompt(proj, proj_prompt, recent, pctx)
 
-    answer =
-      if pmod == Heuristic, do: affordable_entry_answer(state, prompt, answer), else: answer
+    case Preme.Playtest.Preparation.run(
+           acc.prepare_prompt,
+           state,
+           pid,
+           proj_prompt,
+           pctx,
+           acc.engine_opts[:manland_exclude_oid]
+         ) do
+      :error ->
+        finalize(state, :stalled, {:prompt_preparation_failed, pid, prompt.id}, acc)
 
-    acc = %{
-      acc
-      | policies: Map.put(acc.policies, pid, {pmod, next_pctx}),
-        policy_decisions: acc.policy_decisions + 1
-    }
+      {:ok, offer, mode, forced, oid} ->
+        counts =
+          if Map.has_key?(acc.prepare_prompt, pid),
+            do: Map.update!(acc.preparation_counts, mode, &(&1 + 1)),
+            else: acc.preparation_counts
 
+        acc = %{
+          acc
+          | preparation_counts: counts,
+            decision_ref: acc.decision_ref + 1,
+            prompt_exclusion: oid
+        }
+
+        {answer, acc} =
+          case forced do
+            :none ->
+              {answer, next} = pmod.answer_prompt(proj, offer, recent, pctx)
+
+              answer =
+                if pmod == Heuristic,
+                  do: affordable_entry_answer(state, prompt, answer),
+                  else: answer
+
+              {answer,
+               %{
+                 acc
+                 | policies: Map.put(acc.policies, pid, {pmod, next}),
+                   policy_decisions: acc.policy_decisions + 1
+               }}
+
+            {:ok, answer} ->
+              {answer, %{acc | prompt_source: mode}}
+          end
+
+        apply_prompt_answer(state, prompt, proj, offer, answer, acc)
+    end
+  end
+
+  defp apply_prompt_answer(state, %{player_id: pid} = prompt, proj, proj_prompt, answer, acc) do
     # Route fixed optional-cost `true` answers to `:auto_pay_optional`, pass
     # explicit `:auto_pay_optional_x` tagged tuples straight to `Attempt`, and
     # keep explicit optional-X payment requests (`:auto_pay_optional_x`,
@@ -438,6 +494,9 @@ defmodule Preme.Playtest.Runner do
           (tagged_tuple?(answer, :auto_pay_x) or tagged_tuple?(answer, :pay_x)) ->
         action = {:respond, prompt.id, answer}
         handle_explicit_optional_x_attempt(state, pid, action, proj, acc, auto_pay?: false)
+
+      acc.prompt_source != :policy ->
+        try_prompt_answers(state, prompt, proj, [answer], acc)
 
       true ->
         fallback_candidates = build_fallback_answers(proj, proj_prompt, answer, acc)
@@ -633,10 +692,21 @@ defmodule Preme.Playtest.Runner do
     opts =
       Keyword.merge(acc.engine_opts,
         source: :auto_pay,
-        decision_ref: if(acc.policy_decisions > 0, do: acc.policy_decisions)
+        decision_ref: if(acc.decision_ref > 0, do: acc.decision_ref)
       )
       |> Keyword.merge(meta)
 
+    opts =
+      if acc.prompt_exclusion,
+        do: Keyword.put(opts, :manland_exclude_oid, acc.prompt_exclusion),
+        else: opts
+
+    opts =
+      if acc.prompt_source != :policy,
+        do: Keyword.put(opts, :source, acc.prompt_source),
+        else: opts
+
+    acc = %{acc | prompt_source: :policy, prompt_exclusion: nil}
     {result, entry, session} = Preme.Playtest.Session.run(acc.session, state, pid, action, opts)
     {result, %{acc | session: session, attempts: [entry | acc.attempts]}}
   end
@@ -1079,6 +1149,7 @@ defmodule Preme.Playtest.Runner do
       auto_passes: acc.auto_passes,
       auto_pays: acc.auto_pays,
       policy_decisions: acc.policy_decisions,
+      preparation_counts: acc.preparation_counts,
       prompt_retries: acc.prompt_retries,
       unsure_legal_actions: acc.unsure_legal_actions,
       cards_cast: acc.cards_cast |> MapSet.to_list() |> Enum.sort(),

@@ -39,6 +39,7 @@ defmodule Preme.LegalActions do
   alias Preme.GameState
   alias Preme.IR.Op
   alias Preme.Layers
+  alias Preme.LegalActions.ChoiceBounds
   alias Preme.ManaCost
   alias Preme.ManaPool
   alias Preme.PaymentPlanner
@@ -120,7 +121,9 @@ defmodule Preme.LegalActions do
       unsure_actions: [],
       remaining: @answer_budget,
       payment_attempts: 0,
-      cancel_target: nil
+      cancel_target: nil,
+      sources: :all_sources,
+      handle_opts: []
     }
   end
 
@@ -327,6 +330,195 @@ defmodule Preme.LegalActions do
     * `:unreachable` — every explored continuation failed or cancelled.
   """
   @type reachability_result :: :reachable | {:unknown, term()} | :unreachable
+
+  @typedoc """
+  Provenance of the sound upper bound in `t:choice_bounds/0`:
+
+    * `:prompt_bound` — closed by an explicit finite integer `prompt.options[:max]`.
+    * `:payment_bound` — closed by a sound engine payment/capacity proof showing no
+      higher integer can be paid under the requested `:sources` policy.
+    * `:unproven` — no sound upper bound could be proven (`upper_bound: nil`);
+      higher values above `examined_max` may still be legal.
+  """
+  @type upper_bound_proof :: :prompt_bound | :payment_bound | :unproven
+
+  @typedoc """
+  Failure reasons returned by `choice_bounds/3` when the query cannot run against
+  the supplied state, actor, active prompt, or bounds options.
+  """
+  @type choice_bounds_error ::
+          :game_finished
+          | {:unknown_player, Player.id()}
+          | :player_lost
+          | :no_pending_prompt
+          | :wrong_prompt_player
+          | :prompt_id_mismatch
+          | :invalid_prompt_id
+          | :unsupported_prompt_kind
+          | :invalid_options
+          | {:unknown_option, atom()}
+          | :invalid_bounds
+          | :invalid_source_policy
+          | :invalid_budget
+
+  @typedoc """
+  Plain-data bounded reachability summary returned by `choice_bounds/3` for an
+  active `:choose_x` or `:choose_squad` prompt before payment.
+
+  Contains strictly plain data (no `%Preme.GameState{}`, `%Preme.Prompt{}`,
+  continuations, or hidden object identities).
+
+  ## Key distinctions
+
+    * `highest_witnessed` is the highest value constructively verified `:reachable`
+      within `examined_min..examined_max` (`nil` when none were witnessed). It is
+      **not** an exact maximum unless `exact_max?` is `true`.
+    * `exact_max` (`exact_max?: true`) is set only when `highest_witnessed` is
+      non-nil, `unexamined_above?` is `false`, and no value above
+      `highest_witnessed` has an `{:unknown, reason}` verdict.
+    * `proven_unique?` (`unique_value`) is `true` only when `complete?` is `true`
+      (`unknown_values == []`, `not unexamined_below?`, and `not unexamined_above?`)
+      and `reachable_values` contains exactly one value.
+    * `proven_impossible?` is `true` only when `complete?` is `true` and
+      `reachable_values == []`, distinguishing an empty partial search
+      (`reachable_values == []`, `unexamined_above?: true`, `proven_impossible?: false`)
+      from proven impossibility.
+    * `upper_bound` (`upper_bound_proof`) is a sound ceiling such that no integer
+      greater than `upper_bound` can reach `:commit` under `:sources` (it may exceed
+      `exact_max` when colors, spending restrictions, or target predicates exclude
+      intermediate values, and may be `-1` when even `0` cannot be paid).
+  """
+  @type choice_bounds :: %{
+          prompt_id: pos_integer(),
+          kind: :choose_x | :choose_squad,
+          stage: :commit,
+          sources: PaymentPlanner.source_policy(),
+          prompt_min: non_neg_integer(),
+          prompt_max: non_neg_integer() | nil,
+          window_min: non_neg_integer(),
+          window_max: non_neg_integer() | nil,
+          examined_min: non_neg_integer() | nil,
+          examined_max: non_neg_integer() | nil,
+          verdicts: %{optional(non_neg_integer()) => reachability_result()},
+          reachable_values: [non_neg_integer()],
+          unreachable_values: [non_neg_integer()],
+          unknown_values: [non_neg_integer()],
+          unknown_reasons: [term()],
+          upper_bound: integer() | nil,
+          upper_bound_proof: upper_bound_proof(),
+          highest_witnessed: non_neg_integer() | nil,
+          exact_max: non_neg_integer() | nil,
+          exact_max?: boolean(),
+          proven_unique?: boolean(),
+          unique_value: non_neg_integer() | nil,
+          proven_impossible?: boolean(),
+          unexamined_below?: boolean(),
+          unexamined_above?: boolean(),
+          complete?: boolean(),
+          budget_exhausted?: boolean(),
+          work_used: non_neg_integer()
+        }
+
+  @doc """
+  Computes bounded three-valued `:commit` reachability for the active `:choose_x`
+  or `:choose_squad` prompt owned by `player_id` in `state` before payment opens.
+
+  Drives real engine transitions (`Preme.Engine.handle_action/4`) and payment
+  planning (`Preme.PaymentPlanner`) for each candidate integer in the examined
+  window, reusing mana-source probes across candidate values without mutating
+  `state` or returning raw game state or private information.
+
+  ## Certified stage and source policy
+
+    * **Stage:** always certifies `:commit` reachability (through targeting,
+      hybrid selection, mana payment under `:sources`, and non-mana costs to
+      commit or handoff to an enclosing prompt).
+    * **`:sources`** (`t:Preme.PaymentPlanner.source_policy/0`, default
+      `:all_sources`):
+      * `:all_sources` — full rules-legal reachability using floating mana, any
+        controlled mana ability, and convoke/improvise/delve helpers.
+      * `:auto` — floating mana plus side-effect-free battlefield `[:tap]` mana
+        abilities eligible for automatic payment (no painlands, sacrifices, or
+        helper payments).
+      * `:lands_only` — subset of `:auto` restricted to lands (still includes
+        floating mana already in the pool).
+
+  ## Bounds and work options
+
+    * `:min` — inclusive lower bound of the search window (integer `>= prompt_min`;
+      defaults to `prompt.options[:min] || 0`). Setting `:min > prompt_min` leaves
+      lower values unexamined (`unexamined_below?: true` unless proven impossible).
+    * `:max` — inclusive upper bound of the search window (clamped down to
+      `prompt.options[:max]` when finite; defaults to `window_min + 12` for
+      `:choose_x` and `window_min + 8` for `:choose_squad`).
+    * `:prompt_id` — optional active prompt ID assertion (`{:error, :prompt_id_mismatch}`
+      on mismatch).
+    * `:budget` — positive integer cap on total engine transition and payment-search
+      work across the query (default `1024`, with a per-value cap of `96`).
+    * `:card_store` / `:valid_card_names` — optional card-name validation options
+      forwarded to `Preme.Engine.handle_action/4`.
+
+  ## Range closure soundness
+
+  A range above `examined_max` is closed (`unexamined_above?: false`) **only**
+  when an explicit finite prompt bound (`:prompt_bound`) or a sound engine
+  payment-capacity proof (`:payment_bound`) rules out every higher integer. A
+  failed next value (such as an unreachable `13` when `2` and `14` are legal) or
+  a projected mana-source estimate never closes a range. Unsupported continuations,
+  dynamic `X` reductions, and unresolved/optional mana sources preserve
+  uncertainty (`upper_bound_proof: :unproven`, `unexamined_above?: true`).
+
+  ## Failure reasons
+
+  Returns `{:error, reason}` (`t:choice_bounds_error/0`) when `state` is finished
+  (`:game_finished`), `player_id` is unknown (`{:unknown_player, player_id}`) or has lost
+  (`:player_lost`), no prompt is pending (`:no_pending_prompt`), another player
+  owns the prompt (`:wrong_prompt_player`), `:prompt_id` does not match
+  (`:prompt_id_mismatch`) or is malformed (`:invalid_prompt_id`), the prompt is
+  not `:choose_x` or `:choose_squad` (`:unsupported_prompt_kind`), or options /
+  bounds / source policy / budget are invalid.
+  """
+  @spec choice_bounds(GameState.t(), Player.id(), keyword()) ::
+          {:ok, choice_bounds()} | {:error, choice_bounds_error()}
+  def choice_bounds(%GameState{} = state, player_id, opts \\ []) do
+    ChoiceBounds.query(state, player_id, opts)
+  end
+
+  # Internal bridge used by `Preme.LegalActions.ChoiceBounds` to evaluate a single
+  # candidate prompt transition with caller-specified `sources`, shared `probes`,
+  # and a bounded work budget.
+  @doc false
+  def probe_choice_transition(
+        result,
+        player_id,
+        outer_id,
+        cancel_target,
+        sources,
+        probes,
+        budget,
+        handle_opts \\ []
+      ) do
+    acc =
+      Map.merge(init_acc(), %{
+        probes: probes,
+        remaining: budget,
+        stage: :commit,
+        cancel_target: cancel_target,
+        sources: sources,
+        handle_opts: handle_opts
+      })
+
+    {answer, next} = drive_to_commit(result, player_id, outer_id, 0, acc)
+
+    verdict =
+      case answer do
+        {:yes, _} -> :reachable
+        {:unknown, reason} -> {:unknown, reason}
+        {:no, _, _} -> :unreachable
+      end
+
+    {verdict, next.probes, max(budget - next.remaining, 0)}
+  end
 
   @doc """
   Tests whether an in-progress engine transition `result` for `player_id` can
@@ -593,7 +785,7 @@ defmodule Preme.LegalActions do
         {:halt, {{:unknown, :budget}, prev}}
 
       ans, {prior, prev} ->
-        result = Engine.handle_action(state, pid, {:respond, ans})
+        result = Engine.handle_action(state, pid, {:respond, ans}, prev.handle_opts)
 
         {answer, next} =
           drive_to_commit(result, pid, outer_id, depth, %{prev | remaining: prev.remaining - 1})
@@ -624,7 +816,7 @@ defmodule Preme.LegalActions do
     end
 
     opts = [
-      sources: :all_sources,
+      sources: acc.sources,
       probes: acc.probes,
       snapshot: snapshot,
       mode: :witness,

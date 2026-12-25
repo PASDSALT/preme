@@ -117,13 +117,22 @@ supplied digest. Treat ETF bundles as trusted private inputs.
     probes live battlefield sources directly and `feasibility/3` / `plan/3`
     accept `x_value: x`.
   * Before payment (at `:choose_x` or `:choose_squad`, where
-    `allow_mana_abilities?: false`), `PaymentPlanner.max_payable_x/4` is exact
-    for pool-only states and returns `{:error, {:unsure, :set_aside_sources}}`
-    when unprobed battlefield sources exist. Drivers holding `GameState` can
-    verify candidate `X` or squad answers through
-    `Engine.handle_action(state, pid, {:respond, n}) |> LegalActions.reachability(pid, :commit)`
-    (`:reachable | {:unknown, reason} | :unreachable`), then pay or cancel at
-    `:pay_mana`.
+    `allow_mana_abilities?: false`), use `LegalActions.choice_bounds/3`
+    (`{:ok, bounds} | {:error, reason}`) for one bounded `:commit` reachability
+    query over the active prompt. It validates actor, prompt kind, optional
+    `:prompt_id`, `:sources` (`:all_sources` default, `:auto`, or `:lands_only`),
+    window bounds (`:min`, `:max`), and total work `:budget`, reuses engine
+    transitions and payment-planner probes, and returns strictly plain data
+    separating per-value verdicts (`:reachable | :unreachable | {:unknown, reason}`),
+    `highest_witnessed`, `exact_max` (`exact_max?`), `proven_unique?`
+    (`unique_value`), `proven_impossible?`, and sound range closure
+    (`upper_bound`, `upper_bound_proof`, `unexamined_above?`). Only an explicit
+    prompt bound (`:prompt_bound`) or a sound engine payment-capacity proof
+    (`:payment_bound`) closes a range above `examined_max`; a failed next value
+    or projected mana estimate never does. Single-candidate probing remains
+    available via
+    `Engine.handle_action(state, pid, {:respond, n}) |> LegalActions.reachability(pid, :commit)`,
+    and `PaymentPlanner.max_payable_x/4` remains exact for pool-only states.
 * `Playtest.StateFormatter.describe_legal_action/2` renders offered faces,
   `:as` choices, `:with` sources, casting methods and `:turn_face_up` methods
   using only the viewer's projection (keeping private face names hidden from

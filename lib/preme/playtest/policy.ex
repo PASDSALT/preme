@@ -18,6 +18,10 @@ defmodule Preme.Playtest.Policy do
   """
   @type ctx :: map()
 
+  @doc "Receives each player-filtered event batch before the recent history is trimmed."
+  @callback observe_events(term(), [map()], ctx()) :: :ok
+  @optional_callbacks observe_events: 3
+
   @doc """
   Chooses one action from `legal_actions` when the player holds priority.
 

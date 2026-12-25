@@ -1404,6 +1404,301 @@ defmodule Preme.OptionalXPaymentP13Test do
                )
              )
     end
+
+    test "Runner stops fail-closed on rejected explicit optional-X payments without implicit decline and reproduces via v4 bundle",
+         %{tmp_dir: dir} do
+      defmodule ConfiguredOptionalXPolicy do
+        @behaviour Preme.Playtest.Policy
+        alias Preme.Playtest.Policy.Heuristic
+
+        @impl true
+        def choose_action(proj, legal, recent, ctx),
+          do: Heuristic.choose_action(proj, legal, recent, ctx)
+
+        @impl true
+        def answer_prompt(
+              _proj,
+              %{kind: :pay_optional_cost, choice_spec: {:optional_amount, _}},
+              _recent,
+              %{reply: reply} = ctx
+            ) do
+          {reply, ctx}
+        end
+
+        def answer_prompt(proj, prompt, recent, ctx),
+          do: Heuristic.answer_prompt(proj, prompt, recent, ctx)
+      end
+
+      tomb = synthetic_tomb()
+      plains = basic_land("Plains", "Plains")
+      spell = optional_x_draw_sorcery()
+      filler = filler_card()
+      store = CardStore.new([tomb, plains, spell, filler])
+      digest = CardStore.snapshot_digest(store)
+
+      decks = %{
+        alice: List.duplicate(tomb, 4) ++ List.duplicate(spell, 3) ++ List.duplicate(filler, 3),
+        bob: List.duplicate(plains, 4) ++ List.duplicate(filler, 4)
+      }
+
+      # 1. Safe :auto on Synthetic Tomb, unsupported policy, malformed tagged tuples, and Engine
+      #    explicit optional-X forms must all stall immediately without falling back to `false`.
+      rejected_cases = [
+        {"auto_on_tomb", {:auto_pay_optional_x, 2, :auto}, {:auto_pay_optional_x, 2, :auto},
+         :insufficient_mana},
+        {"invalid_policy", {:auto_pay_optional_x, 2, :bogus}, {:auto_pay_optional_x, 2, :bogus},
+         :invalid_source_policy},
+        {"malformed_2_tuple", {:auto_pay_optional_x, 2}, {:auto_pay_optional_x, 2},
+         :invalid_optional_x_action},
+        {"malformed_1_tuple", {:auto_pay_optional_x}, {:auto_pay_optional_x},
+         :invalid_optional_x_action},
+        {"malformed_negative_x", {:auto_pay_optional_x, -1, :all_sources},
+         {:auto_pay_optional_x, -1, :all_sources}, :invalid_x_value},
+        {"engine_auto_x_on_tomb", {:auto_pay_x, 2, :auto}, :respond, :insufficient_mana},
+        {"engine_auto_x_all_sources", {:auto_pay_x, 2, :all_sources}, :respond,
+         :invalid_optional_cost_response},
+        {"engine_pay_x_empty_pool", {:pay_x, 2}, :respond, :insufficient_mana}
+      ]
+
+      for {label, reply, expected_action_kind, expected_reason} <- rejected_cases do
+        res =
+          Runner.play_game(%{store: store}, decks,
+            turn_order: [:alice, :bob],
+            seed: 41,
+            max_steps: 100,
+            policies: %{
+              alice: {ConfiguredOptionalXPolicy, %{reply: reply}},
+              bob: {Heuristic, %{}}
+            }
+          )
+
+        failed = List.last(res.attempts)
+
+        expected_action =
+          if expected_action_kind == :respond,
+            do: {:respond, failed.prompt_id, reply},
+            else: expected_action_kind
+
+        assert res.status == :stalled
+        assert res.outcome == {:optional_x_payment_rejected, expected_action, expected_reason}
+        assert res.prompt_retries == 0
+        assert res.auto_pays == 0
+
+        assert failed.action == expected_action
+        assert failed.source == :policy
+        assert failed.decision_ref == res.policy_decisions
+        assert failed.prompt_kind == :pay_optional_cost
+        assert is_integer(failed.prompt_id)
+        assert failed.step_before == res.steps
+        assert failed.step_after == res.steps
+        assert failed.outcome == {:error, expected_reason}
+        assert Reproducer.classify_finding(failed) == :policy_mistake
+
+        # No synthetic decline or follow-up attempt was emitted after the rejected payment.
+        refute Enum.any?(
+                 res.attempts,
+                 &(&1.prompt_kind == :pay_optional_cost and
+                     &1.attempt_index > failed.attempt_index)
+               )
+
+        refute Enum.any?(res.action_log, &(&1 == {:alice, expected_action}))
+
+        # v4 bundle reproduces the stalled rejection and preserves the original open prompt and state.
+        case_dir = Path.join(dir, label)
+        bundle_path = Reproducer.save_bundle(case_dir, decks, res, %{card_store_digest: digest})
+        assert {:clean, steps} = Reproducer.verify_bundle(bundle_path, store)
+        assert steps == res.steps
+
+        {replayed_state, _sess, replayed_recs, _evs} = replay_decoded_bundle(bundle_path, store)
+        assert List.last(replayed_recs).outcome == {:error, expected_reason}
+
+        assert %Prompt{kind: :pay_optional_cost, player_id: :alice} =
+                 replayed_state.pending_prompt
+
+        assert replayed_state.pending_prompt.id == failed.prompt_id
+        assert replayed_state.pending_prompt.options.has_x? == true
+        assert replayed_state.players.alice.life == 20
+
+        assert Enum.all?(
+                 replayed_state.zones.battlefield,
+                 &(not replayed_state.objects[&1].tapped?)
+               )
+
+        # On the :auto case, verify tampering the failed attempt to :all_sources is caught as diverged.
+        if label == "auto_on_tomb" do
+          bundle = bundle_path |> File.read!() |> :erlang.binary_to_term()
+
+          widened = %{
+            bundle
+            | attempts:
+                List.update_at(bundle.attempts, -1, fn rec ->
+                  %{rec | action: {:auto_pay_optional_x, 2, :all_sources}}
+                end)
+          }
+
+          tampered_path = Path.join(case_dir, "widened.etf")
+          File.write!(tampered_path, :erlang.term_to_binary(widened))
+
+          assert {:error, {:diverged, _, _, :ok}} = Reproducer.verify_bundle(tampered_path, store)
+        end
+      end
+
+      # 2. Unknown feasibility (bounded planner search cutoff on Loop Fountain at X = 200) fails
+      #    closed in Runner without declining and reproduces cleanly via v4 Reproducer.
+      loop_fountain =
+        card("Loop Fountain",
+          types: [:land],
+          abilities: [
+            %{
+              id: {:line, 1},
+              line: 1,
+              kind: :activated,
+              mana_ability?: true,
+              source_zones: [:battlefield],
+              cost: [{:pay_life, 1}],
+              effect: {:seq, [{:add_mana, :W, 1}, {:change_life, :gain, :controller, 1}]},
+              text: "Pay 1 life: Add {W}. You gain 1 life."
+            }
+          ]
+        )
+
+      dark_filler = card("Dark Relic", types: [:artifact], mana_cost: %{B: 9})
+      unsure_store = CardStore.new([loop_fountain, plains, spell, dark_filler])
+      unsure_digest = CardStore.snapshot_digest(unsure_store)
+
+      unsure_decks = %{
+        alice:
+          List.duplicate(loop_fountain, 4) ++
+            List.duplicate(spell, 3) ++
+            List.duplicate(dark_filler, 3),
+        bob: List.duplicate(plains, 4) ++ List.duplicate(dark_filler, 4)
+      }
+
+      unsure_res =
+        Runner.play_game(%{store: unsure_store}, unsure_decks,
+          turn_order: [:alice, :bob],
+          seed: 41,
+          max_steps: 100,
+          policies: %{
+            alice:
+              {ConfiguredOptionalXPolicy, %{reply: {:auto_pay_optional_x, 200, :all_sources}}},
+            bob: {Heuristic, %{}}
+          }
+        )
+
+      unsure_failed = List.last(unsure_res.attempts)
+      assert unsure_res.status == :stalled
+
+      assert unsure_res.outcome ==
+               {:optional_x_payment_rejected, {:auto_pay_optional_x, 200, :all_sources},
+                {:unsure, :set_aside_sources}}
+
+      assert unsure_res.prompt_retries == 0
+      assert unsure_res.auto_pays == 0
+      assert unsure_failed.source == :policy
+      assert unsure_failed.decision_ref == unsure_res.policy_decisions
+      assert unsure_failed.prompt_kind == :pay_optional_cost
+      assert unsure_failed.outcome == {:error, {:unsure, :set_aside_sources}}
+
+      unsure_dir = Path.join(dir, "unsure_repl")
+
+      unsure_path =
+        Reproducer.save_bundle(unsure_dir, unsure_decks, unsure_res, %{
+          card_store_digest: unsure_digest
+        })
+
+      assert {:clean, steps} = Reproducer.verify_bundle(unsure_path, unsure_store)
+      assert steps == unsure_res.steps
+
+      {unsure_state, _, _, _} = replay_decoded_bundle(unsure_path, unsure_store)
+      assert %Prompt{kind: :pay_optional_cost, id: id} = unsure_state.pending_prompt
+      assert id == unsure_failed.prompt_id
+      assert unsure_state.players.alice.life == 20
+      assert Enum.all?(unsure_state.zones.battlefield, &(not unsure_state.objects[&1].tapped?))
+
+      # 3. Explicit :decline and fixed-cost optional `true` (:auto_pay_optional) remain intact in Runner.
+      decline_res =
+        Runner.play_game(%{store: store}, decks,
+          turn_order: [:alice, :bob],
+          seed: 41,
+          max_steps: 60,
+          policies: %{
+            alice: {ConfiguredOptionalXPolicy, %{reply: :decline}},
+            bob: {Heuristic, %{}}
+          }
+        )
+
+      assert Enum.any?(
+               decline_res.attempts,
+               &match?(
+                 %{
+                   prompt_kind: :pay_optional_cost,
+                   source: :policy,
+                   action: {:respond, _, :decline},
+                   outcome: :ok
+                 },
+                 &1
+               )
+             )
+
+      assert decline_res.prompt_retries == 0
+
+      dec_path =
+        Reproducer.save_bundle(Path.join(dir, "explicit_decline"), decks, decline_res, %{
+          card_store_digest: digest
+        })
+
+      assert {:clean, _} = Reproducer.verify_bundle(dec_path, store)
+
+      defmodule FixedPayPolicy do
+        @behaviour Preme.Playtest.Policy
+        alias Preme.Playtest.Policy.Heuristic
+
+        @impl true
+        def choose_action(proj, legal, recent, ctx),
+          do: Heuristic.choose_action(proj, legal, recent, ctx)
+
+        @impl true
+        def answer_prompt(
+              _proj,
+              %{kind: :pay_optional_cost, choice_spec: {:boolean, _}},
+              _recent,
+              ctx
+            ),
+            do: {true, ctx}
+
+        def answer_prompt(proj, prompt, recent, ctx),
+          do: Heuristic.answer_prompt(proj, prompt, recent, ctx)
+      end
+
+      fixed_spell = fixed_optional_sorcery()
+      fixed_store = CardStore.new([tomb, plains, fixed_spell, filler])
+
+      fixed_decks = %{
+        alice:
+          List.duplicate(tomb, 4) ++ List.duplicate(fixed_spell, 3) ++ List.duplicate(filler, 3),
+        bob: List.duplicate(plains, 4) ++ List.duplicate(filler, 4)
+      }
+
+      fixed_res =
+        Runner.play_game(%{store: fixed_store}, fixed_decks,
+          turn_order: [:alice, :bob],
+          seed: 41,
+          max_steps: 100,
+          policies: %{alice: {FixedPayPolicy, %{}}, bob: {Heuristic, %{}}}
+        )
+
+      assert fixed_res.status == :finished
+      assert fixed_res.outcome == {:win, :alice}
+      assert Enum.any?(fixed_res.action_log, &(&1 == {:alice, :auto_pay_optional}))
+
+      fixed_path =
+        Reproducer.save_bundle(Path.join(dir, "fixed_opt"), fixed_decks, fixed_res, %{
+          card_store_digest: CardStore.snapshot_digest(fixed_store)
+        })
+
+      assert {:clean, _} = Reproducer.verify_bundle(fixed_path, fixed_store)
+    end
   end
 
   # ============================================================================

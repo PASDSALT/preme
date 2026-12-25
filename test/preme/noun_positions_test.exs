@@ -98,4 +98,88 @@ defmodule Preme.NounPositionsTest do
     assert {:error, {:invalid_choose_hand_card, "a nonland permanent card"}} =
              NounPositions.parse(:choose_hand_card, "a nonland permanent card")
   end
+
+  test "permanent_trigger_filter keyword rule separates template fragment from direct lexical capture and avoids per-dictionary regex caching" do
+    # 1. Extra space after "with" is accepted by direct & traced parsing (trimmed before lookup)
+    #    while refused by the finite template regex fragment.
+    rx =
+      Regex.compile!(
+        "\\A" <>
+          NounPositions.regex_fragment(:permanent_trigger_filter, %{
+            keyword_lookup: %{"flying" => :flying, "first strike" => :first_strike}
+          }) <> "\\z",
+        "su"
+      )
+
+    for {kw_text, kw_atom, trace_id} <- [
+          {"flying", :flying, "keyword:flying"},
+          {"first strike", :first_strike, "keyword:first_strike"}
+        ] do
+      double_space = "a creature you control with  " <> kw_text
+      refute Regex.match?(rx, double_space)
+
+      expected_ir =
+        {:predicate,
+         {:and, [:permanent, {:type, :creature}, {:controller, :you}, {:keyword, kw_atom}]}}
+
+      ctx = %{keyword_lookup: %{kw_text => kw_atom}}
+
+      assert {:ok, ^expected_ir} =
+               NounPositions.parse(:permanent_trigger_filter, double_space, ctx)
+
+      assert {:ok, ^expected_ir, %{subject_ids: [], nested_ids: [^trace_id], breakdowns: []}} =
+               NounPositions.parse_with_trace(:permanent_trigger_filter, double_space, ctx)
+    end
+
+    # 2. Synthetic hyphenated keyword context is captured by template fragment but refused
+    #    by direct & traced parsing's ASCII-letter/space lexical capture.
+    synth_ctx = %{keyword_lookup: %{"trial-ward" => :trial_ward}}
+    synth_phrase = "a creature you control with trial-ward"
+
+    synth_rx =
+      Regex.compile!(
+        "\\A" <> NounPositions.regex_fragment(:permanent_trigger_filter, synth_ctx) <> "\\z",
+        "su"
+      )
+
+    assert Regex.match?(synth_rx, synth_phrase)
+
+    assert {:error, {:invalid_permanent_trigger_filter, ^synth_phrase}} =
+             NounPositions.parse(:permanent_trigger_filter, synth_phrase, synth_ctx)
+
+    assert {:error, {:invalid_permanent_trigger_filter, ^synth_phrase}} =
+             NounPositions.parse_with_trace(:permanent_trigger_filter, synth_phrase, synth_ctx)
+
+    # 3. Direct parsing across distinct keyword dictionaries reuses one static compiled regex
+    #    without adding a persistent_term entry per dictionary.
+    _ =
+      NounPositions.parse(
+        :permanent_trigger_filter,
+        "a creature you control with flying",
+        %{keyword_lookup: %{"flying" => :flying}}
+      )
+
+    count_cached = fn ->
+      :persistent_term.get()
+      |> Enum.count(fn
+        {{NounPositions, :rx, _, _}, _} -> true
+        _ -> false
+      end)
+    end
+
+    before_count = count_cached.()
+
+    for idx <- 1..5 do
+      kw = "synthetic keyword #{idx}"
+
+      _ =
+        NounPositions.parse(
+          :permanent_trigger_filter,
+          "a creature you control with #{kw}",
+          %{keyword_lookup: %{kw => :"synth_#{idx}"}}
+        )
+    end
+
+    assert count_cached.() == before_count
+  end
 end

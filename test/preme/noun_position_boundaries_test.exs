@@ -715,6 +715,83 @@ defmodule Preme.NounPositionBoundariesTest do
                  slot_ctx
                )
     end
+
+    test "permanent_trigger_filter keyword rule preserves direct/traced lexical capture and template boundary suffixes",
+         %{library: lib, slot_ctx: slot_ctx, compiled_anchored: anchored} do
+      # Direction 1: Double space after "with" fails slot regex / template boundary,
+      # succeeds in direct parse_value & parse_value_with_trace with exact keyword trace ID.
+      for {kw, atom, trace_id} <- [
+            {"flying", :flying, "keyword:flying"},
+            {"first strike", :first_strike, "keyword:first_strike"}
+          ] do
+        phrase = "a creature you control with  " <> kw
+
+        expected_ir =
+          {:predicate,
+           {:and, [:permanent, {:type, :creature}, {:controller, :you}, {:keyword, atom}]}}
+
+        refute Regex.match?(anchored[:permanent_trigger_filter].regex, phrase)
+
+        assert {:ok, ^expected_ir} =
+                 Slots.parse_value(:permanent_trigger_filter, phrase, slot_ctx)
+
+        assert {:ok, ^expected_ir, %{subject_ids: [], nested_ids: [^trace_id], breakdowns: []}} =
+                 Slots.parse_value_with_trace(:permanent_trigger_filter, phrase, slot_ctx)
+
+        line = "Whenever #{phrase} enters, draw a card."
+        ab = %Normalizer.NormalizedAbility{line: 1, text: line, raw: line, bullets: nil}
+        assert [] = Matcher.all_matches(lib, ab, spell_card?: false)
+      end
+
+      # Direction 2: Synthetic hyphenated keyword in ctx.keywords captures in compiled template
+      # regex (preserving suffix) but is rejected by direct & traced parser's [A-Za-z ]+ capture.
+      synth_ctx = %{keywords: %{"trial-ward" => %{atom: :trial_ward}}}
+      synth_phrase = "a creature you control with trial-ward"
+
+      {:ok, synth_pref} =
+        Slots.compile_pattern(
+          "Whenever {filter:permanent_trigger_filter} enters, ",
+          synth_ctx,
+          false
+        )
+
+      assert [^synth_phrase, "draw a card."] =
+               Regex.run(
+                 synth_pref.regex,
+                 "Whenever #{synth_phrase} enters, draw a card.",
+                 capture: :all_but_first
+               )
+
+      assert {:error, {:invalid_permanent_trigger_filter, ^synth_phrase}} =
+               Slots.parse_value(:permanent_trigger_filter, synth_phrase, synth_ctx)
+
+      assert {:error, {:invalid_permanent_trigger_filter, ^synth_phrase}} =
+               Slots.parse_value_with_trace(:permanent_trigger_filter, synth_phrase, synth_ctx)
+
+      # Unchanged template capture, suffix, and keyword trace identity for valid multi-word keyword
+      enters_pref = Enum.find(lib.prefixes, &(&1.id == "trigger_permanent_enters"))
+      valid_line = "Whenever a creature you control with first strike enters, draw a card."
+
+      assert ["a creature you control with first strike", "draw a card."] =
+               Regex.run(enters_pref.compiled.regex, valid_line, capture: :all_but_first)
+
+      ab_valid = %Normalizer.NormalizedAbility{
+        line: 1,
+        text: valid_line,
+        raw: valid_line,
+        bullets: nil
+      }
+
+      assert [{ir, meta}] = Matcher.all_matches(lib, ab_valid, spell_card?: false)
+      assert meta.template_ids == ["trigger_permanent_enters", "draw_card_singular"]
+      assert meta.nested_template_ids == ["keyword:first_strike"]
+      assert "keyword:first_strike" in meta.line_template_ids[1]
+
+      assert ir.filter ==
+               {:predicate,
+                {:and,
+                 [:permanent, {:type, :creature}, {:controller, :you}, {:keyword, :first_strike}]}}
+    end
   end
 
   describe "5. Widening-capture counterexamples" do

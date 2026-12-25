@@ -618,7 +618,11 @@ defmodule Preme.Templates.NounPositions do
   end
 
   defp rule_pattern(:permanent_trigger_filter, :keyword_creature, ctx, c) do
-    kw_frag = effective_keyword_frag(ctx)
+    # Template boundaries (`c == false`) use the finite keyword alternation so
+    # surrounding literals stay strictly delimited; direct parsing (`c == true`)
+    # keeps its dictionary-independent ASCII-letter/space capture before
+    # trim/downcase lookup.
+    kw_frag = if c, do: "[A-Za-z ]+", else: effective_keyword_frag(ctx)
     cap("another|a", c) <> " creature you control with " <> cap(kw_frag, c)
   end
 

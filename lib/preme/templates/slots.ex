@@ -5337,10 +5337,7 @@ defmodule Preme.Templates.Slots do
   defp noun_position_regex_ctx(_type, _slot_ctx), do: %{}
 
   defp noun_position_ctx(:permanent_trigger_filter, slot_ctx) do
-    %{
-      keyword_frag: slot_regex_fragment(:keyword, slot_ctx),
-      keyword_lookup: keyword_lookup_map(slot_ctx)
-    }
+    %{keyword_lookup: keyword_lookup_map(slot_ctx)}
   end
 
   defp noun_position_ctx(:copy_permanent_filter, _slot_ctx),

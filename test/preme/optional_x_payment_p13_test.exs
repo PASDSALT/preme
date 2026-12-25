@@ -1460,12 +1460,18 @@ defmodule Preme.OptionalXPaymentP13Test do
         {"engine_pay_x_empty_pool", {:pay_x, 2}, :respond, :insufficient_mana}
       ]
 
-      for {label, reply, expected_action_kind, expected_reason} <- rejected_cases do
+      prepare = fn _, _, prompt, _ ->
+        %{prompt: prompt, disposition: :decide, forced_answer: :none, reason: nil}
+      end
+
+      for {label, reply, expected_action_kind, expected_reason} <- rejected_cases,
+          hooks <- [%{}, %{alice: prepare}] do
         res =
           Runner.play_game(%{store: store}, decks,
             turn_order: [:alice, :bob],
             seed: 41,
             max_steps: 100,
+            prepare_prompt: hooks,
             policies: %{
               alice: {ConfiguredOptionalXPolicy, %{reply: reply}},
               bob: {Heuristic, %{}}

@@ -84,6 +84,7 @@ defmodule Preme.RunnerObserverTest do
         auto_pay?: false,
         policy_mod: __MODULE__,
         policy_ctx: %{parent: self(), cancel: true},
+        prepare_prompt: %{a: &__MODULE__.prepare_prompt/4},
         max_steps: 100
       )
 
@@ -108,6 +109,72 @@ defmodule Preme.RunnerObserverTest do
       assert length(seen) > 12
       assert seen == Enum.flat_map(batches, &Map.fetch!(&1, viewer))
       if game.status == :finished, do: assert(Enum.any?(seen, &(&1.type == :player_lost)))
+    end
+  end
+
+  # Export alone must never grant access to the game.
+  def prepare_prompt(state, pid, prompt, ctx) do
+    send(ctx.parent, {:prepared, pid, state.pending_prompt.id, prompt.id})
+    %{prompt: prompt, disposition: :decide, forced_answer: :none, reason: nil}
+  end
+
+  test "only installed seats prepare, malformed or stale responses stall before callbacks" do
+    land = %CardDefinition{
+      oracle_id: "test",
+      name: "Lake",
+      layout: "normal",
+      types: [:land],
+      supertypes: [:basic],
+      subtypes: ["Island"],
+      supported?: true
+    }
+
+    cards = List.duplicate(land, 20)
+
+    play = fn hooks ->
+      Runner.play_game(%{store: CardStore.new([land])}, %{a: cards, b: cards},
+        max_steps: 20,
+        policy_mod: __MODULE__,
+        policy_ctx: %{parent: self()},
+        prepare_prompt: hooks
+      )
+    end
+
+    legacy = play.(%{})
+    refute_received {:prepared, _, _, _}
+    configured = play.(%{a: &__MODULE__.prepare_prompt/4})
+    assert configured.action_log == legacy.action_log
+    assert_received {:prepared, :a, id, id}
+    refute_received {:prepared, :b, _, _}
+    assert configured.preparation_counts.decide > 0
+
+    for bad <- [
+          fn p -> %{p | id: -1} end,
+          fn p -> %{p | kind: :wrong} end,
+          fn p -> Map.put(p, :player_id, :wrong) end,
+          fn _ -> raise "secret" end,
+          fn p -> Map.put(p, :payment_bounds, %{error: :failed}) end,
+          fn _ -> nil end
+        ] do
+      hook = fn _, _, p, _ ->
+        %{prompt: bad.(p), disposition: :decide, forced_answer: :none, reason: nil}
+      end
+
+      game = play.(%{a: hook, b: hook})
+      assert {:prompt_preparation_failed, _, _} = game.outcome
+      assert game.policy_decisions == 0
+    end
+
+    for mode <- [:engine_forced, :strategic_shortcut] do
+      hook = fn state, pid, prompt, ctx ->
+        {answer, _} = Heuristic.answer_prompt(Projection.for_player(state, pid), prompt, [], ctx)
+        %{prompt: prompt, disposition: mode, forced_answer: {:ok, answer}, reason: :fixture}
+      end
+
+      game = play.(%{a: hook, b: hook})
+      assert game.preparation_counts[mode] > 0
+      assert game.policy_decisions + game.preparation_counts[mode] == legacy.policy_decisions
+      assert Enum.count(game.attempts, &(&1.source == mode)) == game.preparation_counts[mode]
     end
   end
 end

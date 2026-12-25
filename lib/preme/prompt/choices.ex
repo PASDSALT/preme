@@ -12,6 +12,10 @@ defmodule Preme.Prompt.Choices do
   (never leaking unprojected hidden data), producing one of:
 
     * `{:boolean, %{true_value: true, false_value: false, default_decline: false}}`
+    * `{:optional_amount, %{decline_values: [false, :decline], default_decline: false, min: integer(), max: integer() | nil, zero_distinct_from_decline?: boolean(), mana_cost: map(), life_cost: non_neg_integer(), non_mana_payable?: boolean(), pay_formats: [:pay_x, :auto_pay_x], auto_policies: [:auto, :lands_only], attempt_action: :auto_pay_optional_x, attempt_policies: [:auto, :lands_only, :all_sources]}}`
+      — used for resolution-time `:pay_optional_cost` prompts with `has_x?: true`
+      (distinct from announcement-stage `{:integer_range, ...}` prompts such as
+      `:choose_x` and `:choose_squad`).
     * `{:integer_range, %{min: integer(), max: integer() | nil}}`
     * `{:one_of, [entry]}`
     * `{:subset, %{candidates: [entry], min: integer(), max: integer(), ordered?: boolean(), allow_repeat?: boolean()}}`
@@ -144,6 +148,24 @@ defmodule Preme.Prompt.Choices do
     choose_replacement: {:candidates, :replacement},
     choose_additional_cost: {:choices, :cost}
   }
+
+  defp spec(:pay_optional_cost, %{has_x?: true} = o) do
+    {:optional_amount,
+     %{
+       decline_values: [false, :decline],
+       default_decline: false,
+       min: o[:min] || 0,
+       max: o[:max],
+       zero_distinct_from_decline?: true,
+       mana_cost: o[:mana_cost] || %{},
+       life_cost: o[:life_cost] || 0,
+       non_mana_payable?: Map.get(o, :non_mana_payable?, true),
+       pay_formats: [:pay_x, :auto_pay_x],
+       auto_policies: [:auto, :lands_only],
+       attempt_action: :auto_pay_optional_x,
+       attempt_policies: [:auto, :lands_only, :all_sources]
+     }}
+  end
 
   defp spec(k, _) when k in [:confirm_may, :choose_buyback, :choose_kicker, :pay_optional_cost],
     do: {:boolean, %{true_value: true, false_value: false, default_decline: false}}

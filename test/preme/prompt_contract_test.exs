@@ -83,6 +83,27 @@ defmodule Preme.PromptContractTest do
               snapshot: ^snapshot
             }} =
              PaymentSpec.from_state(pending, :alice, x_value: 3, snapshot: snapshot)
+
+    assert PaymentSpec.from_state(pending, :alice,
+             x_value: 3,
+             prompt_id: p.id + 1,
+             require_optional_x?: true
+           ) == {:error, :prompt_id_mismatch}
+
+    assert PaymentSpec.from_state(pending, :alice,
+             x_value: -1,
+             require_optional_x?: true
+           ) == {:error, :invalid_x_value}
+
+    fixed_opt =
+      prompt(:pay_optional_cost, {VM, :handle_may_pay_branch, %{mana_cost: %{generic: 2}}}, %{
+        has_x?: false
+      })
+
+    assert PaymentSpec.from_state(%{state | pending_prompt: fixed_opt}, :alice,
+             x_value: 2,
+             require_optional_x?: true
+           ) == {:error, :not_optional_x_payment}
   end
 
   test "selection bounds include both endpoints and reject malformed, repeated or unknown IDs" do

@@ -407,27 +407,65 @@ defmodule Preme.Playtest.Runner do
         policy_decisions: acc.policy_decisions + 1
     }
 
-    # When the policy answers `true` to `:pay_optional_cost`, try
-    # `PaymentPlanner.auto_pay/3` first in case the optional cost requires mana.
-    if prompt.kind == :pay_optional_cost and answer == true do
-      {result, acc} = attempt(acc, state, pid, :auto_pay_optional)
+    # Route fixed optional-cost `true` answers to `:auto_pay_optional`, pass
+    # explicit `:auto_pay_optional_x` tagged tuples straight to `Attempt`, and
+    # keep explicit optional-X payment requests (`:auto_pay_optional_x`,
+    # `:auto_pay_x`, `:pay_x`) fail-closed without substituting another amount,
+    # widening source permissions, or falling back to an implicit decline.
+    cond do
+      prompt.kind == :pay_optional_cost and answer == true and
+          not Map.get(prompt.options, :has_x?, false) ->
+        {result, acc} = attempt(acc, state, pid, :auto_pay_optional)
 
-      case result do
-        {:ok, next_state, events} ->
-          acc = %{acc | auto_pays: acc.auto_pays + 1}
-          acc = post_transition(acc, state, next_state, events, pid, :auto_pay_optional, proj)
-          loop(next_state, acc)
+        case result do
+          {:ok, next_state, events} ->
+            acc = %{acc | auto_pays: acc.auto_pays + 1}
+            acc = post_transition(acc, state, next_state, events, pid, :auto_pay_optional, proj)
+            loop(next_state, acc)
 
-        {:error, _} ->
-          # Fall back to declining optional cost (or sending true if non-mana only)
-          try_prompt_answers(state, prompt, proj, [true, false], acc)
+          {:error, _} ->
+            # Fall back to declining optional cost (or sending true if non-mana only)
+            try_prompt_answers(state, prompt, proj, [true, false], acc)
 
-        {:crash, ex, stack} ->
-          crashed(acc, state, pid, :auto_pay_optional, ex, stack)
-      end
-    else
-      fallback_candidates = build_fallback_answers(proj, proj_prompt, answer, acc)
-      try_prompt_answers(state, prompt, proj, [answer | fallback_candidates], acc)
+          {:crash, ex, stack} ->
+            crashed(acc, state, pid, :auto_pay_optional, ex, stack)
+        end
+
+      tagged_tuple?(answer, :auto_pay_optional_x) ->
+        handle_explicit_optional_x_attempt(state, pid, answer, proj, acc, auto_pay?: true)
+
+      prompt.kind == :pay_optional_cost and
+          (tagged_tuple?(answer, :auto_pay_x) or tagged_tuple?(answer, :pay_x)) ->
+        action = {:respond, prompt.id, answer}
+        handle_explicit_optional_x_attempt(state, pid, action, proj, acc, auto_pay?: false)
+
+      true ->
+        fallback_candidates = build_fallback_answers(proj, proj_prompt, answer, acc)
+        try_prompt_answers(state, prompt, proj, [answer | fallback_candidates], acc)
+    end
+  end
+
+  defp tagged_tuple?(term, tag),
+    do: is_tuple(term) and tuple_size(term) >= 1 and elem(term, 0) == tag
+
+  defp handle_explicit_optional_x_attempt(state, pid, action, proj, acc, opts) do
+    {result, acc} = attempt(acc, state, pid, action, source: :policy)
+
+    case result do
+      {:ok, next_state, events} ->
+        acc =
+          if Keyword.get(opts, :auto_pay?, false),
+            do: %{acc | auto_pays: acc.auto_pays + 1},
+            else: acc
+
+        acc = post_transition(acc, state, next_state, events, pid, action, proj)
+        loop(next_state, acc)
+
+      {:error, reason} ->
+        finalize(state, :stalled, {:optional_x_payment_rejected, action, reason}, acc)
+
+      {:crash, ex, stack} ->
+        crashed(acc, state, pid, action, ex, stack)
     end
   end
 

@@ -197,12 +197,38 @@ defmodule Preme.Playtest.Policy.LocalQwen do
         )
 
       :pay_optional_cost ->
-        ask_yes_no(
-          board,
-          "Should you pay optional cost (#{Map.get(opts, :cost_text, "cost")})?",
-          ctx,
-          fallback
-        )
+        cost = Map.get(opts, :cost_text, "cost")
+
+        optional_x_spec =
+          case Map.get(prompt, :choice_spec) do
+            {:optional_amount, spec} -> spec
+            _ when is_map(opts) -> if Map.get(opts, :has_x?, false), do: opts
+            _ -> nil
+          end
+
+        if optional_x_spec do
+          min_x = Map.get(optional_x_spec, :min, 0)
+          max_x = min(Map.get(optional_x_spec, :max) || min_x + 8, min_x + 12)
+
+          items =
+            [{Map.get(optional_x_spec, :default_decline, false), "Decline payment"}] ++
+              Enum.map(min_x..max_x, &{{:auto_pay_x, &1, :auto}, "Pay X = #{&1}"})
+
+          ask_choice(
+            board,
+            "Decline or choose X to pay optional cost (#{cost})?",
+            items,
+            ctx,
+            fallback
+          )
+        else
+          ask_yes_no(
+            board,
+            "Should you pay optional cost (#{cost})?",
+            ctx,
+            fallback
+          )
+        end
 
       :mulligan_decision ->
         if :mulligan not in Map.get(opts, :choices, [:keep, :mulligan]) do

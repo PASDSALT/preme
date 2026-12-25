@@ -91,6 +91,13 @@ defmodule Preme.Playtest.Attempt do
     * `:auto_pay_mana` — uses `sources: :auto`.
     * `:auto_pay_all_sources` and `:auto_pay_optional` — use
       `sources: :all_sources`.
+    * `{:auto_pay_optional_x, x, policy}` — explicit opt-in replayable payment
+      for a pending `has_x?: true` `:pay_optional_cost` prompt, validating
+      non-negative integer `x` and `policy` (`:auto`, `:lands_only`, or
+      `:all_sources`) through `Preme.Prompt.PaymentSpec` and `Preme.PaymentPlanner`
+      while preserving `:manland_exclude_oid` exclusions. Keeps `x = 0` distinct
+      from declining, fails closed on `{:error, {:unsure, reason}}`, and never
+      widens source permissions, substitutes another `x`, or declines on error.
 
   All other actions delegate to `Preme.Engine.handle_action/4`. Both
   `{:ok, next, events}` and `{:awaiting_input, _, _, next, events}` are
@@ -110,6 +117,12 @@ defmodule Preme.Playtest.Attempt do
         mode when mode in [:auto_pay_all_sources, :auto_pay_optional] ->
           pay(state, pid, :all_sources, opts)
 
+        {:auto_pay_optional_x, x, policy} ->
+          pay_optional_x(state, pid, x, policy, opts)
+
+        bad when is_tuple(bad) and elem(bad, 0) == :auto_pay_optional_x ->
+          {:error, :invalid_optional_x_action}
+
         _ ->
           Engine.handle_action(state, pid, action, opts)
       end
@@ -122,14 +135,25 @@ defmodule Preme.Playtest.Attempt do
     ex -> {:crash, ex, __STACKTRACE__}
   end
 
+  defp pay_optional_x(_state, _pid, x, _policy, _opts) when not (is_integer(x) and x >= 0),
+    do: {:error, :invalid_x_value}
+
+  defp pay_optional_x(state, pid, x, policy, opts) do
+    pay(state, pid, policy, opts, x_value: x, require_optional_x?: true)
+  end
+
   # Optionally exclude one permanent from auto-payment sources (recorded in the
   # attempt entry so replay reproduces the exact same planner filter).
-  defp pay(state, pid, sources, opts) do
+  defp pay(state, pid, sources, opts, extra_opts \\ []) do
     excluded = opts[:manland_exclude_oid]
 
-    PaymentPlanner.auto_pay(state, pid,
-      sources: sources,
-      source_filter: fn obj, _, _ -> obj.object_id != excluded end
+    PaymentPlanner.auto_pay(
+      state,
+      pid,
+      Keyword.merge(extra_opts,
+        sources: sources,
+        source_filter: fn obj, _, _ -> obj.object_id != excluded end
+      )
     )
   end
 
@@ -155,5 +179,6 @@ defmodule Preme.Playtest.Attempt do
       when action in [:auto_pay_mana, :auto_pay_all_sources, :auto_pay_optional],
       do: :payment_planner_crash
 
+  def crash_kind({:auto_pay_optional_x, _, _}), do: :payment_planner_crash
   def crash_kind(_), do: :engine_crash
 end

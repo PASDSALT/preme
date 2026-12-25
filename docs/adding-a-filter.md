@@ -63,7 +63,8 @@ subtype fallbacks explicit:
 | `:gy_unearth_filter` | Bare phrase (`"Each {filter} card in your graveyard"`) | Bare (`fetch!/1`; template wraps `{:in_zone, :your_graveyard}` + `:card`, nested) | `@gy_unearth_filter_phrases` / `@gy_unearth_filter_map` |
 | `:gy_encore_filter` | Bare phrase (`"Each {filter} card in your graveyard"`) | Bare (`fetch!/1`; stricter subset of unearth; template wraps zone + `:card`, nested) | `@gy_encore_filter_phrases` / `@gy_encore_filter_map` |
 | `:cycling_type` | Capitalized type/subtype prefix (`"{kind}cycling"`) | Flat `{:and, [:card \| conjuncts]}` (all 9 card types, `"Basic land"`, permanent/spell subtypes) | `@cycling_type_card_types`, `parse_value(:cycling_type, ...)` |
-| `:choose_hand_card` / `:choose_hand_cards_plural` | Article/plural + modifier + noun + `"card(s)"` | Flat `[:card \| conjuncts] ++ mods` (`"permanent"` -> `[:permanent_card]`); noun before modifier | `@choose_hand_card_nouns`, `parse_choose_hand_card/2`, `parse_choose_hand_cards_plural/2` |
+| `:choose_hand_card` / `:choose_hand_cards_plural` | Article/plural + modifier + noun + `"card(s)"` | Flat `[:card \| conjuncts] ++ mods` (`"permanent"` -> `[:permanent_card]`); noun before modifier | `NounPositions` (`@modifier_noun_specs` derives both regex fragment and parser once) |
+| `:hand_reveal_card` | Article + basic-land disjunction or permanent subtype (`"card"` stays in template) | Bare `{:subtype, st}` or `{:or, [{:subtype, st1}, {:subtype, st2}]}` | `NounPositions` (`@hand_reveal_rules` derives both regex fragment and parser once) |
 | `:cost_list` discard costs | `"Discard <qty> [other] [color] <desc> card(s) [at random]"` | Flat `{:and, [:card \| color \| conjuncts \| other]}`; uncolored-only `"basic land"` and 6-type `"permanent"` (incl. `:battle`) | `@discard_card_filter_types`, `@discard_noncolor_conjuncts`, `@discard_uncolored_only_conjuncts`, `parse_discard_cost_phrase/2` |
 
 Graveyard targeting/mass slots (`:gy_return_subject`, `:gy_exile_subject`,
@@ -93,9 +94,13 @@ and `:gy_card_types_scope` is a closed graveyard-scope enum.
      `@gy_unearth_filter_phrases` or `@gy_encore_filter_phrases` (parser,
      `slot_regex_fragment/2`, manifest `closed_values`, and `SlotPatternsTest`
      derive automatically from the slot map).
-   - **`:choose_hand_card` / `:choose_hand_cards_plural`:** extend
-     `@choose_hand_card_nouns` (shared by `CardPredicates.conjuncts_allowed/2`
-     and both slot regex fragments) or `parse_choose_hand_mod/2`.
+   - **`:choose_hand_card` / `:choose_hand_cards_plural` / `:hand_reveal_card`:** edit the
+     single position definition in `lib/preme/templates/noun_positions.ex`
+     (`@modifier_noun_specs` for `:choose_hand_card` / `:choose_hand_cards_plural`,
+     or `@hand_reveal_rules` / `rule_pattern/4` for `:hand_reveal_card`). Both
+     `Slots.compile_pattern/4` regex fragments and `Slots.parse_value/3` derive
+     from that single definition; do not edit `slot_regex_fragment/2` in
+     `slots.ex`.
    - **Discard costs (`:cost_list`):** add to `@discard_noncolor_phrases` for
      both bare and color-prefixed discard costs, or to
      `@discard_uncolored_only_conjuncts` for uncolored-only phrases. Never
@@ -124,32 +129,32 @@ restrictions, and IR wrapper explicit:
 
 | Slot | Accepted nouns & surface | `:other` & controller ownership | Trigger wrapper | Definition in `slots.ex` |
 |---|---|---|---|---|
-| `:permanent_trigger_filter` | All 6 core nouns under `<det> [nontoken] [non-Sub] <noun> you control`, 3 closed literals, plus colored/power/keyword creature and subtype branches | Slot emits `:other` / `:nontoken` / `{:controller, :you | :opponent}`; bare `"another creature"` and `"a creature"` stay excluded for dedicated prefixes | Yes (`{:predicate, ...}`) | `@permanent_trigger_nouns`, `@permanent_trigger_literal_map`, `parse_permanent_trigger_filter/3`, `permanent_trigger_pred/4` |
-| `:sac_permanent_filter` | Closed 2 phrases: `"a land"`, `"another creature"` | Slot emits `:other` (after type) and implicit `{:controller, :you}` (CR 701.17a) | No | `@sac_permanent_filter_map` |
-| `:choose_own_permanent` | Restricted 5 core nouns (`land`, `creature`, `permanent`, `artifact`, `enchantment`; no `planeswalker`, compounds, or subtypes) + closed modifier list | Slot emits `:other` (guarded on spells/prior targets by `Matcher.check_static_other_slot/4`) and **omits** controller; template (`you`/`they control`) and consumers (`ObjectChoices.choose_and_move_candidates`, `Replacements.entry_offer`) enforce acting-player control; bare `"a permanent"` unwraps to `:permanent` | No | `@choose_own_permanent_nouns`, `parse_choose_own_permanent/2` |
-| `:copy_permanent_filter` | Closed 11 phrases (`any ... on the battlefield`, `a/an ... you control`, `a creature an opponent controls`, disjunctions, `nonland permanent`) + power/subtype branches | Slot emits controller when stated (`:you`, `:opponent`) and **never** emits `:other`; `Replacements` excludes `entering_oid` (CR 707.5) | No | `@copy_permanent_filter_map`, `parse_copy_permanent_filter/2` |
+| `:permanent_trigger_filter` | All 6 core nouns under `<det> [nontoken] [non-Sub] <noun> you control`, 3 closed literals, plus colored/power/keyword creature and subtype branches | Slot emits `:other` / `:nontoken` / `{:controller, :you | :opponent}`; bare `"another creature"` and `"a creature"` stay excluded for dedicated prefixes | Yes (`{:predicate, ...}`) | `NounPositions` (`@permanent_trigger_literal_map`, `@permanent_trigger_rules`, `rule_pattern/4` — derives both regex fragment and parser) |
+| `:sac_permanent_filter` | Closed 2 phrases: `"a land"`, `"another creature"` | Slot emits `:other` (after type) and implicit `{:controller, :you}` (CR 701.17a) | No | `Slots` (`@sac_permanent_filter_map`) |
+| `:choose_own_permanent` | Restricted 5 core nouns (`land`, `creature`, `permanent`, `artifact`, `enchantment`; no `planeswalker`, compounds, or subtypes) + closed modifier list | Slot emits `:other` (guarded on spells/prior targets by `Matcher.check_static_other_slot/4`) and **omits** controller; template (`you`/`they control`) and consumers (`ObjectChoices.choose_and_move_candidates`, `Replacements.entry_offer`) enforce acting-player control; bare `"a permanent"` unwraps to `:permanent` | No | `NounPositions` (`@modifier_noun_specs[:choose_own_permanent]` — derives both regex fragment and parser) |
+| `:copy_permanent_filter` | Closed 11 phrases (`any ... on the battlefield`, `a/an ... you control`, `a creature an opponent controls`, disjunctions, `nonland permanent`) + power/subtype branches | Slot emits controller when stated (`:you`, `:opponent`) and **never** emits `:other`; `Replacements` excludes `entering_oid` (CR 707.5) | No | `NounPositions` (`@copy_permanent_filter_map`, `@copy_permanent_rules`, `rule_pattern/4` — derives both regex fragment and parser) |
 
 ### Adding a permanent phrase in only one position
 
 1. **Reuse or define the noun once:** check `Preme.Templates.PermanentNouns`
    first. Core nouns belong in `@core_nouns` and repeated compounds in
    `@compound_nouns`. Never encode an unrestricted permanent as `nil`.
-2. **Opt in only the target slot in `lib/preme/templates/slots.ex`:**
-   - **`:permanent_trigger_filter`:** add to `@permanent_trigger_literal_map`
-     (checked automatically by `SlotPatternsTest`) or the specialized branch in
-     `parse_permanent_trigger_filter/3`. Never add bare `"another creature"` or
-     `"a creature"` without retiring the competing prefixes in `templates/prefixes.yaml`.
+2. **Opt in only the target position (edit once; regex and parser derive together):**
+   - **`:permanent_trigger_filter`:** edit `lib/preme/templates/noun_positions.ex`
+     (`@permanent_trigger_literal_map` or `@permanent_trigger_rules` + `rule_pattern/4`).
+     Never add bare `"another creature"` or `"a creature"` without retiring the
+     competing prefixes in `templates/prefixes.yaml`.
    - **`:sac_permanent_filter`:** add a `{det, noun, other?}` tuple to
-     `@sac_permanent_filter_map`. Remember `Matcher.parse_may_sacrifice_header/2`
-     also parses `"If you do,"` through this slot.
-   - **`:choose_own_permanent`:** extend `@choose_own_permanent_nouns` (shared
-     by both `PermanentNouns.fetch_allowed/2` and `slot_regex_fragment/2`) or
-     `parse_choose_own_permanent_mod/1`. Never bake `{:controller, :you}` into
-     this slot, because `player_returns_own_permanent_to_hand` binds opponents.
-   - **`:copy_permanent_filter`:** add a `{det, noun, scope}` tuple to
-     `@copy_permanent_filter_map` (shared by parser, manifest `closed_values`,
-     `SlotPatternsTest`, and `slot_regex_fragment/2`).
-3. **Verify:** run `mix test test/preme/permanent_noun_grid_test.exs test/preme/permanent_nouns_test.exs test/preme/slot_patterns_test.exs test/preme/slot_manifest_test.exs`,
+     `@sac_permanent_filter_map` in `lib/preme/templates/slots.ex`. Remember
+     `Matcher.parse_may_sacrifice_header/2` also parses `"If you do,"` through this slot.
+   - **`:choose_own_permanent`:** edit `@modifier_noun_specs[:choose_own_permanent]`
+     in `lib/preme/templates/noun_positions.ex` (`allowed_nouns`, `determiners`,
+     or `simple_modifiers`). Both regex boundary and parser update together. Never
+     bake `{:controller, :you}` into this slot, because
+     `player_returns_own_permanent_to_hand` binds opponents.
+   - **`:copy_permanent_filter`:** edit `lib/preme/templates/noun_positions.ex`
+     (`@copy_permanent_filter_map` or `@copy_permanent_rules` + `rule_pattern/4`).
+3. **Verify:** run `mix test test/preme/noun_position_boundaries_test.exs test/preme/noun_positions_test.exs test/preme/permanent_noun_grid_test.exs test/preme/permanent_nouns_test.exs test/preme/slot_patterns_test.exs test/preme/slot_manifest_test.exs`,
    update the comparison grid rows, refresh the compiler manifest snapshot if
    `Manifest.check_snapshot/1` reports drift, and verify zero multi-match lines
    across the Vintage pool.

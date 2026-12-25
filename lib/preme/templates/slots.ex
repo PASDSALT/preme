@@ -637,36 +637,43 @@ defmodule Preme.Templates.Slots do
     "permanent" => nil
   }
 
-  # Card-type phrases without an article or the word "card"; the template's own text
-  # holds both ("{count:singular_one} {filter:card_filter} card", "an {what:card_filter} card").
-  @card_filter_map %{
+  # Shared card predicates referenced by :card_filter, :hand_cycling_card_filter,
+  # :hand_card_filter, :search_card_filter, and :look_reveal_card_filter.
+  # Define each predicate AST once here; each slot opts into its own phrases and surface.
+  @card_predicates %{
     "basic land" => {:and, [{:supertype, :basic}, {:type, :land}]},
-    "basic plains" => {:and, [{:supertype, :basic}, {:subtype, "Plains"}]},
-    "basic island" => {:and, [{:supertype, :basic}, {:subtype, "Island"}]},
-    "basic swamp" => {:and, [{:supertype, :basic}, {:subtype, "Swamp"}]},
-    "basic mountain" => {:and, [{:supertype, :basic}, {:subtype, "Mountain"}]},
-    "basic forest" => {:and, [{:supertype, :basic}, {:subtype, "Forest"}]},
     "creature or land" => {:or, [{:type, :creature}, {:type, :land}]},
     "instant or sorcery" => {:or, [{:type, :instant}, {:type, :sorcery}]},
     "creature" => {:type, :creature},
     "instant" => {:type, :instant},
     "artifact" => {:type, :artifact},
-    "land" => {:type, :land}
-  }
-
-  # Card-type phrases for "Each {filter} card in your hand has cycling {cost}." (CR 702.29a).
-  @hand_cycling_card_filter_map %{
-    "basic land" => {:and, [{:supertype, :basic}, {:type, :land}]},
-    "creature or land" => {:or, [{:type, :creature}, {:type, :land}]},
-    "instant or sorcery" => {:or, [{:type, :instant}, {:type, :sorcery}]},
-    "creature" => {:type, :creature},
+    "land" => {:type, :land},
     "enchantment" => {:type, :enchantment},
     "sorcery" => {:type, :sorcery},
     "nonland" => {:not, {:type, :land}},
-    "instant" => {:type, :instant},
-    "artifact" => {:type, :artifact},
-    "land" => {:type, :land}
+    "noncreature" => {:not, {:type, :creature}},
+    "permanent" => :permanent_card,
+    "colorless" => {:not, @colored_pred}
   }
+
+  @shared_bare_card_filters ~w(creature instant artifact land) ++
+                              ["basic land", "creature or land", "instant or sorcery"]
+
+  # Bare card phrases (article and "card" live in the template) plus CR 305.6 basic land types.
+  @card_filter_bare_phrases @shared_bare_card_filters
+  @card_filter_map Map.merge(
+                     Map.new(@card_filter_bare_phrases, &{&1, Map.fetch!(@card_predicates, &1)}),
+                     Map.new(@basic_land_type_set, fn st ->
+                       {"basic " <> String.downcase(st),
+                        {:and, [{:supertype, :basic}, {:subtype, st}]}}
+                     end)
+                   )
+
+  # Cycling hand filter (CR 702.29a): shared bare phrases plus enchantment, sorcery, nonland.
+  @hand_cycling_card_filter_map Map.new(
+                                  @shared_bare_card_filters ++ ~w(enchantment sorcery nonland),
+                                  &{&1, Map.fetch!(@card_predicates, &1)}
+                                )
 
   @sac_permanent_filter_map %{
     "a land" => {:and, [:permanent, {:type, :land}, {:controller, :you}]},
@@ -677,11 +684,32 @@ defmodule Preme.Templates.Slots do
     "+X/+X" => {:x, :x}
   }
 
-  @hand_card_filter_map %{
-    "a noncreature, nonland card" =>
-      {:and, [:card, {:not, {:type, :creature}}, {:not, {:type, :land}}]},
-    "a nonland card" => {:and, [:card, {:not, {:type, :land}}]}
-  }
+  # Reveal-hand discard filters include article, "card", and the :card wrapper.
+  @hand_card_filter_map Map.new(
+                          [
+                            {"a noncreature, nonland card", ["noncreature", "nonland"]},
+                            {"a nonland card", ["nonland"]}
+                          ],
+                          fn {phrase, keys} ->
+                            {phrase,
+                             {:and, [:card | Enum.map(keys, &Map.fetch!(@card_predicates, &1))]}}
+                          end
+                        )
+
+  # Look-and-reveal closed phrases include the article; "card" stays in the template.
+  @look_reveal_card_filter_map Map.new(
+                                 [
+                                   {"an", "artifact"},
+                                   {"a", "creature"},
+                                   {"a", "creature or land"},
+                                   {"an", "instant or sorcery"},
+                                   {"a", "permanent"},
+                                   {"a", "colorless"}
+                                 ],
+                                 fn {art, k} ->
+                                   {art <> " " <> k, Map.fetch!(@card_predicates, k)}
+                                 end
+                               )
 
   @card_color_map Map.new(Preme.ManaTypes.colors(), &{Atom.to_string(&1), &1})
 
@@ -809,6 +837,7 @@ defmodule Preme.Templates.Slots do
       sac_permanent_filter: @sac_permanent_filter_map,
       dynamic_pt_mod: @dynamic_pt_mod_map,
       hand_card_filter: @hand_card_filter_map,
+      look_reveal_card_filter: @look_reveal_card_filter_map,
       card_color: @card_color_map,
       mode_count: @mode_count_map,
       dynamic_value: AmountGrammar.closed_literals(:dynamic_value),
@@ -1355,12 +1384,8 @@ defmodule Preme.Templates.Slots do
     {:error, {:missing_library_for_quoted_ability, raw}}
   end
 
-  def parse_value(:card_filter, raw, _slot_ctx) when is_binary(raw) do
-    case Map.fetch(@card_filter_map, raw |> String.trim() |> String.downcase()) do
-      {:ok, pred} -> {:ok, pred}
-      :error -> {:error, {:invalid_card_filter, raw}}
-    end
-  end
+  def parse_value(:card_filter, raw, _slot_ctx) when is_binary(raw),
+    do: parse_downcase_map(@card_filter_map, :invalid_card_filter, raw)
 
   def parse_value(:creature_token_spec, raw, _slot_ctx) when is_binary(raw) do
     trimmed = String.trim(raw)
@@ -1743,12 +1768,8 @@ defmodule Preme.Templates.Slots do
     end
   end
 
-  def parse_value(:hand_cycling_card_filter, raw, _slot_ctx) when is_binary(raw) do
-    case Map.fetch(@hand_cycling_card_filter_map, raw |> String.trim() |> String.downcase()) do
-      {:ok, pred} -> {:ok, pred}
-      :error -> {:error, {:invalid_hand_cycling_card_filter, raw}}
-    end
-  end
+  def parse_value(:hand_cycling_card_filter, raw, _slot_ctx) when is_binary(raw),
+    do: parse_downcase_map(@hand_cycling_card_filter_map, :invalid_hand_cycling_card_filter, raw)
 
   # CR 702.16a / CR 702.16g–h: Protection quality list ("red", "black and from green",
   # "white, from blue, and from black", "each color", "Goblins", "instant spells and from
@@ -1853,12 +1874,8 @@ defmodule Preme.Templates.Slots do
     end
   end
 
-  def parse_value(:hand_card_filter, raw, _slot_ctx) when is_binary(raw) do
-    case Map.fetch(@hand_card_filter_map, raw |> String.trim() |> String.downcase()) do
-      {:ok, pred} -> {:ok, pred}
-      :error -> {:error, {:invalid_hand_card_filter, raw}}
-    end
-  end
+  def parse_value(:hand_card_filter, raw, _slot_ctx) when is_binary(raw),
+    do: parse_downcase_map(@hand_card_filter_map, :invalid_hand_card_filter, raw)
 
   def parse_value(:mass_singular_subject, raw, slot_ctx) when is_binary(raw) do
     match_subject_slot(:mass_singular_subject, raw, slot_ctx)
@@ -1880,15 +1897,16 @@ defmodule Preme.Templates.Slots do
     trimmed = String.trim(raw)
 
     cond do
-      match = Regex.run(~r/^an instant or sorcery card with mana value ([1-9][0-9]*)$/, trimmed) ->
+      match = Regex.run(~r/\Aan instant or sorcery card with mana value ([1-9][0-9]*)\z/, trimmed) ->
         [_, n_str] = match
-        n = String.to_integer(n_str)
-        {:ok, {:and, [:card, {:or, [{:type, :instant}, {:type, :sorcery}]}, {:mana_value_eq, n}]}}
+        pred = Map.fetch!(@card_predicates, "instant or sorcery")
+        {:ok, {:and, [:card, pred, {:mana_value_eq, String.to_integer(n_str)}]}}
 
-      match = Regex.run(~r/^a creature card with mana value ([1-9][0-9]*) or greater$/, trimmed) ->
+      match =
+          Regex.run(~r/\Aa creature card with mana value ([1-9][0-9]*) or greater\z/, trimmed) ->
         [_, n_str] = match
-        n = String.to_integer(n_str)
-        {:ok, {:and, [:card, {:type, :creature}, {:mana_value_cmp, :gte, n}]}}
+        pred = Map.fetch!(@card_predicates, "creature")
+        {:ok, {:and, [:card, pred, {:mana_value_cmp, :gte, String.to_integer(n_str)}]}}
 
       true ->
         {:error, {:invalid_search_card_filter, raw}}
@@ -2659,27 +2677,28 @@ defmodule Preme.Templates.Slots do
     end
   end
 
-  defp parse_look_reveal_card_filter("an artifact", _raw), do: {:ok, {:type, :artifact}}
-  defp parse_look_reveal_card_filter("a creature", _raw), do: {:ok, {:type, :creature}}
-
-  defp parse_look_reveal_card_filter("a creature or land", _raw),
-    do: {:ok, {:or, [{:type, :creature}, {:type, :land}]}}
-
-  defp parse_look_reveal_card_filter("an instant or sorcery", _raw),
-    do: {:ok, {:or, [{:type, :instant}, {:type, :sorcery}]}}
-
-  defp parse_look_reveal_card_filter("a permanent", _raw), do: {:ok, :permanent_card}
-  defp parse_look_reveal_card_filter("a colorless", _raw), do: {:ok, {:not, @colored_pred}}
+  defp parse_downcase_map(map, error_tag, raw) do
+    case Map.fetch(map, raw |> String.trim() |> String.downcase()) do
+      {:ok, val} -> {:ok, val}
+      :error -> {:error, {error_tag, raw}}
+    end
+  end
 
   defp parse_look_reveal_card_filter(trimmed, raw) do
-    case Regex.run(~r/\A(?:a|an) (Time Lord|[A-Z][A-Za-z'’-]*) or land\z/u, trimmed) do
-      [_, st] ->
-        if CreatureTypes.member?(st),
-          do: {:ok, {:or, [{:subtype, st}, {:type, :land}]}},
-          else: {:error, {:invalid_look_reveal_card_filter, raw}}
+    case Map.fetch(@look_reveal_card_filter_map, trimmed) do
+      {:ok, pred} ->
+        {:ok, pred}
 
-      _ ->
-        {:error, {:invalid_look_reveal_card_filter, raw}}
+      :error ->
+        case Regex.run(~r/\A(?:a|an) (Time Lord|[A-Z][A-Za-z'’-]*) or land\z/u, trimmed) do
+          [_, st] ->
+            if CreatureTypes.member?(st),
+              do: {:ok, {:or, [{:subtype, st}, Map.fetch!(@card_predicates, "land")]}},
+              else: {:error, {:invalid_look_reveal_card_filter, raw}}
+
+          _ ->
+            {:error, {:invalid_look_reveal_card_filter, raw}}
+        end
     end
   end
 
@@ -3618,7 +3637,7 @@ defmodule Preme.Templates.Slots do
     }
   end
 
-  def sample_value(:card_filter, _idx), do: {:and, [{:supertype, :basic}, {:type, :land}]}
+  def sample_value(:card_filter, _idx), do: Map.fetch!(@card_predicates, "basic land")
 
   def sample_value(:type_phrase, _idx),
     do: %{pt: nil, colors: nil, subtypes: ["Angel"], card_types: []}
@@ -3711,7 +3730,8 @@ defmodule Preme.Templates.Slots do
 
   def sample_value(:hand_reveal_card, _idx), do: {:subtype, "Elemental"}
 
-  def sample_value(:hand_card_filter, _idx), do: {:and, [:card, {:not, {:type, :land}}]}
+  def sample_value(:hand_card_filter, _idx),
+    do: Map.fetch!(@hand_card_filter_map, "a nonland card")
 
   def sample_value(:mass_singular_subject, _idx),
     do: {:objects_in, :battlefield, {:and, [:permanent, {:type, :creature}, {:controller, :you}]}}
@@ -3727,7 +3747,7 @@ defmodule Preme.Templates.Slots do
   def sample_value(:damageable_creature_subject, _idx), do: {:slot, :t1}
 
   def sample_value(:search_card_filter, _idx) do
-    {:and, [:card, {:or, [{:type, :instant}, {:type, :sorcery}]}, {:mana_value_eq, 1}]}
+    {:and, [:card, Map.fetch!(@card_predicates, "instant or sorcery"), {:mana_value_eq, 1}]}
   end
 
   def sample_value(:sac_permanent_filter, _idx) do
@@ -3754,7 +3774,7 @@ defmodule Preme.Templates.Slots do
   def sample_value(:cycling_mana_cost, _idx), do: %{generic: 2}
   def sample_value(:cycling_type, _idx), do: {:and, [:card, {:supertype, :basic}, {:type, :land}]}
   def sample_value(:gy_unearth_filter, _idx), do: {:type, :creature}
-  def sample_value(:hand_cycling_card_filter, _idx), do: {:type, :creature}
+  def sample_value(:hand_cycling_card_filter, _idx), do: Map.fetch!(@card_predicates, "creature")
   def sample_value(:protection_quality_list, _idx), do: [{:color, :red}]
 
   def sample_value(:blocker_attacker_filter, _idx),
@@ -3772,7 +3792,10 @@ defmodule Preme.Templates.Slots do
 
   def sample_value(:signed_x_pt_mod, _idx), do: {:x, :x}
   def sample_value(:x_mana_cost, _idx), do: %{X: 1, generic: 3, U: 1}
-  def sample_value(:look_reveal_card_filter, _idx), do: {:type, :creature}
+
+  def sample_value(:look_reveal_card_filter, _idx),
+    do: Map.fetch!(@look_reveal_card_filter_map, "a creature")
+
   def sample_value(:prevention_damage_recipient, _idx), do: :controller
 
   def sample_value(:sacrifice_trigger_filter, _idx),
@@ -4134,7 +4157,9 @@ defmodule Preme.Templates.Slots do
   end
 
   defp slot_regex_fragment(:look_reveal_card_filter, _subs) do
-    "(?:an instant or sorcery|an artifact|a creature or land|a creature|a permanent|a colorless|(?:a|an) (?:Time Lord|[A-Z][A-Za-z'’-]*) or land)"
+    "(?:" <>
+      closed_regex_alternation(@look_reveal_card_filter_map) <>
+      "|(?:a|an) (?:Time Lord|[A-Z][A-Za-z'’-]*) or land)"
   end
 
   defp slot_regex_fragment(:cycling_type, _subs) do
@@ -4146,10 +4171,7 @@ defmodule Preme.Templates.Slots do
   end
 
   defp slot_regex_fragment(:hand_cycling_card_filter, _subs) do
-    @hand_cycling_card_filter_map
-    |> Map.keys()
-    |> Enum.sort_by(&(-String.length(&1)))
-    |> Enum.map_join("|", &Regex.escape/1)
+    closed_regex_alternation(@hand_cycling_card_filter_map)
   end
 
   defp slot_regex_fragment(:protection_quality_list, _subs) do
@@ -4229,20 +4251,15 @@ defmodule Preme.Templates.Slots do
   end
 
   defp slot_regex_fragment(:card_filter, _subs) do
-    "(?:basic (?:Plains|Island|Swamp|Mountain|Forest)|" <>
-      (@card_filter_map
-       |> Map.keys()
-       |> Enum.reject(&String.starts_with?(&1, "basic "))
-       |> then(&["basic land" | &1])
-       |> Enum.sort_by(&(-String.length(&1)))
-       |> Enum.map_join("|", &Regex.escape/1)) <> ")"
+    basic_types = @basic_land_type_set |> Enum.sort() |> Enum.join("|")
+
+    "(?:basic (?:" <>
+      basic_types <>
+      ")|" <> closed_regex_alternation(@card_filter_bare_phrases) <> ")"
   end
 
   defp slot_regex_fragment(:hand_card_filter, _subs) do
-    @hand_card_filter_map
-    |> Map.keys()
-    |> Enum.sort_by(&(-String.length(&1)))
-    |> Enum.map_join("|", &Regex.escape/1)
+    closed_regex_alternation(@hand_card_filter_map)
   end
 
   defp slot_regex_fragment(:subtype_list, _subs) do
@@ -4370,6 +4387,15 @@ defmodule Preme.Templates.Slots do
 
         "(?:" <> kw <> "(?:(?:, " <> kw <> ")+, and " <> kw <> "| and " <> kw <> ")?)"
     end
+  end
+
+  defp closed_regex_alternation(map) when is_map(map),
+    do: map |> Map.keys() |> closed_regex_alternation()
+
+  defp closed_regex_alternation(keys) when is_list(keys) do
+    keys
+    |> Enum.sort_by(&{-String.length(&1), &1})
+    |> Enum.map_join("|", &Regex.escape/1)
   end
 
   defp protection_quality_list_regex_fragment do

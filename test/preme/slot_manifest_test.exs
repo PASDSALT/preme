@@ -5,6 +5,12 @@ defmodule Preme.SlotManifestTest do
     slots = Preme.Templates.Manifest.build()["slots"]
     assert map_size(Map.fetch!(slots, "discard_card_filter_types")) > 0
 
+    assert map_size(slots["by_type"]["card_filter"]["closed_values"]) == 12
+    assert map_size(slots["by_type"]["hand_cycling_card_filter"]["closed_values"]) == 10
+    assert map_size(slots["by_type"]["hand_card_filter"]["closed_values"]) == 2
+    assert map_size(slots["by_type"]["look_reveal_card_filter"]["closed_values"]) == 6
+    assert [_ | _] = slots["by_type"]["search_card_filter"]["clauses"]
+
     assert [_ | _] =
              Preme.Templates.Slots.__manifest_clauses__()[
                "ir_references_permanent_self_or_attached?/1"

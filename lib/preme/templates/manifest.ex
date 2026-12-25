@@ -333,6 +333,7 @@ defmodule Preme.Templates.Manifest do
       "sac_permanent_filter" => stringify_map(st.sac_permanent_filter),
       "dynamic_pt_mod" => stringify_map(st.dynamic_pt_mod),
       "hand_card_filter" => stringify_map(st.hand_card_filter),
+      "look_reveal_card_filter" => stringify_map(st.look_reveal_card_filter),
       "color" => stringify_map(st.card_color),
       "mode_count" => stringify_map(st.mode_count),
       "dynamic_value" => stringify_map(st.dynamic_value),

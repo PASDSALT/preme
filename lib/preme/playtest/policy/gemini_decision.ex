@@ -297,7 +297,41 @@ defmodule Preme.Playtest.Policy.GeminiDecision do
 
       :pay_optional_cost ->
         cost = Map.get(opts, :cost_text, "the optional cost")
-        ask_noul(input, "pay_opt", "As #{proj.viewer_id}, should you pay #{cost}?", ctx, fallback)
+
+        optional_x_spec =
+          case Map.get(prompt, :choice_spec) do
+            {:optional_amount, spec} -> spec
+            _ when is_map(opts) -> if Map.get(opts, :has_x?, false), do: opts
+            _ -> nil
+          end
+
+        if optional_x_spec do
+          min_x = Map.get(optional_x_spec, :min, 0)
+          mana = Preme.Projection.mana_summary(proj, proj.viewer_id)
+          avail = mana.floating_plus_untapped_sources
+          upper = min(Map.get(optional_x_spec, :max) || max(min_x, avail), max(min_x, avail + 1))
+
+          items =
+            [{Map.get(optional_x_spec, :default_decline, false), "Decline payment"}] ++
+              Enum.map(min_x..upper, &{{:auto_pay_x, &1, :auto}, "Pay X = #{&1}"})
+
+          ask_choice(
+            input,
+            "pay_opt_x",
+            "As #{proj.viewer_id}, decline or choose X to pay #{cost} (floating mana: #{mana.floating_total}, untapped mana sources: #{mana.untapped_sources}; estimate only)?",
+            items,
+            ctx,
+            fallback
+          )
+        else
+          ask_noul(
+            input,
+            "pay_opt",
+            "As #{proj.viewer_id}, should you pay #{cost}?",
+            ctx,
+            fallback
+          )
+        end
 
       # Family 2: Single-select (choice)
       :choose_starting_player ->

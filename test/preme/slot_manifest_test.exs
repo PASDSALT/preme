@@ -31,6 +31,17 @@ defmodule Preme.SlotManifestTest do
     assert map_size(slots["by_type"]["sac_permanent_filter"]["closed_values"]) == 2
     assert map_size(slots["by_type"]["copy_permanent_filter"]["closed_values"]) == 11
 
+    noun_positions = Preme.Templates.Manifest.build()["noun_positions"]
+
+    assert noun_positions["positions"] ==
+             ~w(choose_hand_card choose_hand_cards_plural hand_reveal_card choose_own_permanent copy_permanent_filter permanent_trigger_filter)
+
+    assert Map.keys(noun_positions["modifier_noun_specs"]) |> Enum.sort() ==
+             ~w(choose_hand_card choose_hand_cards_plural choose_own_permanent)
+
+    assert Map.keys(noun_positions["rules_by_position"]) |> Enum.sort() ==
+             ~w(copy_permanent_filter hand_reveal_card permanent_trigger_filter)
+
     assert [_ | _] =
              Preme.Templates.Slots.__manifest_clauses__()[
                "ir_references_permanent_self_or_attached?/1"

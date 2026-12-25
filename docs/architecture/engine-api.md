@@ -69,8 +69,13 @@ supplied digest. Treat ETF bundles as trusted private inputs.
 
 * `Projection.describe_prompt(state, viewer)` returns nil unless the viewer owns the
   active question. Its [choice specification](../../lib/preme/prompt/choices.ex)
-  uses exact reply values. Subsets take lists, partitions take maps and
-  integer ranges with a nil maximum have no fixed upper bound. Custom
+  uses exact reply values. Subsets take lists, partitions take maps,
+  integer ranges with a nil maximum have no fixed upper bound (announcement
+  `:choose_x` and `:choose_squad`), and resolution-time `:pay_optional_cost`
+  prompts with `has_x?: true` emit `{:optional_amount, map}` describing both
+  declining (`false` / `:decline`) and paying a non-negative integer amount
+  (`X = 0` distinct from declining, `stage: :payment`, `cancellable?: false`)
+  while fixed `:pay_optional_cost` prompts remain `{:boolean, ...}`. Custom
   questions carry the projected options for context-specific formats such
   as payment, damage allocation, counter removal, naming and retargeting.
   Proliferate subsets distinguish permanent (`:object`) and player (`:player`)
@@ -115,7 +120,17 @@ supplied digest. Treat ETF bundles as trusted private inputs.
     and `PaymentPlanner.auto_pay/3` (which fails closed on `{:unsure, reason}`).
     For `has_x?: true` optional payments, `PaymentPlanner.max_payable_x/4`
     probes live battlefield sources directly and `feasibility/3` / `plan/3`
-    accept `x_value: x`.
+    accept `x_value: x`. For replayable driver execution through
+    `Playtest.Attempt` / `Session` / `Reproducer`, submit
+    `{:auto_pay_optional_x, x, policy}` with an explicit source policy
+    (`:auto`, `:lands_only`, or opt-in `:all_sources`): it reuses
+    `PaymentSpec` and `PaymentPlanner.auto_pay/3`, honors
+    `:manland_exclude_oid`, keeps `x = 0` distinct from declining, fails closed
+    on `{:error, {:unsure, reason}}`, and never widens source permissions,
+    substitutes another `x`, or declines on error. Direct `Engine.handle_action`
+    `{:respond, {:auto_pay_x, x, policy}}` remains restricted to safe policies
+    (`:auto | :lands_only`), and `:auto_pay_optional` remains for fixed-cost
+    optional payments.
   * Before payment (at `:choose_x` or `:choose_squad`, where
     `allow_mana_abilities?: false`), use `LegalActions.choice_bounds/3`
     (`{:ok, bounds} | {:error, reason}`) for one bounded `:commit` reachability

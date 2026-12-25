@@ -58,6 +58,7 @@ defmodule Preme.PaymentPlanner do
   alias Preme.Zones
 
   @max_x_cap 64
+  @valid_source_policies [:auto, :lands_only, :all_sources]
 
   @typedoc """
   Policy governing which mana abilities the planner may activate:
@@ -549,20 +550,31 @@ defmodule Preme.PaymentPlanner do
     mode = Keyword.get(opts, :mode, :optimal)
     fixed = opts[:fixed_helpers]
 
-    case PaymentSpec.from_state(state, pid, opts) do
-      {:ok, spec} when is_list(fixed) and fixed != [] ->
+    with {:ok, _policy} <- validate_source_policy(opts, :auto),
+         {:ok, spec} <- PaymentSpec.from_state(state, pid, opts) do
+      if is_list(fixed) and fixed != [] do
         plan_with_sources(state, pid, spec, mode, opts, work)
-
-      {:ok, spec} ->
+      else
         pool = try_d1_and_verify(state, pid, state.players[pid].mana_pool, [[]], spec, mode)
 
         case Search.assess(pool, opts, work) do
           {{:ok, _, _} = paid, next} -> {paid, cached, next.remaining}
           {_, next} -> plan_with_sources(state, pid, spec, mode, opts, next)
         end
-
+      end
+    else
       error ->
         {error, cached, work.remaining}
+    end
+  end
+
+  defp validate_source_policy(opts, default) do
+    policy = Keyword.get(opts, :sources, default)
+
+    if policy in @valid_source_policies do
+      {:ok, policy}
+    else
+      {:error, :invalid_source_policy}
     end
   end
 
@@ -787,32 +799,33 @@ defmodule Preme.PaymentPlanner do
           keyword()
         ) ::
           {:ok, non_neg_integer(), %{exact?: boolean()}}
-          | {:error, :cannot_pay | {:unsure, unsure_reason()}}
+          | {:error, :cannot_pay | :invalid_source_policy | {:unsure, unsure_reason()}}
   def max_payable_x(%GameState{} = state, player_id, cost_or_fn, opts \\ []) when is_list(opts) do
-    policy = Keyword.get(opts, :sources, :all_sources)
-    snapshot = Layers.evaluate_snapshot(state)
-    spec = PaymentSpec.for_x(state, player_id, snapshot, opts)
+    with {:ok, policy} <- validate_source_policy(opts, :all_sources) do
+      snapshot = Layers.evaluate_snapshot(state)
+      spec = PaymentSpec.for_x(state, player_id, snapshot, opts)
 
-    with {:ok, probes} <- resolve_x_probes(state, player_id, opts[:probes], snapshot),
-         :ok <- x_life_cost(state, player_id, spec, policy, probes) do
-      {measured, aside} = partition_sources(state, probes, spec, policy)
-      unstable = Independence.unstable(probes, policy)
-      sources = Enum.reject(measured, &MapSet.member?(unstable, &1.oid))
+      with {:ok, probes} <- resolve_x_probes(state, player_id, opts[:probes], snapshot),
+           :ok <- x_life_cost(state, player_id, spec, policy, probes) do
+        {measured, aside} = partition_sources(state, probes, spec, policy)
+        unstable = Independence.unstable(probes, policy)
+        sources = Enum.reject(measured, &MapSet.member?(unstable, &1.oid))
 
-      ctx = %{
-        pool: state.players[player_id].mana_pool,
-        d1_sources: sources,
-        set_aside?:
-          aside or MapSet.size(unstable) > 0 or
-            (policy == :all_sources and Helpers.enabled?(spec)),
-        spend_context: spec.spend_context,
-        any_type?: spec.any_type?,
-        variable_spending?:
-          variable_spending?(spec.spend_context, state.players[player_id].mana_pool, probes),
-        opt_max: opts[:max]
-      }
+        ctx = %{
+          pool: state.players[player_id].mana_pool,
+          d1_sources: sources,
+          set_aside?:
+            aside or MapSet.size(unstable) > 0 or
+              (policy == :all_sources and Helpers.enabled?(spec)),
+          spend_context: spec.spend_context,
+          any_type?: spec.any_type?,
+          variable_spending?:
+            variable_spending?(spec.spend_context, state.players[player_id].mana_pool, probes),
+          opt_max: opts[:max]
+        }
 
-      maximum(cost_or_fn, ctx)
+        maximum(cost_or_fn, ctx)
+      end
     end
   end
 

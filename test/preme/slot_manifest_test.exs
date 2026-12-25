@@ -3,12 +3,24 @@ defmodule Preme.SlotManifestTest do
 
   test "manifest includes discard filter vocabulary and IR helper clauses" do
     slots = Preme.Templates.Manifest.build()["slots"]
-    assert map_size(Map.fetch!(slots, "discard_card_filter_types")) > 0
+    assert map_size(Map.fetch!(slots, "card_predicates")) == 19
+
+    assert slots["permanent_card_types"] ==
+             ~w(artifact battle creature enchantment land planeswalker)
+
+    assert slots["choose_hand_card_nouns"] ==
+             ~w(land creature artifact enchantment planeswalker permanent)
+
+    assert map_size(Map.fetch!(slots, "discard_card_filter_types")) == 9
+    assert map_size(Map.fetch!(slots, "discard_uncolored_only_phrases")) == 2
+    assert map_size(Map.fetch!(slots, "discard_noncolor_phrases")) == 15
 
     assert map_size(slots["by_type"]["card_filter"]["closed_values"]) == 12
     assert map_size(slots["by_type"]["hand_cycling_card_filter"]["closed_values"]) == 10
     assert map_size(slots["by_type"]["hand_card_filter"]["closed_values"]) == 2
     assert map_size(slots["by_type"]["look_reveal_card_filter"]["closed_values"]) == 6
+    assert map_size(slots["by_type"]["gy_unearth_filter"]["closed_values"]) == 4
+    assert map_size(slots["by_type"]["gy_encore_filter"]["closed_values"]) == 2
     assert [_ | _] = slots["by_type"]["search_card_filter"]["clauses"]
 
     assert map_size(slots["permanent_nouns"]) == 6

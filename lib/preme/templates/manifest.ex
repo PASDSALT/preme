@@ -328,6 +328,8 @@ defmodule Preme.Templates.Manifest do
       "basic_land_type" => st.basic_land_types,
       "card_filter" => stringify_map(st.card_filter),
       "hand_cycling_card_filter" => stringify_map(st.hand_cycling_card_filter),
+      "gy_unearth_filter" => stringify_map(st.gy_unearth_filter),
+      "gy_encore_filter" => stringify_map(st.gy_encore_filter),
       "cycling_type" => stringify_map(st.cycling_type_card_types),
       "protection_quality_list" => stringify_map(st.protection_quality),
       "permanent_trigger_filter" => stringify_map(st.permanent_trigger_filter),
@@ -384,7 +386,12 @@ defmodule Preme.Templates.Manifest do
 
     %{
       "slot_types" => slot_type_strs,
+      "card_predicates" => stringify_map(st.card_predicates),
+      "permanent_card_types" => Enum.map(st.permanent_card_types, &Atom.to_string/1),
+      "choose_hand_card_nouns" => st.choose_hand_card_nouns,
       "discard_card_filter_types" => stringify_map(st.discard_card_filter_types),
+      "discard_uncolored_only_phrases" => stringify_map(st.discard_uncolored_only_phrases),
+      "discard_noncolor_phrases" => stringify_map(st.discard_noncolor_phrases),
       "literal_braces_regex" => st.literal_braces_regex,
       "canonical_mana_cost_regex" => st.canonical_mana_cost_regex,
       "canonical_mana_cost_x_regex" => st.canonical_mana_cost_x_regex,

@@ -81,6 +81,7 @@ defmodule Preme.PaymentPlanner.Prober do
           alters_battlefield?: boolean(),
           d1_self_only?: boolean(),
           life_tap?: boolean(),
+          damage_tap?: boolean(),
           auto_eligible?: boolean(),
           lands_only_eligible?: boolean()
         }
@@ -282,8 +283,12 @@ defmodule Preme.PaymentPlanner.Prober do
   # event enters the battlefield. Treat other listeners conservatively.
   defp tap_may_trigger?(chars) do
     Enum.any?(chars.abilities, fn
-      %{event: :enters_battlefield} -> false
-      ab -> ab.kind in [:triggered, :replacement]
+      %{kind: :triggered, event: :enters_battlefield} ->
+        false
+
+      ab ->
+        not Independence.self_entering_replacement?(ab) and
+          ab.kind in [:triggered, :replacement, :prevention]
     end)
   end
 
@@ -291,12 +296,30 @@ defmodule Preme.PaymentPlanner.Prober do
   defp simple_cost?({:mana, cost}), do: is_map(cost)
   defp simple_cost?(_), do: false
 
-  defp simple_effect?({op, _, n}) when op in [:add_mana, :add_mana_choice], do: is_integer(n)
+  defp simple_effect?(effect),
+    do: constant_mana_op?(effect) or single_constant_life_seq?(effect)
 
-  defp simple_effect?({:seq, ops}),
-    do: Enum.all?(ops, &(simple_effect?(&1) or Capacity.life_effect?(&1)))
+  defp constant_mana_op?({op, _, n}) when op in [:add_mana, :add_mana_choice],
+    do: is_integer(n) and n > 0
 
-  defp simple_effect?(_), do: false
+  defp constant_mana_op?({op, _, n, opts})
+       when op in [:add_mana, :add_mana_choice] and is_integer(n) and n > 0 and is_map(opts) do
+    is_nil(opts[:on_spend_effect]) and not Map.get(opts, :any_combination?, false)
+  end
+
+  defp constant_mana_op?(_), do: false
+
+  defp single_constant_life_seq?({:seq, ops}) when is_list(ops) do
+    {life_ops, other_ops} = Enum.split_with(ops, &Capacity.life_effect?/1)
+
+    life_ops != [] and
+      case other_ops do
+        [mana_op] -> constant_mana_op?(mana_op)
+        _ -> false
+      end
+  end
+
+  defp single_constant_life_seq?(_), do: false
 
   defp battlefield_condition?(nil), do: true
 
@@ -442,6 +465,7 @@ defmodule Preme.PaymentPlanner.Prober do
       alters_battlefield?: false,
       d1_self_only?: true,
       life_tap?: false,
+      damage_tap?: false,
       auto_eligible?: true,
       lands_only_eligible?: meta.land?
     }
@@ -537,6 +561,7 @@ defmodule Preme.PaymentPlanner.Prober do
       outcome
       | d1_self_only?: false,
         life_tap?: false,
+        damage_tap?: false,
         auto_eligible?: false,
         lands_only_eligible?: false
     }
@@ -930,7 +955,8 @@ defmodule Preme.PaymentPlanner.Prober do
         removes_self_counters?: diff.removes_self_counters?,
         alters_battlefield?: alters_battlefield?(trace, diff),
         d1_self_only?: d1_self_only?(trace, diff),
-        life_tap?: life_tap?(meta.ability, diff),
+        life_tap?: life_tap?(meta, trace, diff),
+        damage_tap?: damage_tap?(meta, trace, diff, events),
         auto_eligible?: auto?,
         lands_only_eligible?: auto? and meta.land?
       }
@@ -989,10 +1015,13 @@ defmodule Preme.PaymentPlanner.Prober do
           acc
       end)
 
+    player_lost? = after_player.lost?
+    other_players_changed? = other_players_changed?(base, after_state, pid)
+
     other_changes? =
-      after_player.lost? or
+      player_lost? or
         Events.non_reversible?(events) or
-        other_players_changed?(base, after_state, pid) or
+        other_players_changed? or
         Enum.any?(events, &unexpected_event?(&1, pid, oid, raw_tapped, raw_moved))
 
     battlefield_side_effect? =
@@ -1010,6 +1039,8 @@ defmodule Preme.PaymentPlanner.Prober do
       life_paid: life_paid,
       life_delta: life_delta,
       player_counters_changed?: player_counters_changed?,
+      player_lost?: player_lost?,
+      other_players_changed?: other_players_changed?,
       other_changes?: other_changes?,
       battlefield_side_effect?: battlefield_side_effect?
     }
@@ -1185,12 +1216,55 @@ defmodule Preme.PaymentPlanner.Prober do
       diff.battlefield_side_effect?
   end
 
-  defp life_tap?(%{cost: [:tap], effect: {:seq, ops}}, diff) do
-    diff.taps_self? and not diff.battlefield_side_effect? and
-      Enum.any?(ops, &Capacity.life_effect?/1) and simple_effect?({:seq, ops})
+  defp life_tap?(
+         %{source_zone: :battlefield, ability: %{cost: [:tap], effect: effect}},
+         trace,
+         diff
+       ) do
+    trace.object_costs == [] and
+      not trace.extra_choice? and
+      is_nil(normalize_empty_cost(trace.mana_cost)) and
+      diff.taps_self? and
+      not diff.leaves_self? and
+      not diff.taps_others? and
+      not diff.moves_others? and
+      not diff.removes_self_counters? and
+      not diff.other_counters_changed? and
+      not diff.counters_added? and
+      diff.life_paid == 0 and
+      not diff.player_counters_changed? and
+      not diff.player_lost? and
+      not diff.other_players_changed? and
+      not diff.battlefield_side_effect? and
+      single_constant_life_seq?(effect)
   end
 
-  defp life_tap?(_, _), do: false
+  defp life_tap?(_, _, _), do: false
+
+  defp damage_tap?(%{ability: %{effect: {:seq, ops}}} = meta, trace, diff, events) do
+    life_tap?(meta, trace, diff) and
+      not Enum.any?(events, &match?(%Events.TriggerQueued{}, &1)) and
+      case constant_controller_damage_total(ops) do
+        {:ok, expected_damage} -> diff.life_delta == expected_damage
+        :error -> false
+      end
+  end
+
+  defp damage_tap?(_, _, _, _), do: false
+
+  defp constant_controller_damage_total(ops) do
+    {life_ops, _} = Enum.split_with(ops, &Capacity.life_effect?/1)
+
+    if life_ops != [] and
+         Enum.all?(life_ops, fn
+           {:deal_damage, :controller, n} when is_integer(n) and n > 0 -> true
+           _ -> false
+         end) do
+      {:ok, Enum.sum_by(life_ops, fn {:deal_damage, :controller, n} -> n end)}
+    else
+      :error
+    end
+  end
 
   defp d1_self_only?(trace, diff) do
     trace.object_costs == [] and

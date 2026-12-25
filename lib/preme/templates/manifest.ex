@@ -23,6 +23,7 @@ defmodule Preme.Templates.Manifest do
   alias Preme.Templates.Matcher
   alias Preme.Templates.Normalizer
   alias Preme.Templates.NounPositions
+  alias Preme.Templates.SentenceModifiers
   alias Preme.Templates.Slots
   alias Preme.Templates.SubjectGrammar
   alias Preme.Templates.SubjectGrammar.Parser, as: SubjectGrammarParser
@@ -97,6 +98,8 @@ defmodule Preme.Templates.Manifest do
     agc = AmountGrammar.__manifest_clauses__()
     npt = NounPositions.manifest_tables()
     npc = NounPositions.__manifest_clauses__()
+    smt = SentenceModifiers.manifest_tables()
+    smc = SentenceModifiers.__manifest_clauses__()
 
     %{
       "schema_version" => 1,
@@ -106,6 +109,7 @@ defmodule Preme.Templates.Manifest do
       "condition_grammar" => build_condition_grammar_section(cgt, cgc),
       "amount_grammar" => build_amount_grammar_section(agt, agc),
       "noun_positions" => build_noun_positions_section(npt, npc),
+      "sentence_modifiers" => build_sentence_modifiers_section(smt, smc),
       "predicates" => build_predicates_section(lt, lc),
       "ir_terms" => build_ir_terms_section(lt, lc),
       "durations" => build_durations_section(lt, st),
@@ -143,6 +147,7 @@ defmodule Preme.Templates.Manifest do
     cg = Map.get(manifest, "condition_grammar", %{})
     ag = Map.get(manifest, "amount_grammar", %{})
     np = Map.get(manifest, "noun_positions", %{})
+    sm = Map.get(manifest, "sentence_modifiers", %{})
 
     sections = [
       "# PREME Template Compiler Manifest (schema #{manifest["schema_version"]})",
@@ -263,7 +268,12 @@ defmodule Preme.Templates.Manifest do
       "",
       "## 14. Noun Positions",
       "Positions (#{length(Map.get(np, "positions", []))}): #{Enum.join(Map.get(np, "positions", []), ", ")}",
-      "Modifier-noun specs (#{map_size(Map.get(np, "modifier_noun_specs", %{}))}): #{join_keys(Map.get(np, "modifier_noun_specs", %{}))}"
+      "Modifier-noun specs (#{map_size(Map.get(np, "modifier_noun_specs", %{}))}): #{join_keys(Map.get(np, "modifier_noun_specs", %{}))}",
+      "",
+      "## 15. Sentence Modifiers",
+      "Modifiers (#{length(Map.get(sm, "modifiers", []))}): #{Enum.join(Map.get(sm, "modifiers", []), ", ")}",
+      "Prefix decorations (#{map_size(Map.get(sm, "prefix_decorations", %{}))}): #{join_keys(Map.get(sm, "prefix_decorations", %{}))}",
+      "Suffix decorations (#{map_size(Map.get(sm, "suffix_decorations", %{}))}): #{join_keys(Map.get(sm, "suffix_decorations", %{}))}"
     ]
 
     Enum.join(sections, "\n")
@@ -520,6 +530,31 @@ defmodule Preme.Templates.Manifest do
       "choose_own_permanent_nouns" => npt.choose_own_permanent_nouns,
       "choose_hand_card_nouns" => npt.choose_hand_card_nouns,
       "clauses" => Map.new(npc, fn {k, v} -> {k, normalize_clauses(v)} end)
+    }
+  end
+
+  defp build_sentence_modifiers_section(smt, smc) do
+    %{
+      "modifiers" => Enum.map(smt.modifiers, &Atom.to_string/1),
+      "modifier_specs" =>
+        Map.new(smt.modifier_specs, fn {kind, spec} ->
+          {Atom.to_string(kind), stringify_sentence_modifier_spec(spec)}
+        end),
+      "prefix_decorations" => stringify_map(smt.prefix_decorations),
+      "suffix_decorations" => stringify_map(smt.suffix_decorations),
+      "clauses" => Map.new(smc, fn {k, v} -> {k, normalize_clauses(v)} end)
+    }
+  end
+
+  defp stringify_sentence_modifier_spec(spec) when is_map(spec) do
+    %{
+      "position" => Atom.to_string(spec.position),
+      "body_scope" => Atom.to_string(spec.body_scope),
+      "allowed_modes" => Atom.to_string(spec.allowed_modes),
+      "allow_slot_targets?" => spec.allow_slot_targets?,
+      "allow_static_yaml_targets?" => spec.allow_static_yaml_targets?,
+      "suppress_explicit_prefix" => spec.suppress_explicit_prefix,
+      "decoration" => inspect(spec.decoration)
     }
   end
 

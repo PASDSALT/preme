@@ -2,8 +2,9 @@
 
 Paths below start in `lib/preme/`. See also [Adding a filter](adding-a-filter.md),
 [Adding an event](adding-an-event.md),
-[Adding an effect shape](adding-an-effect-shape.md), and
-[Adding a condition](adding-a-condition.md).
+[Adding an effect shape](adding-an-effect-shape.md),
+[Adding a condition](adding-a-condition.md), and
+[Adding an amount](adding-an-amount.md).
 
 Use `Preme.Effects.EachPlayer` (`effects/each_player.ex`) whenever an effect asks
 one or more players in sequence, remembers their answers, and carries all results

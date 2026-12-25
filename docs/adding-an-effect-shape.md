@@ -2,8 +2,9 @@
 
 Paths below start in `lib/preme/`. See also [Adding a filter](adding-a-filter.md),
 [Adding an event](adding-an-event.md),
-[Adding a question for several players](adding-a-multiplayer-question.md), and
-[Adding a condition](adding-a-condition.md).
+[Adding a question for several players](adding-a-multiplayer-question.md),
+[Adding a condition](adding-a-condition.md), and
+[Adding an amount](adding-an-amount.md).
 
 `Preme.IR.EffectShape` (`ir/effect_shape.ex`) is the single executable description
 of every effect IR shape accepted by `Preme.IR.Validator`, keyed by tag, arity,

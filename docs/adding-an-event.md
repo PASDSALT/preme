@@ -1,6 +1,6 @@
 # Adding an event
 
-Paths below start in `lib/preme/`. See also [Adding a filter](adding-a-filter.md), [Adding an effect shape](adding-an-effect-shape.md), and [Adding a condition](adding-a-condition.md).
+Paths below start in `lib/preme/`. See also [Adding a filter](adding-a-filter.md), [Adding an effect shape](adding-an-effect-shape.md), [Adding a condition](adding-a-condition.md), and [Adding an amount](adding-an-amount.md).
 
 1. Define the struct in `events.ex`. Separate a replaceable request from each
    completed occurrence if a replacement can change how many times it happens.

@@ -2,8 +2,9 @@
 
 Paths below start in `lib/preme/`. See also [Adding a filter](adding-a-filter.md),
 [Adding an event](adding-an-event.md),
-[Adding a question for several players](adding-a-multiplayer-question.md), and
-[Adding an effect shape](adding-an-effect-shape.md).
+[Adding a question for several players](adding-a-multiplayer-question.md),
+[Adding an effect shape](adding-an-effect-shape.md), and
+[Adding an amount](adding-an-amount.md).
 
 `Preme.Templates.ConditionGrammar` (`templates/condition_grammar.ex`) is the
 single owner of all ten condition slots in `Preme.Templates.Slots`. Each

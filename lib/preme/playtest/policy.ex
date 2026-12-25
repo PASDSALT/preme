@@ -18,7 +18,11 @@ defmodule Preme.Playtest.Policy do
   """
   @type ctx :: map()
 
-  @doc "Receives each player-filtered event batch before the recent history is trimmed."
+  @doc """
+  Called synchronously for each nonempty player-filtered transition batch before
+  the rolling history is trimmed. This is trusted host code. The policy context
+  can contain the card store and credentials. Never forward it to a model.
+  """
   @callback observe_events(term(), [map()], ctx()) :: :ok
   @optional_callbacks observe_events: 3
 

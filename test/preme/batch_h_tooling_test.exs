@@ -33,6 +33,7 @@ defmodule Preme.BatchHToolingTest do
   alias Preme.Templates.Normalizer
   alias Preme.Templates.NounPositions
   alias Preme.Templates.PoolCoverage
+  alias Preme.Templates.SentenceModifiers
   alias Preme.Templates.Slots
   alias Preme.Templates.SubjectGrammar
   alias Preme.Templates.SubjectGrammar.Parser, as: SubjectGrammarParser
@@ -618,7 +619,10 @@ defmodule Preme.BatchHToolingTest do
       assert Map.keys(NounPositions.__manifest_clauses__()) |> Enum.sort() ==
                manifest["noun_positions"]["clauses"] |> Map.keys() |> Enum.sort()
 
-      # 2. Every table (with values, not just keys!) from all 9 table-owning modules' manifest_tables/0.
+      assert Map.keys(SentenceModifiers.__manifest_clauses__()) |> Enum.sort() ==
+               manifest["sentence_modifiers"]["clauses"] |> Map.keys() |> Enum.sort()
+
+      # 2. Every table (with values, not just keys!) from all 10 table-owning modules' manifest_tables/0.
       for mod <- [
             Loader,
             Slots,
@@ -628,7 +632,8 @@ defmodule Preme.BatchHToolingTest do
             SubjectGrammar,
             ConditionGrammar,
             AmountGrammar,
-            NounPositions
+            NounPositions,
+            SentenceModifiers
           ],
           {table_key, raw_val} <- mod.manifest_tables() do
         expected =
@@ -687,6 +692,17 @@ defmodule Preme.BatchHToolingTest do
                    "suffix" => spec.suffix,
                    "case_insensitive?" => spec.case_insensitive?,
                    "error_tag" => to_string(spec.error_tag)
+                 }}
+              end)
+
+            {SentenceModifiers, :modifier_specs} ->
+              Map.new(raw_val, fn {kind, spec} ->
+                {to_string(kind),
+                 %{
+                   "allowed_modes" => to_string(spec.allowed_modes),
+                   "allow_slot_targets?" => spec.allow_slot_targets?,
+                   "suppress_explicit_prefix" => spec.suppress_explicit_prefix,
+                   "decoration" => inspect(spec.decoration)
                  }}
               end)
 

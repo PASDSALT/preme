@@ -58,7 +58,6 @@ defmodule Preme.Templates.Matcher do
   alias Preme.IR.EffectShape
   alias Preme.IR.Validator
   alias Preme.ModeSpec
-  alias Preme.Predicate
   alias Preme.Subtypes
   alias Preme.TargetSpec
   alias Preme.Templates.Builtins
@@ -67,6 +66,7 @@ defmodule Preme.Templates.Matcher do
   alias Preme.Templates.Loader.Library
   alias Preme.Templates.Normalizer
   alias Preme.Templates.Normalizer.NormalizedAbility
+  alias Preme.Templates.SentenceModifiers
   alias Preme.Templates.Slots
   alias Preme.Templates.SubjectGrammar
   alias Preme.Templates.WordFilter
@@ -132,14 +132,14 @@ defmodule Preme.Templates.Matcher do
   def builtin_template_tags, do: Builtins.builtin_template_tags()
 
   @doc """
-  Strips matcher wrapper decorations (`"may:"`, `"if_kicked:"`, `"modal:"`
-  prefixes and `":if"` suffixes) from a template ID.
+  Strips matcher wrapper decorations (`"modal:"` plus `SentenceModifiers`
+  `"may:"`, `"if_kicked:"`, and `":if"` decorations) from a template ID.
   """
   @spec normalize_template_id(String.t()) :: String.t()
   def normalize_template_id(id) when is_binary(id) do
     id
     |> drop_wrapper_prefixes()
-    |> drop_wrapper_suffixes()
+    |> SentenceModifiers.strip_wrapper_decorations()
   end
 
   @doc """
@@ -179,16 +179,12 @@ defmodule Preme.Templates.Matcher do
     |> Enum.uniq()
   end
 
-  defp drop_wrapper_prefixes("may:" <> rest), do: drop_wrapper_prefixes(rest)
-  defp drop_wrapper_prefixes("if_kicked:" <> rest), do: drop_wrapper_prefixes(rest)
   defp drop_wrapper_prefixes("modal:" <> rest), do: drop_wrapper_prefixes(rest)
-  defp drop_wrapper_prefixes(id), do: id
 
-  defp drop_wrapper_suffixes(id) do
-    if String.ends_with?(id, ":if") do
-      id |> binary_part(0, byte_size(id) - 3) |> drop_wrapper_suffixes()
-    else
-      id
+  defp drop_wrapper_prefixes(id) do
+    case SentenceModifiers.strip_prefix_decoration(id) do
+      {:ok, rest} -> drop_wrapper_prefixes(rest)
+      :none -> id
     end
   end
 
@@ -489,7 +485,7 @@ defmodule Preme.Templates.Matcher do
   end
 
   defp single_sentence_delayed_body?(text) do
-    match?({_first, ""}, split_first_sentence(text))
+    match?({:ok, _}, SentenceModifiers.delimit_single_sentence(text))
   end
 
   defp do_match_delayed_body_with_trace(library, text, trigger_event, trigger_filter) do
@@ -1582,53 +1578,29 @@ defmodule Preme.Templates.Matcher do
 
   defp match_clause_sequence(text, %Library{} = library, prev_mode, next_slot_idx, m_ctx) do
     match_clauses_for_mode(text, library, prev_mode, next_slot_idx, m_ctx) ++
-      match_may_clause_prefix(text, library, prev_mode, next_slot_idx, m_ctx) ++
-      match_if_kicked_clause_prefix(text, library, prev_mode, next_slot_idx, m_ctx) ++
-      match_then_sentence_prefix(text, library, prev_mode, next_slot_idx, m_ctx) ++
+      match_ordinary_prefix_modifiers(text, library, prev_mode, next_slot_idx, m_ctx) ++
       match_may_cost_clause_prefix(text, library, prev_mode, next_slot_idx, m_ctx)
   end
 
-  defp match_may_clause_prefix(_text, _library, :after_and_non_controller, _idx, _m_ctx), do: []
+  defp match_ordinary_prefix_modifiers(text, library, prev_mode, next_slot_idx, m_ctx) do
+    text
+    |> SentenceModifiers.recognize_prefixes(prev_mode)
+    |> Enum.flat_map(fn
+      {:atomic, kind, body_text} ->
+        match_atomic_modifier(kind, body_text, library, next_slot_idx, m_ctx)
 
-  defp match_may_clause_prefix(_text, _library, {:after_and_singular_player, _}, _idx, _m_ctx),
-    do: []
-
-  defp match_may_clause_prefix(text, library, _prev_mode, next_slot_idx, m_ctx) do
-    case strip_you_may_prefix(text) do
-      {:ok, after_may} -> match_single_atomic_may(after_may, library, next_slot_idx, m_ctx)
-      :nomatch -> []
-    end
+      {:mode_transition, :then_sentence, after_then, next_mode} ->
+        match_clause_sequence(after_then, library, next_mode, next_slot_idx, m_ctx)
+    end)
   end
 
-  defp match_if_kicked_clause_prefix(text, library, prev_mode, next_slot_idx, m_ctx)
-       when prev_mode in [:start, :sentence] do
-    case strip_if_kicked_prefix(text) do
-      {:ok, after_kicked} ->
-        match_single_atomic_if_kicked(after_kicked, library, next_slot_idx, m_ctx)
-
-      :nomatch ->
-        []
-    end
-  end
-
-  defp match_if_kicked_clause_prefix(_text, _library, _prev_mode, _idx, _m_ctx), do: []
-
-  defp match_then_sentence_prefix("Then " <> after_then, library, :sentence, next_slot_idx, m_ctx) do
-    if String.starts_with?(after_then, "if ") or String.starts_with?(after_then, "you may ") do
-      []
+  defp match_may_cost_clause_prefix(text, library, prev_mode, next_slot_idx, m_ctx) do
+    if SentenceModifiers.sentence_initial_mode?(prev_mode) do
+      match_may_cost_if_you_do(text, library, next_slot_idx, m_ctx)
     else
-      match_clause_sequence(after_then, library, :after_then, next_slot_idx, m_ctx)
+      []
     end
   end
-
-  defp match_then_sentence_prefix(_text, _library, _prev_mode, _idx, _m_ctx), do: []
-
-  defp match_may_cost_clause_prefix(text, library, prev_mode, next_slot_idx, m_ctx)
-       when prev_mode in [:start, :sentence] do
-    match_may_cost_if_you_do(text, library, next_slot_idx, m_ctx)
-  end
-
-  defp match_may_cost_clause_prefix(_text, _library, _prev_mode, _idx, _m_ctx), do: []
 
   defp match_clauses_for_mode(text, library, prev_mode, next_slot_idx, m_ctx) do
     library.clauses
@@ -1650,7 +1622,7 @@ defmodule Preme.Templates.Matcher do
   # unconditionally outside `:may_pay_cost`.
   defp match_may_cost_if_you_do(text, %Library{} = library, next_slot_idx, m_ctx) do
     with {:ok, costs, tag, after_if_you_do} <- parse_may_cost_header(text, m_ctx),
-         {first_sentence, ""} <- split_first_sentence(after_if_you_do) do
+         {:ok, first_sentence} <- SentenceModifiers.delimit_single_sentence(after_if_you_do) do
       body_ctx =
         if cost_introduces_object?(costs),
           do: Map.put(m_ctx, :introduced_object?, true),
@@ -1747,139 +1719,38 @@ defmodule Preme.Templates.Matcher do
     end
   end
 
-  defp split_first_sentence(text) do
-    do_split_first_sentence(text, false, [])
-  end
-
-  defp do_split_first_sentence("", _in_q?, acc) do
-    {acc |> Enum.reverse() |> IO.iodata_to_binary(), ""}
-  end
-
-  defp do_split_first_sentence(". " <> rest, false, acc) do
-    sentence = [?. | acc] |> Enum.reverse() |> IO.iodata_to_binary()
-    {sentence, String.trim_leading(rest, " ")}
-  end
-
-  # American-English sentence boundary ending in a quoted ability/emblem (`." <Next>`).
-  defp do_split_first_sentence(".\" " <> rest, true, acc) do
-    sentence = [?", ?. | acc] |> Enum.reverse() |> IO.iodata_to_binary()
-    {sentence, String.trim_leading(rest, " ")}
-  end
-
-  defp do_split_first_sentence("\"" <> rest, in_q?, acc) do
-    do_split_first_sentence(rest, not in_q?, [?" | acc])
-  end
-
-  defp do_split_first_sentence(<<ch::utf8, rest::binary>>, in_q?, acc) do
-    do_split_first_sentence(rest, in_q?, [<<ch::utf8>> | acc])
-  end
-
-  # CR 702.33a: Sentence-level "If {SELF} was kicked, <atomic clause>." wrapper
-  # (distinct from "... instead." replacement clauses).
-  defp match_single_atomic_if_kicked(text, %Library{} = library, next_slot_idx, m_ctx) do
+  # Ordinary atomic prefix modifiers (`:may` and `:if_kicked`) share one clause
+  # matching, target-admission, IR assembly, validation, and continuation path
+  # owned by `Preme.Templates.SentenceModifiers`.
+  defp match_atomic_modifier(kind, body_text, %Library{} = library, next_slot_idx, m_ctx) do
     slot_ctx = slot_ctx(library)
 
     library.clauses
-    |> WordFilter.candidates(text)
+    |> WordFilter.candidates(body_text)
     |> Enum.flat_map(
-      &try_atomic_if_kicked_clause(&1, text, library, slot_ctx, next_slot_idx, m_ctx)
+      &try_atomic_modifier_clause(kind, &1, body_text, library, slot_ctx, next_slot_idx, m_ctx)
     )
   end
 
-  defp try_atomic_if_kicked_clause(clause, text, library, slot_ctx, next_slot_idx, m_ctx) do
-    with :any <- Map.get(clause, :continuation_mode, :any),
-         [] <- Map.get(clause, :targets, []),
-         {:ok, raw_bindings, rest, trace_tags} <-
-           match_clause_compiled_prefix(clause, text, slot_ctx),
-         {:ok, c_bindings, [], next_idx, resolved_info} <-
-           extract_target_slots(clause.slots, raw_bindings, next_slot_idx, m_ctx),
-         {:ok, inner_op} <- Instantiator.instantiate(clause.ir, c_bindings),
-         wrapped = {:if, {:paid_cost?, :kicker}, inner_op, nil},
-         :ok <- Validator.validate_effect(wrapped, valid_slot_set(m_ctx, [])) do
-      next_ctx = advance_match_ctx(m_ctx, [], wrapped)
-      trace_tags = apply_resolved_subject_trace(trace_tags, resolved_info)
-
-      finish_sentence_rest(
-        wrapped,
-        [],
-        ["if_kicked:" <> clause.id | trace_tags],
-        rest,
-        library,
-        next_idx,
-        next_ctx
-      )
-    else
-      _ -> []
-    end
-  end
-
-  # CR 603.5 / CR 608.2d: "you may <single atomic clause>." wraps ONLY that
-  # atomic clause in {:may, :controller, op}, never mandatory ", then " / " and " follow-ups.
-  defp match_single_atomic_may(text, %Library{} = library, next_slot_idx, m_ctx) do
-    slot_ctx = slot_ctx(library)
-
-    library.clauses
-    |> WordFilter.candidates(text)
-    |> Enum.flat_map(&try_atomic_may_clause(&1, text, library, slot_ctx, next_slot_idx, m_ctx))
-  end
-
-  defp try_atomic_may_clause(clause, text, library, slot_ctx, next_slot_idx, m_ctx) do
-    with :any <- Map.get(clause, :continuation_mode, :any),
-         [] <- Map.get(clause, :targets, []),
-         false <- has_explicit_may_clause?(library, clause.id),
+  defp try_atomic_modifier_clause(kind, clause, text, library, slot_ctx, next_slot_idx, m_ctx) do
+    with :ok <- SentenceModifiers.admit_atomic_clause(kind, clause, library),
          {:ok, raw_bindings, rest, trace_tags} <-
            match_clause_compiled_prefix(clause, text, slot_ctx),
          {:ok, c_bindings, specs, next_idx, resolved_info} <-
            extract_target_slots(clause.slots, raw_bindings, next_slot_idx, m_ctx),
+         :ok <- SentenceModifiers.admit_targets(kind, specs),
          {:ok, inner_op} <- Instantiator.instantiate(clause.ir, c_bindings),
-         wrapped = wrap_atomic_may(inner_op),
-         :ok <- Validator.validate_effect(wrapped, valid_slot_set(m_ctx, specs)) do
+         {:ok, wrapped} <-
+           SentenceModifiers.wrap_and_validate(kind, inner_op, nil, valid_slot_set(m_ctx, specs)) do
       next_ctx = advance_match_ctx(m_ctx, specs, wrapped)
       trace_tags = apply_resolved_subject_trace(trace_tags, resolved_info)
+      tag = SentenceModifiers.decorate_template_id(kind, clause.id)
 
-      finish_sentence_rest(
-        wrapped,
-        specs,
-        ["may:" <> clause.id | trace_tags],
-        rest,
-        library,
-        next_idx,
-        next_ctx
-      )
+      finish_sentence_rest(wrapped, specs, [tag | trace_tags], rest, library, next_idx, next_ctx)
     else
       _ -> []
     end
   end
-
-  # Suppresses the generic `"You may "` wrapper when an explicit `"may_<id>"`
-  # clause exists in `library.clauses`, avoiding duplicate matches.
-  defp has_explicit_may_clause?(%Library{clauses: clauses}, clause_id) do
-    may_id = "may_" <> clause_id
-    Enum.any?(clauses, &(&1.id == may_id))
-  end
-
-  # CR 118.12a: "You may [do something] unless [a player pays cost]" means
-  # "[That player] may pay [cost]. If they don't, you may [do something]."
-  # Explicitly set `bind_players?: false` so VM never rebinds `:controller` to the payer
-  # and still runs `if_not_paid` under CR 800.4f if the payer departs.
-  defp wrap_atomic_may({:counter_unless_pays, payer, costs, target}) do
-    {:may_pay_cost, payer, costs,
-     %{
-       if_paid: nil,
-       if_not_paid: {:may, :controller, {:counter_stack_object, target}},
-       bind_players?: false
-     }}
-  end
-
-  defp wrap_atomic_may({:may_pay_cost, payer, costs, %{if_paid: nil, if_not_paid: do_op} = opts})
-       when not is_nil(do_op) do
-    {:may_pay_cost, payer, costs,
-     opts
-     |> Map.put(:if_not_paid, {:may, :controller, do_op})
-     |> Map.put(:bind_players?, false)}
-  end
-
-  defp wrap_atomic_may(inner_op), do: {:may, :controller, inner_op}
 
   defp match_single_clause_paths(
          clause,
@@ -2124,7 +1995,7 @@ defmodule Preme.Templates.Matcher do
   # sentence is scoped under `{:if, {:moved_matches?, ...}, ...}`; any trailing sentences
   # execute unconditionally after the `:let`.
   defp parse_post_move_inspection(text) do
-    {first_sentence, trailing} = split_first_sentence(text)
+    {first_sentence, trailing} = SentenceModifiers.split_first_sentence(text)
 
     cond do
       match =
@@ -2438,8 +2309,8 @@ defmodule Preme.Templates.Matcher do
   end
 
   # Trailing resolution-time condition on a single atomic clause: "<clause> if <cond>."
-  # Restricted to sentence-initial clauses (`:start` or `:sentence`) so compound
-  # "A and B if C." / "A, then B if C." sentences fail loudly rather than mis-scoping C.
+  # Recognition, delimiting, condition parsing, referent binding, and IR wrapping
+  # are owned by `Preme.Templates.SentenceModifiers`.
   defp match_connector_rest(
          {op, specs, [cid | trace_tags]},
          " if " <> _ = rest,
@@ -2448,19 +2319,23 @@ defmodule Preme.Templates.Matcher do
          next_idx,
          m_ctx,
          _sing_subj
-       )
-       when prev_mode in [:start, :sentence] do
-    with [_, cond_str, after_dot] <- Regex.run(~r/\A (if [^.\n]+)\.(.*)\z/s, rest),
-         {:ok, raw_cond} <- Slots.parse_value(:if_condition, cond_str, slot_ctx(library)),
-         {:ok, cond_expr} <- resolve_trailing_if_cond(raw_cond, cond_str, op, specs),
-         wrapped = {:if, cond_expr, op, nil},
-         :ok <- Validator.validate_effect(wrapped, valid_slot_set(m_ctx, specs)) do
+       ) do
+    with {:ok, cond_expr, after_dot} <-
+           SentenceModifiers.recognize_trailing_if(rest, prev_mode, op, specs, slot_ctx(library)),
+         {:ok, wrapped} <-
+           SentenceModifiers.wrap_and_validate(
+             :trailing_if,
+             op,
+             cond_expr,
+             valid_slot_set(m_ctx, specs)
+           ) do
       next_ctx = advance_match_ctx(m_ctx, specs, wrapped)
+      tag = SentenceModifiers.decorate_template_id(:trailing_if, cid)
 
       finish_sentence_rest(
         wrapped,
         specs,
-        [cid <> ":if" | trace_tags],
+        [tag | trace_tags],
         after_dot,
         library,
         next_idx,
@@ -2473,101 +2348,6 @@ defmodule Preme.Templates.Matcher do
 
   defp match_connector_rest(_matched, _rest, _library, _prev_mode, _next_idx, _m_ctx, _sing_subj),
     do: []
-
-  # CR 702.33a/d / CR 115.4: In "<clause> if it was kicked.", "it" refers to the clause's
-  # singular kickable object target (a spell or permanent, never a player or off-battlefield
-  # card). When no target is introduced, allow `{SELF}` only if `op` has no non-`:self`
-  # object reference (so e.g. `:enchanted_object` is never silently misbound to `{SELF}`).
-  defp resolve_trailing_if_cond({:paid_cost?, :kicker}, "if it was kicked", op, []) do
-    if op_has_non_self_object_ref?(op), do: :error, else: {:ok, {:paid_cost?, :kicker}}
-  end
-
-  defp resolve_trailing_if_cond(
-         {:paid_cost?, :kicker},
-         "if it was kicked",
-         _op,
-         [%TargetSpec{id: sid, count: 1, filter: filter}]
-       ) do
-    if kickable_target_filter?(Predicate.normalize(filter)) do
-      {:ok, {:paid_cost?, :kicker, {:slot, sid}}}
-    else
-      :error
-    end
-  end
-
-  defp resolve_trailing_if_cond({:paid_cost?, :kicker}, "if it was kicked", _op, _specs),
-    do: :error
-
-  defp resolve_trailing_if_cond(cond_expr, _cond_str, _op, _specs), do: {:ok, cond_expr}
-
-  defp kickable_target_filter?(:spell), do: true
-  defp kickable_target_filter?(:permanent), do: true
-
-  defp kickable_target_filter?({:and, preds}) when is_list(preds) do
-    Enum.any?(preds, &kickable_target_filter?/1) and
-      not Enum.any?(preds, &non_kickable_filter_conjunct?/1)
-  end
-
-  defp kickable_target_filter?({:or, [_ | _] = preds}) do
-    Enum.all?(preds, &kickable_target_filter?/1)
-  end
-
-  defp kickable_target_filter?(_other), do: false
-
-  defp non_kickable_filter_conjunct?(p)
-       when p in [
-              :player,
-              :opponent,
-              :controller,
-              :activated_ability,
-              :triggered_ability,
-              :suspended_card,
-              :card,
-              :permanent_card
-            ],
-       do: true
-
-  defp non_kickable_filter_conjunct?({:in_zone, z}) when z != :battlefield, do: true
-
-  defp non_kickable_filter_conjunct?({comb, preds})
-       when comb in [:and, :or] and is_list(preds) do
-    Enum.any?(preds, &non_kickable_filter_conjunct?/1)
-  end
-
-  defp non_kickable_filter_conjunct?(_other), do: false
-
-  defp op_has_non_self_object_ref?(atom)
-       when atom in [
-              :grantor,
-              :enchanted_object,
-              :equipped_creature,
-              :triggering_object,
-              :sacrificed_cost_object,
-              :convoking_creatures
-            ],
-       do: true
-
-  defp op_has_non_self_object_ref?({tag, _})
-       when tag in [:slot, :var, :created_tokens, :tracked, :linked_exiled, :anaphoric],
-       do: true
-
-  defp op_has_non_self_object_ref?({tag, _, _})
-       when tag in [:objects_in, :exclude_var],
-       do: true
-
-  defp op_has_non_self_object_ref?(tuple) when is_tuple(tuple) do
-    tuple |> Tuple.to_list() |> Enum.any?(&op_has_non_self_object_ref?/1)
-  end
-
-  defp op_has_non_self_object_ref?(list) when is_list(list) do
-    Enum.any?(list, &op_has_non_self_object_ref?/1)
-  end
-
-  defp op_has_non_self_object_ref?(%{} = map) when not is_struct(map) do
-    map |> Map.values() |> Enum.any?(&op_has_non_self_object_ref?/1)
-  end
-
-  defp op_has_non_self_object_ref?(_other), do: false
 
   defp and_continuation_mode(_op, {:ok, inherited}), do: {:after_and_singular_player, inherited}
 
@@ -2713,20 +2493,6 @@ defmodule Preme.Templates.Matcher do
   defp op_subject_is_self?({:untap, :self}), do: true
   defp op_subject_is_self?({:regenerate, :self}), do: true
   defp op_subject_is_self?(_), do: false
-
-  defp strip_you_may_prefix("You may " <> rest), do: {:ok, rest}
-  defp strip_you_may_prefix("you may " <> rest), do: {:ok, rest}
-  defp strip_you_may_prefix(_), do: :nomatch
-
-  defp strip_if_kicked_prefix("If {SELF} was kicked, " <> rest) do
-    if String.starts_with?(rest, "instead ") or String.contains?(rest, " instead.") do
-      :nomatch
-    else
-      {:ok, rest}
-    end
-  end
-
-  defp strip_if_kicked_prefix(_), do: :nomatch
 
   defp slot_ctx(%Library{subjects_by_domain: subs, keywords: kws, subject_parts: sp} = library) do
     %{subjects: subs, keywords: kws, subject_parts: sp, library: library}
@@ -4355,7 +4121,7 @@ defmodule Preme.Templates.Matcher do
   defp diagnose_clauses_in_mode(clauses, text, prev_mode, slot_ctx) do
     Enum.reduce(clauses, {[], []}, fn clause, {e_acc, n_acc} ->
       if clause_allowed_in_mode?(clause, prev_mode) do
-        {ce, cn} = diagnose_single_clause(clause, text, slot_ctx)
+        {ce, cn} = diagnose_single_clause(clause, text, prev_mode, slot_ctx)
         {e_acc ++ ce, n_acc ++ cn}
       else
         {e_acc, n_acc}
@@ -4364,42 +4130,23 @@ defmodule Preme.Templates.Matcher do
   end
 
   defp clause_wrapper_continuations(text, prev_mode) do
-    []
-    |> maybe_add_wrapper(strip_you_may_prefix(text), :start)
-    |> maybe_add_wrapper(
-      if(prev_mode in [:start, :sentence], do: strip_if_kicked_prefix(text), else: :nomatch),
-      :start
-    )
-    |> maybe_add_then_wrapper(text, prev_mode)
-    |> maybe_add_may_cost_wrapper(text, prev_mode)
+    SentenceModifiers.diagnostic_prefix_continuations(text, prev_mode) ++
+      maybe_add_may_cost_wrapper(text, prev_mode)
   end
 
-  defp maybe_add_wrapper(acc, {:ok, rest}, mode), do: [{rest, mode} | acc]
-  defp maybe_add_wrapper(acc, :nomatch, _mode), do: acc
-
-  defp maybe_add_then_wrapper(acc, "Then " <> after_then, :sentence),
-    do: [{after_then, :after_then} | acc]
-
-  defp maybe_add_then_wrapper(acc, _text, _mode), do: acc
-
-  defp maybe_add_may_cost_wrapper(acc, text, prev_mode) when prev_mode in [:start, :sentence] do
-    case parse_may_cost_header(text) do
-      {:ok, _costs, _tag, after_if_you_do} ->
-        case split_first_sentence(after_if_you_do) do
-          {first_sent, ""} -> [{first_sent, :start} | acc]
-          _ -> acc
-        end
-
-      _ ->
-        acc
+  defp maybe_add_may_cost_wrapper(text, prev_mode) do
+    with true <- SentenceModifiers.sentence_initial_mode?(prev_mode),
+         {:ok, _costs, _tag, after_if_you_do} <- parse_may_cost_header(text),
+         {:ok, first_sent} <- SentenceModifiers.delimit_single_sentence(after_if_you_do) do
+      [{first_sent, :start}]
+    else
+      _ -> []
     end
   end
 
-  defp maybe_add_may_cost_wrapper(acc, _text, _prev_mode), do: acc
-
-  defp diagnose_single_clause(clause, text, slot_ctx) do
+  defp diagnose_single_clause(clause, text, prev_mode, slot_ctx) do
     {pe, pn} = diagnose_period_clause(clause, text, slot_ctx)
-    {ce, cn} = diagnose_compound_clause(clause, text, slot_ctx)
+    {ce, cn} = diagnose_compound_clause(clause, text, prev_mode, slot_ctx)
     {pe ++ ce, pn ++ cn}
   end
 
@@ -4419,16 +4166,24 @@ defmodule Preme.Templates.Matcher do
     end
   end
 
-  defp diagnose_compound_clause(clause, text, slot_ctx) do
+  defp diagnose_compound_clause(clause, text, prev_mode, slot_ctx) do
     case Map.get(clause, :compiled_no_dot) do
       nil ->
         {[], []}
 
       no_dot ->
         case diag_match_compiled_prefix(no_dot, text, slot_ctx) do
-          {:ambiguous, errs} -> {errs, []}
-          {:ok, _bindings, rest} -> {[], connector_continuations(rest)}
-          _ -> {[], []}
+          {:ambiguous, errs} ->
+            {errs, []}
+
+          {:ok, _bindings, " if " <> _ = rest} ->
+            SentenceModifiers.diagnostic_trailing_if_continuations(rest, prev_mode, slot_ctx)
+
+          {:ok, _bindings, rest} ->
+            {[], connector_continuations(rest)}
+
+          _ ->
+            {[], []}
         end
     end
   end

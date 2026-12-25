@@ -30,6 +30,7 @@ defmodule Preme.AmountGrammarGridTest do
 
   alias Preme.IR.Validator
   alias Preme.Templates
+  alias Preme.Templates.AmountGrammar
   alias Preme.Templates.Decoder.Expressions
   alias Preme.Templates.Matcher
   alias Preme.Templates.Normalizer
@@ -1182,6 +1183,11 @@ defmodule Preme.AmountGrammarGridTest do
 
       assert discovered_slots == covered,
              "Amount slot types drifted from grid coverage: discovered=#{inspect(MapSet.to_list(discovered_slots))}, covered=#{inspect(@covered_positions)}"
+
+      assert MapSet.new(AmountGrammar.positions()) == covered,
+             "AmountGrammar.positions/0 drifted from grid coverage"
+
+      assert AmountGrammar.positions() == @covered_positions
 
       template_uses =
         for {_src, entries} <- [

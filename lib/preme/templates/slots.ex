@@ -106,6 +106,7 @@ defmodule Preme.Templates.Slots do
   alias Preme.Characteristics
   alias Preme.ManaCost
   alias Preme.Subtypes
+  alias Preme.Templates.AmountGrammar
   alias Preme.Templates.ConditionGrammar
   alias Preme.Templates.CreatureTypes
   alias Preme.Templates.Instantiator
@@ -409,6 +410,7 @@ defmodule Preme.Templates.Slots do
                     {type, Map.fetch!(values, sample)}
                   end)
   @condition_types ConditionGrammar.positions()
+  @amount_types AmountGrammar.positions()
 
   @mana_symbol_map %{
     "{W}" => :W,
@@ -691,53 +693,6 @@ defmodule Preme.Templates.Slots do
     "five" => 5
   }
 
-  @dynamic_value_map %{
-    "your life total" => {:life_total, :controller},
-    "the amount of life you gained this turn" => {:life_gained_this_turn, :controller},
-    "the number of attacking creatures" =>
-      {:count, {:objects_in, :battlefield, {:and, [:permanent, {:type, :creature}, :attacking]}}},
-    "the number of creatures you control" =>
-      {:count,
-       {:objects_in, :battlefield, {:and, [:permanent, {:type, :creature}, {:controller, :you}]}}},
-    "the number of cards in your opponents' graveyards" =>
-      {:count, {:objects_in, :opponents_graveyards, :card}},
-    "the total power of creatures you control" =>
-      {:sum_stat, :power,
-       {:objects_in, :battlefield, {:and, [:permanent, {:type, :creature}, {:controller, :you}]}}},
-    "the greatest power among other creatures you control" =>
-      {:max_stat, :power,
-       {:objects_in, :battlefield,
-        {:and, [:other, :permanent, {:type, :creature}, {:controller, :you}]}}},
-    "the number of cards in your hand" => {:count, {:objects_in, :your_hand, :card}},
-    "twice the number of cards in your hand" =>
-      {:mul, 2, {:count, {:objects_in, :your_hand, :card}}},
-    "the number of cards in that player's hand" =>
-      {:count, {:objects_in, {:hand_of, {:anaphoric, :that_player}}, :card}},
-    "the total number of instant and sorcery cards you own in exile and in your graveyard" =>
-      {:add,
-       {:count,
-        {:objects_in, :your_graveyard,
-         {:and, [:card, {:or, [{:type, :instant}, {:type, :sorcery}]}]}}},
-       {:count,
-        {:objects_in, :exile,
-         {:and, [:card, {:owner, :you}, {:or, [{:type, :instant}, {:type, :sorcery}]}]}}}}
-  }
-
-  @for_each_value_map %{
-    "each attacking creature" =>
-      {:count, {:objects_in, :battlefield, {:and, [:permanent, {:type, :creature}, :attacking]}}},
-    "each creature card in your graveyard" =>
-      {:count, {:objects_in, :your_graveyard, {:and, [:card, {:type, :creature}]}}},
-    "each instant and sorcery card in your graveyard" =>
-      {:count,
-       {:objects_in, :your_graveyard,
-        {:and, [:card, {:or, [{:type, :instant}, {:type, :sorcery}]}]}}},
-    "each card in your hand" => {:count, {:objects_in, :your_hand, :card}},
-    "each creature card you own in exile and in your graveyard" =>
-      {:add, {:count, {:objects_in, :your_graveyard, {:and, [:card, {:type, :creature}]}}},
-       {:count, {:objects_in, :exile, {:and, [:card, {:owner, :you}, {:type, :creature}]}}}}
-  }
-
   @gy_encore_filter_map %{
     "artifact creature" => {:and, [{:type, :artifact}, {:type, :creature}]},
     "creature" => {:type, :creature}
@@ -856,8 +811,8 @@ defmodule Preme.Templates.Slots do
       hand_card_filter: @hand_card_filter_map,
       card_color: @card_color_map,
       mode_count: @mode_count_map,
-      dynamic_value: @dynamic_value_map,
-      for_each_value: @for_each_value_map,
+      dynamic_value: AmountGrammar.closed_literals(:dynamic_value),
+      for_each_value: AmountGrammar.closed_literals(:for_each_value),
       type_phrase_card_types: @type_phrase_card_types,
       player_keyword: @player_keyword_map,
       emblem_ability_kinds: @emblem_ability_kinds,
@@ -1369,47 +1324,10 @@ defmodule Preme.Templates.Slots do
     ConditionGrammar.parse(type, raw)
   end
 
-  def parse_value(:dynamic_value, raw, _slot_ctx) when is_binary(raw) do
-    trimmed = String.trim(raw)
-
-    cond do
-      trimmed == "{SELF}'s power" ->
-        {:ok, {:object_stat, :power, :self}}
-
-      trimmed == "the amount of {S} spent to cast {SELF}" ->
-        {:ok, :snow_mana_spent}
-
-      match =
-          Regex.run(
-            Regex.compile!(
-              "^the number of other creatures you control named (" <> @proper_name_frag <> ")$",
-              "u"
-            ),
-            trimmed
-          ) ->
-        [_, name] = match
-
-        {:ok,
-         {:count,
-          {:objects_in, :battlefield,
-           {:and, [:other, :permanent, {:type, :creature}, {:controller, :you}, {:name, name}]}}}}
-
-      match = Regex.run(~r/^the number of (Time Lords|[A-Z][A-Za-z'’-]*) you control$/u, trimmed) ->
-        [_, plural_sub] = match
-
-        with {:ok, sub} <- parse_value(:plural_subtype, plural_sub, %{}) do
-          {:ok,
-           {:count,
-            {:objects_in, :battlefield,
-             {:and, [:permanent, {:subtype, sub}, {:controller, :you}]}}}}
-        end
-
-      true ->
-        case Map.fetch(@dynamic_value_map, String.downcase(trimmed)) do
-          {:ok, expr} -> {:ok, expr}
-          :error -> {:error, {:invalid_dynamic_value, raw}}
-        end
-    end
+  # All amount slot types share one grammar and position-contract registry.
+  def parse_value(type, raw, _slot_ctx)
+      when type in unquote(@amount_types) and is_binary(raw) do
+    AmountGrammar.parse(type, raw)
   end
 
   def parse_value(:quoted_ability, raw, %{library: library}) when is_binary(raw) do
@@ -1553,45 +1471,6 @@ defmodule Preme.Templates.Slots do
 
   def parse_value(:additional_cost, raw, _slot_ctx) when is_binary(raw) do
     parse_additional_cost_phrase(String.trim(raw), raw)
-  end
-
-  def parse_value(:for_each_value, raw, _slot_ctx) when is_binary(raw) do
-    trimmed = String.trim(raw)
-
-    cond do
-      match = Regex.run(~r/^each attacking (Time Lord|[A-Z][A-Za-z'’-]*) you control$/u, trimmed) ->
-        [_, st] = match
-
-        if CreatureTypes.member?(st) do
-          {:ok,
-           {:count,
-            {:objects_in, :battlefield,
-             {:and, [:permanent, {:subtype, st}, {:controller, :you}, :attacking]}}}}
-        else
-          {:error, {:invalid_for_each_value, raw}}
-        end
-
-      match =
-          Regex.run(
-            ~r/^each (artifact|creature|enchantment|land|planeswalker|permanent) you control$/,
-            trimmed
-          ) ->
-        [_, noun] = match
-
-        pred =
-          case Map.fetch!(@permanent_noun_map, noun) do
-            nil -> {:and, [:permanent, {:controller, :you}]}
-            type_pred -> {:and, [:permanent, type_pred, {:controller, :you}]}
-          end
-
-        {:ok, {:count, {:objects_in, :battlefield, pred}}}
-
-      true ->
-        case Map.fetch(@for_each_value_map, String.downcase(trimmed)) do
-          {:ok, expr} -> {:ok, expr}
-          :error -> {:error, {:invalid_for_each_value, raw}}
-        end
-    end
   end
 
   def parse_value(:mass_object_subject, raw, slot_ctx) when is_binary(raw) do
@@ -3725,7 +3604,8 @@ defmodule Preme.Templates.Slots do
   def sample_value(type, _idx) when type in @condition_types,
     do: ConditionGrammar.sample_value(type)
 
-  def sample_value(:dynamic_value, _idx), do: {:life_total, :controller}
+  def sample_value(type, _idx) when type in @amount_types,
+    do: AmountGrammar.sample_value(type)
 
   def sample_value(:quoted_ability, _idx) do
     %{
@@ -3777,9 +3657,6 @@ defmodule Preme.Templates.Slots do
 
   def sample_value(:additional_cost, _idx),
     do: %{id: :discard, cost: [{:discard, :any, 1}]}
-
-  def sample_value(:for_each_value, _idx),
-    do: {:count, {:objects_in, :your_graveyard, {:and, [:card, {:type, :creature}]}}}
 
   def sample_value(:mass_object_subject, _idx),
     do: {:objects_in, :battlefield, {:and, [:permanent, {:type, :creature}]}}
@@ -4072,33 +3949,8 @@ defmodule Preme.Templates.Slots do
 
   defp slot_regex_fragment(:granted_ability, _subs), do: "[^\"\\n]+"
 
-  defp slot_regex_fragment(:dynamic_value, _subs) do
-    static_alts =
-      @dynamic_value_map
-      |> Map.keys()
-      |> Enum.sort_by(&(-String.length(&1)))
-      |> Enum.map(&Regex.escape/1)
-
-    named_alt = "the number of other creatures you control named " <> @proper_name_frag
-    subtype_alt = "the number of (?:Time Lords|[A-Z][A-Za-z'’-]*) you control"
-    self_power_alt = "\\{SELF\\}'s power"
-    snow_spent_alt = "the amount of \\{S\\} spent to cast \\{SELF\\}"
-
-    "(?:" <>
-      Enum.join([named_alt, subtype_alt, self_power_alt, snow_spent_alt | static_alts], "|") <>
-      ")"
-  end
-
-  defp slot_regex_fragment(:for_each_value, _subs) do
-    static_alts =
-      @for_each_value_map
-      |> Map.keys()
-      |> Enum.sort_by(&(-String.length(&1)))
-      |> Enum.map(&Regex.escape/1)
-
-    attacking_alt = "each attacking (?:Time Lord|[A-Z][A-Za-z'’-]*) you control"
-    perm_alt = "each (?:artifact|creature|enchantment|land|planeswalker|permanent) you control"
-    "(?:" <> Enum.join([attacking_alt, perm_alt | static_alts], "|") <> ")"
+  defp slot_regex_fragment(type, _subs) when type in unquote(@amount_types) do
+    AmountGrammar.regex_fragment(type)
   end
 
   defp slot_regex_fragment(:spell_cost_filter, _subs) do
@@ -4684,6 +4536,7 @@ defmodule Preme.Templates.Slots do
       do: true
 
   def ambiguity_error?({:ambiguous_condition, _, _, _}), do: true
+  def ambiguity_error?({:ambiguous_amount, _, _, _}), do: true
   def ambiguity_error?(_), do: false
 
   # Flat-entry-only subject phrase check against a single subject list without grammar lookup.

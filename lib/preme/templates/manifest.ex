@@ -16,6 +16,7 @@ defmodule Preme.Templates.Manifest do
 
   alias Preme.Subtypes
   alias Preme.Templates.AbilityWords
+  alias Preme.Templates.AmountGrammar
   alias Preme.Templates.ConditionGrammar
   alias Preme.Templates.CreatureTypes
   alias Preme.Templates.Loader
@@ -91,6 +92,8 @@ defmodule Preme.Templates.Manifest do
     sgpc = SubjectGrammarParser.__manifest_clauses__()
     cgt = ConditionGrammar.manifest_tables()
     cgc = ConditionGrammar.__manifest_clauses__()
+    agt = AmountGrammar.manifest_tables()
+    agc = AmountGrammar.__manifest_clauses__()
 
     %{
       "schema_version" => 1,
@@ -98,6 +101,7 @@ defmodule Preme.Templates.Manifest do
       "subjects" => build_subjects_section(lt, lc, mt),
       "subject_grammar" => build_subject_grammar_section(sgt, sgc, sgpc),
       "condition_grammar" => build_condition_grammar_section(cgt, cgc),
+      "amount_grammar" => build_amount_grammar_section(agt, agc),
       "predicates" => build_predicates_section(lt, lc),
       "ir_terms" => build_ir_terms_section(lt, lc),
       "durations" => build_durations_section(lt, st),
@@ -133,6 +137,7 @@ defmodule Preme.Templates.Manifest do
     norm = manifest["normalization"]
     sg = Map.get(manifest, "subject_grammar", %{})
     cg = Map.get(manifest, "condition_grammar", %{})
+    ag = Map.get(manifest, "amount_grammar", %{})
 
     sections = [
       "# PREME Template Compiler Manifest (schema #{manifest["schema_version"]})",
@@ -245,7 +250,11 @@ defmodule Preme.Templates.Manifest do
       "## 12. Condition Grammar",
       "Positions (#{length(Map.get(cg, "positions", []))}): #{Enum.join(Map.get(cg, "positions", []), ", ")}",
       "Literal rules (#{map_size(Map.get(cg, "literal_rules", %{}))}): #{join_keys(Map.get(cg, "literal_rules", %{}))}",
-      "Parameterized rules (#{length(Map.get(cg, "parameterized_rule_ids", []))}): #{Enum.join(Map.get(cg, "parameterized_rule_ids", []), ", ")}"
+      "Parameterized rules (#{length(Map.get(cg, "parameterized_rule_ids", []))}): #{Enum.join(Map.get(cg, "parameterized_rule_ids", []), ", ")}",
+      "",
+      "## 13. Amount Grammar",
+      "Positions (#{length(Map.get(ag, "positions", []))}): #{Enum.join(Map.get(ag, "positions", []), ", ")}",
+      "Canonical rules (#{length(Map.get(ag, "canonical_rule_ids", []))}): #{Enum.join(Map.get(ag, "canonical_rule_ids", []), ", ")}"
     ]
 
     Enum.join(sections, "\n")
@@ -443,6 +452,49 @@ defmodule Preme.Templates.Manifest do
       "card_colors" => stringify_map(cgt.card_colors),
       "unless_condition_literals" => stringify_map(cgt.unless_condition_literals),
       "clauses" => Map.new(cgc, fn {k, v} -> {k, normalize_clauses(v)} end)
+    }
+  end
+
+  defp build_amount_grammar_section(agt, agc) do
+    %{
+      "positions" => Enum.map(agt.positions, &Atom.to_string/1),
+      "position_contracts" =>
+        Map.new(agt.position_contracts, fn {k, v} ->
+          {Atom.to_string(k), stringify_amount_contract(v)}
+        end),
+      "canonical_rule_ids" => Enum.map(agt.canonical_rule_ids, &Atom.to_string/1),
+      "rules_by_position" =>
+        Map.new(agt.rules_by_position, fn {pos, ids} ->
+          {Atom.to_string(pos), Enum.map(ids, &Atom.to_string/1)}
+        end),
+      "literal_surfaces_by_position" =>
+        Map.new(agt.literal_surfaces_by_position, fn {pos, lits} ->
+          {Atom.to_string(pos), stringify_map(lits)}
+        end),
+      "parameterized_rules_by_position" =>
+        Map.new(agt.parameterized_rules_by_position, fn {pos, ids} ->
+          {Atom.to_string(pos), Enum.map(ids, &Atom.to_string/1)}
+        end),
+      "permanent_nouns" => stringify_map(agt.permanent_nouns),
+      "proper_name_fragment" => agt.proper_name_fragment,
+      "dynamic_value_literals" => stringify_map(agt.dynamic_value_literals),
+      "for_each_value_literals" => stringify_map(agt.for_each_value_literals),
+      "clauses" => Map.new(agc, fn {k, v} -> {k, normalize_clauses(v)} end)
+    }
+  end
+
+  defp stringify_amount_contract(contract) when is_map(contract) do
+    %{
+      "surface_style" => Atom.to_string(contract.surface_style),
+      "allowed_categories" => Enum.map(contract.allowed_categories, &Atom.to_string/1),
+      "allowed_referents" => Enum.map(contract.allowed_referents, &Atom.to_string/1),
+      "error_tag" => Atom.to_string(contract.error_tag),
+      "sample" => inspect(contract.sample),
+      "sentence_forms" => contract.sentence_forms,
+      "overlap_exclusions" =>
+        Map.new(contract.overlap_exclusions, fn {rule_id, info} ->
+          {Atom.to_string(rule_id), %{"templates" => info.templates, "reason" => info.reason}}
+        end)
     }
   end
 

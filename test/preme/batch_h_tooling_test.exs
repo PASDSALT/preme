@@ -21,6 +21,7 @@ defmodule Preme.BatchHToolingTest do
   alias Preme.Templates.AbilityWords
   alias Preme.Templates.Baseline
   alias Preme.Templates.Checker
+  alias Preme.Templates.AmountGrammar
   alias Preme.Templates.ConditionGrammar
   alias Preme.Templates.CreatureTypes
   alias Preme.Templates.DryRun
@@ -610,7 +611,10 @@ defmodule Preme.BatchHToolingTest do
       assert Map.keys(ConditionGrammar.__manifest_clauses__()) |> Enum.sort() ==
                manifest["condition_grammar"]["clauses"] |> Map.keys() |> Enum.sort()
 
-      # 2. Every table (with values, not just keys!) from all 7 table-owning modules' manifest_tables/0.
+      assert Map.keys(AmountGrammar.__manifest_clauses__()) |> Enum.sort() ==
+               manifest["amount_grammar"]["clauses"] |> Map.keys() |> Enum.sort()
+
+      # 2. Every table (with values, not just keys!) from all 8 table-owning modules' manifest_tables/0.
       for mod <- [
             Loader,
             Slots,
@@ -618,15 +622,16 @@ defmodule Preme.BatchHToolingTest do
             Normalizer,
             AbilityWords,
             SubjectGrammar,
-            ConditionGrammar
+            ConditionGrammar,
+            AmountGrammar
           ],
           {table_key, raw_val} <- mod.manifest_tables() do
         expected =
-          case table_key do
-            :domain_contracts ->
+          case {mod, table_key} do
+            {_, :domain_contracts} ->
               Map.new(raw_val, fn {k, v} -> {to_string(k), stringify_nested_manifest_map(v)} end)
 
-            :position_contracts ->
+            {ConditionGrammar, :position_contracts} ->
               Map.new(raw_val, fn {k, c} ->
                 {to_string(k),
                  %{
@@ -643,8 +648,30 @@ defmodule Preme.BatchHToolingTest do
                  }}
               end)
 
-            :rules_by_position ->
+            {AmountGrammar, :position_contracts} ->
+              Map.new(raw_val, fn {k, c} ->
+                {to_string(k),
+                 %{
+                   "surface_style" => to_string(c.surface_style),
+                   "allowed_categories" => Enum.map(c.allowed_categories, &to_string/1),
+                   "allowed_referents" => Enum.map(c.allowed_referents, &to_string/1),
+                   "error_tag" => to_string(c.error_tag),
+                   "sample" => inspect(c.sample),
+                   "sentence_forms" => c.sentence_forms,
+                   "overlap_exclusions" =>
+                     Map.new(c.overlap_exclusions, fn {rid, info} ->
+                       {to_string(rid), %{"templates" => info.templates, "reason" => info.reason}}
+                     end)
+                 }}
+              end)
+
+            {_, key} when key in [:rules_by_position, :parameterized_rules_by_position] ->
               Map.new(raw_val, fn {k, v} -> {to_string(k), Enum.map(v, &to_string/1)} end)
+
+            {_, :literal_surfaces_by_position} ->
+              Map.new(raw_val, fn {pos, lits} ->
+                {to_string(pos), Map.new(lits, fn {k, v} -> {to_string(k), inspect(v)} end)}
+              end)
 
             _ ->
               normalize_table_for_manifest_check(raw_val)

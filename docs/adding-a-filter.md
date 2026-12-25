@@ -26,3 +26,47 @@ Paths below start in `lib/preme/`. For a new event, see [Adding an event](adding
 
 Follow the [card and release checks](adding-an-event.md#card-and-release-checks)
 after changing grammar, support or engine behavior.
+
+## Card-filter slots in `templates/slots.ex`
+
+Five card-noun filter slots share canonical predicate ASTs in `@card_predicates`
+inside `lib/preme/templates/slots.ex`, while each position keeps its own
+accepted phrase list and surface contract explicit:
+
+| Slot | Surface owned by slot | `:card` in slot IR | Definition in `slots.ex` |
+|---|---|---|---|
+| `:card_filter` | Bare phrase (article and `"card"` live in template) | No (GY/replacement templates wrap `:card`) | `@card_filter_bare_phrases` (`@shared_bare_card_filters`) + `@basic_land_type_set` |
+| `:hand_cycling_card_filter` | Bare phrase (`"Each {filter} card in your hand"`) | No (template wraps `{:in_zone, :your_hand}` and `:card`) | `@hand_cycling_card_filter_map` (`@shared_bare_card_filters ++ [...]`) |
+| `:hand_card_filter` | Article + phrase + `"card"` | Yes (`{:and, [:card, ...]}`) | `@hand_card_filter_map` |
+| `:search_card_filter` | Article + phrase + `"card with mana value ..."` | Yes (`{:and, [:card, pred, mv]}`) | Local `parse_value(:search_card_filter, ...)` + `slot_regex_fragment/2` |
+| `:look_reveal_card_filter` | Article + phrase (`"card"` stays in template) | No (`"a permanent"` returns `:permanent_card`) | `@look_reveal_card_filter_map` + local subtype-or-land regex |
+
+### Adding a phrase in only one position
+
+1. **Reuse or define the predicate once:** check `@card_predicates` first. If
+   the bare predicate does not exist yet (for example, `"planeswalker" => {:type, :planeswalker}`),
+   add it once to `@card_predicates`. Do not add it to `@shared_bare_card_filters`
+   unless both `:card_filter` and `:hand_cycling_card_filter` should accept it.
+2. **Opt in only the target slot:**
+   - **`:card_filter` only:** change `@card_filter_bare_phrases` from
+     `@shared_bare_card_filters` to `@shared_bare_card_filters ++ ["<phrase>"]`.
+     Both `@card_filter_map` and `slot_regex_fragment(:card_filter, _)` derive
+     from `@card_filter_bare_phrases`; `:hand_cycling_card_filter` stays unchanged.
+   - **`:hand_cycling_card_filter` only:** append `"<phrase>"` to the list in
+     `@hand_cycling_card_filter_map`. Its parser and regex derive from that map;
+     `:card_filter` stays unchanged.
+   - **`:hand_card_filter` only:** add `{"a <phrase> card", ["<key>"]}` (or
+     multiple keys in exact conjunction order) to `@hand_card_filter_map`. Its
+     `:card` wrapper, parser, and regex derive from that list.
+   - **`:look_reveal_card_filter` only:** add `{"a" | "an", "<key>"}` to
+     `@look_reveal_card_filter_map`. Its closed parser lookup, manifest table,
+     and closed regex alternation derive from that map.
+   - **`:search_card_filter` only:** add an explicit mana-value branch in
+     `parse_value(:search_card_filter, ...)` using `Map.fetch!(@card_predicates, ...)`
+     and the matching alternation in `slot_regex_fragment(:search_card_filter, _)`.
+     Always require a mana-value (or other disjoint) qualifier so it cannot
+     overlap `search_library_hand_reveal` (`:card_filter`).
+3. **Verify:** run `mix test test/preme/card_filter_grid_test.exs test/preme/slot_patterns_test.exs test/preme/slot_manifest_test.exs`,
+   update the comparison grid rows for the newly accepted cells, refresh the
+   compiler manifest snapshot if `Manifest.check_snapshot/1` reports drift, and
+   confirm zero multi-match lines across the Vintage pool.

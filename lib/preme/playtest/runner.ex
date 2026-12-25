@@ -767,6 +767,13 @@ defmodule Preme.Playtest.Runner do
     updated_recent =
       Map.new(after_state.turn_order, fn viewer ->
         filtered = safe_filter_events(filter, viewer)
+        {policy, ctx} = Map.fetch!(acc.policies, viewer)
+
+        if filtered != [] and Code.ensure_loaded?(policy) and
+             function_exported?(policy, :observe_events, 3) do
+          :ok = policy.observe_events(viewer, filtered, ctx)
+        end
+
         prev = Map.get(acc.recent_events_by_player, viewer, [])
         {viewer, Enum.take(prev ++ filtered, -12)}
       end)

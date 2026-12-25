@@ -19,6 +19,14 @@ defmodule Preme.Playtest.Policy do
   @type ctx :: map()
 
   @doc """
+  Called synchronously for each nonempty player-filtered transition batch before
+  the rolling history is trimmed. This is trusted host code. The policy context
+  can contain the card store and credentials. Never forward it to a model.
+  """
+  @callback observe_events(term(), [map()], ctx()) :: :ok
+  @optional_callbacks observe_events: 3
+
+  @doc """
   Chooses one action from `legal_actions` when the player holds priority.
 
   Receives the player's redacted `proj` (`Preme.Projection.for_player/2`),

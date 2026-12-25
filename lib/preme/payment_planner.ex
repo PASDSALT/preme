@@ -293,17 +293,23 @@ defmodule Preme.PaymentPlanner do
 
   defp probed_supply_upper_bound(state, player_id, spec, policy, probes, pool_total) do
     cond do
-      not no_mana_interference?(state, spec.snapshot) ->
-        :unknown
-
       Prober.unresolved?(state, probes, spec, policy) ->
-        :unknown
-
-      has_unstable_non_life_tap?(state, player_id, spec, policy, probes) ->
         :unknown
 
       has_battlefield_altering_source?(state, probes, spec, policy) ->
         capacity_supply_upper_bound(state, player_id, spec, probes.entries, policy)
+
+      not Independence.stable_inventory?(
+        state,
+        player_id,
+        spec.snapshot,
+        probes.entries,
+        altering?: false
+      ) ->
+        :unknown
+
+      MapSet.size(Independence.unstable(probes, policy, life_taps: :life)) > 0 ->
+        :unknown
 
       true ->
         case probed_non_altering_total(state, player_id, spec, policy, probes) do
@@ -317,43 +323,6 @@ defmodule Preme.PaymentPlanner do
             :unknown
         end
     end
-  end
-
-  defp has_unstable_non_life_tap?(state, player_id, spec, policy, probes) do
-    unstable = Independence.unstable(probes, policy)
-
-    if MapSet.size(unstable) == 0 do
-      false
-    else
-      # When no admitted source alters the battlefield, a constant `life_tap?`
-      # ability (such as `{T}: Add {C}{C}. Deal 2 damage to you.`) with no
-      # activation condition has a fixed upper-bound yield independent of other
-      # non-altering activations, even though `Independence.unstable/2` keeps
-      # life-changing `{:seq, ...}` effects out of exact lower-bound `max_payable_x`.
-      has_battlefield_altering_source?(state, probes, spec, policy) or
-        Enum.any?(unstable, fn oid ->
-          not stable_life_tap_permanent?(state, player_id, oid, spec, policy, probes)
-        end)
-    end
-  end
-
-  defp stable_life_tap_permanent?(state, player_id, oid, spec, policy, probes) do
-    outcomes = Map.get(probes.outcomes_by_oid, oid, [])
-    admitted = filter_admitted_outcomes(state, oid, outcomes, spec, policy)
-    chars = spec.snapshot.chars[oid]
-
-    admitted != [] and not is_nil(chars) and
-      Enum.all?(admitted, fn o ->
-        case Map.get(probes.entries, {oid, o.ab_id}) do
-          %{ability: ab, incomplete?: false, blocked?: false} ->
-            (o.d1_self_only? or o.life_tap?) and
-              is_nil(ab[:activation_condition]) and
-              constant_mana_effect?(state, player_id, oid, chars, ab)
-
-          _ ->
-            false
-        end
-      end)
   end
 
   defp probed_non_altering_total(state, player_id, spec, policy, probes) do
@@ -455,52 +424,6 @@ defmodule Preme.PaymentPlanner do
   end
 
   defp constant_mana_effect?(_, _, _, _, _), do: false
-
-  defp no_mana_interference?(state, snapshot) do
-    state.replacement_effects == [] and
-      state.delayed_triggers == [] and
-      state.exile_links == [] and
-      Enum.all?(Zones.ids(state, :battlefield), fn id ->
-        Enum.all?(snapshot.chars[id].abilities, &non_interfering_ability?/1)
-      end)
-  end
-
-  defp non_interfering_ability?(%{kind: :triggered, event: :enters_battlefield}), do: true
-  defp non_interfering_ability?(%{kind: :triggered}), do: false
-
-  defp non_interfering_ability?(%{
-         kind: :replacement,
-         pattern: {:zone_move, %{to: :graveyard}},
-         modification: {:redirect, :owner_library, _}
-       }),
-       do: true
-
-  defp non_interfering_ability?(%{kind: :replacement}), do: false
-
-  defp non_interfering_ability?(%{kind: :static, modifications: mods} = ab) when is_list(mods) do
-    Enum.all?(mods, &non_mana_granting_mod?/1) or
-      (is_nil(ab[:condition]) and not mentions_tap_state?(ab[:filter]))
-  end
-
-  defp non_interfering_ability?(%{kind: :static_group}), do: false
-  defp non_interfering_ability?(_), do: true
-
-  defp non_mana_granting_mod?({:rule, _}), do: true
-  defp non_mana_granting_mod?({layer, _}) when layer in [:layer7b, :layer7c, :layer7d], do: true
-
-  defp non_mana_granting_mod?({:layer6, {:grant_keyword, kw}}),
-    do: kw not in [:convoke, :improvise, :delve]
-
-  defp non_mana_granting_mod?(_), do: false
-
-  defp mentions_tap_state?(atom) when atom in [:tapped, :untapped], do: true
-
-  defp mentions_tap_state?(tuple) when is_tuple(tuple),
-    do: mentions_tap_state?(Tuple.to_list(tuple))
-
-  defp mentions_tap_state?(list) when is_list(list), do: Enum.any?(list, &mentions_tap_state?/1)
-  defp mentions_tap_state?(map) when is_map(map), do: mentions_tap_state?(Map.values(map))
-  defp mentions_tap_state?(_), do: false
 
   defp capacity_supply_upper_bound(state, player_id, spec, entries, policy) do
     case Capacity.upper(state, player_id, spec, entries) do
@@ -642,12 +565,22 @@ defmodule Preme.PaymentPlanner do
   end
 
   defp run_d1_payment_solver(state, player_id, spec, policy, probes, mode) do
-    # Only a proposal. Life changes stay outside exact X bounds and auto payment.
+    # Only a proposal unless constant damage taps are proven complete below.
+    # Life changes stay outside exact X bounds and automatic payment.
     spec = Map.put(spec, :allow_life_taps?, state.players[player_id].life > spec.life_cost)
+
+    complete_damage_taps? =
+      complete_damage_taps_allowed?(state, player_id, spec, policy, probes)
+
+    spec = Map.put(spec, :complete_damage_taps?, complete_damage_taps?)
     {d1_sources, aside?} = partition_sources(state, probes, spec, policy)
 
-    base_set_aside? =
-      aside? or not MapSet.equal?(Independence.unstable(probes, policy), MapSet.new())
+    unstable =
+      if complete_damage_taps?,
+        do: Independence.unstable(probes, policy, life_taps: :damage),
+        else: Independence.unstable(probes, policy)
+
+    base_set_aside? = aside? or MapSet.size(unstable) > 0
 
     spec = Map.put(spec, :policy, policy)
     player = Map.fetch!(state.players, player_id)
@@ -1261,12 +1194,34 @@ defmodule Preme.PaymentPlanner do
 
   defp all_d1_self_contained?(oid, outcomes, spec) do
     conflicts = spec.post_conflicts
+    damage_taps? = spec[:complete_damage_taps?] == true
 
     Enum.all?(outcomes, fn o ->
-      o.d1_self_only? and
+      (o.d1_self_only? or (damage_taps? and o[:damage_tap?] == true)) and
         not outcome_conflicts_post_cost?(oid, o, conflicts, spec.self_counter_reqs)
     end)
   end
+
+  defp complete_damage_taps_allowed?(state, player_id, spec, :all_sources, probes) do
+    spec[:allow_life_taps?] == true and
+      spec.life_cost == 0 and
+      not has_life_cost?(spec.remaining_costs) and
+      not has_battlefield_altering_source?(state, probes, spec, :all_sources) and
+      Independence.stable_inventory?(
+        state,
+        player_id,
+        spec.snapshot,
+        probes.entries,
+        altering?: false
+      )
+  end
+
+  defp complete_damage_taps_allowed?(_state, _player_id, _spec, _policy, _probes), do: false
+
+  defp has_life_cost?(costs) when is_list(costs),
+    do: Enum.any?(costs, &match?({:pay_life, _}, &1))
+
+  defp has_life_cost?(_), do: false
 
   defp outcome_conflicts_post_cost?(oid, o, conflicts, self_counter_reqs) do
     tap_conflict? =

@@ -12,6 +12,7 @@ defmodule Preme.PaymentPlanner.Independence do
   """
 
   alias Preme.Characteristics
+  alias Preme.ContinuousEffect
   alias Preme.IR.Op
   alias Preme.Zones
 
@@ -45,10 +46,14 @@ defmodule Preme.PaymentPlanner.Independence do
       unconditional static abilities whose filters do not depend on tap or
       damage/life state remain invariant during the payment window.
 
-  Requires no active CR 610.3 exile links, replacement effects, delayed
-  triggers, or continuous effects. A self-entering battlefield replacement on a
-  permanent already on `:battlefield` is treated as inert only when no probed
-  mana-ability effect can put a permanent or token onto `:battlefield`.
+  Requires no active CR 610.3 exile links, replacement effects, or delayed
+  triggers. Floating continuous effects are allowed only when every effect is
+  an already-resolved, locked (`%MapSet{}`), unconditional, fixed-duration
+  constant integer Layer 7c P/T offset affecting live battlefield or
+  already-departed objects. A self-entering battlefield replacement or a
+  `:cast_spell` trigger on a permanent already on `:battlefield` is treated as
+  inert only when no probed mana-ability effect can put a permanent or token
+  onto `:battlefield` or cast a spell.
   """
   def stable_inventory?(state, pid, snapshot, entries, opts \\ []) do
     altering? = Keyword.get(opts, :altering?, true)
@@ -63,7 +68,7 @@ defmodule Preme.PaymentPlanner.Independence do
 
     # CR 610.3 returns linked objects immediately, before the next activation.
     state.exile_links == [] and state.replacement_effects == [] and state.delayed_triggers == [] and
-      state.continuous_effects == [] and
+      Enum.all?(state.continuous_effects, &stable_continuous_effect?(&1, state)) and
       Enum.all?(battlefield_ids, fn id ->
         Enum.all?(snapshot.chars[id].abilities, &stable_ability?(&1, bf_ctx))
       end) and
@@ -73,6 +78,47 @@ defmodule Preme.PaymentPlanner.Independence do
            Enum.all?(snapshot.chars[id].abilities, &stable_ability?(&1, hand_ctx))
          end))
   end
+
+  # CR 611.2c / CR 613.4c: An already-resolved floating continuous effect with a
+  # locked object set, no condition or unclaimed next-spell filter, a time-based
+  # or permanent duration that cannot expire during payment, targets restricted
+  # to live battlefield or already-departed objects, and solely constant integer
+  # Layer 7c P/T offsets cannot change its targets, activation, or delta during
+  # payment, nor add/remove mana abilities or convoke/improvise/delve helpers.
+  defp stable_continuous_effect?(
+         %ContinuousEffect{
+           affected_object_ids: %MapSet{} = oids,
+           unclaimed_next_spell_filter: nil,
+           condition: nil,
+           duration: duration,
+           modifications: [_ | _] = mods
+         },
+         state
+       ) do
+    fixed_duration?(duration) and
+      Enum.all?(mods, &constant_layer7c_pt_mod?/1) and
+      Enum.all?(oids, fn oid ->
+        case Map.get(state.objects, oid) do
+          nil -> true
+          %{zone: :battlefield} -> true
+          _ -> false
+        end
+      end)
+  end
+
+  defp stable_continuous_effect?(_, _), do: false
+
+  defp fixed_duration?(:until_end_of_turn), do: true
+  defp fixed_duration?({:until_end_of_player_next_turn, _, _}), do: true
+  defp fixed_duration?({:until_next_untap_step, _}), do: true
+  defp fixed_duration?(:permanent), do: true
+  defp fixed_duration?(_), do: false
+
+  defp constant_layer7c_pt_mod?({:layer7c, {:modify_pt, {dp, dt}}})
+       when is_integer(dp) and is_integer(dt),
+       do: true
+
+  defp constant_layer7c_pt_mod?(_), do: false
 
   defp discard?({:discard, _}), do: true
   defp discard?({:discard, _, _}), do: true
@@ -139,6 +185,16 @@ defmodule Preme.PaymentPlanner.Independence do
   defp stable_ability?(%{kind: :prevention}, _ctx), do: false
 
   defp stable_ability?(%{kind: :triggered, event: :enters_battlefield}, %{
+         no_entry_effects?: true
+       }),
+       do: true
+
+  # CR 601.2g / CR 601.2i: A spell does not become cast (`%Events.CastSpell{}`)
+  # until after payment completes. When every probed mana-ability effect lies
+  # within the closed non-entering/non-casting op set (`no_entry_effects?: true`),
+  # a `:cast_spell` triggered ability on `:battlefield` cannot fire during payment.
+  defp stable_ability?(%{kind: :triggered, event: :cast_spell}, %{
+         on_battlefield?: true,
          no_entry_effects?: true
        }),
        do: true

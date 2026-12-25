@@ -70,3 +70,51 @@ accepted phrase list and surface contract explicit:
    update the comparison grid rows for the newly accepted cells, refresh the
    compiler manifest snapshot if `Manifest.check_snapshot/1` reports drift, and
    confirm zero multi-match lines across the Vintage pool.
+
+## Permanent noun meanings and permanent-filter slots
+
+Repeated singular permanent noun meanings live in one leaf module,
+`Preme.Templates.PermanentNouns` (`lib/preme/templates/permanent_nouns.ex`),
+shared by `Preme.Templates.Slots` and `Preme.Templates.AmountGrammar`. Each
+noun maps to the list of extra conjuncts added onto `:permanent`:
+`"permanent"` maps to `[]` (unrestricted permanent), typed nouns map to
+`[{:type, atom}]`, and repeated compound nouns (`"nonland permanent"`,
+`"artifact or creature"`, `"artifact or enchantment"`) map to their canonical
+conjunct list. Missing or invalid nouns return `:error` (never `nil`), so an
+unrestricted permanent cannot be confused with an unknown word.
+
+Each permanent-filter slot in `lib/preme/templates/slots.ex` keeps its own
+accepted wording, source exclusion (`:other`), controller scope, token
+restrictions, and IR wrapper explicit:
+
+| Slot | Accepted nouns & surface | `:other` & controller ownership | Trigger wrapper | Definition in `slots.ex` |
+|---|---|---|---|---|
+| `:permanent_trigger_filter` | All 6 core nouns under `<det> [nontoken] [non-Sub] <noun> you control`, 3 closed literals, plus colored/power/keyword creature and subtype branches | Slot emits `:other` / `:nontoken` / `{:controller, :you | :opponent}`; bare `"another creature"` and `"a creature"` stay excluded for dedicated prefixes | Yes (`{:predicate, ...}`) | `@permanent_trigger_nouns`, `@permanent_trigger_literal_map`, `parse_permanent_trigger_filter/3`, `permanent_trigger_pred/4` |
+| `:sac_permanent_filter` | Closed 2 phrases: `"a land"`, `"another creature"` | Slot emits `:other` (after type) and implicit `{:controller, :you}` (CR 701.17a) | No | `@sac_permanent_filter_map` |
+| `:choose_own_permanent` | Restricted 5 core nouns (`land`, `creature`, `permanent`, `artifact`, `enchantment`; no `planeswalker`, compounds, or subtypes) + closed modifier list | Slot emits `:other` (guarded on spells/prior targets by `Matcher.check_static_other_slot/4`) and **omits** controller; template (`you`/`they control`) and consumers (`ObjectChoices.choose_and_move_candidates`, `Replacements.entry_offer`) enforce acting-player control; bare `"a permanent"` unwraps to `:permanent` | No | `@choose_own_permanent_nouns`, `parse_choose_own_permanent/2` |
+| `:copy_permanent_filter` | Closed 11 phrases (`any ... on the battlefield`, `a/an ... you control`, `a creature an opponent controls`, disjunctions, `nonland permanent`) + power/subtype branches | Slot emits controller when stated (`:you`, `:opponent`) and **never** emits `:other`; `Replacements` excludes `entering_oid` (CR 707.5) | No | `@copy_permanent_filter_map`, `parse_copy_permanent_filter/2` |
+
+### Adding a permanent phrase in only one position
+
+1. **Reuse or define the noun once:** check `Preme.Templates.PermanentNouns`
+   first. Core nouns belong in `@core_nouns` and repeated compounds in
+   `@compound_nouns`. Never encode an unrestricted permanent as `nil`.
+2. **Opt in only the target slot in `lib/preme/templates/slots.ex`:**
+   - **`:permanent_trigger_filter`:** add to `@permanent_trigger_literal_map`
+     (checked automatically by `SlotPatternsTest`) or the specialized branch in
+     `parse_permanent_trigger_filter/3`. Never add bare `"another creature"` or
+     `"a creature"` without retiring the competing prefixes in `templates/prefixes.yaml`.
+   - **`:sac_permanent_filter`:** add a `{det, noun, other?}` tuple to
+     `@sac_permanent_filter_map`. Remember `Matcher.parse_may_sacrifice_header/2`
+     also parses `"If you do,"` through this slot.
+   - **`:choose_own_permanent`:** extend `@choose_own_permanent_nouns` (shared
+     by both `PermanentNouns.fetch_allowed/2` and `slot_regex_fragment/2`) or
+     `parse_choose_own_permanent_mod/1`. Never bake `{:controller, :you}` into
+     this slot, because `player_returns_own_permanent_to_hand` binds opponents.
+   - **`:copy_permanent_filter`:** add a `{det, noun, scope}` tuple to
+     `@copy_permanent_filter_map` (shared by parser, manifest `closed_values`,
+     `SlotPatternsTest`, and `slot_regex_fragment/2`).
+3. **Verify:** run `mix test test/preme/permanent_noun_grid_test.exs test/preme/permanent_nouns_test.exs test/preme/slot_patterns_test.exs test/preme/slot_manifest_test.exs`,
+   update the comparison grid rows, refresh the compiler manifest snapshot if
+   `Manifest.check_snapshot/1` reports drift, and verify zero multi-match lines
+   across the Vintage pool.

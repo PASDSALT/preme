@@ -83,6 +83,7 @@ defmodule Preme.Templates.SentenceModifiers do
       :sentence_initial_mode?,
       :decorate_template_id,
       :strip_prefix_decoration,
+      :strip_suffix_decoration,
       :strip_wrapper_decorations,
       :diagnostic_prefix_continuations,
       :diagnostic_trailing_if_continuations
@@ -109,53 +110,55 @@ defmodule Preme.Templates.SentenceModifiers do
 
   @modifiers [:may, :if_kicked, :trailing_if, :then_sentence]
 
+  # Single source of truth shared directly by execution and `Manifest`:
+  #   * `:allowed_modes` — evaluated by `mode_allowed?/2`
+  #   * `:allow_slot_targets?` — evaluated by `admit_targets/2`
+  #   * `:suppress_explicit_prefix` — evaluated by `admit_atomic_clause/3`
+  #   * `:decoration` — derives `@prefix_decorations`, `@suffix_decorations`,
+  #     `decorate_template_id/2`, `strip_prefix_decoration/1`,
+  #     `strip_suffix_decoration/1`, and `strip_wrapper_decorations/1`
   @modifier_specs %{
     may: %{
-      position: :prefix,
-      body_scope: :atomic_clause,
       allowed_modes: :except_non_controller_and_singular_player_and,
       allow_slot_targets?: true,
-      allow_static_yaml_targets?: false,
       suppress_explicit_prefix: "may_",
       decoration: {:prefix, "may:"}
     },
     if_kicked: %{
-      position: :prefix,
-      body_scope: :atomic_clause,
       allowed_modes: :sentence_initial,
       allow_slot_targets?: false,
-      allow_static_yaml_targets?: false,
       suppress_explicit_prefix: nil,
       decoration: {:prefix, "if_kicked:"}
     },
     trailing_if: %{
-      position: :suffix,
-      body_scope: :period_stripped_clause,
       allowed_modes: :sentence_initial,
       allow_slot_targets?: true,
-      allow_static_yaml_targets?: true,
       suppress_explicit_prefix: nil,
       decoration: {:suffix, ":if"}
     },
     then_sentence: %{
-      position: :prefix,
-      body_scope: :mode_transition,
       allowed_modes: :after_sentence_only,
       allow_slot_targets?: true,
-      allow_static_yaml_targets?: true,
       suppress_explicit_prefix: nil,
       decoration: :none
     }
   }
 
-  @prefix_decorations %{
-    may: "may:",
-    if_kicked: "if_kicked:"
-  }
+  @prefix_decorations for {kind, %{decoration: {:prefix, prefix}}} <- @modifier_specs,
+                          into: %{},
+                          do: {kind, prefix}
 
-  @suffix_decorations %{
-    trailing_if: ":if"
-  }
+  @suffix_decorations for {kind, %{decoration: {:suffix, suffix}}} <- @modifier_specs,
+                          into: %{},
+                          do: {kind, suffix}
+
+  @prefix_decoration_strings @prefix_decorations
+                             |> Map.values()
+                             |> Enum.sort_by(&{-byte_size(&1), &1})
+
+  @suffix_decoration_strings @suffix_decorations
+                             |> Map.values()
+                             |> Enum.sort_by(&{-byte_size(&1), &1})
 
   @doc "Returns the closed ordered list of ordinary sentence modifier kinds."
   @spec modifiers() :: [modifier_kind()]
@@ -192,16 +195,23 @@ defmodule Preme.Templates.SentenceModifiers do
   def sentence_initial_mode?(prev_mode), do: prev_mode in [:start, :sentence]
 
   @doc """
-  Returns `true` iff ordinary modifier `kind` is admissible in `prev_mode`.
+  Returns `true` iff ordinary modifier `kind` is admissible in `prev_mode`,
+  evaluated directly from `@modifier_specs[kind].allowed_modes`.
   """
   @spec mode_allowed?(modifier_kind(), prev_mode()) :: boolean()
-  def mode_allowed?(:may, :after_and_non_controller), do: false
-  def mode_allowed?(:may, {:after_and_singular_player, _}), do: false
-  def mode_allowed?(:may, _prev_mode), do: true
-  def mode_allowed?(:if_kicked, prev_mode), do: sentence_initial_mode?(prev_mode)
-  def mode_allowed?(:trailing_if, prev_mode), do: sentence_initial_mode?(prev_mode)
-  def mode_allowed?(:then_sentence, :sentence), do: true
-  def mode_allowed?(:then_sentence, _prev_mode), do: false
+  def mode_allowed?(kind, prev_mode) do
+    case Map.fetch!(@modifier_specs, kind).allowed_modes do
+      :except_non_controller_and_singular_player_and ->
+        prev_mode != :after_and_non_controller and
+          not match?({:after_and_singular_player, _}, prev_mode)
+
+      :sentence_initial ->
+        sentence_initial_mode?(prev_mode)
+
+      :after_sentence_only ->
+        prev_mode == :sentence
+    end
+  end
 
   @doc """
   Recognizes all admissible ordinary prefix modifiers at `(text, prev_mode)`
@@ -431,25 +441,29 @@ defmodule Preme.Templates.SentenceModifiers do
   """
   @spec admit_atomic_clause(:may | :if_kicked, map(), Library.t()) :: :ok | :error
   def admit_atomic_clause(kind, clause, %Library{} = library) when kind in [:may, :if_kicked] do
+    spec = Map.fetch!(@modifier_specs, kind)
+
     with :any <- Map.get(clause, :continuation_mode, :any),
          [] <- Map.get(clause, :targets, []),
-         false <- suppressed_by_explicit_clause?(kind, clause.id, library) do
+         false <-
+           suppressed_by_explicit_clause?(spec.suppress_explicit_prefix, clause.id, library) do
       :ok
     else
       _ -> :error
     end
   end
 
-  defp suppressed_by_explicit_clause?(:may, clause_id, %Library{clauses: clauses}) do
-    may_id = "may_" <> clause_id
-    Enum.any?(clauses, &(&1.id == may_id))
+  defp suppressed_by_explicit_clause?(nil, _clause_id, _library), do: false
+
+  defp suppressed_by_explicit_clause?(prefix, clause_id, %Library{clauses: clauses})
+       when is_binary(prefix) do
+    explicit_id = prefix <> clause_id
+    Enum.any?(clauses, &(&1.id == explicit_id))
   end
 
-  defp suppressed_by_explicit_clause?(:if_kicked, _clause_id, _library), do: false
-
   @doc """
-  Checks whether slot-extracted `specs` are admissible for an atomic prefix
-  modifier.
+  Checks whether slot-extracted `specs` are admissible for `kind`, evaluated
+  directly from `@modifier_specs[kind].allow_slot_targets?`.
 
     * `:may` (CR 603.5 / CR 608.2d) permits slot targets in the enclosing
       ability's target scope (targets are still chosen at cast/trigger time).
@@ -457,10 +471,14 @@ defmodule Preme.Templates.SentenceModifiers do
       kicked-conditional targets are never compiled as unconditional outer
       targets.
   """
-  @spec admit_targets(:may | :if_kicked, [TargetSpec.t()]) :: :ok | :error
-  def admit_targets(:may, _specs), do: :ok
-  def admit_targets(:if_kicked, []), do: :ok
-  def admit_targets(:if_kicked, _specs), do: :error
+  @spec admit_targets(modifier_kind(), [TargetSpec.t()]) :: :ok | :error
+  def admit_targets(kind, specs) when is_list(specs) do
+    if Map.fetch!(@modifier_specs, kind).allow_slot_targets? or specs == [] do
+      :ok
+    else
+      :error
+    end
+  end
 
   # CR 702.33a/d / CR 115.4: In "<clause> if it was kicked.", "it" refers to the
   # clause's singular kickable object target (a spell or permanent, never a
@@ -611,26 +629,51 @@ defmodule Preme.Templates.SentenceModifiers do
   end
 
   @doc """
-  Decorates a base clause template ID with the canonical wrapper marker for
-  `kind` (`"may:"`, `"if_kicked:"`, or `":if"`).
+  Decorates a base clause template ID with the canonical wrapper marker declared
+  in `@modifier_specs[kind].decoration`.
   """
-  @spec decorate_template_id(:may | :if_kicked | :trailing_if, String.t()) :: String.t()
-  def decorate_template_id(:may, cid) when is_binary(cid), do: "may:" <> cid
-  def decorate_template_id(:if_kicked, cid) when is_binary(cid), do: "if_kicked:" <> cid
-  def decorate_template_id(:trailing_if, cid) when is_binary(cid), do: cid <> ":if"
+  @spec decorate_template_id(modifier_kind(), String.t()) :: String.t()
+  def decorate_template_id(kind, cid) when is_binary(cid) do
+    case Map.fetch!(@modifier_specs, kind).decoration do
+      {:prefix, prefix} -> prefix <> cid
+      {:suffix, suffix} -> cid <> suffix
+      :none -> cid
+    end
+  end
 
   @doc """
-  Strips one ordinary modifier prefix decoration (`"may:"` or `"if_kicked:"`)
+  Strips one ordinary modifier prefix decoration derived from `@modifier_specs`
   from `id`, returning `{:ok, rest}` or `:none`.
   """
   @spec strip_prefix_decoration(String.t()) :: {:ok, String.t()} | :none
-  def strip_prefix_decoration("may:" <> rest), do: {:ok, rest}
-  def strip_prefix_decoration("if_kicked:" <> rest), do: {:ok, rest}
-  def strip_prefix_decoration(_id), do: :none
+  def strip_prefix_decoration(id) when is_binary(id) do
+    Enum.find_value(@prefix_decoration_strings, :none, fn prefix ->
+      len = byte_size(prefix)
+
+      if byte_size(id) >= len and binary_part(id, 0, len) == prefix do
+        {:ok, binary_part(id, len, byte_size(id) - len)}
+      end
+    end)
+  end
 
   @doc """
-  Strips all repeated ordinary modifier prefix (`"may:"`, `"if_kicked:"`) and
-  suffix (`":if"`) decorations from `id`.
+  Strips one ordinary modifier suffix decoration derived from `@modifier_specs`
+  from `id`, returning `{:ok, rest}` or `:none`.
+  """
+  @spec strip_suffix_decoration(String.t()) :: {:ok, String.t()} | :none
+  def strip_suffix_decoration(id) when is_binary(id) do
+    Enum.find_value(@suffix_decoration_strings, :none, fn suffix ->
+      len = byte_size(suffix)
+
+      if byte_size(id) >= len and binary_part(id, byte_size(id) - len, len) == suffix do
+        {:ok, binary_part(id, 0, byte_size(id) - len)}
+      end
+    end)
+  end
+
+  @doc """
+  Strips all repeated ordinary modifier prefix and suffix decorations derived
+  from `@modifier_specs` from `id`.
   """
   @spec strip_wrapper_decorations(String.t()) :: String.t()
   def strip_wrapper_decorations(id) when is_binary(id) do
@@ -647,10 +690,9 @@ defmodule Preme.Templates.SentenceModifiers do
   end
 
   defp drop_modifier_suffixes(id) do
-    if String.ends_with?(id, ":if") do
-      id |> binary_part(0, byte_size(id) - 3) |> drop_modifier_suffixes()
-    else
-      id
+    case strip_suffix_decoration(id) do
+      {:ok, rest} -> drop_modifier_suffixes(rest)
+      :none -> id
     end
   end
 end

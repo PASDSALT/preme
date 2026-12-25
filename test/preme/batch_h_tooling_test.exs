@@ -699,11 +699,8 @@ defmodule Preme.BatchHToolingTest do
               Map.new(raw_val, fn {kind, spec} ->
                 {to_string(kind),
                  %{
-                   "position" => to_string(spec.position),
-                   "body_scope" => to_string(spec.body_scope),
                    "allowed_modes" => to_string(spec.allowed_modes),
                    "allow_slot_targets?" => spec.allow_slot_targets?,
-                   "allow_static_yaml_targets?" => spec.allow_static_yaml_targets?,
                    "suppress_explicit_prefix" => spec.suppress_explicit_prefix,
                    "decoration" => inspect(spec.decoration)
                  }}

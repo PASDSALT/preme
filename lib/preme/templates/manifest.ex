@@ -548,11 +548,8 @@ defmodule Preme.Templates.Manifest do
 
   defp stringify_sentence_modifier_spec(spec) when is_map(spec) do
     %{
-      "position" => Atom.to_string(spec.position),
-      "body_scope" => Atom.to_string(spec.body_scope),
       "allowed_modes" => Atom.to_string(spec.allowed_modes),
       "allow_slot_targets?" => spec.allow_slot_targets?,
-      "allow_static_yaml_targets?" => spec.allow_static_yaml_targets?,
       "suppress_explicit_prefix" => spec.suppress_explicit_prefix,
       "decoration" => inspect(spec.decoration)
     }

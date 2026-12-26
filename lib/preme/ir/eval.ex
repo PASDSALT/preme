@@ -46,6 +46,7 @@ defmodule Preme.IR.Eval do
   alias Preme.LKI
   alias Preme.Player
   alias Preme.Predicate
+  alias Preme.Predicate.Facts
   alias Preme.Triggers.CounterBatch
   alias Preme.TurnHistory
   alias Preme.Zones
@@ -287,15 +288,21 @@ defmodule Preme.IR.Eval do
     if illegal_target_slot?(subj, ctx, env) do
       :no_information
     else
-      refs =
-        state
-        |> resolve_refs(subj, ctx, env)
-        |> Enum.filter(fn
-          {:player, pid} -> Player.live?(state.players, pid)
-          _ -> true
-        end)
+      case subj do
+        {:objects_in, :battlefield, pred} ->
+          {:ok, count_battlefield_objects(state, pred, ctx, env)}
 
-      {:ok, length(refs)}
+        _ ->
+          refs =
+            state
+            |> resolve_refs(subj, ctx, env)
+            |> Enum.filter(fn
+              {:player, pid} -> Player.live?(state.players, pid)
+              _ -> true
+            end)
+
+          {:ok, length(refs)}
+      end
     end
   end
 
@@ -304,10 +311,14 @@ defmodule Preme.IR.Eval do
     if illegal_target_slot?(subj, ctx, env) do
       :no_information
     else
+      ctx_with_facts = ensure_eval_facts_ctx(state, ctx)
+
       total =
         state
-        |> resolve_objects_for_info(subj, ctx, env)
-        |> Enum.reduce(0, fn oid, acc -> acc + read_object_stat(state, oid, stat, ctx) end)
+        |> resolve_objects_for_info(subj, ctx_with_facts, env)
+        |> Enum.reduce(0, fn oid, acc ->
+          acc + read_object_stat(state, oid, stat, ctx_with_facts)
+        end)
 
       {:ok, total}
     end
@@ -321,14 +332,16 @@ defmodule Preme.IR.Eval do
     if illegal_target_slot?(subj, ctx, env) do
       :no_information
     else
-      case resolve_objects_for_info(state, subj, ctx, env) do
+      ctx_with_facts = ensure_eval_facts_ctx(state, ctx)
+
+      case resolve_objects_for_info(state, subj, ctx_with_facts, env) do
         [] ->
           {:ok, 0}
 
         oids ->
           best =
             oids
-            |> Enum.map(&read_object_stat(state, &1, stat, ctx))
+            |> Enum.map(&read_object_stat(state, &1, stat, ctx_with_facts))
             |> Enum.max()
 
           {:ok, best}
@@ -364,13 +377,13 @@ defmodule Preme.IR.Eval do
 
     count =
       if is_list(evs) do
-        base_ctx = match_base_ctx(state, Map.get(ctx, :source_object_id), ctx)
+        lki_facts = eval_lki_facts(state, ctx)
         norm_pred = Predicate.normalize(pred)
 
         evs
         |> Enum.filter(&match?(%Events.DestroyPermanent{}, &1))
         |> Enum.uniq_by(& &1.object_id)
-        |> Enum.count(&destroyed_event_matches?(state, &1, norm_pred, base_ctx))
+        |> Enum.count(&destroyed_event_matches?(state, &1, norm_pred, lki_facts))
       else
         0
       end
@@ -384,8 +397,8 @@ defmodule Preme.IR.Eval do
 
     count =
       if is_list(evs) do
-        chars_map = Map.get(ctx, :chars_map) || Characteristics.all(state)
-        base_ctx = match_base_ctx(state, Map.get(ctx, :source_object_id), ctx)
+        facts = eval_facts(state, ctx)
+        lki_facts = eval_lki_facts(state, ctx)
         norm_pred = Predicate.normalize(pred)
 
         evs
@@ -395,7 +408,7 @@ defmodule Preme.IR.Eval do
         end)
         |> Enum.uniq_by(& &1.object_id)
         |> Enum.count(fn %Events.MoveZone{object_id: oid, new_object_id: new_oid} ->
-          moved_matches_predicate?(state, chars_map, oid, new_oid, norm_pred, base_ctx)
+          moved_matches_predicate?(state, facts, lki_facts, oid, new_oid, norm_pred)
         end)
       else
         0
@@ -466,12 +479,13 @@ defmodule Preme.IR.Eval do
     if illegal_target_slot?(subj, ctx, env) do
       :no_information
     else
-      chars_map = Map.get(ctx, :chars_map) || Characteristics.all(state)
+      facts = eval_facts(state, ctx)
+      ctx_with_facts = Facts.attach_to_eval_ctx(ctx, facts)
 
       count =
         state
-        |> resolve_objects_for_info(subj, ctx, env)
-        |> Enum.flat_map(&object_distinct_value(state, chars_map, &1, key, ctx))
+        |> resolve_objects_for_info(subj, ctx_with_facts, env)
+        |> Enum.flat_map(&object_distinct_value(state, facts.chars_map, &1, key, ctx_with_facts))
         |> Enum.uniq()
         |> length()
 
@@ -549,7 +563,7 @@ defmodule Preme.IR.Eval do
           MapSet.new(resolve_players(state, player_subj, ctx, env))
         end
 
-      base_ctx = match_base_ctx(state, Map.get(ctx, :source_object_id), ctx)
+      facts = eval_facts(state, ctx, chars_map: :none, source_power: :unavailable)
       norm_pred = Predicate.normalize(pred)
 
       cast_seq =
@@ -566,7 +580,11 @@ defmodule Preme.IR.Eval do
             Predicate.matches_object?(
               rec.characteristics,
               norm_pred,
-              Map.merge(base_ctx, %{zone: :stack, kind: rec.kind, object_id: rec.object_id})
+              Facts.object_context(facts, nil, %{
+                zone: :stack,
+                kind: rec.kind,
+                object_id: rec.object_id
+              })
             )
         end)
 
@@ -741,8 +759,7 @@ defmodule Preme.IR.Eval do
 
   def eval_bool_checked(state, {:targets_match, pred}, ctx, _env) do
     norm_pred = Predicate.normalize(pred)
-    chars_map = Map.get(ctx, :chars_map) || Characteristics.all(state)
-    base_ctx = match_base_ctx(state, Map.get(ctx, :source_object_id), ctx)
+    facts = eval_facts(state, ctx)
 
     refs =
       ctx
@@ -750,7 +767,7 @@ defmodule Preme.IR.Eval do
       |> Map.values()
       |> List.flatten()
 
-    matched? = Enum.any?(refs, &target_ref_matches?(state, &1, chars_map, norm_pred, base_ctx))
+    matched? = Enum.any?(refs, &target_ref_matches?(state, &1, norm_pred, facts))
     {:ok, matched?}
   end
 
@@ -845,7 +862,8 @@ defmodule Preme.IR.Eval do
         if scope == :opponent, do: Enum.reject(pids, &(&1 == ctrl)), else: pids
       end)
 
-    {:ok, Enum.any?(candidates, &eval_player_cond(state, &1, ctrl, pcond, ctx))}
+    pcond_ctx = maybe_prepare_player_cond_ctx(state, pcond, ctx)
+    {:ok, Enum.any?(candidates, &eval_player_cond(state, &1, ctrl, pcond, pcond_ctx))}
   end
 
   # CR 506.8a, d, e, g. Only the first combat matters, including
@@ -902,15 +920,15 @@ defmodule Preme.IR.Eval do
       :no_information
     else
       src = Map.get(ctx, :source_object_id)
-      chars_map = Map.get(ctx, :chars_map)
+      facts = eval_facts(state, ctx)
+      ctx_with_facts = Facts.attach_to_eval_ctx(ctx, facts)
       norm_pred = Predicate.normalize(pred)
-      base_ctx = match_base_ctx(state, src, ctx)
-      oids = live_match_object_ids(state, subj, src, ctx, env)
+      oids = live_match_object_ids(state, subj, src, ctx_with_facts, env)
 
       matched? =
         Enum.any?(
           oids,
-          &live_object_matches?(state, &1, chars_map, norm_pred, base_ctx)
+          &live_object_matches?(state, &1, norm_pred, facts)
         )
 
       {:ok, matched?}
@@ -939,17 +957,13 @@ defmodule Preme.IR.Eval do
 
     matched? =
       if is_list(evs) do
-        base_ctx = match_base_ctx(state, Map.get(ctx, :source_object_id), ctx)
         norm_pred = Predicate.normalize(pred)
-
-        chars_map =
-          if when_tag == :after,
-            do: Map.get(ctx, :chars_map) || Characteristics.all(state),
-            else: nil
+        lki_facts = eval_lki_facts(state, ctx)
+        live_facts = if when_tag == :after, do: eval_facts(state, ctx), else: nil
 
         evs
         |> Enum.filter(&match?(%Events.MoveZone{}, &1))
-        |> Enum.any?(&move_event_matches?(state, &1, when_tag, chars_map, norm_pred, base_ctx))
+        |> Enum.any?(&move_event_matches?(state, &1, when_tag, live_facts, lki_facts, norm_pred))
       else
         false
       end
@@ -1101,13 +1115,14 @@ defmodule Preme.IR.Eval do
   defp do_resolve_refs(state, {:players_matching, scope, pcond}, ctx, _env)
        when scope in [:opponent, :any_player] do
     ctrl = Map.get(ctx, :controller_id)
+    pcond_ctx = maybe_prepare_player_cond_ctx(state, pcond, ctx)
 
     state
     |> GameState.apnap_order()
     |> then(fn pids ->
       if scope == :opponent, do: Enum.reject(pids, &(&1 == ctrl)), else: pids
     end)
-    |> Enum.filter(&eval_player_cond(state, &1, ctrl, pcond, ctx))
+    |> Enum.filter(&eval_player_cond(state, &1, ctrl, pcond, pcond_ctx))
     |> Enum.map(&{:player, &1})
   end
 
@@ -1145,34 +1160,24 @@ defmodule Preme.IR.Eval do
   end
 
   defp do_resolve_refs(state, {:objects_in, :battlefield, pred}, ctx, env) do
-    bf_objs = Zones.objects(state, :battlefield)
-
-    case {bf_objs, prune_illegal_predicate_branches(pred, ctx, env)} do
+    case {Zones.ids(state, :battlefield), prune_illegal_predicate_branches(pred, ctx, env)} do
       {[], _} ->
         []
 
       {_, :illegal} ->
         []
 
-      {objs, {:ok, pruned_pred}} ->
-        chars_map = Map.get(ctx, :chars_map) || Characteristics.all(state)
-        src_oid = Map.get(ctx, :source_object_id)
+      {_oids, {:ok, pruned_pred}} ->
+        facts = eval_facts(state, ctx)
+        ctx_with_facts = Facts.attach_to_eval_ctx(ctx, facts)
 
-        base_ctx = %{
-          controller_id: Map.get(ctx, :controller_id),
-          source_object_id: src_oid,
-          source_entity_id: Map.get(ctx, :source_entity_id),
-          triggering_player_id: eval_triggering_player_id(state, ctx),
-          choices: effective_choices(state, src_oid, ctx),
-          x_value: Map.get(ctx, :x_value),
-          targets: Map.get(ctx, :targets, %{}),
-          resolved_objects: resolve_predicate_object_refs(state, pruned_pred, ctx, env, chars_map)
-        }
+        resolved =
+          resolve_predicate_object_refs(state, pruned_pred, ctx_with_facts, env, facts.chars_map)
 
-        Enum.flat_map(
-          objs,
-          &match_battlefield_object(state, &1, chars_map, pruned_pred, base_ctx)
-        )
+        facts
+        |> Facts.with_resolved_objects(resolved)
+        |> Facts.matching_zone_ids(:battlefield, pruned_pred)
+        |> Enum.map(&{:object, &1})
     end
   end
 
@@ -1957,39 +1962,33 @@ defmodule Preme.IR.Eval do
   defp zone_matches_dest?(:battlefield, :battlefield), do: true
   defp zone_matches_dest?(_, _), do: false
 
-  defp target_ref_matches?(state, {:object, oid}, chars_map, norm_pred, base_ctx) do
+  defp target_ref_matches?(state, {:object, oid}, norm_pred, facts) do
     case Map.get(state.objects, oid) do
       %GameObject{} = obj ->
-        chars = Map.get(chars_map, oid) || Preme.Layers.fast_characteristics(obj)
-
-        pred_ctx =
-          Predicate.context_for_object(state, obj, base_ctx)
-
-        Predicate.matches_object?(chars, norm_pred, pred_ctx)
+        chars = Facts.object_chars(facts, oid) || Preme.Layers.fast_characteristics(obj)
+        Predicate.matches_object?(chars, norm_pred, Facts.object_context(facts, obj))
 
       _ ->
         false
     end
   end
 
-  defp target_ref_matches?(_state, {:player, pid}, _chars_map, norm_pred, base_ctx) do
-    Predicate.matches_player?(pid, norm_pred, base_ctx)
+  defp target_ref_matches?(_state, {:player, pid}, norm_pred, facts) do
+    Predicate.matches_player?(pid, norm_pred, Facts.player_context(facts))
   end
 
-  defp target_ref_matches?(_state, _other, _chars_map, _norm_pred, _base_ctx), do: false
+  defp target_ref_matches?(_state, _other, _norm_pred, _facts), do: false
 
-  defp moved_matches_predicate?(state, chars_map, oid, new_oid, pred, base_ctx) do
+  defp moved_matches_predicate?(state, facts, lki_facts, oid, new_oid, pred) do
     case {is_integer(new_oid) && Map.get(state.objects, new_oid),
-          is_integer(new_oid) && Map.get(chars_map, new_oid)} do
+          is_integer(new_oid) && Facts.object_chars(facts, new_oid)} do
       {%GameObject{} = obj, %Characteristics{} = chars} ->
-        pred_ctx = Predicate.context_for_object(state, obj, base_ctx)
-        Predicate.matches_object?(chars, pred, pred_ctx)
+        Predicate.matches_object?(chars, pred, Facts.object_context(facts, obj))
 
       _ ->
         case Preme.ObjectInfo.record(state, oid) do
           %LKI{characteristics: chars} = lki ->
-            pred_ctx = Predicate.context_for_object(state, lki, base_ctx)
-            Predicate.matches_object?(chars, pred, pred_ctx)
+            Predicate.matches_object?(chars, pred, Facts.object_context(lki_facts, lki))
 
           _ ->
             false
@@ -1997,9 +1996,80 @@ defmodule Preme.IR.Eval do
     end
   end
 
-  defp effective_choices(state, src_oid, ctx) do
-    Map.merge(Preme.ObjectInfo.choices(state, src_oid) || %{}, Map.get(ctx, :choices) || %{})
+  defp count_battlefield_objects(state, pred, ctx, env) do
+    case {Zones.ids(state, :battlefield), prune_illegal_predicate_branches(pred, ctx, env)} do
+      {[], _} ->
+        0
+
+      {_, :illegal} ->
+        0
+
+      {_oids, {:ok, pruned_pred}} ->
+        facts = eval_facts(state, ctx)
+        ctx_with_facts = Facts.attach_to_eval_ctx(ctx, facts)
+
+        resolved =
+          resolve_predicate_object_refs(state, pruned_pred, ctx_with_facts, env, facts.chars_map)
+
+        facts
+        |> Facts.with_resolved_objects(resolved)
+        |> Facts.count_zone_objects(:battlefield, pruned_pred)
+    end
   end
+
+  defp ensure_eval_facts_ctx(state, ctx) do
+    case Map.get(ctx, :facts) do
+      %Facts{state: ^state} = facts ->
+        Facts.attach_to_eval_ctx(ctx, facts)
+
+      _ ->
+        facts = eval_facts(state, ctx)
+        Facts.attach_to_eval_ctx(ctx, facts)
+    end
+  end
+
+  defp eval_facts(state, ctx, opts \\ []) do
+    opts =
+      if match?(%{facts: %Facts{state: ^state}}, ctx) and
+           not Keyword.has_key?(opts, :triggering_player_id) do
+        opts
+      else
+        Keyword.put_new_lazy(opts, :triggering_player_id, fn ->
+          eval_triggering_player_id(state, ctx)
+        end)
+      end
+
+    Facts.from_eval_ctx(state, ctx, opts)
+  end
+
+  defp eval_lki_facts(state, ctx) do
+    Facts.last_known(state,
+      controller_id: Map.get(ctx, :controller_id),
+      source_object_id: Map.get(ctx, :source_object_id),
+      source_entity_id: Map.get(ctx, :source_entity_id),
+      triggering_player_id: eval_triggering_player_id(state, ctx),
+      choices: Map.get(ctx, :choices),
+      x_value: Map.get(ctx, :x_value, :unavailable),
+      targets: Map.get(ctx, :targets, %{})
+    )
+  end
+
+  defp maybe_prepare_player_cond_ctx(state, {:controls_count_cmp, _pred, _op, _n}, ctx),
+    do: ensure_eval_facts_ctx(state, ctx)
+
+  defp maybe_prepare_player_cond_ctx(state, {:controls_more_than_controller, pred}, ctx) do
+    ctx_with_facts = ensure_eval_facts_ctx(state, ctx)
+    ctrl = Map.get(ctx_with_facts, :controller_id)
+
+    if is_nil(ctrl) do
+      ctx_with_facts
+    else
+      ctrl_count = count_controlled_matching(state, ctrl, pred, ctx_with_facts)
+      Map.put(ctx_with_facts, :_controller_match_count, {pred, ctrl, ctrl_count})
+    end
+  end
+
+  defp maybe_prepare_player_cond_ctx(_state, _pcond, ctx), do: ctx
 
   defp eval_player_int_field(state, player_subj, field, default, ctx, env) do
     if illegal_target_slot?(player_subj, ctx, env) do
@@ -2028,11 +2098,11 @@ defmodule Preme.IR.Eval do
          state,
          %Events.DestroyPermanent{object_id: oid, lki_snapshot: snap},
          norm_pred,
-         base_ctx
+         lki_facts
        ) do
     case snap || Preme.ObjectInfo.record(state, oid) do
       %LKI{characteristics: chars} = lki ->
-        pred_ctx = Predicate.context_for_object(state, lki, base_ctx)
+        pred_ctx = Facts.object_context(lki_facts, lki)
         Predicate.matches_object?(chars, norm_pred, pred_ctx)
 
       _ ->
@@ -2074,18 +2144,6 @@ defmodule Preme.IR.Eval do
     end
   end
 
-  defp match_base_ctx(state, src, ctx) do
-    %{
-      controller_id: Map.get(ctx, :controller_id),
-      source_object_id: src,
-      source_entity_id: Map.get(ctx, :source_entity_id),
-      triggering_player_id: eval_triggering_player_id(state, ctx),
-      choices: effective_choices(state, src, ctx),
-      x_value: Map.get(ctx, :x_value),
-      targets: Map.get(ctx, :targets, %{})
-    }
-  end
-
   defp live_match_object_ids(state, :self, src, _ctx, _env) do
     if is_integer(src) and Map.has_key?(state.objects, src), do: [src], else: []
   end
@@ -2094,13 +2152,10 @@ defmodule Preme.IR.Eval do
     resolve_objects(state, other, ctx, env)
   end
 
-  defp live_object_matches?(state, oid, chars_map, norm_pred, base_ctx) do
+  defp live_object_matches?(state, oid, norm_pred, facts) do
     with %GameObject{} = obj <- Map.get(state.objects, oid),
-         {:ok, chars} <- fetch_live_chars(state, chars_map, oid) do
-      pred_ctx =
-        Predicate.context_for_object(state, obj, base_ctx)
-
-      Predicate.matches_object?(chars, norm_pred, pred_ctx)
+         %{} = chars <- Facts.object_chars(facts, oid) do
+      Predicate.matches_object?(chars, norm_pred, Facts.object_context(facts, obj))
     else
       _ -> false
     end
@@ -2116,9 +2171,9 @@ defmodule Preme.IR.Eval do
 
   defp eval_lki_match_for_oids(_state, [], _norm_pred, _src, _ctx), do: {:ok, false}
 
-  defp eval_lki_match_for_oids(state, target_oids, norm_pred, src, ctx) do
+  defp eval_lki_match_for_oids(state, target_oids, norm_pred, _src, ctx) do
     Enum.reduce_while(target_oids, {:ok, false}, fn oid, acc ->
-      case eval_lki_match_for_oid(state, oid, norm_pred, src, ctx) do
+      case eval_lki_match_for_oid(state, oid, norm_pred, ctx) do
         {:ok, true} -> {:halt, {:ok, true}}
         :no_information -> {:cont, :no_information}
         {:ok, false} -> {:cont, acc}
@@ -2126,45 +2181,31 @@ defmodule Preme.IR.Eval do
     end)
   end
 
-  defp eval_lki_match_for_oid(state, target_oid, norm_pred, src, ctx) do
-    base_ctx = match_base_ctx(state, src, ctx)
-
+  defp eval_lki_match_for_oid(state, target_oid, norm_pred, ctx) do
     case target_oid && Map.get(state.objects, target_oid) do
       %GameObject{} = obj ->
-        eval_live_lki_match(
-          state,
-          obj,
-          target_oid,
-          norm_pred,
-          base_ctx,
-          Map.get(ctx, :chars_map)
-        )
+        facts = eval_facts(state, ctx)
+        eval_live_lki_match(obj, target_oid, norm_pred, facts)
 
       _ ->
-        eval_departed_lki_match(state, target_oid, norm_pred, base_ctx)
+        eval_departed_lki_match(state, target_oid, norm_pred, eval_lki_facts(state, ctx))
     end
   end
 
-  defp eval_live_lki_match(state, obj, target_oid, norm_pred, base_ctx, chars_map) do
-    case fetch_live_chars(state, chars_map, target_oid) do
-      {:ok, chars} ->
-        pred_ctx =
-          Predicate.context_for_object(state, obj, base_ctx)
+  defp eval_live_lki_match(obj, target_oid, norm_pred, facts) do
+    case Facts.object_chars(facts, target_oid) do
+      %{} = chars ->
+        {:ok, Predicate.matches_object?(chars, norm_pred, Facts.object_context(facts, obj))}
 
-        {:ok, Predicate.matches_object?(chars, norm_pred, pred_ctx)}
-
-      {:error, _} ->
+      _ ->
         :no_information
     end
   end
 
-  defp eval_departed_lki_match(state, target_oid, norm_pred, base_ctx) do
+  defp eval_departed_lki_match(state, target_oid, norm_pred, lki_facts) do
     case Preme.ObjectInfo.record(state, target_oid) do
       %LKI{characteristics: chars} = l ->
-        pred_ctx =
-          Predicate.context_for_object(state, l, base_ctx)
-
-        {:ok, Predicate.matches_object?(chars, norm_pred, pred_ctx)}
+        {:ok, Predicate.matches_object?(chars, norm_pred, Facts.object_context(lki_facts, l))}
 
       _ ->
         if is_nil(target_oid), do: {:ok, false}, else: :no_information
@@ -2175,13 +2216,13 @@ defmodule Preme.IR.Eval do
          state,
          %Events.MoveZone{object_id: oid, lki_snapshot: snap},
          :before,
-         _chars_map,
-         norm_pred,
-         base_ctx
+         _live_facts,
+         lki_facts,
+         norm_pred
        ) do
     case snap || Preme.ObjectInfo.record(state, oid) do
       %LKI{characteristics: chars} = lki ->
-        pred_ctx = Predicate.context_for_object(state, lki, base_ctx)
+        pred_ctx = Facts.object_context(lki_facts, lki)
         Predicate.matches_object?(chars, norm_pred, pred_ctx)
 
       _ ->
@@ -2193,11 +2234,11 @@ defmodule Preme.IR.Eval do
          state,
          %Events.MoveZone{object_id: oid, new_object_id: new_oid},
          :after,
-         chars_map,
-         norm_pred,
-         base_ctx
+         live_facts,
+         lki_facts,
+         norm_pred
        ) do
-    moved_matches_predicate?(state, chars_map, oid, new_oid, norm_pred, base_ctx)
+    moved_matches_predicate?(state, live_facts, lki_facts, oid, new_oid, norm_pred)
   end
 
   defp sacrifice_event_by_player?(
@@ -2213,39 +2254,17 @@ defmodule Preme.IR.Eval do
 
   defp sacrifice_event_by_player?(_state, _ev, _pids), do: false
 
-  defp match_battlefield_object(state, obj, chars_map, pred, base_ctx) do
-    case Map.fetch(chars_map, obj.object_id) do
-      {:ok, chars} ->
-        pred_ctx =
-          Predicate.context_for_object(state, obj, base_ctx)
-
-        if Predicate.matches_object?(chars, pred, pred_ctx),
-          do: [{:object, obj.object_id}],
-          else: []
-
-      :error ->
-        []
-    end
-  end
-
   defp filter_graveyard_objects(_state, [], _pred, _ctx), do: []
 
   defp filter_graveyard_objects(state, gy_objs, pred, ctx) do
-    chars_map = Map.get(ctx, :chars_map) || Characteristics.all(state)
+    facts = eval_facts(state, ctx)
     norm_pred = Predicate.normalize(pred)
-    base_ctx = match_base_ctx(state, Map.get(ctx, :source_object_id), ctx)
-    Enum.flat_map(gy_objs, &match_graveyard_object(state, &1, chars_map, norm_pred, base_ctx))
+    Enum.flat_map(gy_objs, &match_graveyard_object(&1, norm_pred, facts))
   end
 
-  defp match_graveyard_object(state, obj, chars_map, norm_pred, base_ctx) do
-    chars =
-      case Map.fetch(chars_map, obj.object_id) do
-        {:ok, c} -> c
-        :error -> Preme.Layers.fast_characteristics(obj)
-      end
-
-    pred_ctx =
-      Predicate.context_for_object(state, obj, base_ctx)
+  defp match_graveyard_object(obj, norm_pred, facts) do
+    chars = Facts.object_chars(facts, obj.object_id) || Preme.Layers.fast_characteristics(obj)
+    pred_ctx = Facts.object_context(facts, obj)
 
     if Predicate.matches_object?(chars, norm_pred, pred_ctx),
       do: [{:object, obj.object_id}],
@@ -2299,8 +2318,13 @@ defmodule Preme.IR.Eval do
     if is_nil(ctrl) do
       false
     else
-      count_controlled_matching(state, pid, pred, ctx) >
-        count_controlled_matching(state, ctrl, pred, ctx)
+      ctrl_count =
+        case Map.get(ctx, :_controller_match_count) do
+          {^pred, ^ctrl, count} -> count
+          _ -> count_controlled_matching(state, ctrl, pred, ctx)
+        end
+
+      count_controlled_matching(state, pid, pred, ctx) > ctrl_count
     end
   end
 
@@ -2335,25 +2359,8 @@ defmodule Preme.IR.Eval do
   end
 
   defp count_controlled_matching(state, pid, pred, ctx) do
-    chars_map = Map.get(ctx, :chars_map) || Characteristics.all(state)
-    norm_pred = Predicate.normalize(pred)
-    base_ctx = %{controller_id: pid, source_object_id: Map.get(ctx, :source_object_id)}
-
-    state
-    |> Zones.ids(:battlefield)
-    |> Enum.count(fn oid ->
-      with %GameObject{} = obj <- Map.get(state.objects, oid),
-           %{} = chars <- Map.get(chars_map, oid),
-           true <- chars.controller_id == pid do
-        Predicate.matches_object?(
-          chars,
-          norm_pred,
-          Predicate.context_for_object(state, obj, base_ctx)
-        )
-      else
-        _ -> false
-      end
-    end)
+    facts = eval_facts(state, ctx, controller_id: pid)
+    Facts.count_zone_objects(facts, :battlefield, pred, controlled_by: pid)
   end
 
   # CR 205.2a / CR 300.1 / CR 111.6: Count distinct card types among cards (never tokens/copies)

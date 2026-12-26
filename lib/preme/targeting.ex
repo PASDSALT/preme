@@ -31,8 +31,10 @@ defmodule Preme.Targeting do
   alias Preme.Characteristics
   alias Preme.GameObject
   alias Preme.GameState
+  alias Preme.LKI
   alias Preme.Player
   alias Preme.Predicate
+  alias Preme.Predicate.Facts
   alias Preme.RuleEffects
   alias Preme.Stack.TargetGroup
   alias Preme.TargetSpec
@@ -95,7 +97,12 @@ defmodule Preme.Targeting do
       |> Enum.sort()
       |> Enum.map(&{:object, &1})
 
-    Enum.filter(player_refs ++ object_refs, &valid_target?(state, norm_filter, &1, ctx, cm))
+    ctx_with_facts = Map.put(ctx, :_targeting_facts, build_targeting_facts(state, ctx, cm))
+
+    Enum.filter(
+      player_refs ++ object_refs,
+      &valid_target?(state, norm_filter, &1, ctx_with_facts, cm)
+    )
   end
 
   defp candidate_object_ids(%GameState{objects: objects}, :all, _ctx), do: Map.keys(objects)
@@ -349,7 +356,7 @@ defmodule Preme.Targeting do
 
     case resolve_source_chars_and_obj(state, src_oid, ctx, chars_map) do
       {:ok, src_chars, src_obj} ->
-        src_ctx = build_source_quality_context(state, src_obj, src_oid, ctx)
+        src_ctx = build_source_quality_context(state, src_obj, src_oid, ctx, chars_map)
         exempt_oid = if Map.get(ctx, :attachment?, false), do: src_oid, else: nil
         Characteristics.protected_from?(keywords, src_chars, src_ctx, exempt_oid)
 
@@ -377,7 +384,7 @@ defmodule Preme.Targeting do
 
     case resolve_source_chars_and_obj(state, src_oid, ctx, chars_map) do
       {:ok, src_chars, src_obj} ->
-        pred_ctx = build_source_quality_context(state, src_obj, src_oid, ctx)
+        pred_ctx = build_source_quality_context(state, src_obj, src_oid, ctx, chars_map)
         Predicate.matches_object?(src_chars, Predicate.normalize(quality_pred), pred_ctx)
 
       :error ->
@@ -385,55 +392,37 @@ defmodule Preme.Targeting do
     end
   end
 
-  defp build_source_quality_context(state, src_obj, src_oid, ctx) do
-    if is_map(src_obj) do
-      Predicate.context_for_object(state, src_obj, %{controller_id: Map.get(ctx, :controller_id)})
-    else
-      %{
-        controller_id: Map.get(ctx, :controller_id),
-        object_id: src_oid,
-        zone: :stack,
-        kind: :card,
-        tapped?: false
-      }
-    end
+  defp build_source_quality_context(state, %LKI{} = lki, _src_oid, ctx, _chars_map) do
+    state
+    |> Facts.last_known(controller_id: Map.get(ctx, :controller_id), source_power: :unavailable)
+    |> Facts.object_context(lki)
   end
 
-  # CR 208.3 / CR 107.2 / CR 608.2h: Branch explicitly on whether `source_oid` is still
-  # live in `state.objects`. A live permanent with `power == nil` (e.g. noncreature) uses 0.
-  # A departed source uses its recorded power. Without a record, return nil
-  # so even a target with mana value zero fails the comparison.
-  defp resolve_source_power(state, ctx, chars_map) do
-    src_oid = Map.get(ctx, :source_object_id)
-
-    if is_integer(src_oid) and Map.has_key?(state.objects, src_oid) do
-      chars = fetch_object_chars!(state, src_oid, chars_map)
-      normalize_power(chars.power)
-    else
-      resolve_lki_source_power(state, src_oid)
-    end
+  defp build_source_quality_context(state, %GameObject{} = src_obj, _src_oid, ctx, chars_map) do
+    state
+    |> Facts.live(
+      chars_map: chars_map || :none,
+      controller_id: Map.get(ctx, :controller_id),
+      source_power: :unavailable
+    )
+    |> Facts.object_context(src_obj)
   end
 
-  defp resolve_lki_source_power(state, id) do
-    case Preme.ObjectInfo.record(state, id) do
-      %{characteristics: %{power: power}} -> normalize_power(power)
-      _ -> nil
-    end
+  defp build_source_quality_context(state, src_obj, _src_oid, ctx, chars_map)
+       when is_map(src_obj) do
+    state
+    |> Facts.live(
+      chars_map: chars_map || :none,
+      controller_id: Map.get(ctx, :controller_id),
+      source_power: :unavailable
+    )
+    |> Facts.object_context(src_obj)
   end
 
-  defp normalize_power(power) when is_integer(power), do: power
-  defp normalize_power(_), do: 0
-
-  defp fetch_object_chars!(state, oid, chars_map) do
-    case chars_map do
-      %{^oid => %Characteristics{} = c} -> c
-      _ -> Characteristics.get!(state, oid)
-    end
-  end
-
-  defp resolve_source_entity_id(state, ctx) do
-    Map.get(ctx, :source_entity_id) ||
-      Preme.ObjectInfo.entity_id(state, Map.get(ctx, :source_object_id))
+  defp build_source_quality_context(state, _nil_obj, src_oid, ctx, _chars_map) do
+    state
+    |> Facts.stack_preview(controller_id: Map.get(ctx, :controller_id), kind: :card)
+    |> Facts.object_context(nil, %{object_id: src_oid, tapped?: false})
   end
 
   defp resolve_source_chars_and_obj(state, id, ctx, working) do
@@ -495,13 +484,8 @@ defmodule Preme.Targeting do
         if player_attachment_blocked_by_protection?(state, pid, ctx, chars_map) do
           false
         else
-          pred_ctx = %{
-            controller_id: Map.get(ctx, :controller_id),
-            chosen_targets: Map.get(ctx, :chosen_targets, %{}),
-            triggering_player_id: Map.get(ctx, :triggering_player_id)
-          }
-
-          Predicate.matches_player?(pid, Predicate.normalize(filter), pred_ctx)
+          facts = targeting_facts(state, ctx, chars_map)
+          Facts.matches_player?(facts, pid, filter)
         end
 
       _ ->
@@ -547,28 +531,39 @@ defmodule Preme.Targeting do
   end
 
   defp build_object_predicate_context(state, _oid, obj, ctx, chars_map) do
-    base_pred_ctx =
-      Predicate.context_for_object(state, obj, %{
-        controller_id: Map.get(ctx, :controller_id),
-        source_object_id: Map.get(ctx, :source_object_id),
-        source_entity_id: resolve_source_entity_id(state, ctx),
-        source_power: resolve_source_power(state, ctx, chars_map),
-        triggering_player_id: Map.get(ctx, :triggering_player_id),
-        chosen_targets: Map.get(ctx, :chosen_targets, %{}),
-        x_value: Map.get(ctx, :x_value),
-        choices: resolve_source_choices(state, ctx)
-      })
-
-    base_pred_ctx = maybe_put_ability_source(base_pred_ctx, state, obj, ctx, chars_map)
-
-    case Map.fetch(ctx, :valid_targets) do
-      {:ok, vt} -> Map.put(base_pred_ctx, :valid_targets, vt)
-      :error -> base_pred_ctx
-    end
+    facts = targeting_facts(state, ctx, chars_map)
+    extra = ability_source_extra(state, obj, ctx, chars_map)
+    Facts.object_context(facts, obj, extra)
   end
 
-  defp maybe_put_ability_source(
-         pred_ctx,
+  defp targeting_facts(state, %{_targeting_facts: %Facts{state: state} = facts}, _chars_map),
+    do: facts
+
+  defp targeting_facts(state, ctx, chars_map),
+    do: build_targeting_facts(state, ctx, chars_map)
+
+  defp build_targeting_facts(state, ctx, chars_map) do
+    opts = [
+      chars_map: chars_map || :none,
+      controller_id: Map.get(ctx, :controller_id),
+      source_object_id: Map.get(ctx, :source_object_id),
+      source_entity_id: Map.get(ctx, :source_entity_id),
+      triggering_player_id: Map.get(ctx, :triggering_player_id),
+      chosen_targets: Map.get(ctx, :chosen_targets, %{}),
+      x_value: Map.get(ctx, :x_value, :unavailable),
+      choices: Map.get(ctx, :choices)
+    ]
+
+    opts =
+      case Map.fetch(ctx, :valid_targets) do
+        {:ok, vt} when is_map(vt) -> Keyword.put(opts, :valid_targets, vt)
+        _ -> opts
+      end
+
+    Facts.live(state, opts)
+  end
+
+  defp ability_source_extra(
          state,
          %GameObject{zone: :stack, kind: :ability, stack_data: %{} = sd},
          ctx,
@@ -578,16 +573,14 @@ defmodule Preme.Targeting do
 
     case resolve_ability_source_chars_and_ctx(state, src_oid, sd, ctx, chars_map) do
       {:ok, src_chars, src_ctx} ->
-        pred_ctx
-        |> Map.put(:ability_source_chars, src_chars)
-        |> Map.put(:ability_source_ctx, src_ctx)
+        %{ability_source_chars: src_chars, ability_source_ctx: src_ctx}
 
       :error ->
-        pred_ctx
+        %{}
     end
   end
 
-  defp maybe_put_ability_source(pred_ctx, _state, _obj, _ctx, _chars_map), do: pred_ctx
+  defp ability_source_extra(_state, _obj, _ctx, _chars_map), do: %{}
 
   defp resolve_ability_source_chars_and_ctx(state, src_oid, _sd, ctx, chars_map) do
     observer = Map.get(ctx, :controller_id)
@@ -598,10 +591,14 @@ defmodule Preme.Targeting do
         src_chars = lookup_object_chars!(state, src_oid, chars_map)
 
         src_ctx =
-          Predicate.context_for_object(state, src_obj, %{
+          state
+          |> Facts.live(
+            chars_map: chars_map || :none,
             controller_id: observer,
-            source_object_id: src_self
-          })
+            source_object_id: src_self,
+            source_power: :unavailable
+          )
+          |> Facts.object_context(src_obj)
 
         {:ok, src_chars, src_ctx}
 
@@ -609,25 +606,21 @@ defmodule Preme.Targeting do
         lki = is_integer(src_oid) and Preme.ObjectInfo.record(state, src_oid)
 
         case lki do
-          %Preme.LKI{characteristics: %Characteristics{} = src_chars} ->
+          %LKI{characteristics: %Characteristics{} = src_chars} ->
             src_ctx =
-              Predicate.context_for_object(state, lki, %{
+              state
+              |> Facts.last_known(
                 controller_id: observer,
-                source_object_id: src_self
-              })
+                source_object_id: src_self,
+                source_power: :unavailable
+              )
+              |> Facts.object_context(lki)
 
             {:ok, src_chars, src_ctx}
 
           _ ->
             :error
         end
-    end
-  end
-
-  defp resolve_source_choices(state, ctx) do
-    case Map.get(ctx, :choices) do
-      choices when is_map(choices) -> choices
-      _ -> Preme.ObjectInfo.choices(state, Map.get(ctx, :source_object_id)) || %{}
     end
   end
 

@@ -3,16 +3,16 @@
   "test": "test/preme/vintage_conspire*_test.exs",
   "edits": [
     {
-      "find": "zone != :battlefield or chars.controller_id === ctx.controller_id,",
+      "find": "    opts =\n      if zone == :battlefield,\n        do: Keyword.put(opts, :controlled_by, ctx.controller_id),\n        else: opts",
       "replace": {
-        "allow_opponent_creatures": "zone != :battlefield or tap_status == :untapped or chars.controller_id === ctx.controller_id,",
-        "owner_instead_of_controller": "zone != :battlefield or obj.owner_id === ctx.controller_id,"
+        "allow_opponent_creatures": "    opts =\n      if zone == :battlefield and tap_status != :untapped,\n        do: Keyword.put(opts, :controlled_by, ctx.controller_id),\n        else: opts",
+        "owner_instead_of_controller": "    opts =\n      if zone == :battlefield,\n        do: Keyword.put(opts, :extra_filter, fn obj, _chars -> obj.owner_id === ctx.controller_id end),\n        else: opts"
       }
     },
     {
-      "find": "tap_status == :any or obj.tapped? === false,",
+      "find": "      untapped_only?: tap_status != :any",
       "replace": {
-        "summoning_sickness_applies": "tap_status == :any or (obj.tapped? === false and not Characteristics.summoning_sick_for?(obj, chars)),"
+        "summoning_sickness_applies": "      untapped_only?: tap_status != :any,\n      extra_filter: fn obj, chars -> tap_status == :any or not Characteristics.summoning_sick_for?(obj, chars) end"
       }
     },
     {

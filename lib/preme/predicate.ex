@@ -21,9 +21,9 @@ defmodule Preme.Predicate do
 
   alias Preme.CardDefinition
   alias Preme.GameObject
-  alias Preme.LKI
   alias Preme.ManaCost
   alias Preme.Player
+  alias Preme.Predicate.Facts
   alias Preme.Predicate.Match
 
   @typedoc """
@@ -150,61 +150,11 @@ defmodule Preme.Predicate do
   Builds the object facts shared by all filters. Only the caller knows the
   source, chosen values and targets, and whether to evaluate a hypothetical
   stack object. Never evaluate layers here, since layers also use this path.
+
+  Prefer `Preme.Predicate.Facts` for observer/source fact assembly and snapshot
+  reuse.
   """
-  def context_for_object(state, obj, caller) do
-    oid = Map.get(obj, :object_id)
-    src = Map.get(caller, :source_object_id)
-    history = state.turn_history
-
-    {attacking, blocking} =
-      case obj do
-        %LKI{} ->
-          {obj.attacking?, obj.blocking?}
-
-        _ ->
-          {Preme.CombatState.attacking?(state.combat, oid),
-           Preme.CombatState.blocking?(state.combat, oid)}
-      end
-
-    kind = Map.get(caller, :kind, Map.get(obj, :kind))
-    stack = Map.get(obj, :stack_data)
-    host = if src, do: Preme.ObjectInfo.host_id(state, src)
-
-    Map.merge(caller, %{
-      object_id: oid,
-      entity_id: Map.get(obj, :entity_id),
-      owner_id: Map.get(obj, :owner_id),
-      zone: Map.get(caller, :zone, Map.get(obj, :zone)),
-      kind: kind,
-      token?: kind == :token,
-      tapped?: Map.get(obj, :tapped?, false),
-      face_down?: Map.get(obj, :face_down?, false),
-      base: effective_copy_base_for_ctx(obj),
-      stack_data: stack,
-      attached_to: Map.get(obj, :attached_to),
-      counters: Map.get(obj, :counters, %{}),
-      attacking?: attacking,
-      blocking?: blocking,
-      in_combat?: attacking or blocking,
-      attached_to_source?: host != nil and host == oid,
-      turn_number: state.turn_number,
-      entered_turn: Map.get(obj, :entered_turn),
-      damage_pairs: history.damage_dealt_this_turn,
-      combat_damage_to_players: history.combat_damage_to_players,
-      dealt_damage_by_self_this_turn?:
-        Preme.TurnHistory.dealt_damage_this_turn?(history, src, oid),
-      put_in_graveyard_this_turn?: Preme.TurnHistory.put_in_graveyard_this_turn?(history, oid),
-      spells_cast: history.spells_cast,
-      cast_from_own_hand?: Map.get(stack || %{}, :cast_from_own_hand?, false),
-      origin_zone: Map.get(stack || %{}, :origin_zone),
-      single_target?: single_target?(stack)
-    })
-  end
-
-  defp single_target?(%{targets: targets}) when is_map(targets),
-    do: Enum.reduce(targets, 0, fn {_, refs}, n -> n + length(refs) end) == 1
-
-  defp single_target?(_), do: false
+  def context_for_object(state, obj, caller), do: Facts.context_for_object(state, obj, caller)
 
   @doc """
   Idempotently normalizes predicate shorthands into canonical `t:t/0` AST nodes
@@ -243,10 +193,6 @@ defmodule Preme.Predicate do
 
   def names_single_object?({:or, [single]}), do: names_single_object?(single)
   def names_single_object?(_), do: false
-
-  defp effective_copy_base_for_ctx(%GameObject{} = obj), do: GameObject.effective_copy_base(obj)
-  defp effective_copy_base_for_ctx(%LKI{} = lki), do: LKI.effective_copy_base(lki)
-  defp effective_copy_base_for_ctx(obj) when is_map(obj), do: Map.get(obj, :base)
 
   @doc """
   Evaluates whether an object with effective characteristics `chars` matches

@@ -4,9 +4,11 @@ defmodule Preme.Effects.Permissions do
   (CR 601.3e, CR 702.35, CR 702.127a, CR 709.3a, CR 712.8e, CR 716.3a).
   """
   alias Preme.Characteristics
+  alias Preme.Effects.ExecutionContext
   alias Preme.GameObject
   alias Preme.IR.Eval
   alias Preme.Predicate
+  alias Preme.Predicate.Facts
   alias Preme.Stack
   alias Preme.Stack.CastPlans
 
@@ -96,10 +98,9 @@ defmodule Preme.Effects.Permissions do
     norm_filter = if spell_filter == :any, do: :any, else: Predicate.normalize(spell_filter)
 
     pred_ctx =
-      Predicate.context_for_object(state, obj, %{
-        controller_id: pid,
-        x_value: Map.get(ctx, :x_value)
-      })
+      state
+      |> ExecutionContext.facts(pid, ctx, chars_map: :none)
+      |> Facts.object_context(obj)
 
     Enum.any?(faces, fn face ->
       # Check the zone restriction and mana value on the same half (CR 702.127a).

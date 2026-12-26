@@ -87,6 +87,7 @@ defmodule Preme.Layers do
   alias Preme.TermIdentity
 
   use Preme.Templates.ClauseRecorder, functions: [:apply_single_mod, :apply_player_rule_mod]
+  alias Preme.Predicate.Facts
   alias Preme.Predicate.Match
   alias Preme.RuleEffects
   alias Preme.Subtypes
@@ -2702,15 +2703,11 @@ defmodule Preme.Layers do
     src_oid = eff.source_object_id
     norm_filter = filter |> resolve_chosen_in_filter(state, src_oid) |> Match.normalize()
     ctrl = effective_controller_id(eff, working)
+    facts = Facts.partial_layer(state, working, controller_id: ctrl, source_object_id: src_oid)
 
     working
     |> Enum.filter(fn {oid, entry} ->
-      ctx =
-        Preme.Predicate.context_for_object(state, Map.fetch!(state.objects, oid), %{
-          controller_id: ctrl,
-          source_object_id: src_oid
-        })
-
+      ctx = Facts.object_context(facts, Map.fetch!(state.objects, oid))
       Match.matches_object?(entry, norm_filter, ctx)
     end)
     |> Enum.map(&elem(&1, 0))
@@ -2720,10 +2717,20 @@ defmodule Preme.Layers do
   defp condition_met?(_state, _working, %{condition: nil}), do: true
 
   defp condition_met?(state, working, %{condition: cond_expr} = eff) do
+    ctrl = effective_controller_id(eff, working)
+
+    facts =
+      Facts.partial_layer(state, working,
+        controller_id: ctrl,
+        source_object_id: eff.source_object_id
+      )
+
     ctx = %{
-      controller_id: effective_controller_id(eff, working),
+      controller_id: ctrl,
       source_object_id: eff.source_object_id,
-      chars_map: working
+      chars_map: working,
+      layer_working?: true,
+      facts: facts
     }
 
     Eval.eval_bool(state, cond_expr, ctx, %{})

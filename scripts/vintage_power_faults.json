@@ -1,23 +1,23 @@
 {
-  "source": "lib/preme/rule_effects.ex",
+  "source": "lib/preme/predicate/facts.ex",
   "test": "test/preme/vintage_power_test.exs",
   "edits": [
     {
-      "find": "get_in(chars_map[src].power)",
+      "find": "      case chars do\n        %{power: power} -> normalize_power(power)\n        _ -> nil\n      end",
       "replace": {
-        "toughness": "get_in(chars_map[src].toughness)"
+        "toughness": "      case chars do\n        %{toughness: power} -> normalize_power(power)\n        _ -> nil\n      end"
       }
     },
     {
-      "find": "get_in(chars_map[src].power)",
+      "find": "      case chars do\n        %{power: power} -> normalize_power(power)\n        _ -> nil\n      end",
       "replace": {
-        "deny_equal": "get_in(chars_map[src].power) + 1"
+        "deny_equal": "      case chars do\n        %{power: power} -> normalize_power(power) + 1\n        _ -> nil\n      end"
       }
     },
     {
-      "find": "get_in(chars_map[src].power)",
+      "find": "      case chars do\n        %{power: power} -> normalize_power(power)\n        _ -> nil\n      end",
       "replace": {
-        "ignore_bonus": "min(get_in(chars_map[src].power), 2)"
+        "ignore_bonus": "      case chars do\n        %{power: power} -> min(normalize_power(power), 2)\n        _ -> nil\n      end"
       }
     }
   ]

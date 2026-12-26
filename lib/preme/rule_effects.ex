@@ -69,6 +69,7 @@ defmodule Preme.RuleEffects do
 
   alias Preme.GameObject
   alias Preme.Predicate
+  alias Preme.Predicate.Facts
   alias Preme.Zones
 
   alias Preme.RuleEffects.SpecialRules
@@ -422,7 +423,9 @@ defmodule Preme.RuleEffects do
           GameObject.object_id(),
           GameObject.object_id(),
           map(),
-          map()
+          map(),
+          map(),
+          Preme.GameState.t() | nil
         ) ::
           boolean()
   def blocker_can_block_attacker?(
@@ -434,7 +437,9 @@ defmodule Preme.RuleEffects do
         blocker_id,
         attacker_id,
         attacker_chars,
-        attacker_ctx
+        attacker_ctx,
+        chars_map \\ %{},
+        state \\ nil
       ) do
     blocked_by_obj? =
       case Map.get(obj_map, blocker_id) do
@@ -448,14 +453,17 @@ defmodule Preme.RuleEffects do
           true
 
         restrictions ->
-          Enum.all?(restrictions, fn %{pred: pred, controller_id: ctrl, source_object_id: src} ->
-            ctx =
-              attacker_ctx
-              |> Map.put(:controller_id, ctrl)
-              |> Map.put(:source_object_id, src)
-
-            Predicate.matches_object?(attacker_chars, Predicate.normalize(pred), ctx)
-          end)
+          Enum.all?(
+            restrictions,
+            &block_restriction_matches?(
+              &1,
+              attacker_id,
+              attacker_chars,
+              attacker_ctx,
+              chars_map,
+              state
+            )
+          )
       end
 
     cant_ok? =
@@ -464,14 +472,17 @@ defmodule Preme.RuleEffects do
           true
 
         restrictions ->
-          not Enum.any?(restrictions, fn %{pred: pred, controller_id: ctrl, source_object_id: src} ->
-            ctx =
-              attacker_ctx
-              |> Map.put(:controller_id, ctrl)
-              |> Map.put(:source_object_id, src)
-
-            Predicate.matches_object?(attacker_chars, Predicate.normalize(pred), ctx)
-          end)
+          not Enum.any?(
+            restrictions,
+            &block_restriction_matches?(
+              &1,
+              attacker_id,
+              attacker_chars,
+              attacker_ctx,
+              chars_map,
+              state
+            )
+          )
       end
 
     not blocked_by_obj? and only_ok? and cant_ok?
@@ -482,9 +493,9 @@ defmodule Preme.RuleEffects do
   `cant_be_blocked_by` on `attacker_id` forbids a blocker with `blocker_chars` and
   `blocker_ctx` from blocking it.
 
-  When `chars_map` is provided, supplies the restriction source's post-layer power as
-  `:source_power` in the predicate context for power-comparing evasion filters.
-  For blocker-side restrictions, see `blocker_can_block_attacker?/5`.
+  Supplies the restriction source's post-layer power (or LKI if departed) and
+  source-relative facts through `Preme.Predicate.Facts` when `state` is provided.
+  For blocker-side restrictions, see `blocker_can_block_attacker?/7`.
   """
   @spec can_block_attacker?(
           t(),
@@ -492,33 +503,73 @@ defmodule Preme.RuleEffects do
           GameObject.object_id(),
           map(),
           map(),
-          map()
+          map(),
+          Preme.GameState.t() | nil
         ) ::
           boolean()
   def can_block_attacker?(
         %__MODULE__{cant_be_blocked_by: map},
         attacker_id,
-        _blocker_id,
+        blocker_id,
         blocker_chars,
         blocker_ctx,
-        chars_map \\ %{}
+        chars_map \\ %{},
+        state \\ nil
       ) do
     case Map.get(map, attacker_id) do
       nil ->
         true
 
       restrictions ->
-        not Enum.any?(restrictions, fn %{pred: pred, controller_id: ctrl, source_object_id: src} ->
-          ctx =
-            blocker_ctx
-            |> Map.put(:controller_id, ctrl)
-            |> Map.put(:source_object_id, src)
-
-          # Compare against the source after continuous effects, at declaration.
-          ctx = Map.put(ctx, :source_power, get_in(chars_map[src].power))
-          Predicate.matches_object?(blocker_chars, Predicate.normalize(pred), ctx)
-        end)
+        not Enum.any?(
+          restrictions,
+          &block_restriction_matches?(
+            &1,
+            blocker_id,
+            blocker_chars,
+            blocker_ctx,
+            chars_map,
+            state
+          )
+        )
     end
+  end
+
+  defp block_restriction_matches?(
+         %{pred: pred, controller_id: ctrl, source_object_id: src},
+         target_oid,
+         target_chars,
+         fallback_ctx,
+         chars_map,
+         state
+       ) do
+    ctx =
+      case {state, is_struct(state, Preme.GameState) && Map.get(state.objects, target_oid)} do
+        {%Preme.GameState{}, %GameObject{} = target_obj} ->
+          state
+          |> Facts.live(
+            chars_map:
+              if(is_map(chars_map) and map_size(chars_map) > 0, do: chars_map, else: :none),
+            controller_id: ctrl,
+            source_object_id: src
+          )
+          |> Facts.object_context(target_obj)
+
+        _ ->
+          src_power =
+            case Map.get(chars_map || %{}, src) do
+              %{power: p} when is_integer(p) -> p
+              %{} -> 0
+              _ -> nil
+            end
+
+          fallback_ctx
+          |> Map.put(:controller_id, ctrl)
+          |> Map.put(:source_object_id, src)
+          |> Map.put(:source_power, src_power)
+      end
+
+    Predicate.matches_object?(target_chars, Predicate.normalize(pred), ctx)
   end
 
   @doc """
@@ -584,13 +635,14 @@ defmodule Preme.RuleEffects do
   defp permission_filter_matches?(state, perm, obj, chars) do
     filter = Map.get(perm, :filter, :any)
 
-    ctx =
-      Predicate.context_for_object(state, obj, %{
-        controller_id: perm.controller_id,
-        source_object_id: perm.source_object_id
-      })
-
-    Predicate.matches_object?(chars, Predicate.normalize(filter), ctx)
+    state
+    |> Facts.live(
+      chars_map: :none,
+      controller_id: perm.controller_id,
+      source_object_id: perm.source_object_id,
+      source_power: :unavailable
+    )
+    |> Facts.matches_object?(obj, chars, filter)
   end
 
   @doc "CR 104.3e / CR 101.2: Returns `true` if `pid` cannot lose the game."
@@ -689,16 +741,13 @@ defmodule Preme.RuleEffects do
     |> Enum.filter(fn entry ->
       # Evaluate pre-cast cards as if on `:stack` so spell-oriented filters match.
       MapSet.member?(entry.players, player_id) and
-        Predicate.matches_object?(
-          chars,
-          Predicate.normalize(Map.get(entry, :filter, :any)),
-          Predicate.context_for_object(state, obj, %{
-            controller_id: entry.controller_id,
-            source_object_id: entry.source_object_id,
-            zone: :stack,
-            kind: :card
-          })
+        state
+        |> Facts.stack_preview(
+          controller_id: entry.controller_id,
+          source_object_id: entry.source_object_id,
+          kind: :card
         )
+        |> Facts.matches_object?(obj, chars, Map.get(entry, :filter, :any))
     end)
     |> Enum.map(fn entry ->
       %{
@@ -720,13 +769,14 @@ defmodule Preme.RuleEffects do
       ) do
     MapSet.member?(ids, oid) or
       Enum.any?(filters, fn entry ->
-        ctx =
-          Predicate.context_for_object(state, obj, %{
-            controller_id: entry.controller_id,
-            source_object_id: entry.source_object_id
-          })
-
-        Predicate.matches_object?(chars, Predicate.normalize(entry.filter), ctx)
+        state
+        |> Facts.live(
+          chars_map: :none,
+          controller_id: entry.controller_id,
+          source_object_id: entry.source_object_id,
+          source_power: :unavailable
+        )
+        |> Facts.matches_object?(obj, chars, entry.filter)
       end)
   end
 
@@ -758,16 +808,13 @@ defmodule Preme.RuleEffects do
     Enum.any?(entries, fn entry ->
       # Evaluate pre-cast cards as if on `:stack` so spell-oriented filters match.
       MapSet.member?(entry.players, player_id) and
-        Predicate.matches_object?(
-          chars,
-          Predicate.normalize(entry.filter),
-          Predicate.context_for_object(state, obj, %{
-            controller_id: entry.controller_id,
-            source_object_id: entry.source_object_id,
-            zone: :stack,
-            kind: :card
-          })
+        state
+        |> Facts.stack_preview(
+          controller_id: entry.controller_id,
+          source_object_id: entry.source_object_id,
+          kind: :card
         )
+        |> Facts.matches_object?(obj, chars, entry.filter)
     end)
   end
 end

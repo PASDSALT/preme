@@ -115,7 +115,7 @@ defmodule Preme.Stack do
   alias Preme.PaymentConstraints
   alias Preme.PaymentPlanner
   alias Preme.Player
-  alias Preme.Predicate
+  alias Preme.Predicate.Facts
   alias Preme.Prompt
   alias Preme.Prompt.ActionFacts
   alias Preme.Prompt.PaymentResume
@@ -4958,9 +4958,12 @@ defmodule Preme.Stack do
 
   defp ensure_spell_filter(state, obj, chars, player_id, %{spell_filter: filter})
        when not is_nil(filter) and filter != :any do
-    pred_ctx = Predicate.context_for_object(state, obj, %{controller_id: player_id})
+    matched? =
+      state
+      |> Facts.live(chars_map: :none, controller_id: player_id, source_power: :unavailable)
+      |> Facts.matches_object?(obj, chars, filter)
 
-    if Predicate.matches_object?(chars, Predicate.normalize(filter), pred_ctx) do
+    if matched? do
       :ok
     else
       {:error, :spell_filter_mismatch}

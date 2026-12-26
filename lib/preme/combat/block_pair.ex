@@ -9,8 +9,9 @@ defmodule Preme.Combat.BlockPair do
   (CR 702.14c) without checking whole-declaration constraints such as menace,
   blocker caps, or CR 506.5 solo-block restrictions.
   """
-  alias Preme.{Characteristics, CombatState, GameState, Predicate, RuleEffects, Zones}
+  alias Preme.{Characteristics, CombatState, GameState, RuleEffects, Zones}
   alias Preme.Combat.Evasion
+  alias Preme.Predicate.Facts
 
   @doc """
   Returns `true` if blocker `bid` can legally block attacker `aid` under
@@ -45,8 +46,9 @@ defmodule Preme.Combat.BlockPair do
   def validate(bid, aid, chars_map, state, rules) do
     blocker_chars = Map.fetch!(chars_map, bid)
     attacker_chars = Map.fetch!(chars_map, aid)
-    blocker_ctx = Predicate.context_for_object(state, Map.fetch!(state.objects, bid), %{})
-    attacker_ctx = Predicate.context_for_object(state, Map.fetch!(state.objects, aid), %{})
+    pair_facts = Facts.live(state, chars_map: chars_map, source_power: :unavailable)
+    blocker_ctx = Facts.object_context(pair_facts, Map.fetch!(state.objects, bid))
+    attacker_ctx = Facts.object_context(pair_facts, Map.fetch!(state.objects, aid))
 
     with :ok <- check_keyword_evasion(bid, aid, attacker_chars, blocker_chars, blocker_ctx, rules) do
       check_rule_and_landwalk_evasion(
@@ -85,10 +87,26 @@ defmodule Preme.Combat.BlockPair do
          rules
        ) do
     cond do
-      not RuleEffects.can_block_attacker?(rules, aid, bid, blocker_chars, blocker_ctx, chars_map) ->
+      not RuleEffects.can_block_attacker?(
+        rules,
+        aid,
+        bid,
+        blocker_chars,
+        blocker_ctx,
+        chars_map,
+        state
+      ) ->
         {:error, {:cant_be_blocked_by, bid, aid}}
 
-      not RuleEffects.blocker_can_block_attacker?(rules, bid, aid, attacker_chars, attacker_ctx) ->
+      not RuleEffects.blocker_can_block_attacker?(
+        rules,
+        bid,
+        aid,
+        attacker_chars,
+        attacker_ctx,
+        chars_map,
+        state
+      ) ->
         {:error, {:blocker_restricted, bid, aid}}
 
       landwalk_unblockable?(aid, attacker_chars, blocker_chars, chars_map, state, rules) ->

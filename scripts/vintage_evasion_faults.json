@@ -3,15 +3,15 @@
   "test": "test/preme/vintage_evasion_test.exs",
   "edits": [
     {
-      "find": "Predicate.matches_object?(blocker_chars, Predicate.normalize(pred), ctx)",
+      "find": "Predicate.matches_object?(target_chars, Predicate.normalize(pred), ctx)",
       "replace": {
-        "artifact_exempt": ":artifact not in blocker_chars.types and Predicate.matches_object?(blocker_chars, Predicate.normalize(pred), ctx)"
+        "artifact_exempt": ":artifact not in target_chars.types and Predicate.matches_object?(target_chars, Predicate.normalize(pred), ctx)"
       }
     },
     {
-      "find": "Predicate.matches_object?(blocker_chars, Predicate.normalize(pred), ctx)",
+      "find": "Predicate.matches_object?(target_chars, Predicate.normalize(pred), ctx)",
       "replace": {
-        "reach_as_flying": ":reach not in blocker_chars.keywords and Predicate.matches_object?(blocker_chars, Predicate.normalize(pred), ctx)"
+        "reach_as_flying": ":reach not in target_chars.keywords and Predicate.matches_object?(target_chars, Predicate.normalize(pred), ctx)"
       }
     },
     {

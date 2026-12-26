@@ -27,7 +27,7 @@ defmodule Preme.PaymentConstraints do
   alias Preme.Layers
   alias Preme.LKI
   alias Preme.Player
-  alias Preme.Predicate
+  alias Preme.Predicate.Facts
   alias Preme.RuleEffects
   alias Preme.Stack.CostCandidates
   alias Preme.Stack.CostFeasibility
@@ -107,14 +107,21 @@ defmodule Preme.PaymentConstraints do
       when is_integer(spell_id) do
     case object_and_chars(state, spell_id, snapshot) do
       {%GameObject{} = spell_obj, {:ok, spell_chars}} ->
+        facts =
+          Facts.live(state,
+            chars_map:
+              if(match?(%{chars: cm} when is_map(cm), snapshot), do: snapshot.chars, else: :none),
+            controller_id: player_id,
+            source_object_id: spell_id,
+            source_entity_id: :unavailable,
+            source_power: :unavailable,
+            choices: :unavailable
+          )
+
         %{
           kind: :spell,
           chars: spell_chars,
-          pred_ctx:
-            Predicate.context_for_object(state, spell_obj, %{
-              controller_id: player_id,
-              source_object_id: spell_id
-            })
+          pred_ctx: Facts.object_context(facts, spell_obj)
         }
 
       _ ->
@@ -147,19 +154,37 @@ defmodule Preme.PaymentConstraints do
   def ability_spend_context(state, player_id, src_oid, snapshot) when is_integer(src_oid) do
     case object_and_chars(state, src_oid, snapshot) do
       {%GameObject{} = obj, {:ok, chars}} ->
+        facts =
+          Facts.live(state,
+            chars_map:
+              if(match?(%{chars: cm} when is_map(cm), snapshot), do: snapshot.chars, else: :none),
+            controller_id: player_id,
+            source_entity_id: :unavailable,
+            source_power: :unavailable,
+            choices: :unavailable
+          )
+
         %{
           kind: :ability,
           chars: chars,
-          pred_ctx: Predicate.context_for_object(state, obj, %{controller_id: player_id})
+          pred_ctx: Facts.object_context(facts, obj)
         }
 
       _ ->
         case Preme.ObjectInfo.record(state, src_oid) do
-          %{characteristics: chars} = lki ->
+          %LKI{characteristics: chars} = lki ->
             %{
               kind: :ability,
               chars: chars,
-              pred_ctx: Predicate.context_for_object(state, lki, %{controller_id: player_id})
+              pred_ctx:
+                state
+                |> Facts.last_known(
+                  controller_id: player_id,
+                  source_entity_id: :unavailable,
+                  source_power: :unavailable,
+                  choices: :unavailable
+                )
+                |> Facts.object_context(lki)
             }
 
           _ ->

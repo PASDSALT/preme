@@ -14,7 +14,7 @@ defmodule Preme.Stack.CostCandidates do
 
   alias Preme.Characteristics
   alias Preme.GameObject
-  alias Preme.Predicate
+  alias Preme.Predicate.Facts
 
   alias Preme.Stack.HandPlan
 
@@ -140,16 +140,25 @@ defmodule Preme.Stack.CostCandidates do
   end
 
   defp select(state, zone, ctx, pred, excluded, chars_map, tap_status \\ :any) do
-    chars_map = chars_map || Characteristics.all(state)
+    facts =
+      Facts.payment(state,
+        chars_map: chars_map,
+        controller_id: ctx.controller_id,
+        source_object_id: Map.get(ctx, :source_object_id),
+        source_entity_id: Map.get(ctx, :source_entity_id)
+      )
 
-    for oid <- Map.get(state.zones, zone, []),
-        not MapSet.member?(excluded, oid),
-        %GameObject{} = obj <- [Map.get(state.objects, oid)],
-        %Characteristics{} = chars <- [Map.get(chars_map, oid)],
-        zone != :battlefield or chars.controller_id === ctx.controller_id,
-        tap_status == :any or obj.tapped? === false,
-        Predicate.matches_object?(chars, pred, Predicate.context_for_object(state, obj, ctx)),
-        do: oid
+    opts = [
+      excluded_oids: excluded,
+      untapped_only?: tap_status != :any
+    ]
+
+    opts =
+      if zone == :battlefield,
+        do: Keyword.put(opts, :controlled_by, ctx.controller_id),
+        else: opts
+
+    Facts.matching_zone_ids(facts, zone, pred, opts)
   end
 
   @doc """

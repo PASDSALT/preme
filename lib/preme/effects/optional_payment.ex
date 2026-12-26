@@ -15,6 +15,7 @@ defmodule Preme.Effects.OptionalPayment do
   alias Preme.ManaPool
   alias Preme.Player
   alias Preme.Predicate
+  alias Preme.Predicate.Facts
   alias Preme.Zones
 
   @doc """
@@ -264,6 +265,11 @@ defmodule Preme.Effects.OptionalPayment do
   @doc """
   Returns object IDs in `pid`'s hand not in `excluded` that match `pred` under `base_ctx`.
   """
+  def optional_discard_candidates(_state, pid, pred, excluded, chars_map, %Facts{} = facts) do
+    facts = if is_map(facts.chars_map), do: facts, else: %{facts | chars_map: chars_map}
+    Facts.matching_zone_ids(facts, {:hand, pid}, pred, excluded_oids: excluded)
+  end
+
   def optional_discard_candidates(state, pid, pred, excluded, chars_map, base_ctx) do
     state
     |> Zones.ids({:hand, pid})

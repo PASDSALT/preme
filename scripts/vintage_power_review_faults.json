@@ -3,10 +3,10 @@
   "test": "test/preme/vintage_{power,power_review}_test.exs",
   "edits": [
     {
-      "find": "not RuleEffects.can_block_attacker?(rules, aid, bid, blocker_chars, blocker_ctx, chars_map) ->",
+      "find": "      not RuleEffects.can_block_attacker?(\n        rules,\n        aid,\n        bid,\n        blocker_chars,\n        blocker_ctx,\n        chars_map,\n        state\n      ) ->",
       "replace": {
-        "base_source_power": "not RuleEffects.can_block_attacker?(rules, aid, bid, blocker_chars, blocker_ctx, put_in(chars_map[aid].power, state.objects[aid].base.power)) ->",
-        "skulk_skips_floor": ":skulk not in attacker_chars.keywords and not RuleEffects.can_block_attacker?(rules, aid, bid, blocker_chars, blocker_ctx, chars_map) ->"
+        "base_source_power": "      not RuleEffects.can_block_attacker?(\n        rules,\n        aid,\n        bid,\n        blocker_chars,\n        blocker_ctx,\n        put_in(chars_map[aid].power, state.objects[aid].base.power),\n        state\n      ) ->",
+        "skulk_skips_floor": "      :skulk not in attacker_chars.keywords and\n        not RuleEffects.can_block_attacker?(\n          rules,\n          aid,\n          bid,\n          blocker_chars,\n          blocker_ctx,\n          chars_map,\n          state\n        ) ->"
       }
     }
   ]

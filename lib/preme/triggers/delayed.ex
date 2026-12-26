@@ -15,7 +15,7 @@ defmodule Preme.Triggers.Delayed do
   alias Preme.Events
   alias Preme.GameObject
   alias Preme.GameState
-  alias Preme.Predicate
+  alias Preme.Predicate.Facts
   import Preme.Triggers.Queue, only: [player_lost?: 2, maybe_queue_trigger: 4]
 
   @doc """
@@ -143,10 +143,9 @@ defmodule Preme.Triggers.Delayed do
          ctrl,
          src_oid
        ) do
-    ctx =
-      Predicate.context_for_object(state, lki, %{controller_id: ctrl, source_object_id: src_oid})
-
-    Predicate.matches_object?(chars, Predicate.normalize(filter), ctx)
+    state
+    |> Facts.last_known(controller_id: ctrl, source_object_id: src_oid)
+    |> Facts.matches_object?(lki, chars, filter)
   end
 
   defp delayed_dies_lki_matches?(_state, _lki, _filter, _ctrl, _src_oid), do: false
@@ -179,8 +178,9 @@ defmodule Preme.Triggers.Delayed do
   defp spell_matches?(state, oid, %DelayedTrigger{filter: filter, controller_id: ctrl}) do
     case {Map.get(state.objects, oid), Characteristics.get(state, oid)} do
       {%GameObject{zone: :stack} = obj, {:ok, chars}} ->
-        ctx = Predicate.context_for_object(state, obj, %{controller_id: ctrl})
-        Predicate.matches_object?(chars, Predicate.normalize(filter), ctx)
+        state
+        |> Facts.live(chars_map: :none, controller_id: ctrl, source_power: :unavailable)
+        |> Facts.matches_object?(obj, chars, filter)
 
       _ ->
         false

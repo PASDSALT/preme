@@ -495,6 +495,141 @@ defmodule Preme.PaymentStabilityTest do
 
   defp inspect_cast(state), do: inspect_cast_oid(state, hd(Zones.ids(state, {:hand, :alice})))
 
+  defp watcher(event) do
+    card("Observer #{inspect(event)}",
+      types: [:artifact],
+      abilities: [
+        %{
+          id: {:line, 1},
+          line: 1,
+          kind: :triggered,
+          event: event,
+          filter:
+            if(event == :activates_nonmana_ability, do: :any, else: {:predicate, {:type, :land}}),
+          source_zones: [:battlefield],
+          effect: {:deal_damage, :controller, 1}
+        }
+      ]
+    )
+  end
+
+  test "nonmana activation and combat damage observers leave both sibling hybrid offers decidable" do
+    pain = painland("Pain", [:R, :G])
+    activation = watcher(:activates_nonmana_ability)
+    combat = watcher({:damage, {:combat, :any}})
+    symbols = %{{:hybrid, :R, :G} => 2}
+
+    for observers <- [[activation], [combat], [activation, combat]],
+        {cost, payable} <- [{Map.put(symbols, :generic, 2), false}, {symbols, true}] do
+      hand = List.duplicate(spell("Hybrid", cost), 2)
+      {state, _} = setup_board([pain, pain], observers, hand)
+      {actions, stats} = LegalActions.for_player_with_stats(state, :alice)
+      assert stats.unsure_actions == []
+
+      for oid <- Zones.ids(state, {:hand, :alice}) do
+        cast = {:cast_spell, oid, %{using: :normal}}
+        assert cast in actions == payable
+        {:awaiting_input, :alice, prompt, next, _} = Engine.handle_action(state, :alice, cast)
+        alternatives = Enum.uniq(prompt.options.alternatives)
+        assert length(alternatives) == 3
+
+        for alt <- alternatives do
+          {:awaiting_input, :alice, %Prompt{kind: :pay_mana}, pay, _} =
+            Engine.handle_action(next, :alice, {:respond, prompt.id, alt})
+
+          {answer, _, remaining} =
+            PaymentPlanner.feasibility_with_budget(pay, :alice,
+              sources: :all_sources,
+              mode: :witness,
+              search_budget: 96
+            )
+
+          assert remaining == 96
+
+          if payable,
+            do: assert(answer == :ok),
+            else: assert(answer == {:error, :cannot_pay})
+        end
+      end
+    end
+  end
+
+  test "a real nonmana activation needs priority and a damage tap emits only noncombat hits" do
+    nonmana = %{c_tap(1) | mana_ability?: false, effect: {:change_life, :gain, :controller, 1}}
+    source = card("Ability source", abilities: [nonmana])
+    {state, ids} = setup_board([source, tomb_land()], [], [spell("Plain", %{generic: 3})])
+    oid = ids[{:a, 1}]
+    action = {:activate_ability, oid, {:line, 1}}
+    {:ok, _, events} = Engine.handle_action(state, :alice, action)
+
+    assert Enum.any?(events, fn event ->
+             Preme.Triggers.Spells.extract_subjects(:activates_nonmana_ability, event, state) !=
+               []
+           end)
+
+    {:awaiting_input, :alice, _, pay, _} =
+      Engine.handle_action(state, :alice, {:cast_spell, ids[{:h, 1}], %{using: :normal}})
+
+    assert {:error, :prompt_pending} = Engine.handle_action(pay, :alice, action)
+
+    assert {:error, :not_a_mana_ability} =
+             Engine.handle_action(pay, :alice, {:activate_mana_ability, oid, {:line, 1}})
+
+    {:awaiting_input, :alice, _, _, events} =
+      Engine.handle_action(pay, :alice, {:activate_mana_ability, ids[{:a, 2}], {:line, 1}})
+
+    hit = Enum.find(events, &match?(%Preme.Events.DealDamage{}, &1))
+    assert %{combat?: false} = hit
+
+    matches = fn status, event ->
+      Preme.Triggers.Damage.extract_subjects({:damage, {status, :player}}, event, %{})
+    end
+
+    assert matches.(:combat, hit) == []
+    assert matches.(:noncombat, hit) != []
+    assert matches.(:either, hit) != []
+    assert matches.(:combat, %{hit | combat?: true}) != []
+  end
+
+  test "only exact inert events qualify and only for the closed effect set" do
+    pain = painland("Pain", [:R, :G])
+    inert = [:activates_nonmana_ability, {:damage, {:combat, :player}}]
+
+    live = [
+      :activates_mana_ability,
+      :becomes_tapped,
+      {:damage, :any},
+      {:damage, {:either, :any}},
+      {:damage, {:noncombat, :any}},
+      {:any_of, [{:damage, {:combat, :any}}, :becomes_tapped]}
+    ]
+
+    for event <- inert ++ live do
+      {state, _} = setup_board([pain], [watcher(event)], [])
+      snap = Layers.evaluate_snapshot(state)
+      entries = %{source: %{ability: pain_ability([:R, :G], 1, 2)}}
+
+      for altering <- [true, false] do
+        stable = fn entries ->
+          Independence.stable_inventory?(state, :alice, snap, entries, altering?: altering)
+        end
+
+        assert stable.(entries) == event in inert
+
+        extra =
+          {:cast_from_objects, :controller, {:objects_in, :your_hand, :card},
+           %{without_paying_mana_cost?: true}}
+
+        entries =
+          Map.new(entries, fn {key, e} ->
+            {key, put_in(e.ability.effect, {:seq, [e.ability.effect, extra]})}
+          end)
+
+        refute stable.(entries)
+      end
+    end
+  end
+
   # ============================================================================
   # 1. Target remaining families + two surviving sibling offers
   # ============================================================================

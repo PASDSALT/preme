@@ -199,6 +199,23 @@ defmodule Preme.PaymentPlanner.Independence do
        }),
        do: true
 
+  # CR 605.3b: Stack rejects nonmana activations while a prompt is pending.
+  # Mana activations have no stack object, which the activation matcher requires.
+  # Keep the closed op list above free of effects that initiate other activations.
+  defp stable_ability?(%{kind: :triggered, event: :activates_nonmana_ability}, %{
+         on_battlefield?: true,
+         no_entry_effects?: true
+       }),
+       do: true
+
+  # CR 510.2: Only combat assignment deals combat damage. Both damage ops
+  # in the closed list emit noncombat hits, including in the combat phase.
+  defp stable_ability?(%{kind: :triggered, event: {:damage, {:combat, _}}}, %{
+         on_battlefield?: true,
+         no_entry_effects?: true
+       }),
+       do: true
+
   defp stable_ability?(ab, _ctx),
     do: ab.kind not in [:static, :static_group, :replacement, :prevention, :triggered]
 

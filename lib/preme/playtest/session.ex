@@ -81,30 +81,44 @@ defmodule Preme.Playtest.Session do
       verified the action as legal.
     * `:manland_exclude_oid` — recorded on the attempt and forwarded to
       `Preme.Playtest.Attempt.run/4`.
+    * `:prompt_id` / `:prompt_kind` — optional caller guard assertions; when
+      non-nil, recorded separately under `:expected_prompt_id` /
+      `:expected_prompt_kind` (distinct from observed `:prompt_id` /
+      `:prompt_kind`) and restored by `Preme.Playtest.Attempt.replay_opts/2`.
+    * Non-replayable `:source_filter` functions are rejected before recording
+      (`ArgumentError`); use `:manland_exclude_oid` on recorded paths.
     * Remaining options are forwarded to `Preme.Playtest.Attempt.run/4`.
   """
   @spec run(t(), GameState.t(), Player.id(), term(), keyword()) ::
           {term(), Attempt.t(), t()}
   def run(session, state, pid, action, opts \\ []) do
+    if is_list(opts) and not is_nil(Keyword.get(opts, :source_filter)) do
+      raise ArgumentError,
+            "Preme.Playtest.Session.run/5 does not accept non-replayable :source_filter; use :manland_exclude_oid"
+    end
+
     prompt = state.pending_prompt
     prev = session.last
     recovery = if match?(%{outcome: {:error, _}}, prev), do: prev.attempt_index
 
-    start = %{
-      attempt_index: session.index + 1,
-      step_before: session.step,
-      step_after: session.step,
-      player_id: pid,
-      action: action,
-      manland_exclude_oid: opts[:manland_exclude_oid],
-      prompt_id: prompt && prompt.id,
-      prompt_kind: prompt && prompt.kind,
-      decision_ref: opts[:decision_ref],
-      source: Keyword.get(opts, :source, :policy),
-      recovery_of: Keyword.get(opts, :recovery_of, recovery),
-      confirmed_legal?: opts[:confirmed_legal?],
-      outcome: :started
-    }
+    start =
+      %{
+        attempt_index: session.index + 1,
+        step_before: session.step,
+        step_after: session.step,
+        player_id: pid,
+        action: action,
+        manland_exclude_oid: opts[:manland_exclude_oid],
+        prompt_id: prompt && prompt.id,
+        prompt_kind: prompt && prompt.kind,
+        decision_ref: opts[:decision_ref],
+        source: Keyword.get(opts, :source, :policy),
+        recovery_of: Keyword.get(opts, :recovery_of, recovery),
+        confirmed_legal?: opts[:confirmed_legal?],
+        outcome: :started
+      }
+      |> maybe_put(:expected_prompt_id, opts[:prompt_id])
+      |> maybe_put(:expected_prompt_kind, opts[:prompt_kind])
 
     emit(session, start)
     result = Attempt.run(state, pid, action, opts)
@@ -134,6 +148,9 @@ defmodule Preme.Playtest.Session do
 
   defp emit(%{sink: nil}, _), do: :ok
   defp emit(%{sink: sink}, record), do: sink.(record)
+
+  defp maybe_put(map, _key, nil), do: map
+  defp maybe_put(map, key, value), do: Map.put(map, key, value)
 
   defp complete(frames, r, {:ok, next, events}, serial) do
     r = %{r | step_after: r.step_before + 1, outcome: :ok}

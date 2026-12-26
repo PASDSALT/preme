@@ -765,8 +765,8 @@ defmodule Preme.PredicateFactsTest do
     test "inverse partial_layer-to-live transition never promotes a partial observation or working map to live" do
       %{state: state, src_id: src_id, zero_id: zero_id} = build_board()
       live_chars = Characteristics.all(state)
-      working1 = Map.new(live_chars, fn {k, v} -> {k, %{v | mana_value: 1}} end)
-      working2 = Map.new(live_chars, fn {k, v} -> {k, %{v | mana_value: 2}} end)
+      working1 = Map.new(live_chars, fn {k, v} -> {k, %{v | mana_value: 1, power: 7}} end)
+      working2 = Map.new(live_chars, fn {k, v} -> {k, %{v | mana_value: 2, power: 9}} end)
 
       layer_ctx = %{
         controller_id: :alice,
@@ -780,6 +780,8 @@ defmodule Preme.PredicateFactsTest do
       assert partial.observation == :partial_layer
       assert partial.source_power == :unavailable
       cached_partial = Facts.attach_to_eval_ctx(layer_ctx, partial)
+      # Legitimate working map stays intact when attaching partial-layer facts.
+      assert cached_partial.chars_map == working1
 
       zero_expr =
         {:count,
@@ -801,18 +803,64 @@ defmodule Preme.PredicateFactsTest do
       assert Map.get(layer_calls, {Characteristics, :get, 2}, 0) == 0
 
       # Inverse transition: clearing layer_working? (with OR without deleting chars_map: working1)
-      # must NEVER promote the partial observation or working1 to :live.
+      # must NEVER promote the partial observation or working1 to :live, including inside nested
+      # Eval.eval_int(:sum_stat, ...) reads and after repeated reattachment.
+      fresh_self_ctx = %{controller_id: :alice, source_object_id: zero_id, x_value: 0}
+      assert Eval.eval_int(state, zero_expr, fresh_self_ctx) == 1
+      assert Eval.eval_int(state, {:sum_stat, :power, :self}, fresh_self_ctx) == 0
+
       for back_to_live <- [
             cached_partial |> Map.delete(:layer_working?) |> Map.delete(:chars_map),
             Map.put(cached_partial, :layer_working?, false)
           ] do
+        back_self = Map.put(back_to_live, :source_object_id, zero_id)
         assert Facts.chars_map_for_state(state, back_to_live) == nil
         live_facts = Facts.from_eval_ctx(state, back_to_live)
         assert live_facts.observation == :live
         assert live_facts.source_power == {:ok, 5}
         assert live_facts.chars_map[zero_id].mana_value == 0
-        assert Eval.eval_int(state, zero_expr, back_to_live) == 1
+        assert Eval.eval_int(state, zero_expr, back_self) == 1
+        assert Eval.eval_int(state, {:sum_stat, :power, :self}, back_self) == 0
+
+        # Repeated reattachment clears the rejected working map and preserves reuse of the fresh live snapshot.
+        reattached = Facts.attach_to_eval_ctx(back_self, Facts.from_eval_ctx(state, back_self))
+        refute Map.has_key?(reattached, :chars_map)
+
+        reattached_twice =
+          Facts.attach_to_eval_ctx(reattached, Facts.from_eval_ctx(state, reattached))
+
+        refute Map.has_key?(reattached_twice, :chars_map)
+
+        Layers.clear_process_caches()
+
+        {{re_count, re_sum, re2_count, re2_sum}, reuse_calls} =
+          trace_calls(
+            [{Layers, :evaluate_snapshot, 1}, {Characteristics, :all, 1}],
+            fn ->
+              {
+                Eval.eval_int(state, zero_expr, reattached),
+                Eval.eval_int(state, {:sum_stat, :power, :self}, reattached),
+                Eval.eval_int(state, zero_expr, reattached_twice),
+                Eval.eval_int(state, {:sum_stat, :power, :self}, reattached_twice)
+              }
+            end
+          )
+
+        assert re_count == 1
+        assert re_sum == 0
+        assert re2_count == 1
+        assert re2_sum == 0
+        assert Map.get(reuse_calls, {Layers, :evaluate_snapshot, 1}, 0) == 0
+        assert Map.get(reuse_calls, {Characteristics, :all, 1}, 0) == 0
       end
+
+      # Explicit live chars_map override is preserved across attachment and nested sum_stat reads.
+      explicit_override = Map.new(live_chars, fn {k, v} -> {k, %{v | power: 11}} end)
+      override_ctx = Map.put(fresh_self_ctx, :chars_map, explicit_override)
+      override_facts = Facts.from_eval_ctx(state, override_ctx)
+      override_attached = Facts.attach_to_eval_ctx(override_ctx, override_facts)
+      assert override_attached.chars_map == explicit_override
+      assert Eval.eval_int(state, {:sum_stat, :power, :self}, override_attached) == 11
     end
 
     test "cached live facts honor changed source, controller, choices, and targets while reusing the snapshot, and discard stale snapshots on state change" do
@@ -885,7 +933,8 @@ defmodule Preme.PredicateFactsTest do
                  mutated_fresh
                )
 
-      # 3. Changing game state discards cached snapshot (even if an old chars_map was also attached on ctx).
+      # 3. Changing game state discards cached snapshot (even if an old chars_map was also attached on ctx),
+      #    including inside sum_stat nested reads and across repeated reattachment.
       {buffed_state, _} =
         EventPipeline.apply_all(state, [
           %Events.AddCounter{object_id: subj_id, kind: "+1/+1", amount: 3}
@@ -894,10 +943,13 @@ defmodule Preme.PredicateFactsTest do
       cached_with_stale_cm = Map.put(cached, :chars_map, original.chars_map)
 
       for carried <- [cached, cached_with_stale_cm] do
+        carried_self = Map.put(carried, :source_object_id, subj_id)
         assert Facts.chars_map_for_state(buffed_state, carried) == nil
 
         assert Eval.eval_int(buffed_state, {:object_stat, :power, {:slot, :t1}}, carried, %{}) ==
                  5
+
+        assert Eval.eval_int(buffed_state, {:sum_stat, :power, :self}, carried_self, %{}) == 5
 
         assert Eval.eval_int(
                  buffed_state,
@@ -905,6 +957,23 @@ defmodule Preme.PredicateFactsTest do
                  carried,
                  %{}
                ) == 2
+
+        reattached =
+          Facts.attach_to_eval_ctx(carried_self, Facts.from_eval_ctx(buffed_state, carried_self))
+
+        refute Map.has_key?(reattached, :chars_map)
+
+        Layers.clear_process_caches()
+
+        {re_sum, reuse_calls} =
+          trace_calls(
+            [{Layers, :evaluate_snapshot, 1}, {Characteristics, :all, 1}],
+            fn -> Eval.eval_int(buffed_state, {:sum_stat, :power, :self}, reattached, %{}) end
+          )
+
+        assert re_sum == 5
+        assert Map.get(reuse_calls, {Layers, :evaluate_snapshot, 1}, 0) == 0
+        assert Map.get(reuse_calls, {Characteristics, :all, 1}, 0) == 0
       end
     end
   end

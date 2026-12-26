@@ -426,12 +426,48 @@ defmodule Preme.Predicate.Facts do
   @doc """
   Attaches `facts` onto an evaluation `ctx` map so nested `Preme.IR.Eval` calls
   can reuse its snapshot through `from_eval_ctx/3` and `chars_map_for_state/2`
-  without mutating `ctx[:chars_map]`.
+  without introducing a new `ctx[:chars_map]`.
+
+  When installing `:live` facts onto a non-working `ctx` that carried an invalid
+  or superseded `ctx[:chars_map]` (such as a rejected `:partial_layer` working
+  map after leaving a layer, or a stale snapshot from an earlier game state),
+  clears that carried `:chars_map` so nested reads cannot resurrect it as an
+  explicit override. Legitimate `:partial_layer` working maps and matching
+  explicit `:live` overrides are preserved.
   """
   @spec attach_to_eval_ctx(map(), t()) :: map()
   def attach_to_eval_ctx(ctx, %__MODULE__{} = facts) when is_map(ctx) do
+    ctx =
+      if invalid_carried_chars_map?(ctx, facts) do
+        Map.delete(ctx, :chars_map)
+      else
+        ctx
+      end
+
     Map.put(ctx, :facts, facts)
   end
+
+  defp invalid_carried_chars_map?(ctx, %__MODULE__{observation: :live} = facts) do
+    case Map.get(ctx, :chars_map) do
+      ctx_cm when is_map(ctx_cm) ->
+        if desired_eval_observation(ctx) == :partial_layer do
+          false
+        else
+          existing = cached_facts(ctx)
+
+          same_state? =
+            match?(%__MODULE__{}, existing) and same_state?(existing.state, facts.state)
+
+          resolve_ctx_live_chars(ctx_cm, existing, same_state?) == :compute or
+            (is_map(facts.chars_map) and not TermIdentity.same?(ctx_cm, facts.chars_map))
+        end
+
+      _ ->
+        false
+    end
+  end
+
+  defp invalid_carried_chars_map?(_ctx, _facts), do: false
 
   @doc """
   Returns a copy of `facts` with `controller_id` replaced while reusing the

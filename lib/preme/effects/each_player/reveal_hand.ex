@@ -12,13 +12,12 @@ defmodule Preme.Effects.EachPlayer.RevealHand do
 
   @behaviour Preme.Effects.EachPlayer
 
-  alias Preme.Characteristics
-  alias Preme.Effects.VM
+  alias Preme.Effects.ExecutionContext
   alias Preme.Events
   alias Preme.GameObject
-  alias Preme.IR.Eval
   alias Preme.Player
   alias Preme.Predicate
+  alias Preme.Predicate.Facts
   alias Preme.Prompt
   alias Preme.Zones
 
@@ -129,27 +128,13 @@ defmodule Preme.Effects.EachPlayer.RevealHand do
   def map_hidden_ids(_state, _prompt, _each, _swap_id), do: :none
 
   defp reveal_candidates(state, hand_oids, chooser_pid, pred, ctx) do
-    chars_map = Characteristics.all(state)
+    facts = ExecutionContext.facts(state, chooser_pid, ctx)
     norm_pred = Predicate.normalize(pred)
-    src_oid = Map.get(ctx, :source_object_id)
-
-    base_ctx = %{
-      controller_id: chooser_pid,
-      source_object_id: src_oid,
-      source_entity_id: Map.get(ctx, :source_entity_id),
-      triggering_player_id: Eval.eval_triggering_player_id(state, ctx),
-      x_value: Map.get(ctx, :x_value),
-      choices: VM.effective_vm_choices(state, src_oid, ctx)
-    }
 
     Enum.filter(hand_oids, fn oid ->
-      case {Map.get(state.objects, oid), Map.get(chars_map, oid)} do
-        {%GameObject{} = obj, %Characteristics{} = chars} ->
-          Predicate.matches_object?(
-            chars,
-            norm_pred,
-            Predicate.context_for_object(state, obj, base_ctx)
-          )
+      case {Map.get(state.objects, oid), Facts.object_chars(facts, oid)} do
+        {%GameObject{} = obj, %{} = chars} ->
+          Predicate.matches_object?(chars, norm_pred, Facts.object_context(facts, obj))
 
         _ ->
           false

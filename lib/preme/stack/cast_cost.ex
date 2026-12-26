@@ -16,7 +16,7 @@ defmodule Preme.Stack.CastCost do
   alias Preme.Layers
   alias Preme.ManaCost
   alias Preme.ManaPool
-  alias Preme.Predicate
+  alias Preme.Predicate.Facts
   alias Preme.Prompt
   alias Preme.RuleEffects
   alias Preme.Stack.HandPlan
@@ -59,10 +59,16 @@ defmodule Preme.Stack.CastCost do
     spell_chars = Map.fetch!(snapshot.chars, cast_ctx.spell_id)
 
     spell_pred_ctx =
-      Predicate.context_for_object(state, spell_obj, %{
+      state
+      |> Facts.live(
+        chars_map: snapshot.chars,
         controller_id: player_id,
-        source_object_id: cast_ctx.spell_id
-      })
+        source_object_id: cast_ctx.spell_id,
+        source_entity_id: :unavailable,
+        source_power: :unavailable,
+        choices: :unavailable
+      )
+      |> Facts.object_context(spell_obj)
 
     spend_context = %{kind: :spell, chars: spell_chars, pred_ctx: spell_pred_ctx}
 

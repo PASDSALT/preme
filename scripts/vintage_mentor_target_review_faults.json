@@ -9,9 +9,10 @@
       }
     },
     {
-      "find": "      %{characteristics: %{power: power}} -> normalize_power(power)",
+      "source": "lib/preme/predicate/facts.ex",
+      "find": "      %LKI{characteristics: %{power: power}} -> normalize_power(power)",
       "replace": {
-        "require_live_mentor": "      %{characteristics: %{}} -> nil"
+        "require_live_mentor": "      %LKI{characteristics: %{}} -> nil"
       }
     },
     {

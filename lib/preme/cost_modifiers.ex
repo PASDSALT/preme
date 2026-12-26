@@ -28,6 +28,7 @@ defmodule Preme.CostModifiers do
   alias Preme.ManaCost
   alias Preme.Player
   alias Preme.Predicate
+  alias Preme.Predicate.Facts
 
   @typedoc """
   Locked-in total cost returned by `compute_total_cost/4`.
@@ -212,23 +213,16 @@ defmodule Preme.CostModifiers do
     do: true
 
   defp filter_ok?(state, filter, mod, object_id, spell_obj, spell_chars, chosen_targets) do
-    base_ctx = %{
-      controller_id: Map.get(mod, :controller_id),
-      source_object_id: Map.get(mod, :source_object_id),
-      object_id: object_id,
-      zone: :stack,
-      kind: if(spell_obj, do: spell_obj.kind, else: :card),
-      chosen_targets: chosen_targets
-    }
+    facts =
+      Facts.stack_preview(state,
+        controller_id: Map.get(mod, :controller_id),
+        source_object_id: Map.get(mod, :source_object_id),
+        kind: if(spell_obj, do: spell_obj.kind, else: :card),
+        chosen_targets: chosen_targets
+      )
 
-    ctx =
-      if spell_obj do
-        Predicate.context_for_object(state, spell_obj, base_ctx)
-      else
-        base_ctx
-      end
-
-    Predicate.matches_object?(spell_chars, filter, ctx)
+    extra = if spell_obj, do: %{}, else: %{object_id: object_id}
+    Predicate.matches_object?(spell_chars, filter, Facts.object_context(facts, spell_obj, extra))
   end
 
   defp modifier_mana_delta(mod) do

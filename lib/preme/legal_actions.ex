@@ -48,6 +48,7 @@ defmodule Preme.LegalActions do
   alias Preme.PaymentPlanner.Result
   alias Preme.Player
   alias Preme.Predicate
+  alias Preme.Predicate.Facts
   alias Preme.Prompt
   alias Preme.Prompt.ActionFacts
   alias Preme.Prompt.PaymentSpec
@@ -1064,7 +1065,11 @@ defmodule Preme.LegalActions do
   defp target_matches_any_pred?(state, chars_map, pid, oid, preds) do
     with %GameObject{} = obj <- Map.get(state.objects, oid),
          %Characteristics{} = chars <- Map.get(chars_map, oid) do
-      ctx = Predicate.context_for_object(state, obj, %{controller_id: pid})
+      ctx =
+        state
+        |> Facts.live(chars_map: chars_map, controller_id: pid, source_power: :unavailable)
+        |> Facts.object_context(obj)
+
       Enum.any?(preds, &Predicate.matches_object?(chars, Predicate.normalize(&1), ctx))
     else
       _ -> false

@@ -5,9 +5,12 @@ Paths below start in `lib/preme/`. For a new event, see [Adding an event](adding
 1. Define the term in `predicate.ex`. In `ir/validator.ex`, add a general atom to
    `@predicate_atoms` or a restricted form to `do_validate_predicate/3`. Check target,
    payment, trigger and zone modes separately. Reject uses that need unavailable choices.
-2. Add facts to both the context type and `context_for_object/3` in `predicate.ex`.
-   Supply them for live objects and last-known information. Record new history at
-   the event that establishes it and reset it at the right turn boundary.
+2. Add facts to `@type context` in `predicate.ex` and populate them once in
+   `predicate/facts.ex` (`build_object_facts/9` for per-object facts, or the
+   `%Predicate.Facts{}` constructors + `object_context/3` for observer/source
+   facts, making unavailable contexts explicit as `:unavailable`). Supply them
+   for live objects and last-known information. Record new history at the event
+   that establishes it and reset it at the right turn boundary.
 3. Implement `matches_object?/3` in `predicate/match.ex`. Read required facts with
    `fact!/2`. Decide how `matches_player?/3` handles the filter, including the
    object-only list. Check normalization, stack eligibility and target slot references

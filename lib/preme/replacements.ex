@@ -65,6 +65,7 @@ defmodule Preme.Replacements do
   use Preme.Templates.ClauseRecorder, functions: [:modify]
   alias Preme.Player
   alias Preme.Predicate
+  alias Preme.Predicate.Facts
   alias Preme.ReplacementEffect
   alias Preme.Replacements.PreventionSplit
   alias Preme.Replacements.Devour
@@ -2677,8 +2678,18 @@ defmodule Preme.Replacements do
       true
     else
       case source_chars(state, sctx, src_oid) do
+        {src_chars, %Preme.LKI{} = src_lki} ->
+          src_ctx =
+            state |> Facts.last_known(source_power: :unavailable) |> Facts.object_context(src_lki)
+
+          Characteristics.protected_from?(keywords, src_chars, src_ctx, nil)
+
         {src_chars, src_meta} ->
-          src_ctx = Predicate.context_for_object(state, src_meta, %{})
+          src_ctx =
+            state
+            |> Facts.live(chars_map: :none, source_power: :unavailable)
+            |> Facts.object_context(src_meta)
+
           Characteristics.protected_from?(keywords, src_chars, src_ctx, nil)
 
         nil ->
@@ -2984,17 +2995,25 @@ defmodule Preme.Replacements do
     end
   end
 
+  defp object_matches?(state, chars, %Preme.LKI{} = meta, pred, cand) do
+    state
+    |> Facts.last_known(
+      controller_id: cand.controller_id,
+      source_object_id: cand.source_object_id,
+      source_power: :unavailable
+    )
+    |> Facts.matches_object?(meta, chars, pred)
+  end
+
   defp object_matches?(state, chars, meta, pred, cand) do
-    src_choices = Preme.ObjectInfo.choices(state, cand.source_object_id) || %{}
-
-    ctx =
-      Predicate.context_for_object(state, meta, %{
-        controller_id: cand.controller_id,
-        source_object_id: cand.source_object_id,
-        choices: src_choices
-      })
-
-    Predicate.matches_object?(chars, Predicate.normalize(pred), ctx)
+    state
+    |> Facts.live(
+      chars_map: :none,
+      controller_id: cand.controller_id,
+      source_object_id: cand.source_object_id,
+      source_power: :unavailable
+    )
+    |> Facts.matches_object?(meta, chars, pred)
   end
 
   defp source_object_choices(state, oid), do: Preme.ObjectInfo.choices(state, oid) || %{}
@@ -3296,16 +3315,20 @@ defmodule Preme.Replacements do
 
     if cond_ok? do
       entering_oid = entering_object_id(ev)
-      chars_map = Characteristics.all(state)
-      norm = Predicate.normalize(filter_pred)
-      base_ctx = %{controller_id: pid, source_object_id: src_oid}
+
+      facts =
+        Facts.live(state,
+          controller_id: pid,
+          source_object_id: src_oid,
+          x_value: Map.get(ev, :x_value, :unavailable)
+        )
 
       candidates =
-        state
-        |> Zones.ids(:battlefield)
+        facts
+        |> Facts.matching_zone_ids(:battlefield, filter_pred,
+          excluded_oids: if(entering_oid, do: MapSet.new([entering_oid]), else: nil)
+        )
         |> Enum.sort()
-        |> Enum.reject(&(&1 == entering_oid))
-        |> Enum.filter(&copy_candidate_matches?(state, chars_map, &1, norm, base_ctx))
 
       case candidates do
         [] -> {:event, ev}
@@ -3553,26 +3576,13 @@ defmodule Preme.Replacements do
          {:reveal, reveal_pred, control}
        ) do
     entering_oid = entering_object_id(ev)
-    norm_reveal = Predicate.normalize(reveal_pred)
 
     candidates =
       state
-      |> Zones.ids({:hand, pid})
-      |> Enum.reject(&(&1 == entering_oid))
-      |> Enum.filter(fn oid ->
-        with %GameObject{} = obj <- Map.get(state.objects, oid),
-             {:ok, chars} <- Characteristics.get(state, oid) do
-          ctx =
-            Predicate.context_for_object(state, obj, %{
-              controller_id: pid,
-              source_object_id: src_oid
-            })
-
-          Predicate.matches_object?(chars, norm_reveal, ctx)
-        else
-          _ -> false
-        end
-      end)
+      |> Facts.live(controller_id: pid, source_object_id: src_oid)
+      |> Facts.matching_zone_ids({:hand, pid}, reveal_pred,
+        excluded_oids: if(entering_oid, do: MapSet.new([entering_oid]), else: nil)
+      )
 
     cond do
       candidates != [] -> object_offer(:reveal, candidates)
@@ -3588,27 +3598,16 @@ defmodule Preme.Replacements do
          {:return, perm_pred}
        ) do
     reserved = Map.get(cand, :reserved_return_oids, MapSet.new())
-    chars_map = Characteristics.all(state)
-    norm_pred = Predicate.normalize({:and, [:permanent, {:controller, :you}, perm_pred]})
+    excluded = if oid = Map.get(ev, :object_id), do: MapSet.put(reserved, oid), else: reserved
 
     candidates =
       state
-      |> Zones.ids(:battlefield)
-      |> Enum.reject(&(&1 == Map.get(ev, :object_id) or MapSet.member?(reserved, &1)))
-      |> Enum.filter(fn oid ->
-        with %GameObject{} = obj <- Map.get(state.objects, oid),
-             %{} = chars <- Map.get(chars_map, oid) do
-          ctx =
-            Predicate.context_for_object(state, obj, %{
-              controller_id: pid,
-              source_object_id: src_oid
-            })
-
-          Predicate.matches_object?(chars, norm_pred, ctx)
-        else
-          _ -> false
-        end
-      end)
+      |> Facts.live(controller_id: pid, source_object_id: src_oid)
+      |> Facts.matching_zone_ids(
+        :battlefield,
+        {:and, [:permanent, {:controller, :you}, perm_pred]},
+        excluded_oids: excluded
+      )
 
     if candidates == [], do: :unpaid, else: object_offer(:return, candidates)
   end
@@ -3693,25 +3692,9 @@ defmodule Preme.Replacements do
   defp controls_matching_permanent?(_state, _pid, nil, _src_oid), do: false
 
   defp controls_matching_permanent?(state, pid, pred, src_oid) do
-    chars_map = Characteristics.all(state)
-    norm_pred = Predicate.normalize(pred)
-
     state
-    |> Zones.ids(:battlefield)
-    |> Enum.any?(fn oid ->
-      with %GameObject{} = obj <- Map.get(state.objects, oid),
-           %{} = chars <- Map.get(chars_map, oid) do
-        ctx =
-          Predicate.context_for_object(state, obj, %{
-            controller_id: pid,
-            source_object_id: src_oid
-          })
-
-        Predicate.matches_object?(chars, norm_pred, ctx)
-      else
-        _ -> false
-      end
-    end)
+    |> Facts.live(controller_id: pid, source_object_id: src_oid)
+    |> Facts.count_zone_objects(:battlefield, pred) > 0
   end
 
   defp cand_order(cand), do: {cand.timestamp || 0, inspect(cand.key)}
@@ -3876,15 +3859,6 @@ defmodule Preme.Replacements do
     with %GameObject{zone: :battlefield} = obj <- Map.get(state.objects, oid),
          %{} = chars <- object_chars(state, sctx, oid) do
       object_matches?(state, chars, obj, pred, cand)
-    else
-      _ -> false
-    end
-  end
-
-  defp copy_candidate_matches?(state, chars_map, oid, norm, base_ctx) do
-    with %GameObject{} = obj <- Map.get(state.objects, oid),
-         %{} = chars <- Map.get(chars_map, oid) do
-      Predicate.matches_object?(chars, norm, Predicate.context_for_object(state, obj, base_ctx))
     else
       _ -> false
     end

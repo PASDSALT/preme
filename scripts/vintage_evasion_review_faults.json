@@ -3,9 +3,9 @@
   "test": "test/preme/vintage_{evasion,evasion_review}_test.exs",
   "edits": [
     {
-      "find": "Predicate.matches_object?(blocker_chars, Predicate.normalize(pred), ctx)",
+      "find": "Predicate.matches_object?(target_chars, Predicate.normalize(pred), ctx)",
       "replace": {
-        "reach_counts_for_flying_only": "Predicate.matches_object?(blocker_chars, Predicate.normalize(pred), ctx) and not (pred == {:not, {:keyword, :flying}} and :reach in blocker_chars.keywords)"
+        "reach_counts_for_flying_only": "Predicate.matches_object?(target_chars, Predicate.normalize(pred), ctx) and not (pred == {:not, {:keyword, :flying}} and :reach in target_chars.keywords)"
       }
     },
     {

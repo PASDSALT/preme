@@ -15,6 +15,7 @@ defmodule Preme.Stack.CounterRemoval do
   alias Preme.Events
   alias Preme.GameObject
   alias Preme.Predicate
+  alias Preme.Predicate.Facts
 
   @doc """
   Finds battlefield permanents matching `pred` that still have at least one
@@ -45,13 +46,20 @@ defmodule Preme.Stack.CounterRemoval do
   end
 
   defp available(state, player_id, source_oid, pred, counter_kind, removed, chars_map) do
+    facts =
+      Facts.payment(state,
+        chars_map: chars_map,
+        controller_id: player_id,
+        source_object_id: source_oid
+      )
+
     lookup = %{
       state: state,
-      chars_map: chars_map,
-      pred: pred,
+      chars_map: facts.chars_map,
+      pred: Predicate.normalize(pred),
       counter_kind: counter_kind,
       already_removed: removed,
-      base_ctx: %{controller_id: player_id, source_object_id: source_oid}
+      facts: facts
     }
 
     state.zones
@@ -89,7 +97,7 @@ defmodule Preme.Stack.CounterRemoval do
            Predicate.matches_object?(
              chars,
              lookup.pred,
-             Predicate.context_for_object(lookup.state, obj, lookup.base_ctx)
+             Facts.object_context(lookup.facts, obj)
            ) do
       [%{object_id: oid, counters: avail_map, available: total_avail}]
     else

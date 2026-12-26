@@ -64,6 +64,7 @@ defmodule Preme.EventPipeline do
   alias Preme.ManaPool
   alias Preme.Player
   alias Preme.Predicate
+  alias Preme.Predicate.Facts
   alias Preme.Prompt
   alias Preme.ReplacementEffect
   alias Preme.Replacements
@@ -2684,7 +2685,10 @@ defmodule Preme.EventPipeline do
   defp claim_next_spell_effects(state, oid, pid, :card, %Characteristics{} = chars) do
     if Enum.any?(state.continuous_effects, &(not is_nil(&1.unclaimed_next_spell_filter))) do
       updated =
-        Enum.map(state.continuous_effects, &maybe_claim_next_spell_effect(&1, oid, pid, chars))
+        Enum.map(
+          state.continuous_effects,
+          &maybe_claim_next_spell_effect(state, &1, oid, pid, chars)
+        )
 
       %{state | continuous_effects: updated}
     else
@@ -2695,19 +2699,21 @@ defmodule Preme.EventPipeline do
   defp claim_next_spell_effects(state, _oid, _pid, _kind, _chars), do: state
 
   defp maybe_claim_next_spell_effect(
+         state,
          %ContinuousEffect{unclaimed_next_spell_filter: pred, controller_id: pid} = eff,
          oid,
          pid,
          chars
        )
        when not is_nil(pred) do
-    pred_ctx = %{
-      controller_id: pid,
-      source_object_id: eff.source_object_id,
-      object_id: oid,
-      zone: :stack,
-      kind: :card
-    }
+    facts =
+      Facts.stack_preview(state,
+        controller_id: pid,
+        source_object_id: eff.source_object_id,
+        kind: :card
+      )
+
+    pred_ctx = Facts.object_context(facts, Map.get(state.objects, oid), %{object_id: oid})
 
     if Predicate.matches_object?(chars, Predicate.normalize(pred), pred_ctx) do
       %{eff | unclaimed_next_spell_filter: nil, affected_object_ids: MapSet.new([oid])}
@@ -2716,7 +2722,7 @@ defmodule Preme.EventPipeline do
     end
   end
 
-  defp maybe_claim_next_spell_effect(other, _oid, _pid, _chars), do: other
+  defp maybe_claim_next_spell_effect(_state, other, _oid, _pid, _chars), do: other
 
   defp cast_spell_object_info(state, oid) do
     case Map.get(state.objects, oid) do
@@ -3187,7 +3193,11 @@ defmodule Preme.EventPipeline do
     cond do
       "Equipment" in src_chars.subtypes ->
         src_obj = Map.fetch!(state.objects, oid)
-        src_ctx = Predicate.context_for_object(state, src_obj, %{})
+
+        src_ctx =
+          state
+          |> Facts.live(chars_map: chars_map, source_power: :unavailable)
+          |> Facts.object_context(src_obj)
 
         not Characteristics.unattachable?(src_chars.types) and
           :creature in target_chars.types and
@@ -3463,7 +3473,10 @@ defmodule Preme.EventPipeline do
        when is_integer(spell_oid) do
     case {Map.get(state.objects, spell_oid), Characteristics.get(state, spell_oid)} do
       {%GameObject{zone: :stack} = spell_obj, {:ok, spell_chars}} ->
-        pred_ctx = Predicate.context_for_object(state, spell_obj, %{controller_id: pid})
+        pred_ctx =
+          state
+          |> Facts.live(chars_map: :none, controller_id: pid, source_power: :unavailable)
+          |> Facts.object_context(spell_obj)
 
         Enum.reduce(
           spent_effects,

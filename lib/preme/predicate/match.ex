@@ -75,6 +75,9 @@ defmodule Preme.Predicate.Match do
 
   defp fact!(ctx, key), do: Map.fetch!(ctx, key)
 
+  defp require_int_fact!(n, _key, _ctx) when is_integer(n), do: n
+  defp require_int_fact!(_other, key, ctx), do: raise(KeyError, key: key, term: ctx)
+
   @doc """
   Evaluates whether an object with effective characteristics `chars` matches
   `pred` under `ctx` (with observer/source controller in `ctx.controller_id`).
@@ -401,8 +404,9 @@ defmodule Preme.Predicate.Match do
   end
 
   # CR 202.3 / CR 107.3a: Compare effective mana value against a literal or announced X.
+  # Explicit X = 0 matches mana value 0; absent/nil X is unavailable and raises KeyError.
   def matches_object?(%{mana_value: mv}, {:mana_value_eq, :x}, ctx) when is_integer(mv) do
-    mv == (fact!(ctx, :x_value) || 0)
+    mv == require_int_fact!(fact!(ctx, :x_value), :x_value, ctx)
   end
 
   def matches_object?(%{mana_value: mv}, {:mana_value_eq, n}, _ctx)
@@ -411,7 +415,7 @@ defmodule Preme.Predicate.Match do
   end
 
   def matches_object?(%{mana_value: mv}, {:mana_value_cmp, op, :x}, ctx) when is_integer(mv) do
-    compare_stat(op, mv, fact!(ctx, :x_value) || 0)
+    compare_stat(op, mv, require_int_fact!(fact!(ctx, :x_value), :x_value, ctx))
   end
 
   def matches_object?(%{mana_value: mv}, {:mana_value_cmp, op, n}, _ctx)

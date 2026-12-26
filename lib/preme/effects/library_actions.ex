@@ -73,6 +73,7 @@ defmodule Preme.Effects.LibraryActions do
   alias Preme.IR.Eval
   alias Preme.Player
   alias Preme.Predicate
+  alias Preme.Predicate.Facts
   alias Preme.Prompt
   alias Preme.Zones
 
@@ -581,23 +582,12 @@ defmodule Preme.Effects.LibraryActions do
   end
 
   defp filter_library_candidates(state, pid, oids, chars_map, filter_pred, ctx) do
-    src_oid = Map.get(ctx, :source_object_id)
+    facts = ExecutionContext.facts(state, pid, ctx, chars_map: chars_map)
 
     Enum.filter(oids, fn oid ->
       obj = Map.fetch!(state.objects, oid)
       chars = Map.fetch!(chars_map, oid)
-
-      pred_ctx =
-        Predicate.context_for_object(state, obj, %{
-          controller_id: pid,
-          source_object_id: src_oid,
-          source_entity_id: Map.get(ctx, :source_entity_id),
-          triggering_player_id: Eval.eval_triggering_player_id(state, ctx),
-          x_value: Map.get(ctx, :x_value),
-          choices: source_choices_map(state, src_oid, ctx)
-        })
-
-      Predicate.matches_object?(chars, filter_pred, pred_ctx)
+      Predicate.matches_object?(chars, filter_pred, Facts.object_context(facts, obj))
     end)
   end
 
@@ -880,29 +870,21 @@ defmodule Preme.Effects.LibraryActions do
          ctx
        ) do
     looked = Enum.take(Zones.card_ids(state, {:library, lib_owner_pid}), n)
-    src_oid = Map.get(ctx, :source_object_id)
     eff = effective_look_top_and_pick_opts(filter_pred, opts)
 
     candidates =
       if eff.max == 0 do
         []
       else
+        facts = ExecutionContext.facts(state, pid, ctx, chars_map: chars_map)
+
         Enum.filter(looked, fn oid ->
           obj = Map.fetch!(state.objects, oid)
           chars = Map.fetch!(chars_map, oid)
           mv_ok? = is_nil(max_mv_limit) or chars.mana_value <= max_mv_limit
 
-          pred_ctx =
-            Predicate.context_for_object(state, obj, %{
-              controller_id: pid,
-              source_object_id: src_oid,
-              source_entity_id: Map.get(ctx, :source_entity_id),
-              triggering_player_id: Eval.eval_triggering_player_id(state, ctx),
-              x_value: Map.get(ctx, :x_value),
-              choices: source_choices_map(state, src_oid, ctx)
-            })
-
-          mv_ok? and Predicate.matches_object?(chars, filter_pred, pred_ctx)
+          mv_ok? and
+            Predicate.matches_object?(chars, filter_pred, Facts.object_context(facts, obj))
         end)
       end
 
@@ -1255,10 +1237,11 @@ defmodule Preme.Effects.LibraryActions do
 
   defp reveal_until_split_for_player(state, pid, chars_map, norm_pred, ctx) do
     lib_ids = Zones.card_ids(state, {:library, pid})
+    facts = ExecutionContext.facts(state, pid, ctx, chars_map: chars_map)
 
     {matched_oid, rest_rev} =
       Enum.reduce_while(lib_ids, {nil, []}, fn oid, {nil, acc} ->
-        if library_card_matches?(state, pid, oid, chars_map, norm_pred, ctx) do
+        if library_card_matches?(facts, oid, norm_pred) do
           {:halt, {oid, acc}}
         else
           {:cont, {nil, [oid | acc]}}
@@ -1272,11 +1255,12 @@ defmodule Preme.Effects.LibraryActions do
 
   defp reveal_until_inclusive_for_player(state, pid, chars_map, norm_pred, ctx) do
     lib_ids = Zones.card_ids(state, {:library, pid})
+    facts = ExecutionContext.facts(state, pid, ctx, chars_map: chars_map)
 
     taken =
       lib_ids
       |> Enum.reduce_while([], fn oid, acc ->
-        if library_card_matches?(state, pid, oid, chars_map, norm_pred, ctx) do
+        if library_card_matches?(facts, oid, norm_pred) do
           {:halt, [oid | acc]}
         else
           {:cont, [oid | acc]}
@@ -1287,22 +1271,10 @@ defmodule Preme.Effects.LibraryActions do
     {pid, taken}
   end
 
-  defp library_card_matches?(state, pid, oid, chars_map, norm_pred, ctx) do
-    src_oid = Map.get(ctx, :source_object_id)
-    obj = Map.fetch!(state.objects, oid)
-    chars = Map.fetch!(chars_map, oid)
-
-    pctx =
-      Predicate.context_for_object(state, obj, %{
-        controller_id: pid,
-        source_object_id: src_oid,
-        source_entity_id: Map.get(ctx, :source_entity_id),
-        triggering_player_id: Eval.eval_triggering_player_id(state, ctx),
-        x_value: Map.get(ctx, :x_value),
-        choices: source_choices_map(state, src_oid, ctx)
-      })
-
-    Predicate.matches_object?(chars, norm_pred, pctx)
+  defp library_card_matches?(facts, oid, norm_pred) do
+    obj = Map.fetch!(facts.state.objects, oid)
+    chars = Map.fetch!(facts.chars_map, oid)
+    Predicate.matches_object?(chars, norm_pred, Facts.object_context(facts, obj))
   end
 
   defp reveal_until_split_move_events({pid, matched_oid, rest_oids, _all}, match_dest, rest_dest) do
@@ -1405,10 +1377,6 @@ defmodule Preme.Effects.LibraryActions do
       _ ->
         VM.resume(state, rest, ctx, env, events, on_complete)
     end
-  end
-
-  defp source_choices_map(state, src_oid, ctx) do
-    VM.effective_vm_choices(state, src_oid, ctx)
   end
 
   # --- Shuffle a zone into the library (CR 701.24a) ---

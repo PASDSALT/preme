@@ -23,7 +23,9 @@ defmodule Preme.Triggers.Subjects do
   alias Preme.Characteristics
   alias Preme.Events
   alias Preme.GameObject
+  alias Preme.LKI
   alias Preme.Predicate
+  alias Preme.Predicate.Facts
   alias Preme.Triggers.CounterBatch
   alias Preme.Triggers.Occurrences
   alias Preme.TurnHistory
@@ -236,13 +238,14 @@ defmodule Preme.Triggers.Subjects do
     other_matches? =
       case {Map.get(scan_state.objects, other_oid), Map.get(chars_map, other_oid)} do
         {%GameObject{} = other_obj, %Characteristics{} = other_chars} ->
-          pred_ctx =
-            Predicate.context_for_object(scan_state, other_obj, %{
+          facts =
+            Facts.live(scan_state,
+              chars_map: chars_map,
               controller_id: ctrl,
               source_object_id: source_oid
-            })
+            )
 
-          Predicate.matches_object?(other_chars, Predicate.normalize(other_filter), pred_ctx)
+          Facts.matches_object?(facts, other_obj, other_chars, other_filter)
 
         _ ->
           false
@@ -405,7 +408,9 @@ defmodule Preme.Triggers.Subjects do
   defp matches_filter?({:predicate, pred}, {:object, id}, ctx) do
     case subject_object(id, ctx) do
       {obj, chars} ->
-        pred_ctx = build_predicate_context(obj, id, ctx.source_oid, ctx.ctrl, ctx.scan_state)
+        pred_ctx =
+          build_predicate_context(obj, ctx.source_oid, ctx.ctrl, ctx.scan_state, ctx.chars_map)
+
         Predicate.matches_object?(chars, pred, pred_ctx)
 
       nil ->
@@ -431,17 +436,37 @@ defmodule Preme.Triggers.Subjects do
     end
   end
 
-  defp build_predicate_context(subj_obj, _subj_oid, source_oid, ctrl, scan_state) do
-    src_obj = Map.get(scan_state.objects, source_oid)
+  defp build_predicate_context(%LKI{} = subj_lki, source_oid, ctrl, scan_state, _chars_map) do
+    opts =
+      [
+        controller_id: ctrl,
+        source_object_id: source_oid
+      ]
+      |> maybe_put_chosen_targets(stack_chosen_targets(subj_lki.stack_data))
 
-    Predicate.context_for_object(scan_state, subj_obj, %{
-      controller_id: ctrl,
-      source_object_id: source_oid,
-      source_entity_id: src_obj && src_obj.entity_id,
-      choices: (src_obj && src_obj.choices) || %{},
-      chosen_targets: stack_chosen_targets(subj_obj.stack_data)
-    })
+    scan_state
+    |> Facts.last_known(opts)
+    |> Facts.object_context(subj_lki)
   end
+
+  defp build_predicate_context(subj_obj, source_oid, ctrl, scan_state, chars_map) do
+    opts =
+      [
+        chars_map: chars_map,
+        controller_id: ctrl,
+        source_object_id: source_oid
+      ]
+      |> maybe_put_chosen_targets(stack_chosen_targets(subj_obj.stack_data))
+
+    scan_state
+    |> Facts.live(opts)
+    |> Facts.object_context(subj_obj)
+  end
+
+  defp maybe_put_chosen_targets(opts, t) when is_map(t),
+    do: Keyword.put(opts, :chosen_targets, t)
+
+  defp maybe_put_chosen_targets(opts, _), do: opts
 
   defp stack_chosen_targets(%{targets: t}) when is_map(t), do: t
   defp stack_chosen_targets(_stack_data), do: nil

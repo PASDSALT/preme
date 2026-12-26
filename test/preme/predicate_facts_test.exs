@@ -693,4 +693,219 @@ defmodule Preme.PredicateFactsTest do
       assert Map.get(more_calls, {Characteristics, :get, 2}, 0) == 0
     end
   end
+
+  describe "centralized snapshot reuse and cached vs fresh agreement" do
+    test "cached live facts honor changed X, absent X, explicit X override, and live-to-partial layer transitions" do
+      %{state: state, zero_id: zero_id} = build_board()
+
+      fresh_ctx = %{controller_id: :alice, x_value: 0}
+      original = Facts.from_eval_ctx(state, fresh_ctx)
+      cached_ctx = Facts.attach_to_eval_ctx(fresh_ctx, original)
+
+      # attach_to_eval_ctx stores :facts without polluting ctx[:chars_map].
+      refute Map.has_key?(cached_ctx, :chars_map)
+
+      expr = {:count, {:objects_in, :battlefield, {:mana_value_eq, :x}}}
+      working = Map.new(original.chars_map, fn {k, v} -> {k, %{v | mana_value: 1}} end)
+
+      # 1. Baseline X = 0 matches zero_id (MV 0) on both fresh and cached contexts,
+      #    and nested evaluation on cached_ctx reuses the live snapshot with 0 extra layer builds.
+      assert Eval.eval_int(state, expr, fresh_ctx) == 1
+      Layers.clear_process_caches()
+
+      {cached_count, reuse_calls} =
+        trace_calls(
+          [{Layers, :evaluate_snapshot, 1}, {Characteristics, :all, 1}],
+          fn -> Eval.eval_int(state, expr, cached_ctx) end
+        )
+
+      assert cached_count == 1
+      assert Map.get(reuse_calls, {Layers, :evaluate_snapshot, 1}, 0) == 0
+      assert Map.get(reuse_calls, {Characteristics, :all, 1}, 0) == 0
+
+      # 2. Mutating ctx.x_value to 1 on the same state must agree with fresh (matches relic MV 1 only, not zero_id).
+      assert Eval.eval_int(state, expr, Map.put(cached_ctx, :x_value, 1)) ==
+               Eval.eval_int(state, expr, Map.put(fresh_ctx, :x_value, 1))
+
+      # Specific check matching the review probe on a single MV-0 permanent (same_object zero_id).
+      zero_expr =
+        {:count,
+         {:objects_in, :battlefield, {:and, [{:same_object, zero_id}, {:mana_value_eq, :x}]}}}
+
+      assert Eval.eval_int(state, zero_expr, Map.put(fresh_ctx, :x_value, 1)) == 0
+      assert Eval.eval_int(state, zero_expr, Map.put(cached_ctx, :x_value, 1)) == 0
+
+      # 3. Explicit x_value override in from_eval_ctx/3 wins over cached X=0, and distinguishes 0 vs absent.
+      assert Facts.from_eval_ctx(state, cached_ctx, x_value: 1).x_value == {:ok, 1}
+      assert Facts.from_eval_ctx(state, cached_ctx, x_value: 0).x_value == {:ok, 0}
+      assert Facts.from_eval_ctx(state, cached_ctx, x_value: nil).x_value == :unavailable
+
+      # 4. Removing or nilling ctx.x_value on cached_ctx makes X unavailable (never stale 0).
+      for absent <- [Map.delete(cached_ctx, :x_value), Map.put(cached_ctx, :x_value, nil)] do
+        assert Facts.from_eval_ctx(state, absent).x_value == :unavailable
+
+        assert_raise KeyError, fn ->
+          Eval.eval_int(state, zero_expr, absent)
+        end
+      end
+
+      # 5. Live -> partial_layer transition: cached live facts must never override layer_working? or working.
+      fresh_layer = Map.merge(fresh_ctx, %{layer_working?: true, chars_map: working})
+      cached_layer = Map.merge(cached_ctx, %{layer_working?: true, chars_map: working})
+
+      f_fresh_layer = Facts.from_eval_ctx(state, fresh_layer)
+      f_cached_layer = Facts.from_eval_ctx(state, cached_layer)
+      assert f_fresh_layer.observation == :partial_layer
+      assert f_cached_layer.observation == :partial_layer
+      assert f_cached_layer.source_power == :unavailable
+      assert Eval.eval_int(state, zero_expr, fresh_layer) == 0
+      assert Eval.eval_int(state, zero_expr, cached_layer) == 0
+    end
+
+    test "inverse partial_layer-to-live transition never promotes a partial observation or working map to live" do
+      %{state: state, src_id: src_id, zero_id: zero_id} = build_board()
+      live_chars = Characteristics.all(state)
+      working1 = Map.new(live_chars, fn {k, v} -> {k, %{v | mana_value: 1}} end)
+      working2 = Map.new(live_chars, fn {k, v} -> {k, %{v | mana_value: 2}} end)
+
+      layer_ctx = %{
+        controller_id: :alice,
+        source_object_id: src_id,
+        x_value: 0,
+        layer_working?: true,
+        chars_map: working1
+      }
+
+      partial = Facts.from_eval_ctx(state, layer_ctx)
+      assert partial.observation == :partial_layer
+      assert partial.source_power == :unavailable
+      cached_partial = Facts.attach_to_eval_ctx(layer_ctx, partial)
+
+      zero_expr =
+        {:count,
+         {:objects_in, :battlefield, {:and, [{:same_object, zero_id}, {:mana_value_eq, :x}]}}}
+
+      # Updating to a later layer working map (working2) uses working2 without calling Characteristics.
+      next_layer = Map.put(cached_partial, :chars_map, working2)
+      Layers.clear_process_caches()
+
+      {f_next, layer_calls} =
+        trace_calls(
+          [{Characteristics, :all, 1}, {Characteristics, :get, 2}],
+          fn -> Facts.from_eval_ctx(state, next_layer) end
+        )
+
+      assert f_next.observation == :partial_layer
+      assert f_next.chars_map[zero_id].mana_value == 2
+      assert Map.get(layer_calls, {Characteristics, :all, 1}, 0) == 0
+      assert Map.get(layer_calls, {Characteristics, :get, 2}, 0) == 0
+
+      # Inverse transition: clearing layer_working? (with OR without deleting chars_map: working1)
+      # must NEVER promote the partial observation or working1 to :live.
+      for back_to_live <- [
+            cached_partial |> Map.delete(:layer_working?) |> Map.delete(:chars_map),
+            Map.put(cached_partial, :layer_working?, false)
+          ] do
+        assert Facts.chars_map_for_state(state, back_to_live) == nil
+        live_facts = Facts.from_eval_ctx(state, back_to_live)
+        assert live_facts.observation == :live
+        assert live_facts.source_power == {:ok, 5}
+        assert live_facts.chars_map[zero_id].mana_value == 0
+        assert Eval.eval_int(state, zero_expr, back_to_live) == 1
+      end
+    end
+
+    test "cached live facts honor changed source, controller, choices, and targets while reusing the snapshot, and discard stale snapshots on state change" do
+      %{state: state, src_id: src_id, subj_id: subj_id, zero_id: zero_id, ctx: ctx} =
+        build_board()
+
+      original = Facts.from_eval_ctx(state, ctx)
+      cached = Facts.attach_to_eval_ctx(ctx, original)
+
+      # 1. Changing source_object_id from src_id (5/5, red choice, attached to subj_id) to zero_id (0/2, no choice, unattached)
+      #    updates source_power, choices, source_entity_id, and attached_to_source? while reusing existing.chars_map.
+      switched_src_fresh = Map.put(ctx, :source_object_id, zero_id)
+      switched_src_cached = Map.put(cached, :source_object_id, zero_id)
+      Layers.clear_process_caches()
+
+      {f_switched, calls} =
+        trace_calls(
+          [{Layers, :evaluate_snapshot, 1}, {Characteristics, :all, 1}],
+          fn -> Facts.from_eval_ctx(state, switched_src_cached) end
+        )
+
+      assert Map.get(calls, {Layers, :evaluate_snapshot, 1}, 0) == 0
+      assert Map.get(calls, {Characteristics, :all, 1}, 0) == 0
+      assert f_switched.source_power == {:ok, 0}
+      assert f_switched.source_host_id == nil
+      assert f_switched.choices == {:ok, %{}}
+      assert f_switched.source_entity_id == state.objects[zero_id].entity_id
+
+      for pred <- [
+            :attached,
+            {:color, {:chosen, :color}},
+            {:stat_cmp, :power, :lt, {:source_stat, :power}}
+          ] do
+        assert Eval.eval_bool(state, {:matches, {:slot, :t1}, pred}, switched_src_cached) ==
+                 Eval.eval_bool(state, {:matches, {:slot, :t1}, pred}, switched_src_fresh)
+      end
+
+      # 2. Changing controller_id, choices override, and targets on cached matches fresh.
+      mutated_fresh =
+        ctx
+        |> Map.put(:controller_id, :bob)
+        |> Map.put(:choices, %{color: :green})
+        |> Map.put(:targets, %{t1: [{:object, src_id}]})
+
+      mutated_cached =
+        cached
+        |> Map.put(:controller_id, :bob)
+        |> Map.put(:choices, %{color: :green})
+        |> Map.put(:targets, %{t1: [{:object, src_id}]})
+
+      assert Eval.eval_bool(
+               state,
+               {:matches, {:slot, :t1}, {:color, {:chosen, :color}}},
+               mutated_cached
+             ) ==
+               Eval.eval_bool(
+                 state,
+                 {:matches, {:slot, :t1}, {:color, {:chosen, :color}}},
+                 mutated_fresh
+               )
+
+      assert Eval.eval_bool(
+               state,
+               {:matches, {:slot, :t1}, {:controller, :opponent}},
+               mutated_cached
+             ) ==
+               Eval.eval_bool(
+                 state,
+                 {:matches, {:slot, :t1}, {:controller, :opponent}},
+                 mutated_fresh
+               )
+
+      # 3. Changing game state discards cached snapshot (even if an old chars_map was also attached on ctx).
+      {buffed_state, _} =
+        EventPipeline.apply_all(state, [
+          %Events.AddCounter{object_id: subj_id, kind: "+1/+1", amount: 3}
+        ])
+
+      cached_with_stale_cm = Map.put(cached, :chars_map, original.chars_map)
+
+      for carried <- [cached, cached_with_stale_cm] do
+        assert Facts.chars_map_for_state(buffed_state, carried) == nil
+
+        assert Eval.eval_int(buffed_state, {:object_stat, :power, {:slot, :t1}}, carried, %{}) ==
+                 5
+
+        assert Eval.eval_int(
+                 buffed_state,
+                 {:count, {:objects_in, :battlefield, {:stat_cmp, :power, :gte, 5}}},
+                 carried,
+                 %{}
+               ) == 2
+      end
+    end
+  end
 end

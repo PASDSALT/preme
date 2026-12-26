@@ -635,7 +635,7 @@ defmodule Preme.IR.Eval do
   # CR 702.100a,c / 608.2h. Compare current characteristics on both checks.
   # If the entrant left, use its last battlefield values, not its entry values.
   def eval_bool_checked(state, :evolve_larger, ctx, _env) do
-    chars = Map.get(ctx, :chars_map) || Characteristics.all(state)
+    chars = Facts.chars_map_for_state(state, ctx) || Characteristics.all(state)
     source = Preme.ObjectInfo.characteristics(state, ctx.source_object_id, chars)
     entrant = triggering_object_id(ctx.triggering_subject, ctx.triggering_event)
     other = Preme.ObjectInfo.characteristics(state, entrant, chars)
@@ -1481,7 +1481,7 @@ defmodule Preme.IR.Eval do
   end
 
   defp lookup_controller_id(state, oid, ctx) do
-    case fetch_live_chars(state, Map.get(ctx, :chars_map), oid) do
+    case fetch_live_chars(state, Facts.chars_map_for_state(state, ctx), oid) do
       {:ok, %{controller_id: ctrl}} ->
         ctrl
 
@@ -1666,7 +1666,7 @@ defmodule Preme.IR.Eval do
 
   defp read_object_stat(state, oid, stat, ctx)
        when stat in [:power, :toughness, :mana_value, :color_count] do
-    chars = Preme.ObjectInfo.characteristics(state, oid, Map.get(ctx, :chars_map))
+    chars = Preme.ObjectInfo.characteristics(state, oid, Facts.chars_map_for_state(state, ctx))
 
     case {chars, stat} do
       {%{colors: colors}, :color_count} when is_list(colors) ->
@@ -2018,26 +2018,15 @@ defmodule Preme.IR.Eval do
   end
 
   defp ensure_eval_facts_ctx(state, ctx) do
-    case Map.get(ctx, :facts) do
-      %Facts{state: ^state} = facts ->
-        Facts.attach_to_eval_ctx(ctx, facts)
-
-      _ ->
-        facts = eval_facts(state, ctx)
-        Facts.attach_to_eval_ctx(ctx, facts)
-    end
+    facts = eval_facts(state, ctx)
+    Facts.attach_to_eval_ctx(ctx, facts)
   end
 
   defp eval_facts(state, ctx, opts \\ []) do
     opts =
-      if match?(%{facts: %Facts{state: ^state}}, ctx) and
-           not Keyword.has_key?(opts, :triggering_player_id) do
-        opts
-      else
-        Keyword.put_new_lazy(opts, :triggering_player_id, fn ->
-          eval_triggering_player_id(state, ctx)
-        end)
-      end
+      Keyword.put_new_lazy(opts, :triggering_player_id, fn ->
+        eval_triggering_player_id(state, ctx)
+      end)
 
     Facts.from_eval_ctx(state, ctx, opts)
   end
@@ -2274,7 +2263,7 @@ defmodule Preme.IR.Eval do
   defp host_is_creature?(state, oid, ctx) do
     case Map.get(state.objects, oid) do
       %GameObject{zone: :battlefield} ->
-        case fetch_live_chars(state, Map.get(ctx, :chars_map), oid) do
+        case fetch_live_chars(state, Facts.chars_map_for_state(state, ctx), oid) do
           {:ok, %{types: types}} -> :creature in types
           _ -> false
         end
@@ -2369,7 +2358,7 @@ defmodule Preme.IR.Eval do
   # and otherwise read `CardDefinition.effective_base/3` directly.
   defp graveyard_card_types_for_eval(state, scope, ctx) do
     player_ids = graveyard_scope_players(state, scope, ctx)
-    chars_map = Map.get(ctx, :chars_map)
+    chars_map = Facts.chars_map_for_state(state, ctx)
 
     player_ids
     |> Enum.flat_map(fn pid -> Zones.ids(state, {:graveyard, pid}) end)

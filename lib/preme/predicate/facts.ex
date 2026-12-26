@@ -42,6 +42,7 @@ defmodule Preme.Predicate.Facts do
   alias Preme.Player
   alias Preme.Predicate
   alias Preme.Predicate.Match
+  alias Preme.TermIdentity
   alias Preme.TurnHistory
   alias Preme.Zones
 
@@ -283,23 +284,123 @@ defmodule Preme.Predicate.Facts do
   Builds or reuses a `%Preme.Predicate.Facts{}` from an evaluation/effect `ctx`
   map (`Preme.IR.Eval`, `Preme.Effects.*`).
 
-  Reuses an existing `ctx[:facts]` bound to the same `state` (applying any
-  cheap observer overrides in `opts`), preserves `:partial_layer` isolation
-  whenever `ctx[:layer_working?]` is true, and reuses `ctx[:chars_map]` when
-  present so repeated counts or nested expressions never rebuild snapshots.
+  Centralizes snapshot and observation reuse:
+
+    * Honors the effective observation (`:partial_layer` when `ctx[:layer_working?]`
+      is `true` with a `working` map; `:live` otherwise), never promoting a
+      cached `:partial_layer` observation or working map to `:live` and never
+      letting a cached `:live` observation override `:partial_layer` or a new
+      working map.
+    * Always honors the effective `controller_id`, `source_object_id`,
+      `source_entity_id`, `choices`, `targets`, `chosen_targets`, `valid_targets`,
+      `triggering_player_id`, `resolved_objects`, and `x_value` (preserving the
+      distinction between explicit `0` and absent/`:unavailable`).
+    * Reuses an unchanged `:live` characteristics snapshot from `ctx[:facts]`
+      only when `state` matches and no explicit `chars_map` supersedes it,
+      discarding stale snapshots whenever `state` changes.
   """
   @spec from_eval_ctx(GameState.t() | map(), map(), keyword()) :: t()
   def from_eval_ctx(state, ctx, opts \\ []) when is_map(state) and is_map(ctx) do
-    case Map.get(ctx, :facts) do
-      %__MODULE__{state: ^state} = existing ->
-        apply_eval_overrides(existing, opts)
+    existing = cached_facts(ctx)
+    same_state? = match?(%__MODULE__{}, existing) and same_state?(existing.state, state)
+    base_opts = eval_base_opts(ctx, opts)
 
-      _ ->
-        build_from_eval_ctx(state, ctx, opts)
+    case desired_eval_observation(ctx) do
+      :partial_layer ->
+        partial_layer(state, Map.fetch!(ctx, :chars_map), base_opts)
+
+      :live ->
+        live_opts =
+          case resolve_live_chars_opt(ctx, opts, existing, same_state?) do
+            :compute -> base_opts
+            chars_opt -> Keyword.put(base_opts, :chars_map, chars_opt)
+          end
+
+        live(state, live_opts)
     end
   end
 
-  defp build_from_eval_ctx(state, ctx, opts) do
+  @doc """
+  Returns the effective characteristics map for `(state, ctx)` when one is
+  already available and valid for `state` and the requested observation, or
+  `nil` if the caller should evaluate fresh characteristics.
+
+  Uses the same centralized reuse policy as `from_eval_ctx/3`: never promotes
+  a `:partial_layer` snapshot to `:live` and never returns a stale snapshot
+  belonging to a different `state`.
+  """
+  @spec chars_map_for_state(GameState.t() | map(), map()) :: map() | nil
+  def chars_map_for_state(state, ctx) when is_map(state) and is_map(ctx) do
+    existing = cached_facts(ctx)
+    same_state? = match?(%__MODULE__{}, existing) and same_state?(existing.state, state)
+
+    case desired_eval_observation(ctx) do
+      :partial_layer ->
+        Map.fetch!(ctx, :chars_map)
+
+      :live ->
+        case resolve_live_chars_opt(ctx, [], existing, same_state?) do
+          cm when is_map(cm) -> cm
+          _ -> nil
+        end
+    end
+  end
+
+  defp cached_facts(ctx) do
+    case Map.get(ctx, :facts) do
+      %__MODULE__{} = facts -> facts
+      _ -> nil
+    end
+  end
+
+  defp same_state?(a, b), do: TermIdentity.same?(a, b) or a == b
+
+  defp desired_eval_observation(ctx) do
+    if Map.get(ctx, :layer_working?, false) == true and is_map(Map.get(ctx, :chars_map)) do
+      :partial_layer
+    else
+      :live
+    end
+  end
+
+  defp resolve_live_chars_opt(ctx, opts, existing, same_state?) do
+    cond do
+      is_map(Keyword.get(opts, :chars_map)) ->
+        opts[:chars_map]
+
+      Keyword.get(opts, :chars_map) == :none ->
+        :none
+
+      is_map(Map.get(ctx, :chars_map)) ->
+        resolve_ctx_live_chars(ctx.chars_map, existing, same_state?)
+
+      same_state? and
+          match?(%__MODULE__{observation: :live, chars_map: cm} when is_map(cm), existing) ->
+        existing.chars_map
+
+      true ->
+        :compute
+    end
+  end
+
+  defp resolve_ctx_live_chars(ctx_cm, existing, same_state?) do
+    cond do
+      # Never promote a cached :partial_layer working map to :live.
+      match?(%__MODULE__{observation: :partial_layer, chars_map: cm} when is_map(cm), existing) and
+          TermIdentity.same?(ctx_cm, existing.chars_map) ->
+        :compute
+
+      # Discard an attached chars_map that belonged to a different game state.
+      match?(%__MODULE__{chars_map: cm} when is_map(cm), existing) and not same_state? and
+          TermIdentity.same?(ctx_cm, existing.chars_map) ->
+        :compute
+
+      true ->
+        ctx_cm
+    end
+  end
+
+  defp eval_base_opts(ctx, opts) do
     base_opts = [
       controller_id: Keyword.get(opts, :controller_id, Map.get(ctx, :controller_id)),
       source_object_id: Keyword.get(opts, :source_object_id, Map.get(ctx, :source_object_id)),
@@ -309,59 +410,27 @@ defmodule Preme.Predicate.Facts do
       triggering_player_id:
         Keyword.get(opts, :triggering_player_id, Map.get(ctx, :triggering_player_id)),
       targets: Keyword.get(opts, :targets, Map.get(ctx, :targets, %{})),
+      chosen_targets:
+        Keyword.get(opts, :chosen_targets, Map.get(ctx, :chosen_targets, :unavailable)),
+      valid_targets:
+        Keyword.get(opts, :valid_targets, Map.get(ctx, :valid_targets, :unavailable)),
       resolved_objects: Keyword.get(opts, :resolved_objects, %{})
     ]
 
-    base_opts =
-      case Keyword.fetch(opts, :source_power) do
-        {:ok, sp} -> Keyword.put(base_opts, :source_power, sp)
-        :error -> base_opts
-      end
-
-    cond do
-      Map.get(ctx, :layer_working?, false) and is_map(Map.get(ctx, :chars_map)) ->
-        partial_layer(state, ctx.chars_map, base_opts)
-
-      is_map(Keyword.get(opts, :chars_map)) ->
-        live(state, Keyword.put(base_opts, :chars_map, opts[:chars_map]))
-
-      Keyword.get(opts, :chars_map) == :none ->
-        live(state, Keyword.put(base_opts, :chars_map, :none))
-
-      is_map(Map.get(ctx, :chars_map)) ->
-        live(state, Keyword.put(base_opts, :chars_map, ctx.chars_map))
-
-      true ->
-        live(state, base_opts)
+    case Keyword.fetch(opts, :source_power) do
+      {:ok, sp} -> Keyword.put(base_opts, :source_power, sp)
+      :error -> base_opts
     end
   end
 
-  defp apply_eval_overrides(%__MODULE__{} = facts, []), do: facts
-
-  defp apply_eval_overrides(%__MODULE__{} = facts, opts) do
-    facts =
-      if Keyword.has_key?(opts, :controller_id),
-        do: %{facts | controller_id: opts[:controller_id]},
-        else: facts
-
-    facts =
-      if Keyword.has_key?(opts, :triggering_player_id),
-        do: %{facts | triggering_player_id: opts[:triggering_player_id]},
-        else: facts
-
-    if Keyword.has_key?(opts, :resolved_objects),
-      do: %{facts | resolved_objects: opts[:resolved_objects]},
-      else: facts
-  end
-
   @doc """
-  Attaches `facts` and its `chars_map` onto an evaluation `ctx` map so nested
-  `Preme.IR.Eval` calls reuse the same snapshot and observer facts.
+  Attaches `facts` onto an evaluation `ctx` map so nested `Preme.IR.Eval` calls
+  can reuse its snapshot through `from_eval_ctx/3` and `chars_map_for_state/2`
+  without mutating `ctx[:chars_map]`.
   """
   @spec attach_to_eval_ctx(map(), t()) :: map()
-  def attach_to_eval_ctx(ctx, %__MODULE__{chars_map: cm} = facts) when is_map(ctx) do
-    ctx = Map.put(ctx, :facts, facts)
-    if is_map(cm), do: Map.put_new(ctx, :chars_map, cm), else: ctx
+  def attach_to_eval_ctx(ctx, %__MODULE__{} = facts) when is_map(ctx) do
+    Map.put(ctx, :facts, facts)
   end
 
   @doc """

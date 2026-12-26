@@ -343,10 +343,7 @@ defmodule Preme.Playtest.Reproducer do
     if shadow != [] do
       finding_result(shadow, target, index)
     else
-      opts =
-        if is_map(expected),
-          do: Keyword.put(opts, :manland_exclude_oid, expected[:manland_exclude_oid]),
-          else: opts
+      opts = if is_map(expected), do: Attempt.replay_opts(expected, opts), else: opts
 
       {result, record, session} = Session.run(session, state, pid, action, opts)
       structured = is_map(expected)
@@ -363,9 +360,13 @@ defmodule Preme.Playtest.Reproducer do
       ]
 
       mismatch =
-        if structured,
-          do: Map.take(expected, keys) != Map.take(record, keys),
-          else: actual != expected
+        if structured do
+          Map.take(expected, keys) != Map.take(record, keys) or
+            Map.get(expected, :expected_prompt_id) != Map.get(record, :expected_prompt_id) or
+            Map.get(expected, :expected_prompt_kind) != Map.get(record, :expected_prompt_kind)
+        else
+          actual != expected
+        end
 
       same_action? = match?(%{step: ^step, meta: %{player: ^pid, action: ^action}}, target)
 

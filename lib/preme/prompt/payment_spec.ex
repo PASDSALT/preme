@@ -22,6 +22,8 @@ defmodule Preme.Prompt.PaymentSpec do
   alias Preme.Prompt.ActionFacts
   alias Preme.Stack
 
+  @optional_cost_funs [:handle_pay_optional_cost, :handle_may_pay_cost, :handle_may_pay_branch]
+
   @typedoc """
   Normalized payment constraints extracted from a pending `:pay_mana` or
   `:pay_optional_cost` prompt:
@@ -68,6 +70,9 @@ defmodule Preme.Prompt.PaymentSpec do
     * `:prompt_id` — optional positive integer; if provided and different from
       `state.pending_prompt.id`, returns `{:error, :prompt_id_mismatch}` (or
       `{:error, :invalid_prompt_id}` if malformed).
+    * `:prompt_kind` — optional atom; if provided and different from
+      `state.pending_prompt.kind`, returns `{:error, :prompt_kind_mismatch}`
+      (or `{:error, :invalid_prompt_kind}` if malformed).
     * `:x_value` — non-negative integer required when `:pay_optional_cost` has
       `has_x?: true`; omitting it or supplying an invalid value returns
       `{:error, :cannot_pay}` (or `{:error, :invalid_x_value}` when
@@ -87,6 +92,8 @@ defmodule Preme.Prompt.PaymentSpec do
       actor is missing or has already lost.
     * `{:error, :prompt_id_mismatch}` / `{:error, :invalid_prompt_id}` — supplied
       `:prompt_id` failed validation.
+    * `{:error, :prompt_kind_mismatch}` / `{:error, :invalid_prompt_kind}` —
+      supplied `:prompt_kind` failed validation.
     * `{:error, :not_optional_x_payment}` — `:require_optional_x?` was `true` on a
       non-optional-X prompt.
     * `{:error, :invalid_x_value}` — `:require_optional_x?` was `true` with a missing or
@@ -103,18 +110,29 @@ defmodule Preme.Prompt.PaymentSpec do
              | :player_lost
              | :prompt_id_mismatch
              | :invalid_prompt_id
+             | :prompt_kind_mismatch
+             | :invalid_prompt_kind
              | :not_optional_x_payment
              | :invalid_x_value
              | :cannot_pay}
-  def from_state(%GameState{status: :finished}, _player_id, _opts) do
+  def from_state(%GameState{} = state, player_id, opts) do
+    with {:ok, prompt} <- validate_prompt_context(state, player_id, opts) do
+      dispatch_prompt_spec(state, player_id, prompt, opts)
+    end
+  end
+
+  @doc false
+  def validate_prompt_context(state, player_id, opts \\ [])
+
+  def validate_prompt_context(%GameState{status: :finished}, _player_id, _opts) do
     {:error, :game_finished}
   end
 
-  def from_state(%GameState{pending_prompt: nil}, _player_id, _opts) do
-    {:error, :no_pending_payment}
+  def validate_prompt_context(%GameState{pending_prompt: nil}, _player_id, opts) do
+    {:error, Keyword.get(opts, :missing_prompt_error, :no_pending_payment)}
   end
 
-  def from_state(
+  def validate_prompt_context(
         %GameState{pending_prompt: %Prompt{player_id: expected}},
         player_id,
         _opts
@@ -123,11 +141,79 @@ defmodule Preme.Prompt.PaymentSpec do
     {:error, :wrong_prompt_player}
   end
 
-  def from_state(%GameState{pending_prompt: %Prompt{} = prompt} = state, player_id, opts) do
+  def validate_prompt_context(
+        %GameState{pending_prompt: %Prompt{} = prompt} = state,
+        player_id,
+        opts
+      ) do
     with :ok <- validate_prompt_actor(state, player_id),
-         :ok <- validate_prompt_id(prompt, opts) do
-      dispatch_prompt_spec(state, player_id, prompt, opts)
+         :ok <- validate_prompt_id(prompt, opts),
+         :ok <- validate_prompt_kind(prompt, opts) do
+      {:ok, prompt}
     end
+  end
+
+  @doc false
+  def optional_cost_info(%Prompt{
+        kind: :pay_optional_cost,
+        continuation: {VM, fun, meta},
+        options: pr_opts
+      })
+      when fun in @optional_cost_funs do
+    has_x? = Map.get(meta, :has_x?, Map.get(pr_opts || %{}, :has_x?, false))
+    {:ok, %{has_x?: has_x?, mana_cost: Map.get(meta, :mana_cost) || %{}, meta: meta}}
+  end
+
+  def optional_cost_info(_prompt), do: :error
+
+  @doc false
+  def optional_x_prompt_info(prompt) do
+    case optional_cost_info(prompt) do
+      {:ok, %{has_x?: true} = info} -> {:ok, info}
+      _ -> {:error, :not_optional_x_payment}
+    end
+  end
+
+  @doc false
+  def exclusion_opts(opts, mode \\ :query) when is_list(opts) and mode in [:execution, :query] do
+    excluded_oid = Keyword.get(opts, :manland_exclude_oid)
+    custom = Keyword.get(opts, :source_filter)
+
+    cond do
+      not is_nil(excluded_oid) and not is_integer(excluded_oid) ->
+        {:error, :invalid_exclusion}
+
+      mode == :execution and not is_nil(custom) ->
+        {:error, :non_replayable_source_filter}
+
+      not is_nil(custom) and not is_function(custom, 3) ->
+        {:error, :invalid_source_filter}
+
+      true ->
+        filter_opts = compose_source_filter(excluded_oid, custom)
+
+        {:ok,
+         %{
+           excluded_oid: excluded_oid,
+           filter_applied?: filter_opts != [],
+           filter_opts: filter_opts
+         }}
+    end
+  end
+
+  defp compose_source_filter(nil, nil), do: []
+
+  defp compose_source_filter(excluded_oid, nil),
+    do: [source_filter: fn obj, _chars, _ab -> obj.object_id != excluded_oid end]
+
+  defp compose_source_filter(nil, custom), do: [source_filter: custom]
+
+  defp compose_source_filter(excluded_oid, custom) do
+    [
+      source_filter: fn obj, chars, ab ->
+        obj.object_id != excluded_oid and custom.(obj, chars, ab)
+      end
+    ]
   end
 
   defp validate_prompt_actor(state, player_id) do
@@ -145,6 +231,16 @@ defmodule Preme.Prompt.PaymentSpec do
       {:ok, id} when is_integer(id) and id > 0 and id == prompt.id -> :ok
       {:ok, id} when is_integer(id) and id > 0 -> {:error, :prompt_id_mismatch}
       {:ok, _} -> {:error, :invalid_prompt_id}
+    end
+  end
+
+  defp validate_prompt_kind(prompt, opts) do
+    case Keyword.fetch(opts, :prompt_kind) do
+      :error -> :ok
+      {:ok, nil} -> :ok
+      {:ok, kind} when is_atom(kind) and kind == prompt.kind -> :ok
+      {:ok, kind} when is_atom(kind) -> {:error, :prompt_kind_mismatch}
+      {:ok, _} -> {:error, :invalid_prompt_kind}
     end
   end
 
@@ -316,65 +412,56 @@ defmodule Preme.Prompt.PaymentSpec do
     {:error, :no_pending_payment}
   end
 
-  defp extract_optional_cost_spec(
-         state,
-         %Prompt{continuation: {VM, fun, meta}, options: pr_opts} = prompt,
-         opts
-       )
-       when fun in [:handle_pay_optional_cost, :handle_may_pay_cost, :handle_may_pay_branch] do
-    raw_mana = Map.get(meta, :mana_cost) || %{}
-    has_x? = Map.get(meta, :has_x?, Map.get(pr_opts, :has_x?, false))
+  defp extract_optional_cost_spec(state, prompt, opts) do
     require_x? = Keyword.get(opts, :require_optional_x?, false)
 
-    resolved =
-      cond do
-        has_x? ->
-          case Keyword.fetch(opts, :x_value) do
-            {:ok, x_val} when is_integer(x_val) and x_val >= 0 ->
-              {:ok, ManaCost.substitute_x(raw_mana, x_val), {:pay_optional_x, x_val}}
+    case optional_cost_info(prompt) do
+      {:ok, %{has_x?: has_x?, mana_cost: raw_mana, meta: meta}} ->
+        resolved =
+          cond do
+            has_x? ->
+              case Keyword.fetch(opts, :x_value) do
+                {:ok, x_val} when is_integer(x_val) and x_val >= 0 ->
+                  {:ok, ManaCost.substitute_x(raw_mana, x_val), {:pay_optional_x, x_val}}
 
-            _ ->
-              if require_x?, do: {:error, :invalid_x_value}, else: {:error, :cannot_pay}
+                _ ->
+                  if require_x?, do: {:error, :invalid_x_value}, else: {:error, :cannot_pay}
+              end
+
+            require_x? ->
+              {:error, :not_optional_x_payment}
+
+            true ->
+              {:ok, raw_mana, :pay_optional}
           end
 
-        require_x? ->
-          {:error, :not_optional_x_payment}
+        case resolved do
+          {:error, _} = err ->
+            err
 
-        true ->
-          {:ok, raw_mana, :pay_optional}
-      end
+          {:ok, resolved_mana, pay_kind} ->
+            snapshot = Keyword.get(opts, :snapshot) || Layers.evaluate_snapshot(state)
 
-    case resolved do
-      {:error, _} = err ->
-        err
+            {:ok,
+             %{
+               cost: resolved_mana,
+               spend_context: %{kind: :optional_cost, chars: nil},
+               any_type?: false,
+               life_cost: Map.get(meta, :life_cost, 0),
+               # CR 605.3c: the payment may belong to a mana ability that is still resolving.
+               locked_abilities: ActionFacts.locked_abilities(prompt),
+               self_tap_excluded: MapSet.new(),
+               self_leave_excluded: MapSet.new(),
+               self_counter_reqs: %{},
+               post_conflicts: empty_conflicts(),
+               remaining_costs: optional_demands(meta),
+               pay_kind: pay_kind,
+               snapshot: snapshot
+             }}
+        end
 
-      {:ok, resolved_mana, pay_kind} ->
-        snapshot = Keyword.get(opts, :snapshot) || Layers.evaluate_snapshot(state)
-
-        {:ok,
-         %{
-           cost: resolved_mana,
-           spend_context: %{kind: :optional_cost, chars: nil},
-           any_type?: false,
-           life_cost: Map.get(meta, :life_cost, 0),
-           # CR 605.3c: the payment may belong to a mana ability that is still resolving.
-           locked_abilities: ActionFacts.locked_abilities(prompt),
-           self_tap_excluded: MapSet.new(),
-           self_leave_excluded: MapSet.new(),
-           self_counter_reqs: %{},
-           post_conflicts: empty_conflicts(),
-           remaining_costs: optional_demands(meta),
-           pay_kind: pay_kind,
-           snapshot: snapshot
-         }}
-    end
-  end
-
-  defp extract_optional_cost_spec(_state, _prompt, opts) do
-    if Keyword.get(opts, :require_optional_x?, false) do
-      {:error, :not_optional_x_payment}
-    else
-      {:error, :no_pending_payment}
+      :error ->
+        if require_x?, do: {:error, :not_optional_x_payment}, else: {:error, :no_pending_payment}
     end
   end
 

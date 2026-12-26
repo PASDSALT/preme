@@ -46,6 +46,7 @@ defmodule Preme.PaymentPlanner do
   alias Preme.PaymentPlanner.D1Solver
   alias Preme.PaymentPlanner.Helpers
   alias Preme.PaymentPlanner.Independence
+  alias Preme.PaymentPlanner.OptionalXBounds
   alias Preme.PaymentPlanner.Prober
   alias Preme.PaymentPlanner.Search
   alias Preme.Player
@@ -145,6 +146,92 @@ defmodule Preme.PaymentPlanner do
   @typedoc "Cached catalog of probed mana abilities returned by `probe_sources/3`."
   @type probe_catalog :: Prober.probe_catalog()
 
+  @typedoc "Three-valued per-amount feasibility verdict for `optional_x_bounds/3`."
+  @type optional_x_verdict :: :reachable | :unreachable | {:unknown, term()}
+
+  @typedoc """
+  Sound upper-bound closure witness for `optional_x_bounds/3`:
+
+    * `:prompt_bound` — closed by the prompt's finite `max`.
+    * `:payment_bound` — closed by a sound mana-supply upper bound under the
+      requested policy and exclusions.
+    * `:unproven` — no finite upper bound could be proven (`upper_bound: nil`).
+  """
+  @type optional_x_upper_bound_proof :: :prompt_bound | :payment_bound | :unproven
+
+  @typedoc """
+  Per-policy bounded feasibility facts returned under `policies[policy]` by
+  `optional_x_bounds/3`.
+  """
+  @type optional_x_policy_bounds :: %{
+          policy: source_policy(),
+          examined_min: non_neg_integer() | nil,
+          examined_max: non_neg_integer() | nil,
+          verdicts: %{optional(non_neg_integer()) => optional_x_verdict()},
+          reachable_values: [non_neg_integer()],
+          unreachable_values: [non_neg_integer()],
+          unknown_values: [non_neg_integer()],
+          unknown_reasons: [term()],
+          upper_bound: integer() | nil,
+          upper_bound_proof: optional_x_upper_bound_proof(),
+          proven_unreachable_from: non_neg_integer() | nil,
+          highest_witnessed: non_neg_integer() | nil,
+          exact_max: non_neg_integer() | nil,
+          exact_max?: boolean(),
+          proven_impossible?: boolean(),
+          unexamined_below?: boolean(),
+          unexamined_above?: boolean(),
+          complete?: boolean(),
+          budget_exhausted?: boolean(),
+          work_used: non_neg_integer()
+        }
+
+  @typedoc """
+  Plain-data bounded feasibility summary returned by `optional_x_bounds/3` for
+  a pending `has_x?: true` `:pay_optional_cost` prompt.
+
+  Contains only requested policies under `:policies` so unprobed policies remain
+  distinct from proven impossibility, preserves `X = 0` as distinct from
+  declining, and excludes private source details, UI strings, offer caps, and
+  policy ranking.
+  """
+  @type optional_x_bounds :: %{
+          prompt_id: pos_integer(),
+          kind: :pay_optional_cost,
+          stage: :payment,
+          zero_distinct_from_decline?: boolean(),
+          zero_allowed?: boolean(),
+          prompt_min: non_neg_integer(),
+          prompt_max: non_neg_integer() | nil,
+          window_min: non_neg_integer(),
+          window_max: non_neg_integer() | nil,
+          excluded_object_id: integer() | nil,
+          source_filter_applied?: boolean(),
+          requested_policies: [source_policy()],
+          policies: %{optional(source_policy()) => optional_x_policy_bounds()},
+          proven_impossible?: boolean(),
+          budget_exhausted?: boolean(),
+          work_used: non_neg_integer()
+        }
+
+  @typedoc "Structural or option validation error returned by `optional_x_bounds/3`."
+  @type optional_x_bounds_error ::
+          :game_finished
+          | {:unknown_player, Player.id()}
+          | :player_lost
+          | :no_pending_payment
+          | :wrong_prompt_player
+          | :prompt_id_mismatch
+          | :invalid_prompt_id
+          | :not_optional_x_payment
+          | :invalid_options
+          | {:unknown_option, atom()}
+          | :invalid_bounds
+          | :invalid_source_policy
+          | :invalid_exclusion
+          | :invalid_source_filter
+          | :invalid_budget
+
   # --- Public API ---
 
   @doc """
@@ -239,6 +326,56 @@ defmodule Preme.PaymentPlanner do
     end
   end
 
+  @doc """
+  Computes bounded three-valued feasibility facts for a pending `has_x?: true`
+  `:pay_optional_cost` prompt across one or more requested `:policies`, sharing
+  one layers snapshot and one filtered mana-source probe catalog across all
+  policies, candidate `X` values, and upper-bound checks.
+
+  ## Options
+
+    * `:prompt_id` — optional positive integer asserting the active prompt ID
+      (`:prompt_id_mismatch` or `:invalid_prompt_id` on mismatch/malformed ID).
+    * `:policies` — non-empty list of `t:source_policy/0` values to evaluate
+      (defaults to `[:auto, :all_sources]`). Policies omitted from `:policies`
+      are absent from the returned `:policies` map so unprobed policies stay
+      distinct from proven impossibility.
+    * `:min` — inclusive lower bound of the examined window (integer
+      `>= prompt_min`; defaults to `prompt_min`). Values below `:min` remain
+      unexamined (`unexamined_below?: true` unless ruled out by `upper_bound`).
+    * `:max` — inclusive upper bound of the examined window (clamped to finite
+      `prompt_max`; defaults to `window_min + 12`).
+    * `:manland_exclude_oid` — optional integer object ID excluded from mana
+      abilities identically to `Preme.Playtest.Attempt.run/4`.
+    * `:source_filter` — optional `(obj, chars, ability -> boolean())` filter
+      composed with `:manland_exclude_oid` across probing, upper-bound proof,
+      and per-value feasibility checks.
+    * `:budget` — positive integer cap on total per-value planner work across
+      the query (default `1024`, keeping the planner's existing per-value
+      search budget).
+
+  ## Soundness and scope
+
+    * Preserves `X = 0` as an ordinary payable amount distinct from declining.
+    * Top-level `proven_impossible?` is `true` only when `:all_sources` was
+      requested and proven impossible (`complete?: true`, `reachable_values: []`).
+    * Values ruled out by a finite `upper_bound` (`upper_bound_proof` in
+      `[:payment_bound, :prompt_bound]`) are represented compactly via
+      `proven_unreachable_from` (`max(prompt_min, upper_bound + 1)`) rather than
+      materialized into `:verdicts`, keeping output size bounded by `:budget`
+      even for large requested `:max` windows while distinguishing the proven
+      tail from unexamined ranges (`unexamined_below?` / `unexamined_above?`).
+    * Returns strictly plain data with no source details, UI strings, offer
+      caps, automatic consent, or policy ranking.
+    * Never mutates `state`; structural/context mismatches return `{:error, reason}`
+      rather than an empty or unpayable bounds map.
+  """
+  @spec optional_x_bounds(GameState.t(), Player.id(), keyword()) ::
+          {:ok, optional_x_bounds()} | {:error, optional_x_bounds_error()}
+  def optional_x_bounds(%GameState{} = state, player_id, opts \\ []) do
+    OptionalXBounds.query(state, player_id, opts)
+  end
+
   # Cross-module sound upper bound on total mana units (floating pool + controlled
   # mana abilities + `:all_sources` helper payments) that `player_id` can spend
   # under `policy` for `spec`. Returns `{:ok, max_units}` only when every source
@@ -249,11 +386,13 @@ defmodule Preme.PaymentPlanner do
           Player.id(),
           map(),
           source_policy(),
-          probe_catalog() | nil
+          probe_catalog() | nil,
+          keyword()
         ) :: {:ok, non_neg_integer()} | :unknown
-  def mana_supply_upper_bound(%GameState{} = state, player_id, spec, policy, probes) do
+  def mana_supply_upper_bound(%GameState{} = state, player_id, spec, policy, probes, opts \\ []) do
     snapshot = spec.snapshot
-    live_sources = Prober.controlled_sources(state, player_id, snapshot)
+    filter = Keyword.get(opts, :source_filter, fn _, _, _ -> true end)
+    live_sources = Prober.controlled_sources(state, player_id, snapshot, filter)
     pool_total = ManaPool.total(state.players[player_id].mana_pool)
 
     cond do
@@ -735,10 +874,17 @@ defmodule Preme.PaymentPlanner do
           | {:error, :cannot_pay | :invalid_source_policy | {:unsure, unsure_reason()}}
   def max_payable_x(%GameState{} = state, player_id, cost_or_fn, opts \\ []) when is_list(opts) do
     with {:ok, policy} <- validate_source_policy(opts, :all_sources) do
-      snapshot = Layers.evaluate_snapshot(state)
+      snapshot = Keyword.get(opts, :snapshot) || Layers.evaluate_snapshot(state)
       spec = PaymentSpec.for_x(state, player_id, snapshot, opts)
 
-      with {:ok, probes} <- resolve_x_probes(state, player_id, opts[:probes], snapshot),
+      with {:ok, probes} <-
+             resolve_x_probes(
+               state,
+               player_id,
+               opts[:probes],
+               snapshot,
+               Keyword.take(opts, [:source_filter])
+             ),
            :ok <- x_life_cost(state, player_id, spec, policy, probes) do
         {measured, aside} = partition_sources(state, probes, spec, policy)
         unstable = Independence.unstable(probes, policy)
@@ -795,18 +941,19 @@ defmodule Preme.PaymentPlanner do
          %{pending_prompt: %Prompt{allow_mana_abilities?: true}} = state,
          pid,
          cat,
-         snapshot
+         snapshot,
+         filter_opts
        ) do
-    {:ok, Prober.probe_missing(cat, state, pid, snapshot: snapshot)}
+    {:ok, Prober.probe_missing(cat, state, pid, [{:snapshot, snapshot} | filter_opts])}
   end
 
-  defp resolve_x_probes(state, pid, nil, snapshot) do
-    empty = Prober.probe_sources(state, pid)
-    resolve_x_probes(state, pid, empty, snapshot)
+  defp resolve_x_probes(state, pid, nil, snapshot, filter_opts) do
+    empty = Prober.probe_sources(state, pid, filter_opts)
+    resolve_x_probes(state, pid, empty, snapshot, filter_opts)
   end
 
-  defp resolve_x_probes(state, pid, cat, snapshot) do
-    if Prober.complete_for_state?(cat, state, pid, snapshot: snapshot),
+  defp resolve_x_probes(state, pid, cat, snapshot, filter_opts) do
+    if Prober.complete_for_state?(cat, state, pid, [{:snapshot, snapshot} | filter_opts]),
       do: {:ok, cat},
       else: {:error, {:unsure, :set_aside_sources}}
   end
